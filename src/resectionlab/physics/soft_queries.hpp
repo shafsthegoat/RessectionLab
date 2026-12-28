@@ -1,0 +1,529 @@
+// Tie release, submersion and read-only queries of the soft family.
+// Part of soft.cpp, not a standalone header: soft.cpp includes it once, at namespace scope, so the family still compiles as one
+// unit with the same code and inlining.
+
+void Soft::release_ties(int region, const OrientedBox& box) {
+    auto& R = region_at(impl_->regions, region);
+    const auto& sh = scene_->shape();
+    const auto& labels = scene_->labels();
+    const auto inside = [&](Vec3 p) {
+        const Vec3 d = p - box.centre;
+        const double h[3] = {box.half.x, box.half.y, box.half.z};
+        for (int a = 0; a < 3; ++a)
+            if (std::fabs(physics::dot(d, box.axes[static_cast<std::size_t>(a)])) > h[a]) return false;
+        return true;
+    };
+    const auto lo = scene_->to_voxel(box.centre);
+    const double reach = norm(box.half) / std::min({scene_->spacing().x, scene_->spacing().y, scene_->spacing().z}) + 1.;
+    bool changed = false;
+    for (std::int64_t i = std::max<std::int64_t>(0, std::int64_t(std::floor(lo.x - reach))); i <= std::min<std::int64_t>(sh[0] - 1, std::int64_t(std::ceil(lo.x + reach))); ++i)
+        for (std::int64_t j = std::max<std::int64_t>(0, std::int64_t(std::floor(lo.y - reach))); j <= std::min<std::int64_t>(sh[1] - 1, std::int64_t(std::ceil(lo.y + reach))); ++j)
+            for (std::int64_t k = std::max<std::int64_t>(0, std::int64_t(std::floor(lo.z - reach))); k <= std::min<std::int64_t>(sh[2] - 1, std::int64_t(std::ceil(lo.z + reach))); ++k) {
+                const auto cell = (i * sh[1] + j) * sh[2] + k;
+                if (R.slot[labels[static_cast<std::size_t>(cell)]] < 0) continue;
+                if (!inside(scene_->to_ras(Vec3{double(i), double(j), double(k)}))) continue;
+                changed |= R.releasedTies.insert(cell).second;
+            }
+    if (!changed) return;
+    R.atRest = false;
+    R.fullCheck = true;
+    R.topoValid = false;   // supports are derived
+}
+
+bool Soft::tie_released(int region, std::int64_t cell) const {
+    return region_at(impl_->regions, region).releasedTies.count(cell) != 0;
+}
+
+const std::set<std::int64_t>& Soft::released_ties(int region) const { return region_at(impl_->regions, region).releasedTies; }
+
+void Soft::set_submerged(int region, bool submerged) {
+    auto& R = region_at(impl_->regions, region);
+    if (submerged && !(R.in->immersionDensityKgPerM3 > 0.)) invalid("region " + R.in->name + " declares no immersion fluid");
+    if (R.submerged == submerged && (!submerged || R.immersed == 1.)) return;
+    R.submerged = submerged;
+    R.immersed = 1.;
+    R.atRest = false;
+    R.restHeld = false;
+    for (auto& p : R.pieces) impl_->mass(R, p);
+    R.topoValid = false;   // node weights are derived
+}
+
+bool Soft::submerged(int region) const { return region_at(impl_->regions, region).submerged; }
+
+void Soft::set_submerged_fraction(int region, double fraction) {
+    auto& R = region_at(impl_->regions, region);
+    if (!std::isfinite(fraction)) invalid("immersed fraction");
+    fraction = std::clamp(fraction, 0., 1.);
+    if (fraction > 0. && !(R.in->immersionDensityKgPerM3 > 0.)) invalid("region " + R.in->name + " declares no immersion fluid");
+    if (R.submerged == (fraction > 0.) && (!R.submerged || R.immersed == fraction)) return;
+    R.immersed = fraction > 0. ? fraction : 1.;
+    R.submerged = fraction > 0.;
+    R.atRest = false;      // the dynamic step carries the changed body force (no settle jump)
+    R.restHeld = false;
+    for (auto& p : R.pieces) impl_->mass(R, p);
+    R.topoValid = false;   // node weights are derived
+}
+
+double Soft::submerged_fraction(int region) const {
+    const auto& R = region_at(impl_->regions, region);
+    return R.submerged ? R.immersed : 0.;
+}
+
+void Soft::restored(World&) {
+    for (auto& R : impl_->regions) {
+        R.coverKey = {};
+        R.emptyCache.clear();
+        R.fullCheck = true;
+        // The grid has restored and advanced its journal before this hook.
+        R.restoredAt.reset();
+        if (grid_ && R.in->peelRevision == 2 && !R.pieces.empty() && !impl_->restoreScanOnly)
+            R.restoredAt = grid_->revision();
+        R.embValid = false;
+        R.pubPialKeys.clear();
+        R.pubPialRows.clear();
+        R.pubDefKeys.clear();
+        R.pubDefRows.clear();
+        R.report = RegionReport();
+        R.trace = {};
+        R.added = R.removed = R.dropped = 0;
+        R.prepareMs = R.waitMs = R.fringeMs = 0.;
+        R.installed = R.late = R.preparedGraph = false;
+        if (!freeSoft_ && R.in->peelRevision == 1) R.pendingTopologyChange = false;
+    }
+}
+
+// The point of application must move with the mesh during the solve.
+Vec3 Soft::contact_position(int region, std::size_t index) const {
+    const auto& R = region_at(impl_->regions, region);
+    const auto x = R.contacts.at(index).rest;
+    return x + impl_->displacement(R, impl_->embed(R, x));
+}
+
+// The connected Hex8 piece and the corner with greatest shape weight.
+std::pair<int, int> Soft::contact_support(int region, Vec3 rest) const {
+    const auto& R = region_at(impl_->regions, region);
+    const auto e = impl_->embed(R, rest);
+    if (e.piece < 0) return {-1, -1};
+    return {e.piece, R.pieces[e.piece].nodes[std::max_element(e.w, e.w + 8) - e.w]};
+}
+
+// Inspect the retained material after cutting and detachment. A deformed Hex8 point is a
+// convex combination of its corners, so the enclosing ball is a conservative broad phase.
+// This audit runs only on explicit request, outside the tick and the replay timings.
+double Soft::tool_penetration(const World& world) const {
+    const auto& grid = *world.find<MaterialGrid>();
+    const auto& contact = *world.find<Contact>();
+    std::vector<ToolSolid> tools;
+    const auto add = [&](const ToolShape& shape, const Pose& pose, double aperture) {
+        auto solids = tool_solids(shape, pose, aperture);
+        tools.insert(tools.end(), solids.begin(), solids.end());
+    };
+    for (int slot : {LEFT, RIGHT}) {
+        const auto& h = world.hands().hand[slot];
+        if (contact.hand(slot).tracking) {
+            const auto& shape = world.tool_shape(slot);
+            add(shape, contact.hand(slot).actual, h.aperture(shape));
+        }
+    }
+    if (const auto* grasp = world.find<Grasp>())
+        for (const auto& p : grasp->placed()) if (!p.attached)
+            add(scene_->instrument(p.instrument)->shape, p.pose, p.aperture);
+    double deepest = 0.;
+    if (tools.empty()) return deepest;
+    std::vector<const ToolSolid*> near;
+    for (const auto& R : impl_->regions) for (const auto& piece : R.pieces) {
+        Vec3 corners[8], centre;
+        for (int i = 0; i < 8; ++i) {
+            const auto n = piece.nodes[i];
+            corners[i] = R.nodeRest[n] + Vec3{R.u[3*n], R.u[3*n+1], R.u[3*n+2]};
+            centre = centre + .125 * corners[i];
+        }
+        double radius = 0.;
+        for (auto x : corners) radius = std::max(radius, norm(x - centre));
+        near.clear();
+        for (const auto& tool : tools)
+            if (clearance(tool, centre, nullptr) < radius - deepest) near.push_back(&tool);
+        if (near.empty()) continue;
+        const auto e = impl_->eijk(R, piece.gid);
+        for (int i = 0; i < R.m*R.m*R.m; ++i) {
+            if (!Impl::bit(piece.bits, i)) continue;
+            const int x = i/(R.m*R.m), y = i/R.m%R.m, z = i%R.m;
+            const auto cell = impl_->sample_cell(R, e, x, y, z);
+            const int sub = (x%4)*16 + (y%4)*4 + z%4;
+            if (grid.owner(cell) || !(grid.mask(cell) >> sub & 1u)) continue;
+            const double t[] = {(x+.5)/R.m, (y+.5)/R.m, (z+.5)/R.m};
+            double w[8];
+            hex8::corner_weights(t, w);
+            Vec3 p;
+            for (int a = 0; a < 8; ++a) p = p + w[a] * corners[a];
+            for (const auto* tool : near) deepest = std::max(deepest, -clearance(*tool, p, nullptr));
+        }
+    }
+    return deepest;
+}
+
+std::vector<Vec3> Soft::displacement_at(int region, const std::vector<Vec3>& rest) const {
+    const auto& R = region_at(impl_->regions, region);
+    std::vector<Vec3> out;
+    out.reserve(rest.size());
+    for (const auto& x : rest) out.push_back(impl_->displacement(R, impl_->embed(R, x)));
+    return out;
+}
+
+std::vector<Vec3> Soft::velocity_at(int region, const std::vector<Vec3>& rest) const {
+    const auto& R = region_at(impl_->regions, region);
+    std::vector<Vec3> out;
+    out.reserve(rest.size());
+    for (const auto& x : rest) {
+        const auto e = impl_->embed(R, x);
+        Vec3 v;
+        if (e.piece >= 0) {
+            const auto& p = R.pieces[static_cast<std::size_t>(e.piece)];
+            for (int c = 0; c < 8; ++c) {
+                const auto n = static_cast<std::size_t>(p.nodes[static_cast<std::size_t>(c)]);
+                v.x += e.w[c] * R.v[3 * n];
+                v.y += e.w[c] * R.v[3 * n + 1];
+                v.z += e.w[c] * R.v[3 * n + 2];
+            }
+        }
+        out.push_back(v);
+    }
+    return out;
+}
+
+std::vector<Vec3> Soft::deformed(int region, const std::vector<Vec3>& rest) const {
+    auto out = displacement_at(region, rest);
+    for (std::size_t i = 0; i < out.size(); ++i) out[i] = rest[i] + out[i];
+    return out;
+}
+
+void Soft::deform_into(int region, const Vec3* rest, Vec3* moved, std::size_t count) const {
+    const auto& R = region_at(impl_->regions, region);
+    for (std::size_t i = 0; i < count; ++i)
+        moved[i] = rest[i] + impl_->displacement(R, impl_->embed(R, rest[i]));
+}
+
+std::vector<Vec3> Soft::rest_of(int region, const std::vector<Vec3>& world, std::vector<std::uint8_t>* ok, int iterations,
+                                double tolerance) const {
+    const auto& R = region_at(impl_->regions, region);
+    std::vector<Vec3> out(world.size());
+    if (ok) ok->assign(world.size(), 0);
+    for (std::size_t i = 0; i < world.size(); ++i) {
+        Vec3 x = world[i];
+        bool good = false;
+        for (int it = 0; it < iterations; ++it) {
+            const auto e = impl_->embed(R, x);
+            if (e.piece < 0) break;
+            const Vec3 next = world[i] - impl_->displacement(R, e);
+            const double step = norm(next - x);
+            x = next;
+            if (step <= tolerance) {
+                good = true;
+                break;
+            }
+        }
+        out[i] = x;
+        if (ok) (*ok)[i] = good;
+    }
+    return out;
+}
+
+bool Soft::contains_sample(int region, std::size_t piece, int x, int y, int z) const {
+    const auto& R = region_at(impl_->regions, region);
+    if (x < 0 || x >= R.m || y < 0 || y >= R.m || z < 0 || z >= R.m) return false;
+    return Impl::bit(R.pieces.at(piece).bits, Impl::local(R, x, y, z));
+}
+
+std::vector<ElementStrain> Soft::strains(int region, const std::vector<std::int64_t>* only) const {
+    const auto& R = region_at(impl_->regions, region);
+    std::vector<ElementStrain> out;
+    double ul[24];
+    for (std::size_t p = 0; p < R.pieces.size(); ++p) {
+        ElementStrain s;
+        s.gid = R.pieces[p].gid;
+        s.anchor = R.pieces[p].anchor;
+        if (only && !std::binary_search(only->begin(), only->end(), s.gid)) {
+            out.push_back(s);
+            continue;
+        }
+        impl_->gather(R, R.pieces[p], R.u, ul);
+        const auto rot = hex8::rotation(R.ref, ul);
+        s.strain = hex8::strain(R.ref, rot, ul);
+        double lam[3];
+        hex8::sym_eigen(s.strain, lam);
+        s.tensile = lam[2];
+        s.compressive = std::max(-lam[0], 0.);
+        s.shear = (lam[2] - lam[0]) / 2.;
+        out.push_back(s);
+    }
+    return out;
+}
+
+std::vector<std::pair<std::int64_t, int>> Soft::tear_front(int region, const MaterialGrid& grid) const {
+    const auto& R = region_at(impl_->regions, region);
+    const auto& failed = R.overstretched;
+    std::vector<std::pair<std::int64_t, int>> out;
+    if (failed.empty() || !R.report.converged) return out;
+    // In a uniformly strained strip every cross-section crosses the threshold simultaneously.
+    // Nucleate at the largest principal strain in each connected zone (canonical tie break).
+    // Only the one layer through that nucleus opens this tick. Adjacent parallel sections
+    // must still be loaded after redistribution on the next tick. There is no count cap.
+    std::vector<int> parent(R.pieces.size(), -1);
+    std::vector<double> tensile(R.pieces.size());
+    std::vector<Vec3> normal(R.pieces.size());
+    for (auto p : failed) {
+        parent[p] = static_cast<int>(p);
+        double u[24], lam[3];
+        impl_->gather(R, R.pieces[p], R.u, u);
+        hex8::M3 axes;
+        hex8::sym_eigen(hex8::strain(R.ref, R.solvedRot[p], u), lam, &axes);
+        tensile[p] = lam[2];
+        normal[p] = {axes[2], axes[5], axes[8]};
+    }
+    const auto root = [&](int p) {
+        while (parent[p] != p) {
+            parent[p] = parent[parent[p]];
+            p = parent[p];
+        }
+        return p;
+    };
+    for (auto p : failed)
+        for (const auto& link : R.pieces[p].links) {
+            const int q = R.pieceIndex[link.second];
+            if (parent[q] < 0) continue;
+            int a = root(static_cast<int>(p)), b = root(q);
+            if (tensile[a] < tensile[b] || (tensile[a] == tensile[b] && a > b)) std::swap(a, b);
+            parent[b] = a;
+        }
+    const auto& sp = scene_->spacing();
+    const double hs = std::min({sp.x, sp.y, sp.z}) / GRID_N;
+    for (auto p : failed) {
+        const int peak = root(static_cast<int>(p));
+        const auto seed = impl_->eijk(R, R.pieces[peak].gid);
+        const auto& piece = R.pieces[p];
+        const auto e = impl_->eijk(R, piece.gid);
+        int axis = 0;
+        for (int a = 1; a < 3; ++a)
+            if (std::fabs(dot(normal[peak], R.normal[a])) > std::fabs(dot(normal[peak], R.normal[axis]))) axis = a;
+        if (e[axis] != seed[axis]) continue;
+        const auto centre = scene_->to_ras({e[0]*R.s + .5*(R.s-1), e[1]*R.s + .5*(R.s-1), e[2]*R.s + .5*(R.s-1)});
+        for (int x = 0; x < R.m; ++x)
+            for (int y = 0; y < R.m; ++y)
+                for (int z = 0; z < R.m; ++z) {
+                    if (!impl_->bit(piece.bits, impl_->local(R, x, y, z))) continue;
+                    const auto cell = impl_->sample_cell(R, e, x, y, z);
+                    const int sub = ((x % 4) * 4 + y % 4) * 4 + z % 4;
+                    if (!(grid.mask(cell) >> sub & 1u) || grid.owner(cell)) continue;
+                    const double distance = dot(grid.sample_centre(cell, sub) - centre, normal[p]);
+                    if (std::fabs(distance) <= .5 * hs + 1e-9) out.emplace_back(cell, sub);
+                }
+    }
+    return out;
+}
+
+std::vector<CellFace> Soft::part_front(int region, const MaterialGrid& grid, const std::vector<std::int64_t>& clamped,
+                                       const std::vector<std::int64_t>& others) const {
+    const auto& R = region_at(impl_->regions, region);
+    std::vector<CellFace> out;
+    const auto& failed = R.overstretched;
+    if (failed.empty() || !R.report.converged) return out;
+    // Zones that still hold together, each with its most stretched piece (first on a tie), as in tear_front.
+    std::vector<int> parent(R.pieces.size(), -1);
+    std::vector<double> tensile(R.pieces.size());
+    std::vector<Vec3> normal(R.pieces.size());
+    for (auto p : failed) {
+        double u[24], lam[3];
+        impl_->gather(R, R.pieces[p], R.u, u);
+        hex8::M3 axes;
+        hex8::sym_eigen(hex8::strain(R.ref, hex8::rotation(R.ref, u), u), lam, &axes);
+        tensile[p] = lam[2];
+        normal[p] = {axes[2], axes[5], axes[8]};
+        parent[p] = static_cast<int>(p);
+    }
+    const auto root = [&](int p) {
+        while (parent[p] != p) p = parent[p] = parent[parent[p]];
+        return p;
+    };
+    for (auto p : failed)
+        for (const auto& link : R.pieces[p].links) {
+            const int q = R.pieceIndex[link.second];
+            if (parent[q] < 0) continue;
+            int a = root(static_cast<int>(p)), b = root(q);
+            if (tensile[a] < tensile[b] || (tensile[a] == tensile[b] && a > b)) std::swap(a, b);
+            parent[b] = a;
+        }
+    const auto held = [&](std::int64_t cell) { return std::binary_search(clamped.begin(), clamped.end(), cell); };
+    const auto& sh = scene_->shape();
+    std::map<int, std::vector<int>> zones;   // by peak, the most stretched first
+    for (auto p : failed) zones[root(static_cast<int>(p))].push_back(static_cast<int>(p));
+    for (auto& [peak, zone] : zones) {
+        std::sort(zone.begin(), zone.end(), [&](int a, int b) { return tensile[a] != tensile[b] ? tensile[a] > tensile[b] : a < b; });
+        const auto seed = impl_->eijk(R, R.pieces[peak].gid);
+        const auto distance = [&](const std::vector<std::int64_t>& cells) {
+            double best = std::numeric_limits<double>::infinity();
+            for (auto cell : cells) {
+                const auto c = grid.index(cell);
+                double d = 0.;
+                for (int a = 0; a < 3; ++a) d += std::pow(c[a] - seed[a] * R.s - .5 * (R.s - 1), 2);
+                best = std::min(best, d);
+            }
+            return best;
+        };
+        if (distance(others) < distance(clamped)) continue;
+        // The section of the zone in one cell plane: the whole faces that can open, their area, and what jaws hold shut.
+        struct Section { std::vector<CellFace> faces; int area = 0, shut = 0; };
+        std::map<std::pair<int, std::int64_t>, Section> sections;
+        const auto section = [&](int axis, std::int64_t plane) -> const Section& {   // between cells plane - 1 and plane
+            const auto [it, fresh] = sections.try_emplace({axis, plane});
+            auto& out = it->second;
+            if (!fresh || plane < 1 || plane >= sh[static_cast<std::size_t>(axis)]) return out;
+            const int o1 = axis == 0 ? 1 : 0, o2 = axis == 2 ? 1 : 2;
+            std::set<std::int64_t> seen;
+            for (auto p : zone) {
+                const auto e = impl_->eijk(R, R.pieces[static_cast<std::size_t>(p)].gid);
+                if (plane < e[axis] * R.s || plane > (e[axis] + 1) * R.s) continue;
+                for (int i = 0; i < R.s; ++i)
+                    for (int j = 0; j < R.s; ++j) {
+                        std::int64_t c[3];
+                        c[o1] = e[o1] * R.s + i;
+                        c[o2] = e[o2] * R.s + j;
+                        c[axis] = plane - 1;
+                        if (c[o1] >= sh[static_cast<std::size_t>(o1)] || c[o2] >= sh[static_cast<std::size_t>(o2)]) continue;
+                        const auto low = impl_->cell_of(c[0], c[1], c[2]);
+                        ++c[axis];
+                        const auto high = impl_->cell_of(c[0], c[1], c[2]);
+                        if (!seen.insert(low).second || grid.owner(low) || grid.owner(high) || (grid.parted(low) >> axis & 1u) ||
+                            R.slot[scene_->labels()[static_cast<std::size_t>(low)]] < 0 ||
+                            R.slot[scene_->labels()[static_cast<std::size_t>(high)]] < 0) continue;
+                        const int stride = axis == 0 ? 16 : axis == 1 ? 4 : 1;
+                        const auto facing = (grid.mask(low) >> (3 * stride)) & grid.mask(high) &
+                            (axis == 0 ? 0xFFFFull : axis == 1 ? 0x000F000F000F000Full : 0x1111111111111111ull);
+                        if (!facing) continue;
+                        if (held(low) && held(high)) out.shut += __builtin_popcountll(facing);
+                        else {
+                            out.area += __builtin_popcountll(facing);
+                            out.faces.push_back({low, axis});
+                        }
+                    }
+            }
+            return out;
+        };
+        // Of the cell planes across the peak, the weakest section: the least bonded area that jaws do not hold shut, then
+        // the plane nearest the peak's middle. Where the peak has nothing left to open (its faces across the pull are
+        // open, or shut between the jaws), the next most stretched piece of the zone opens instead.
+        const Section* best = nullptr;
+        for (auto p : zone) {
+            const auto e = impl_->eijk(R, R.pieces[static_cast<std::size_t>(p)].gid);
+            int axis = 0;
+            for (int a = 1; a < 3; ++a)
+                if (std::fabs(dot(normal[p], R.normal[a])) > std::fabs(dot(normal[p], R.normal[axis]))) axis = a;
+            std::array<double, 3> least{1e300, 1e300, 1e300};
+            for (int layer = 0; layer <= R.s; ++layer) {
+                const auto& at = section(axis, e[axis] * R.s + layer);
+                const std::array<double, 3> score{double(at.shut), double(at.area), std::fabs(layer - .5 * R.s)};
+                if (at.area && score < least) {
+                    least = score;
+                    best = &at;
+                }
+            }
+            if (best) break;
+        }
+        if (best) out.insert(out.end(), best->faces.begin(), best->faces.end());
+    }
+    return out;
+}
+
+void Soft::cells_near(int region, const std::vector<std::pair<Vec3, Vec3>>& segments, double reach,
+                      std::vector<std::int64_t>& out) const {
+    const auto& R = region_at(impl_->regions, region);
+    if (!R.topoValid || R.u.size() != 3 * R.nodeRest.size()) return;
+    const auto& sh = scene_->shape();
+    const auto distance = [&](Vec3 p) {
+        double best = std::numeric_limits<double>::infinity();
+        for (const auto& [a, b] : segments) {
+            const Vec3 d = b - a;
+            const double dd = physics::dot(d, d);
+            const double t = dd > 0. ? std::clamp(physics::dot(p - a, d) / dd, 0., 1.) : 0.;
+            best = std::min(best, norm(p - a - d * t));
+        }
+        return best;
+    };
+    // The element's half diagonal (rest frame): its cells' centres lie within it of the element centre.
+    const double half = .5 * norm(scene_->to_ras(Vec3{double(R.s), double(R.s), double(R.s)}) - scene_->to_ras(Vec3{}));
+    std::size_t p = 0;
+    while (p < R.pieces.size()) {
+        const auto gid = R.pieces[p].gid;
+        // Every deformed sample of the element moves by at most its largest nodal displacement (a convex combination).
+        double moved = 0.;
+        for (; p < R.pieces.size() && R.pieces[p].gid == gid; ++p)
+            for (auto n : R.pieces[p].nodes) {
+                const auto i = 3 * static_cast<std::size_t>(n);
+                moved = std::max(moved, std::sqrt(R.u[i] * R.u[i] + R.u[i + 1] * R.u[i + 1] + R.u[i + 2] * R.u[i + 2]));
+            }
+        const auto e = Impl::eijk(R, gid);
+        const Vec3 centre = scene_->to_ras({(e[0] + .5) * R.s - .5, (e[1] + .5) * R.s - .5, (e[2] + .5) * R.s - .5});
+        if (distance(centre) > reach + moved + half) continue;
+        for (std::int64_t i = e[0] * R.s; i < std::min(sh[0], (e[0] + 1) * R.s); ++i)
+            for (std::int64_t j = e[1] * R.s; j < std::min(sh[1], (e[1] + 1) * R.s); ++j)
+                for (std::int64_t k = e[2] * R.s; k < std::min(sh[2], (e[2] + 1) * R.s); ++k)
+                    if (distance(scene_->to_ras(Vec3{double(i), double(j), double(k)})) <= reach + moved)
+                        out.push_back((i * sh[1] + j) * sh[2] + k);
+    }
+}
+
+void Soft::trace_contacts(bool enabled) {
+    impl_->traceContacts = enabled;
+    for (auto& r : impl_->regions) r.trace = {};
+}
+
+const ContactTrace& Soft::contact_trace(int region) const { return region_at(impl_->regions,region).trace; }
+
+const RegionReport& Soft::report(int region) const { return region_at(impl_->regions, region).report; }
+Pool& Soft::pool() const { return *impl_->pool; }
+const std::vector<double>& Soft::field(int region) const { return region_at(impl_->regions, region).u; }
+std::uint64_t Soft::fallback_ticks(int region) const { return region_at(impl_->regions,region).fallbackTicks; }
+std::uint64_t Soft::rejected_settles(int region) const { return region_at(impl_->regions,region).rejectedSettles; }
+const ExposureLedger& Soft::exposure(int region) const { return region_at(impl_->regions, region).exposure; }
+std::uint64_t Soft::unconverged_ticks(int region) const { return region_at(impl_->regions, region).unconverged; }
+
+void Soft::nodes(int region, std::vector<std::int64_t>* lattice, std::vector<Vec3>* rest, std::vector<Vec3>* u,
+                 std::vector<Vec3>* v) const {
+    const auto& R = region_at(impl_->regions, region);
+    const std::size_t N = R.nodeLattice.size();
+    if (lattice) *lattice = R.nodeLattice;
+    if (rest) {
+        rest->resize(N);
+        for (std::size_t n = 0; n < N; ++n) (*rest)[n] = impl_->node_rest(R, R.nodeLattice[n]);
+    }
+    if (u) {
+        u->resize(N);
+        for (std::size_t n = 0; n < N; ++n) (*u)[n] = {R.u[3 * n], R.u[3 * n + 1], R.u[3 * n + 2]};
+    }
+    if (v) {
+        v->resize(N);
+        for (std::size_t n = 0; n < N; ++n) (*v)[n] = {R.v[3 * n], R.v[3 * n + 1], R.v[3 * n + 2]};
+    }
+}
+
+std::vector<Soft::PieceView> Soft::pieces(int region) const {
+    const auto& R = region_at(impl_->regions, region);
+    std::vector<PieceView> out;
+    for (const auto& p : R.pieces) {
+        PieceView view;
+        view.gid = p.gid;
+        view.anchor = p.anchor;
+        view.samples = static_cast<std::int32_t>(p.count);
+        view.stiffness = p.stiffness;
+        view.mu = p.mu;
+        view.kappa = p.kappa;
+        view.nodes = p.nodes;
+        out.push_back(view);
+    }
+    return out;
+}
+
+void Soft::supports(int region, std::vector<double>* robin, std::vector<hex8::M3>* slide) const {
+    const auto& R = region_at(impl_->regions, region);
+    if (robin) *robin = R.robin;
+    if (slide) *slide = R.slide;
+}

@@ -1,0 +1,300 @@
+# RessectionLab developer guide
+
+This is the technical companion to the [project overview](../README.md): setup,
+data acquisition, evidence rules and where to start in the docs.
+
+RessectionLab is a local-first research workbench for patient-specific
+neurosurgical planning and rehearsal. It follows one patient from acquired scans
+and supplied annotations through reconstruction, source-slice inspection,
+approach comparison and 3D rehearsal in **Cases → Scans → Anatomy → Plan →
+Rehearse**. Every input needs an anatomical contribution or an exclusion reason.
+`SurgicalEngine` is authoritative: executed replay shows the instrument actions
+and tissue changes it recorded, while the geometric preview only illustrates a
+selected route. Search and learned policies are compared under the same inputs,
+actions and constraints. This is an experimental research platform, not a
+clinically validated medical device.
+
+**Start here:**
+
+- [Current status and working entry points](current-status.md): architecture,
+  current demonstrations, verification and evidence limits.
+- [Desktop workflow](desktop-workflow.md): scan-to-rehearsal walkthrough,
+  practice controls, replay and reproduction commands.
+- [AGENTS.md](../AGENTS.md): a topic index of the docs, code and data locations for
+  coding agents and new contributors.
+- [Maintenance policy](../CONTRIBUTING.md): keep current-use material, retire
+  obsolete code/docs/artifacts and archive useful history outside the tracked tree.
+
+In **Rehearse**, play the recorded instrument motion and tissue changes together
+or export the observed engine frames as a movie. The generated cranial example
+supports a separate editable practice episode after verified opening.
+[Practice controls and starting case](desktop-workflow.md#practice-from-an-accepted-engine-state).
+The selected acquired glioma route ends at an intact STOP before access, and
+full acquired-patient completion remains zero.
+[See the demonstration and its evidence limits](current-status/04-interactive-operative-practice.md#continuous-operative-rehearsal).
+
+Additional datasets, models and historical archives may be on Shafrir's optional
+HDD. The [local storage ledger](local-storage-ledger.md) records its location
+and contents. This storage is unavailable to Sayem Kamal and other collaborators.
+
+Earlier milestones (the October POC workbench, patient corpus releases,
+integrated rehearsal, learning pilots and their dated artifacts) are summarized
+in [current status](current-status.md), the
+[experiment log](../EXPERIMENT_LOG.md) and the per-topic guides indexed in
+[AGENTS.md](../AGENTS.md). Superseded steering prompts, handoffs and status diaries
+are listed with restore commands in the
+[retired documentation index](retired-docs-20261126.md). The
+[cleanup execution record](cleanup-execution-20261116.md) documents the
+archived historical data and verified restoration.
+
+## Find a feature and its tests
+
+| What you are working on | Start in the implementation | Focused checks |
+| --- | --- | --- |
+| [Cases · open a study](desktop-workflow.md#open-and-inspect-a-study) | [Case library](../desktop/electron/case-library.cjs) | [Library discovery and selection](../desktop/electron/case-library.test.cjs) |
+| [Scans · import images and annotations](patient-anatomy-workbench.md#prepare-a-patient-study) | [Grouped intake](../src/resectionlab/anatomy_intake.py) | [Scan grouping, annotation binding and geometry](../tests/test_anatomy_intake.py) |
+| [Anatomy · prepare a patient study](fresh-patient-reproduction.md#desktop-workflow-and-smoke-test) | [Anatomy preparation](../src/resectionlab/anatomy_preparation.py) | [Preparation and saved outputs](../tests/test_anatomy_preparation.py) |
+| [Viewer · display anatomy and linked slices](../desktop/src/viewer/docs/01-anatomical-workspace-display.md#anatomical-workspace-display) | [Volume renderer](../desktop/src/viewer/VolumeRenderer.ts) | [Anatomy workspace rendering](../desktop/src/viewer/anatomyWorkspace.test.mjs) |
+| [Plan · compare approaches](interactive-patient-planning.md#reproduce) | [Approach generation](../src/resectionlab/surgical_interactive_planning.py) and [renderer data binding](../desktop/src/interactive-planning-data.ts) | [Engine planning](../tests/test_surgical_interactive_planning.py) and [desktop plan selection](../desktop/tests/interactive-planning.test.mjs) |
+| [Rehearse · inspect recorded actions](surgical-toolbox-api.md#state-observation-and-replay) | [Surgical engine](../src/resectionlab/surgical_engine.py) and [frame replay](../src/resectionlab/surgical_frame_replay.py) | [Replayed frames and state boundaries](../tests/test_surgical_frame_replay.py) |
+| Intact start with declared cortical veins, position and corrected surfaces ([Intact start](desktop-workflow.md#opening-by-rule-and-an-exposed-field-on-other-cases-december-12)) | [Vein estimate](../src/resectionlab/surgical_vein_estimate.py), [brain surface and dura](../src/resectionlab/surgical_brain_surface.py), [scalp layers](../src/resectionlab/surgical_scalp_layers.py), [host builder](../src/resectionlab/surgical_host_rehearsal.py), [drawn walls](../src/resectionlab/surgical_source_surfaces.py) | [Vein estimate](../tests/test_vein_estimate.py), [brain surface and dura](../tests/test_brain_surface.py), [scalp layers](../tests/test_scalp_layers.py) |
+| [Rehearse · prepared exposure](desktop-workflow.md#opening-by-rule-and-an-exposed-field-on-other-cases-december-12) | [Opening selection](../scripts/plan_opening_by_rule.py), [exposure validation](../src/resectionlab/surgical_operative_exposure.py), and [recording the prepared start](../scripts/rehearse_host_glioma.py) | [Prepared state and accounting](../tests/test_prepared_exposure.py) and [opening rule](../tests/test_plan_opening_by_rule.py) |
+| [Sandbox · free operation on a prepared field](desktop-workflow.md#sandbox-open-a-prepared-patient-and-operate) | [Controls](../desktop/src/SandboxControls.tsx), [rules](../desktop/src/sandbox.ts), [what each tool touches](../desktop/src/sandbox-touch.ts), [episode lifecycle](../desktop/src/use-surgical.ts), [pause and resume](../src/resectionlab/surgical_live_loop.py), [reset to the retained start](../src/resectionlab/surgical_bridge.py) | [Pause, resume and reset](../tests/test_surgical_episode_pause_reset.py), [per-instrument live matrix](../tests/test_surgical_episode_tool_matrix.py), [native tray outcomes](../tests/test_physics_episode.py) (`-s -k native_tray`), [Sandbox rules](../desktop/tests/sandbox.test.mjs) and the hidden check `verify-live-practice.cjs --sandbox` (needs a prepared start package). See [mixed-tool runs and rolling 10 s windows](rehearsal-performance/25-sandbox-contact-and-cut-texture-performance-s14.md#sandbox-contact-and-cut-texture-performance-s14-december-19) |
+| [Sandbox · unassisted and assisted display](desktop-workflow.md#sandbox-open-a-prepared-patient-and-operate) | [Mode and naming rules](../desktop/src/field-display.ts), [colour from the scan](../desktop/src/viewer/scanTissue.ts) | [Settings, words and panel](../desktop/tests/field-display.test.mjs), [hidden GPU comparison](../desktop/tests/unassisted-pixels.cjs), [no lesion label on the page](../desktop/src/viewer/unassistedLesion.test.mjs), [same field with two lesion masks, in the real window](../scripts/unassisted_label_check.py) and [its rules](../tests/test_unassisted_label_check.py) |
+| [Sandbox · navigation pointer and the scan panes](desktop-workflow.md#sandbox-open-a-prepared-patient-and-operate) | [Reading and what of it the page keeps](../desktop/src/pointer-reading.ts), [publisher](../src/resectionlab/physics_episode.py) (`_tip_readout`), [panes under steering hands](../desktop/src/viewer/paneHands.ts), [slice controls](../desktop/src/viewer/SliceScrubber.tsx) | [Reading, slices, words](../desktop/tests/pointer-reading.test.mjs), [real window: no hold dropped](../desktop/tests/pane-hands.test.mjs), [touch without a key](../tests/test_physics_episode.py) (`-k navigation_pointer`) |
+| [Sandbox · Let go and throw (L)](simulator-qualification/03-qualification-status-q1.md#released-instruments-and-coupled-impact-p3b) | [Dynamics](../src/resectionlab/physics/rigid.cpp), [operative meshes](../desktop/src/viewer/releasedInstruments.ts), [stream](episode-stream-contract.md#goal-kinds-and-the-order-of-input) | [Free bodies](../tests/test_physics_rigid.py), [loaded tissue](../tests/test_physics_gravity.py), [display](../desktop/src/viewer/releasedInstruments.test.mjs), [native trace](../scripts/native_tick_trace.py) `--native --release` |
+| [Sandbox · Freed pieces of bone and tissue](../desktop/src/viewer/docs/03-native-world-liquid-wounds-bodies-and-deforming.md) | [Detachment](../src/resectionlab/physics/attach.cpp), [cells on the stream](episode-stream-contract.md), [drawn bodies](../desktop/src/viewer/freeBodies.ts) | [Rows and the hole](../tests/test_physics_gravity.py) `-k free_body`, [loose tissue among bone and pieces](../tests/test_physics_loose_material.py), [surface and pose](../desktop/src/viewer/freeBodies.test.mjs) |
+| [Sandbox · instruments drawn out of the engine's solids](../desktop/src/viewer/docs/04-material-band-under-pia-clipped-v3-the-lamp-shad.md#sandbox-microscope-and-material-landmarks) | [Forms](../desktop/src/viewer/instrumentForms.ts), [meshes and their state](../desktop/src/viewer/operativeInstrument.ts), [jaw opening and drive in POSE](episode-stream-contract.md) | [Agreement with every profile](../desktop/src/viewer/instrumentForms.test.mjs), [jaws, lamp and heads](../desktop/src/viewer/operativeInstrument.test.mjs), [stream fields](../tests/test_surgical_state_stream.py) |
+| [Sandbox · Freed pieces of bone and tissue](../desktop/src/viewer/docs/03-native-world-liquid-wounds-bodies-and-deforming.md) | [Detachment](../src/resectionlab/physics/attach.cpp), [cells on the stream](episode-stream-contract.md), [drawn bodies](../desktop/src/viewer/freeBodies.ts) | [Rows and the hole](../tests/test_physics_gravity.py) `-k free_body`, [surface and pose](../desktop/src/viewer/freeBodies.test.mjs) |
+| [Sandbox · instruments drawn out of the engine's solids](../desktop/src/viewer/docs/04-material-band-under-pia-clipped-v3-the-lamp-shad.md#sandbox-microscope-and-material-landmarks) | [Forms](../desktop/src/viewer/instrumentForms.ts), [meshes and their state](../desktop/src/viewer/operativeInstrument.ts), [jaw opening and drive in POSE](episode-stream-contract.md) | [Agreement with every profile and the flat router](../desktop/src/viewer/instrumentForms.test.mjs), [jaws, lamp and heads](../desktop/src/viewer/operativeInstrument.test.mjs), [stream fields](../tests/test_surgical_state_stream.py) |
+| [Sandbox · Bring to the working point (F and tray changes)](desktop-workflow.md#sandbox-open-a-prepared-patient-and-operate) | [Bridge](../src/resectionlab/desktop_bridge.py), [candidate search](../src/resectionlab/physics_sites.py), [column index](../src/resectionlab/physics/site_index.cpp), [clearance](../src/resectionlab/physics_clearance.py) | [Candidate parity](../tests/test_physics_sites.py), [live clearance](../tests/test_physics_clearance.py), [any surface](../tests/test_physics_surface_bring.py), `tests/test_physics_episode.py -k working_site`, `verify-live-practice.cjs --sandbox --usability` |
+| [Rehearse · run live practice](rehearsal-performance/02-real-head-field-tick-on.md#live-practice-on-a-late-real-head-state-november-30) | [Simulation loop](../src/resectionlab/surgical_live_loop.py) | [Generated-case loop](../tests/test_surgical_live_loop.py) and [hidden Electron verifier](../desktop/electron/verify-live-practice.cjs) |
+| [Live tick · stage profile and live transaction](rehearsal-performance/05-occupancy-and-pial-edit-checks-during-a-register.md#live-tick-stage-profile-and-the-live-transaction-december-10) | [Profile driver](../scripts/live_tick_profile.py), [live loop](../src/resectionlab/surgical_live_loop.py), [`LiveTransaction`](../src/resectionlab/surgical_bridge.py) and [stage timers](../src/resectionlab/rehearsal_timing.py) | [Transaction against the reference](../tests/test_surgical_live_transaction.py) and [profile driver](../tests/test_live_tick_profile.py) |
+| [Sandbox · native replay budget](rehearsal-performance/15-native-real-time-defects-s4.md#native-replay-budget-december-20) | [Capture](../scripts/native_tick_trace.py), [stage shares, throughput and paced windows](../scripts/native_replay_budget.py) | [Synthetic receipts and stalls](../tests/test_native_replay_budget.py). The six recorded episodes are only needed for the full timing comparison. |
+| [Sandbox · post-take material ledger](desktop-workflow.md#score-material-after-a-native-take) | [Native replay, material states and independent recount](../scripts/sandbox_material_ledger.py) | [Held and released bodies, crumbs, shared cells, local geometry and a broken source identity](../tests/test_sandbox_material_ledger.py). A real score requires a native recording and its matching library. |
+| [Sandbox · development extraction attempt](rehearsal-performance/24-sandbox-mixed-tool-performance-s12.md) | [Hidden operator](../desktop/electron/live-sandbox-session.cjs) | Prepared CUSA start, `--session --steps x --extract-pixel X,Y --extraction-take --recover` |
+| [Sandbox · hidden native sessions](rehearsal-performance/15-native-real-time-defects-s4.md#hidden-native-session-budget-december-20) | [Sliding active windows and linked clocks](../scripts/native_session_budget.py) | [Coverage and clock tests](../tests/test_native_session_budget.py), [raw window and footprint tests](../desktop/electron/live-render-metrics.test.cjs), [footprint samples](../desktop/electron/session-footprint.test.cjs) |
+| [Sandbox · review a recorded take](#sandbox-film-evidence) | [Film verification, sheets and event timeline](../scripts/sandbox_take_film.py) | [Synthetic films and clock joins](../tests/test_sandbox_take_film.py) (`ffmpeg`, `ffprobe`) |
+| [Sandbox · stationary and swept aperture](episode-stream-contract.md#stationary-jaw-commands) | [Move control](../src/resectionlab/physics/hands.cpp), [contact](../src/resectionlab/physics/contact.cpp) | [Slit, closure, reversal, no jaws and restore](../tests/test_physics_jaw_move.py) |
+| [Sandbox · native navigation pointer](episode-stream-contract.md#native-navigation-pointer) | [Ball and shaft](../src/resectionlab/surgical_tool_profiles.py), [scene selection](../src/resectionlab/physics_world.py) | [Contact and tip reading](../tests/test_physics_episode.py), [drawn pole](../desktop/src/viewer/surgicalRenderer.test.mjs) |
+| [Sandbox · tracking under load](episode-stream-contract.md#hand-tracking-under-load) | [Scene](../src/resectionlab/physics_world.py), [grip](../src/resectionlab/physics/grasp.cpp) | [Load, grip and suction](../tests/test_physics_hand_hold.py) |
+| [Sandbox · halting a tracked pose](episode-stream-contract.md#halting-a-tracked-pose) | [Mapping](../desktop/src/hand-stream.ts), [goal lifetime](../src/resectionlab/physics/hands.cpp) | [Silence and repetition](../tests/test_physics_pose_sample.py) |
+| [Sandbox · device input](episode-stream-contract.md#hand-samples-in-operate) | [Mapping](../desktop/src/hand-stream.ts), [input](../desktop/src/LiveManipulation.tsx) | [Independent sources and reversals](../desktop/tests/sandbox-device.test.mjs) |
+| [Sandbox · two-hand trials](episode-stream-contract.md#hidden-hand-trials) | [Player](../desktop/electron/sandbox-hand-stream.cjs), [generator](../desktop/electron/hand-trials.cjs), [report](../desktop/scripts/summarize-hand-stream.mjs) | [Lease, cancellation, clocks and calibration](../desktop/electron/sandbox-hand-stream.test.cjs) |
+| [Sandbox · live operator](desktop-workflow.md#sandbox-open-a-prepared-patient-and-operate) | [Bridge and the list of what it shows](../desktop/electron/sandbox-operator.cjs), [operator's client](../desktop/scripts/sandbox-operator-client.mjs) | [Timelines, refusals, bounded moves and the spool loop](../desktop/electron/sandbox-operator.test.cjs), [every card sentence against the rule that ends a command](../desktop/tests/sandbox-operator-words.test.mjs); in the app `verify-live-practice.cjs START OUT --sandbox --session --steps p --operator DIR` |
+| [Sandbox · skull opening on the intact head (B1)](simulator-qualification/02-sandbox-reference-cases-a-to-e-frozen.md#sandbox-reference-cases-a-to-e-frozen-december-14-2026) | [Opening guide](rehearsal-performance/29-opening-the-skull-from-the-intact-head-b1.md), [Opening driver, ordinary controls only](../desktop/electron/sandbox-opening.cjs) (`verify-live-practice.cjs START OUT --sandbox --session --steps o --opening SPEC.json`), [session harness](../desktop/electron/live-episode-session.cjs), [rotary law](../src/resectionlab/physics/rotary.cpp), [bridges](../src/resectionlab/physics/bridge.cpp), [heat and liquid cooling](../src/resectionlab/physics/thermal.hpp) | [Interface peel](../tests/test_physics_gravity.py) (`-k peel`), [Anatomy search](../tests/test_physics_soft.py) (`-k anatomy_nearest_centres`), [blade and closing-edge search](../tests/test_physics_cutting.py) (`-k "draw_on_deformed_sheet or closing_edge"`), [Bone checks: D3, D3T, bridge search, lever fracture, impact, cooling, breakthrough speed, power-off unloading, powered guard contact, rotary contact before puncture, guarded through-cut, edge leverage, inclined flap pickup, continuous retry and cup release clearance](../tests/test_physics_bone.py), [Kerrison bite and retained ledge](../tests/test_physics_bone_punch.py), [mixed bone rows](../desktop/electron/live-episode-session.test.cjs) |
+| [Sandbox · working end and overload](episode-stream-contract.md#4-per-hand-outcomes-in-pose) | [Contact readings](../src/resectionlab/physics/runner.cpp), [hand card](../desktop/src/sandbox-touch.ts) | [Contact and framing](../tests/test_margin_readings.py), [both hands](../desktop/tests/margin-readings.test.mjs), [hidden drill angle](../desktop/tests/burr-contact-session.test.mjs) |
+| [Native · compact thermal diffusion](rehearsal-performance/15-native-real-time-defects-s4.md#compact-thermal-diffusion-december-20) | [Ordered heat scatter](../src/resectionlab/physics/thermal_box.cpp) | [Exact diffusion, edits and restore](../tests/test_physics_thermal_box.py) |
+| [Sandbox · repeated work](rehearsal-performance/15-native-real-time-defects-s4.md#reducing-repeated-sandbox-work-december-20) | [Soft publication](../src/resectionlab/physics/soft_publish.hpp), [anatomy contact](../src/resectionlab/physics/soft_anatomy.hpp), [coagulation](../src/resectionlab/physics_episode.py), [attachment](../src/resectionlab/physics/attach.cpp), [stiff cover](../src/resectionlab/physics/contact.cpp) | [Publication and anatomy contacts](../tests/test_physics_soft.py), [wire bytes](../tests/test_physics_episode.py), [floods](../tests/test_physics_gravity.py), [contact](../tests/test_physics_contact.py) |
+| [Viewer · wet floor bounds, texture reuse and disposal](../desktop/src/viewer/docs/03-native-world-liquid-wounds-bodies-and-deforming.md#native-wet-floor-bounds-and-texture-ownership) | [Field optics](../desktop/src/viewer/surgicalFieldOptics.ts), [source scene](../desktop/src/viewer/operativeSourceScene.ts), [reference flags](../desktop/src/viewer/referencePaths.ts) and [preload exposure](../desktop/electron/preload.cjs) | [Ray parity](../desktop/src/viewer/nativeRim.test.mjs), [wet bounds](../desktop/src/viewer/wetFloorBounds.test.mjs), [texture reuse](../desktop/src/viewer/liquidAdmission.test.mjs), [resource disposal](../desktop/src/viewer/incrementalAdmission.test.mjs) and [preload allowlist](../desktop/electron/preload-surgical-receipt.test.cjs) (`RESECTIONLAB_REFERENCE_PATHS` with `wet-floor-bounds`, `native-wet-texture` and `native-probe-full-wall-pose`, build with `pnpm --dir desktop build`) |
+| [Viewer · thin cut bone](../desktop/src/viewer/docs/02-source-resolution-surfaces.md) | [Local sample grid](../desktop/src/viewer/nativeHeadBand.ts), [cut finish](../desktop/src/viewer/thinBone.ts) | [Masks](../desktop/src/viewer/headCutExposure.test.mjs), [material](../desktop/src/viewer/boneBedFinish.test.mjs), [hidden GPU wedge](../desktop/electron/verify-thin-bone.cjs) |
+| [Episode · frozen complete ticks](rehearsal-performance/05-occupancy-and-pial-edit-checks-during-a-register.md#frozen-complete-episode-ticks) | [`live_tick_profile.py --scenario`](../scripts/live_tick_profile.py) and [episode loop](../src/resectionlab/surgical_episode_loop.py) | [Commit comparison and stage attribution](../tests/test_live_tick_profile.py) |
+| [Episode · publication preparation and reader backpressure](rehearsal-performance/05-occupancy-and-pial-edit-checks-during-a-register.md#episode-publication-preparation-and-reader-backpressure-december-12) | [Publisher](../src/resectionlab/surgical_live_loop.py), [pial projection](../src/resectionlab/surgical_pial_boundary.py) and [wall changes](../src/resectionlab/surgical_material_boundary.py) | [Episode frames and delayed acknowledgement](../tests/test_surgical_episode_bridge.py), [owned-field bridge replies](../tests/test_surgical_view_dependencies.py) |
+| [Live tick · native coverage and tick shares on the late real head](rehearsal-performance/07-persistent-episodes-in-rehearse.md#carving-stationary-and-idle-ticks-on-late-ctrl_1277-native-coverage-and-an-exact-container-lookup-december-11) | [`NativeCoverage` in the profile driver](../scripts/live_tick_profile.py) and [`source_cells`](../src/resectionlab/surgical_fluid_container.py) | [Profile driver](../tests/test_live_tick_profile.py) and [container lookup against the scan](../tests/test_surgical_fluid_container_speed.py) |
+| [Elastic brain and instrument probes](simulator-qualification/04-s11-solver-qualification.md#elastic-ogden-brain-and-hand-probes), [loaded region growth](simulator-qualification/04-s11-solver-qualification.md#ogden-region-growth) | [Regional law](../src/resectionlab/physics_world.py), [coupons](../scripts/physics_brain_manipulation.py), [frozen cases](../scripts/physics_reference.py) | [Reference and solver checks](../tests/test_physics_reference.py) |
+| [Tissue mechanics · persistence and force separation](surgical-physics-v2/01-opt-in-and-patient-identity.md#persistent-tissue-state-and-sub-cell-force-separation-hex8-revision-4-options) | [Hex8 revision 4](../src/resectionlab/surgical_tissue_mechanics_v4.py) | [Dormant store, re-entry and holds](../tests/test_surgical_tissue_persistence.py) [pieces, bridges and patch size](../tests/test_surgical_tissue_fracture.py) [fragments, debris, aspiration and tears](../tests/test_surgical_tissue_fragments.py) [two resident patches](../tests/test_surgical_tissue_multi_patch.py) and [what survives region A → B → A on the real prepared field](../tests/test_surgical_episode_persistence.py) |
+| [Coupled mechanics · resident membrane, vessel and assembly blocks](surgical-physics-v2/03-one-material-boundary-and-one-transport-removal.md#resident-coupled-blocks-with-identical-results-december-10) | [Coupling seam](../src/resectionlab/surgical_mechanics_coupling.py), [membranes](../src/resectionlab/surgical_membranes.py) and [vessel rods](../src/resectionlab/surgical_embedded_vessels.py) | [State ids and matrices against each reference path](../tests/test_surgical_coupling_speed.py) |
+| [Live publication · dirty-set view and typed field records](rehearsal-performance/05-occupancy-and-pial-edit-checks-during-a-register.md#dirty-set-view-building-and-typed-field-records-december-10) | [View delta](../src/resectionlab/surgical_view_delta.py), [state stream](../src/resectionlab/surgical_state_stream.py) and [renderer decoder](../desktop/src/surgical-state-stream.ts) | [Records against the full view](../tests/test_surgical_field_records.py), [stream frames](../tests/test_surgical_state_stream.py) and [decoder](../desktop/tests/surgical-state-stream.test.mjs) |
+| [Desktop · integrated practice configuration and scenario harness](desktop-workflow.md#integrated-practice-configuration) | [Declarations](../desktop/src/practice-input.ts), [panel](../desktop/src/SurgicalPanel.tsx), [scenario driver](../desktop/electron/live-scenario.cjs) and [harness](../desktop/electron/verify-live-practice.cjs) | [Declarations](../desktop/tests/practice-input.test.mjs), [scenario](../desktop/electron/live-scenario.test.cjs) and [summary gates](../desktop/tests/summarize-live-practice.test.mjs) |
+| [Engine speed · replay scope](rehearsal-performance/07-persistent-episodes-in-rehearse.md#replay-scope-one-id-per-committed-state-metrics-on-request-one-scene-proof-per-action-december-11) | [`replaying()` and its three scopes](../src/resectionlab/surgical_engine.py) | [Ids, metrics and scene proof](../tests/test_surgical_step_zero.py) |
+| [Field fluid · known-field boundary (law 5) and wall-loss revision 2](surgical-physics-v2/06-fluid-law-revision-5-revision-4-inside-the-bound.md#fluid-law-revision-5-revision-4-inside-the-boundaries-of-the-known-field) | [Fluid law](../src/resectionlab/surgical_fluid_hydrostatic.py), [lumen wall loss](../src/resectionlab/surgical_vessel_lumen.py) and [bleeding](../src/resectionlab/surgical_vessel_bleeding.py) | [Boundary outlets and finite pockets](../tests/test_surgical_fluid_boundary.py), [wall-loss revision 1](../tests/test_surgical_vessel_wall_loss.py), [revision 2 and safe upgrades](../tests/test_surgical_wall_loss_merge.py) and [operator sight through liquid](../tests/test_surgical_operator_liquid_sight.py) |
+| [Tissue mechanics · shared vessel membership after brain shift](surgical-physics-v2/01-opt-in-and-patient-identity.md#shared-vessel-membership-after-brain-shift) | [Shifted occupancy](../src/resectionlab/surgical_brain_shift.py) and [Hex8 declaration](../src/resectionlab/surgical_tissue_mechanics_v4.py) | [Shared and new claims](../tests/test_surgical_brain_shift.py) and [declaration and cold reopen](../tests/test_surgical_tissue_mechanics_v4.py) |
+| [Tissue mechanics · tube-wall indentation (`tubeContactRevision: 1`)](surgical-physics-v2/02-tube-wall-indentation-tubecontactrevision-1-hex8.md#tube-wall-indentation-tubecontactrevision-1-hex8-revision-4) | [Tube witnesses and admission](../src/resectionlab/surgical_passive_contact.py) on [Hex8 revision 4](../src/resectionlab/surgical_tissue_mechanics_v4.py) | [Tube contact](../tests/test_surgical_tube_contact.py) |
+| [Stepping revision 3 · moving-hand contact on the motion clock, quanta, advances and rest](surgical-physics-v2/04-vessel-damage-and-finite-fluid-supply.md#stepping-revision-3-the-moving-hands-contact-on-the-motion-clock-everything-else-on-world-ticks) | [World clock](../src/resectionlab/surgical_world_clock.py) and the [engine's `quantum`, `quanta` and `advance`](../src/resectionlab/surgical_engine.py) | [Revision 3](../tests/test_surgical_stepping_revision_3.py), [world clock](../tests/test_surgical_world_clock.py) and the [bridge upgrade](../tests/test_surgical_live_practice.py) |
+| [Proof-cache implementation epoch](rehearsal-performance.md#development-workflow-warm-opens-and-long-jobs) | [Proof cache](../src/resectionlab/surgical_proof_cache.py) | [What the epoch accepts and refuses](../tests/test_surgical_proof_epoch_pins.py), [proof authority](../tests/test_surgical_strategy_proof_authority.py), [cache identity](../tests/test_surgical_native_cache_identity.py) |
+| [One heavy job at a time and the supervision lease](rehearsal-performance.md#development-workflow-warm-opens-and-long-jobs) | [Job runner](../scripts/dev_job.py) | [Lock, status and lease](../tests/test_dev_job.py) |
+| [Episode stream contract · records, wall rows and the wall change journal](episode-stream-contract.md) | [Stream](../src/resectionlab/surgical_live_loop.py), [frames](../src/resectionlab/surgical_state_stream.py), [wall rows and journal](../src/resectionlab/surgical_material_boundary.py) | [Bridge and consumer equality](../tests/test_surgical_episode_bridge.py), [frames](../tests/test_surgical_state_stream.py), [incremental wall](../tests/test_surgical_label_boundary.py) |
+| [Rehearse · the persistent episode in the desktop controls](rehearsal-performance/06-scenario-mode-of-the-hidden-harness.md#the-episode-stream-completed-and-the-episode-in-the-desktop-controls-december-12) | [Episode run](../desktop/src/surgical-episode-run.ts), [stream logic](../desktop/src/surgical-episode.ts), [main-process ownership](../desktop/electron/surgical-episode-ipc.cjs), [hidden session harness](../desktop/electron/live-sandbox-session.cjs) | [Goals, fields and response meter](../desktop/tests/surgical-episode.test.mjs), [ownership and bounded delivery](../desktop/electron/surgical-episode-ipc.test.cjs), [session gate](../desktop/electron/live-episode-session.test.cjs), [cross-stack decode](../desktop/tests/surgical-episode-crossstack.mjs) |
+| [Frazier open tube: tissue stop and seated capture (`frazierContactRevision` 2)](surgical-physics-v2/03-one-material-boundary-and-one-transport-removal.md#frazier-open-tube-that-stops-at-tissue-and-grips-it-fraziercontactrevision-2-december-12) | [Contact](../src/resectionlab/surgical_frazier_contact.py), [capture](../src/resectionlab/surgical_suction_acquisition.py), [traction](../src/resectionlab/surgical_suction_traction.py), [tube law](../src/resectionlab/surgical_passive_contact.py) | [Stop, seating, channels, holds and replay](../tests/test_surgical_frazier_contact_revision_2.py) |
+| [Persistent episode loop (stepping revision 3)](rehearsal-performance/06-scenario-mode-of-the-hidden-harness.md#the-persistent-episode-loop-of-stepping-revision-3-december-11) | [Episode loop](../src/resectionlab/surgical_episode_loop.py) over the [engine's uncommitted ticks](../src/resectionlab/surgical_engine.py) | [Goals, recording, replay and idle bleed](../tests/test_surgical_episode_loop.py) |
+| [Sandbox declaration set and declaration state](desktop-workflow.md#the-same-configuration-in-the-scripts-on-any-case) | [Rules](../scripts/integrated_rehearsal.py), [configuration](../desktop/src/integrated-configuration.json), [opening replay](../scripts/rehearse_host_glioma.py), [pia binding](../scripts/build_operative_source_surfaces.py) | [Declaration rules](../tests/test_integrated_rehearsal_rules.py), [source surfaces](../tests/test_surgical_source_surfaces.py) |
+| [Opening by rule, registered patch site and stand-off on any case](desktop-workflow.md#opening-by-rule-and-an-exposed-field-on-other-cases-december-12) | [Opening planner](../scripts/plan_opening_by_rule.py), [operator path](../scripts/host_rehearsal_actions.py), [site rule](../src/resectionlab/surgical_patch_centre.py), [stand-off and probe](../scripts/rehearse_host_glioma.py) | [Kerf, flute sweep and seating](../tests/test_host_rehearsal_kerf.py), [opening on generated heads](../tests/test_plan_opening_by_rule.py), [patch centre](../tests/test_surgical_patch_centre.py) |
+| [Host study from a head model and source layers](desktop-workflow.md#preparing-an-acquired-case-as-a-host-study) | [Converter](../src/resectionlab/host_conversion.py), [entry point](../scripts/build_host_from_head_model.py), [patch centre and static-lattice rule](../src/resectionlab/surgical_patch_centre.py) | [Conversion and provenance](../tests/test_host_conversion.py), [patch centre](../tests/test_surgical_patch_centre.py), [source surfaces from a sources file](../tests/test_surgical_source_surfaces.py) |
+| [Viewer · cavity band of the material boundary, lamp shadow](../desktop/src/viewer/docs/04-material-band-under-pia-clipped-v3-the-lamp-shad.md#material-band-under-pia-clipped-v3-the-lamp-shadow-and-wall-normals-december-11) | [Band build](../desktop/src/viewer/materialBoundarySurface.ts), [worker](../desktop/src/viewer/materialBoundary.worker.ts), [shadow box](../desktop/src/viewer/operativeShadow.ts); [measurements](rehearsal-performance/06-scenario-mode-of-the-hidden-harness.md#incremental-cavity-surface-and-the-state-stream-in-the-app-december-11) | [Band against the reference and the engine rule](../desktop/src/viewer/materialBoundarySurface.test.mjs), [shadow box](../desktop/src/viewer/operativeShadow.test.mjs) |
+| [Viewer · cavity band kept between builds, wall posed in place](../desktop/src/viewer/docs/04-material-band-under-pia-clipped-v3-the-lamp-shad.md#response-gate-the-band-build-kept-local-december-11) | [Band builder](../desktop/src/viewer/materialBoundarySurface.ts), [display](../desktop/src/viewer/materialBoundaryDisplay.ts), [the same build in C++](../src/resectionlab/physics/wall.hpp) and its [reader](../desktop/src/viewer/nativeWallRecord.ts) | [In-place pose and fluid floor](../desktop/src/viewer/materialBoundaryDisplay.test.mjs), [C++ against the page](../tests/test_physics_grid.py) |
+| [Episode loop through the bridge (headless)](rehearsal-performance/06-scenario-mode-of-the-hidden-harness.md#the-episode-through-the-bridge-headless-december-11) | [Runner, publisher and reference consumer](../src/resectionlab/surgical_live_loop.py), [admission and commit](../src/resectionlab/surgical_bridge.py) | [Paced runner, cumulative records, save, failure](../tests/test_surgical_episode_bridge.py) |
+| [Episode through the sidecar: message contract](rehearsal-performance/06-scenario-mode-of-the-hidden-harness.md#the-episode-through-the-sidecar-message-contract-stable-pial-rows-and-measurements-december-11) | [Routing](../src/resectionlab/desktop_bridge.py), [runner, publisher, pial band](../src/resectionlab/surgical_live_loop.py) | [Sidecar protocol, final frame, stable rows, warm reopen](../tests/test_surgical_episode_bridge.py) |
+| [Tissue mechanics · declaring over a static displaced lattice](surgical-physics-v2/02-tube-wall-indentation-tubecontactrevision-1-hex8.md#staticlatticerevision-1-declaring-over-a-displaced-but-static-legacy-lattice-december-11) | [Hex8 revision 4](../src/resectionlab/surgical_tissue_mechanics_v4.py) | [Static lattice carried, refusals, replay](../tests/test_surgical_static_lattice.py) |
+| [Field fluid · open-space container](surgical-physics-v2/05-fluid-law-revision-2-hydrostatic-fill-and-spill.md#fluid-law-revision-4-the-open-space-of-the-material-field-as-container) | [Container capacities](../src/resectionlab/surgical_fluid_container.py) and [hydrostatic bodies](../src/resectionlab/surgical_fluid_hydrostatic.py) | [Capacity, ledger, aperture suction and replay](../tests/test_surgical_fluid_container.py), [visibility](../tests/test_surgical_fluid_sight.py), [injury path](../tests/test_surgical_fluid_injury.py), [pia-clipped container](../tests/test_surgical_fluid_pia.py), [bleeding complication](../tests/test_surgical_fluid_complication.py), [default path against the reference](../tests/test_surgical_fluid_container_speed.py) and [drawn volume](../desktop/src/viewer/liquidLevel.test.mjs) |
+| [Instrument physics · flat CUSA tip](cusa-contact-model.md#flat-cusa-tip-and-pia-clipped-material-removal-field-revision-2) | [Tip contact law](../src/resectionlab/surgical_cusa_flat_tip.py) | [Contact, removal and replay compatibility](../tests/test_surgical_cusa_flat_tip.py) |
+| [Instrument physics · contact on the drawn zero set (`pia-clipped-v3`)](cusa-contact-model.md#material-boundary-pia-clipped-v3-the-open-tube-against-the-drawn-zero-set) | [Drawn polytopes](../src/resectionlab/surgical_material_boundary.py), [tip law](../src/resectionlab/surgical_cusa_flat_tip.py) and [native kernels](../src/resectionlab/contact_native.cpp) | [Polytopes, kernels, removal and acquisition](../tests/test_surgical_material_v3.py) |
+| [Instrument physics · label boundary of `pia-clipped-v3`](cusa-contact-model.md#label-boundary-of-pia-clipped-v3-labelboundary-law-label-net-v1) | [Surface nets of the labels](../src/resectionlab/surgical_label_boundary.py) and [label table and vacant rows](../src/resectionlab/surgical_material_boundary.py) | [Sulcus and vacancy coupons, native against Python, parked flaps](../tests/test_surgical_label_boundary.py) |
+| [Native core · polytope builder of the material lattice](cpp-acceleration.md#native-polytope-builder-of-the-material-lattice-_material_cpp-december-10) | [Builder](../src/resectionlab/material_native.cpp), [mirror and selection](../src/resectionlab/surgical_material_native.py) and [build](../src/resectionlab/build_material_native.py) | [Bit equality and mirror invalidation](../tests/test_surgical_material_native.py), [split transport at shared faces, gaps and relocated geometry](../tests/test_material_split_transport.py) |
+| [Native core · owned material field columns](cpp-acceleration.md#owned-material-field-columns-december-12) | [Native store](../src/resectionlab/material_native.cpp) and [NumPy fallback and ordered views](../src/resectionlab/surgical_material_native.py) | [Full reconstruction, pinned views and fork isolation](../tests/test_surgical_material_field_store.py) |
+| [Coupled structures · piece-aware hosts and rod split](surgical-physics-v2/03-one-material-boundary-and-one-transport-removal.md#piece-aware-coupled-hosts-on-a-fracture-patch) | [Host view](../src/resectionlab/surgical_mechanics_coupling.py) and [rods](../src/resectionlab/surgical_embedded_vessels.py) | [Pieces, release and rod split](../tests/test_surgical_coupling_pieces.py) |
+| [Instrument physics · open CUSA tube and Frazier acquisition material](cusa-contact-model.md#open-cusa-tube-cusatiprevision-3-and-frazier-acquisition-on-the-drawn-material) | [Tip law](../src/resectionlab/surgical_cusa_flat_tip.py), [CUSA apply](../src/resectionlab/surgical_cusa_v4.py), [acquisition](../src/resectionlab/surgical_suction_acquisition.py) and [drawn tube](../desktop/src/viewer/operativeInstrument.ts) | [Tip revision 3](../tests/test_surgical_cusa_tip_revision_3.py), [acquisition material](../tests/test_surgical_suction_material_acquisition.py) and [drawn metal](../desktop/src/viewer/operativeInstrument.test.mjs) |
+| [Policies · operator observations](rl-observation-gap.md#operator-observation-and-hidden-truth-november-30) | [Operator environment](../src/resectionlab/surgical_operator_env.py) | [Observation isolation and hidden truth](../tests/test_surgical_operator_env.py) |
+| [Electron ↔ Python sidecar](electron-packaging.md#reproduce-locally) | [Electron client](../desktop/electron/sidecar.cjs) and [Python bridge](../src/resectionlab/desktop_bridge.py) | [Process lifecycle](../desktop/electron/sidecar-lifecycle.test.cjs), [what the page is told when the engine stops](../desktop/tests/engine-stop.test.mjs) and [bridge requests](../tests/test_desktop_bridge.py) |
+
+After [local setup](#local-development), run a focused check from the repository
+root. These examples exercise scan intake and desktop plan selection.
+
+```sh
+.venv/bin/python -m pytest tests/test_anatomy_intake.py -q
+pnpm --dir desktop exec node --experimental-strip-types --test tests/interactive-planning.test.mjs
+```
+
+To run a desktop suite, use `pnpm --dir desktop` followed by `test:main`
+(`desktop/electron/`), `test:renderer` (`desktop/tests/`) or `test:viewer`
+(`desktop/src/viewer/`). See the [package scripts](../desktop/package.json).
+
+For a real app check, follow the feature guide for the hidden verifier and its
+inputs. To inspect a rendering change at a saved rehearsal step, use a
+[frozen display state](../desktop/src/README.md#frozen-recorded-states-for-visual-development).
+For engine performance changes, use the [recorded state-ID benchmark](agent-index.md#build-and-test).
+Prepared cases are listed in the local `testcases/README.md` when present.
+The [storage ledger](local-storage-ledger.md) identifies assets on the optional drive.
+
+For another feature, search filenames by topic, or search file contents for an
+exact symbol, action or UI label. Substitute your term in either example.
+
+```sh
+rg --files docs src desktop scripts tests | rg -i 'bipolar'
+rg -l -F 'viewToken' src desktop/src desktop/electron desktop/tests tests scripts docs
+```
+
+## Sandbox film evidence
+
+Use the original `session.mp4` from the hidden Sandbox harness. Keep its sibling
+`live.json` and `session-trace.json` with any trace pages. For live-operator takes,
+wait for the room's `spool/ended.json` and for the harness to finish writing the
+movie and trace. Use a fresh evidence output directory.
+
+```sh
+.venv/bin/python scripts/sandbox_take_film.py verify "$TAKE/movie/session.mp4" \
+  --json "$OUT/verify.json" --table "$OUT/VERIFY.md"
+.venv/bin/python scripts/sandbox_take_film.py events "$TAKE" --room "$ROOM" --out "$OUT"
+.venv/bin/python scripts/sandbox_take_film.py sheets "$TAKE/movie/session.mp4" "$OUT/sheets" \
+  --events "$OUT/EVENTS.json" --every 2 --dense 20:23:0.1
+.venv/bin/python -m pytest tests/test_sandbox_take_film.py -q
+```
+
+The verifier checks decoded presentation timestamps, gaps, adjacent full-frame
+hashes and a separate near-duplicate threshold. The nominal container frame rate
+is advisory. Any gap over 250 ms, decode errors and disagreement with recorded
+wall time beyond the stated tolerance fail verification, wherever
+in the film they are. When per-frame capture times place the app session in the film,
+the report also states its interval and lists the gaps before, in and after it. An acceptance film needs the recorder's own time of each frame (`captureTimes.epochMs` in
+`live.json`): without it `verify` fails, because a film made again at a steady rate shows
+the gaps of its source only as repeated pictures, as a field at rest does. `--file-only`
+checks an excerpt or an older film without it and never says PASS. When
+per-frame capture epochs are unavailable, a wall duration comparison cannot establish
+local 1× timing. Supply `--anchors` with an `anchors` array of measured `filmS` and `epochS`
+pairs, or match a film HUD reading `appS` against the session trace. The first
+capture request is a timing proxy in older takes. The simulated clock can stall
+or reset, so the trace is used to label app time and wall time is used to check speed.
+The end of a session waits for its film only so long: 10 s for the filming window, then 30 s, and a second more for every
+20 MiB, for ffmpeg to close the file. Then ffmpeg is ended (TERM, KILL after 2 s), so that nothing writes to the drive after the session.
+`recording.unfinished` in `live.json` is null, or says why the film lacks its end, how many frames and bytes it was given and how many
+bytes are on the drive; the file is then `session.partial.mp4`.
+
+Watch the original at 1×. Use the window and field sheets to inspect adjacent
+frames at event times. The sheet index names the actual sampled seconds and lists
+unsampled bins. The timeline preserves operator commands and their stated reasons,
+and shows any app records that overlap their dispatch windows by wall time. Keep
+the source records when interpreting that overlap.
+
+## Local development
+
+The initial tested dependency environment is Apple Silicon, macOS 26.6 and
+Python 3.12. Use an isolated environment:
+
+```sh
+python3.12 -m venv .venv
+.venv/bin/python -m pip install -r requirements-lock.txt
+.venv/bin/python -m pip install -e . --no-deps
+.venv/bin/python -m pytest tests/test_real_observation_policy.py -q
+```
+
+The command above checks the installed historical policy refusals. Generated
+development tests may verify software and simulator behavior, but do not establish
+real-patient transfer or physical fidelity. Each new real-case slice needs its own
+source-bound checks.
+
+`requirements-lock.txt` pins the current numerical engine, research tools,
+tests and build tools without Qt. It includes VTK 9.7.0 for native anatomy
+surface preparation, matching the existing `anatomy` extra and installed runtime.
+The Electron interface uses Three.js; the packaged numerical engine includes
+the VTK geometry modules without Qt. Versions were
+retained from the installed development
+environment; a new clean-environment installation of this separated lock has not
+been performed. See [dependency validation](dependency-lock-separation.md)
+for the import checks and their limits. Mac packaging remains a separate
+acceptance gate for each complete app snapshot.
+
+For the current desktop interface, install Node and pnpm, then run:
+
+```sh
+cd desktop
+pnpm install --frozen-lockfile
+pnpm test
+pnpm build
+pnpm start
+```
+
+The development app uses the repository's isolated Python environment. The
+packaged app bundles its own numerical engine. `pnpm dev` serves an explicitly
+read-only browser preview when an ignored public-case export is available;
+native open/save and scientific operations run in Electron.
+
+## Public development cases
+
+The [EDEN2020 segmented synthetic-cohort guide](eden2020-healthy-synthetic.md)
+describes 15 healthy baselines and 120 organic-tumor projects, their segmentation
+layers, preparation commands and verified desktop workflow. The prepared files
+are optional assets on Shafrir's personal HDD; cloning this repository does not
+provide them. They are DEVELOPMENT engineering rehearsals with estimated
+anatomy, not clinically validated cases or admitted training data.
+
+The creator-source BTC case can be acquired and prepared with:
+
+```sh
+.venv/bin/python scripts/acquire_btc_case.py
+.venv/bin/python scripts/prepare_btc_case.py --annotation-threshold 0.5
+```
+
+This writes `outputs/cases/BTC-sub-PAT28.ressectionlab`. Its T1 includes the full
+head, so hypothetical route generation remains blocked without reviewed
+research support. A reviewed brain envelope alone does not certify cortical
+access. The source annotation is fractional; 0.5 is a recorded
+research threshold, not a clinical probability. Unknown-timed context is withheld.
+
+For the limited UCSF structural mirror used in viewer/route development:
+
+```sh
+.venv/bin/python scripts/acquire_public_case.py --inspect-nifti
+.venv/bin/python scripts/prepare_case.py
+```
+
+The resulting bundle is `outputs/cases/UCSF-PDGM-0004.ressectionlab`. Its source
+equivalence remains unverified. See the acquisition guides in `docs/` for
+pinned releases, licenses, checksums, coordinates and missing evidence.
+
+## Evidence and interpretation
+
+- Source imaging, supplied annotations, estimated anatomy, population priors and
+  simulator-generated experience have separate provenance.
+- Route accessibility is distinct from tissue removed in a legal simulated
+  sequence. All geometry uses a declared physical frame and millimeters.
+- Motor/language proximity and modeled structural encounters are research
+  surrogates. Clinical neurological-deficit probabilities are unavailable.
+- Missing diffusion, functional mapping, vessels or skull anatomy remain
+  unassessed. Public MRI plus a plausible visualization does not establish
+  surgical safety or clinical readiness.
+- Learning records must distinguish observed patient experience from generated
+  simulator experience and search-generated imitation labels. Record model
+  ancestry and simulator assumptions; keep hidden simulator properties out of
+  deployment inputs. Claims about recorded offline RL require actual actions,
+  successor observations, timing, censoring and supported observed endpoints.
+  Search remains a required comparator and may be the better planner.
+
+## Data and privacy
+
+Raw public imaging, local case bundles and checkpoints are excluded from Git.
+Download only named cases under verified terms and retain source checksums.
+Mirrored data is identified as such; a mirror checksum does not prove byte
+equivalence to an authoritative release. The application is local-first; no
+cloud processing or paid infrastructure is required.
+
+The interface is original. Medivis supplies workflow inspiration only; no
+affiliation, compatibility, endorsement or device clearance is implied.

@@ -1,0 +1,32 @@
+# Patient imaging viewer
+
+Repository upkeep follows the [maintenance policy](../../../CONTRIBUTING.md): keep current-use material,
+retire obsolete code/docs/artifacts, and archive useful history outside the tracked tree.
+
+One WebGL2 context shares original MRI and annotation textures across the 3D scene and three linked MRI views. Source arrays use NumPy XYZ C order (Z fastest); texture dimensions reverse this order. Source affine transforms are retained, including oblique spacing. LPS inputs convert once to the RAS display frame. Cursor positions and complete instrument dimensions are millimeters.
+
+The [live operator](../../../docs/desktop-workflow.md) reads the nearest rendered hand triangle through `operative-instrument-probe` and compares it to the surface at the same pixel. `operativeInstrument.test.mjs` checks the ball, clipping and hidden hands. `electron/sandbox-operator.test.cjs` checks contact and occlusion in a hidden window.
+
+The default 3D focus layout and optional equal-pane image review layout reuse the same renderer, camera, source textures, and linked physical cursor. Each source view can expand and restore within either layout. Controls and pane headers sit outside the rendered image areas; actual image-area bounds drive GPU scissoring, slice aspect ratio, scale bars, and pointer mapping. Hidden panes submit no draw calls. Layout changes do not reset the camera or alter routes, images, masks, or measurements.
+
+The bottom-left **Body orientation guide** is a generic, naturally proportioned mannequin with a mint head and patient-right/left labels. It follows the actual 3D camera rotation (including roll and microscope views), with a fixed screen size independent of pan, zoom or source voxel orientation. Appearance can hide it; the choice persists per scan and old workspaces start enabled. Its two original smooth meshes render in a separate scene through the same WebGL context, after anatomy compositing and inside their own depth/scissor bounds. It participates in no anatomy bounds, fitting, clipping or picking.
+
+When a displayed surgical state supplies valid body/head-to-room rotations, the head stays aligned with the brain and the torso uses `inverse(headRasToRoom) × bodyRasToRoom` about the neck. The caption names the recorded posture and **Down** shows room gravity in head RAS; ⊙ means toward the viewer and ⊗ away. The rigid posture model keeps limbs neutral. Labels and transforms follow the committed tissue display, including previews and replay; missing/invalid transforms return to **Anatomical reference** without inferring a patient setup. The guide does not change the recorded posture or source camera.
+
+From `desktop/`, `pnpm exec electron electron/verify-orientation-guide.cjs --report-dir testcases/outputs/<fresh-run>` checks actual hidden GPU views and pointer pass-through. `ORIENTATION_CASE` selects an existing local `.ressectionlab` or `.rsworkspace`; native archives are copied into the run before opening because header Save updates the opened archive. `ORIENTATION_REOPEN=1` checks a saved hidden guide in a fresh process; `ORIENTATION_RECOVER=1` also exercises graphics recovery. `ORIENTATION_APP_BUNDLE` selects the built app's actual main code, renderer and frozen engine while keeping the verifier hidden.
+
+Source binary annotations produce display surfaces in a worker. The 0.5 isosurface rounds voxel corners; quantitative volumes always come from native voxel cells, never mesh volume. No generic brain surface is substituted for missing patient anatomy. The source-image plane starts visible in 3D and can be toggled; the linked source views remain visible.
+
+## Sections
+
+Open the one file you need; each is a dated or topical part of this record.
+
+| File | Covers |
+| --- | --- |
+| [01-anatomical-workspace-display](docs/01-anatomical-workspace-display.md) | Anatomical workspace display; Operative rehearsal on a host head |
+| [02-source-resolution-surfaces](docs/02-source-resolution-surfaces.md) | Source-resolution surfaces |
+| [03-native-world-liquid-wounds-bodies-and-deforming](docs/03-native-world-liquid-wounds-bodies-and-deforming.md) | Native world: liquid, wounds, bodies and deforming sheets (unit D2); Transport at a locally deformed cut; Shared source pial contact |
+| [04-material-band-under-pia-clipped-v3-the-lamp-shad](docs/04-material-band-under-pia-clipped-v3-the-lamp-shad.md) | Material band under pia-clipped-v3, the lamp shadow and wall normals (December 11); [Sandbox microscope and material landmarks](docs/04-material-band-under-pia-clipped-v3-the-lamp-shad.md#sandbox-microscope-and-material-landmarks); Response gate: the band build kept local (December 11) |
+| [05-one-outstanding-build-under-continuous-cuts](docs/05-one-outstanding-build-under-continuous-cuts.md) | One outstanding build under continuous cuts (December 11); Pose and geometry of one tick (A4, December 15); Ordered native presentation (A6, December 15); Sandbox cut inspection (A8, December 16); Opt-in operative scenarios; Estimated envelope inspection; Population prior inspection |
+| [06-unexecuted-neighboring-tool-inspection](docs/06-unexecuted-neighboring-tool-inspection.md) | Unexecuted neighboring-tool inspection; Modeled removal display; Unified native workspace; Patient studies and scan-independent structures |
+| [07-source-quality-and-validation](docs/07-source-quality-and-validation.md) | Source quality and validation |
