@@ -16,6 +16,8 @@ Look at the picture, then decide. A command that acts names the observation you 
 (30, at most 120), and the field and both hands still look like it; otherwise nothing is sent and you get STALE with a new picture.
 status: done (exit 0) · stopped: it ended early, all of it that was held is let go and the rest was not sent (exit 3) · REFUSED: nothing was sent (exit 3) · STALE (exit 4) · cancelled (exit 5) · error (exit 1).
 Any command ends at the first refusal, "Simulation behind", hold lost, tool that is not the one you had, injury, or tissue changed with no power on.
+A scalpel, scissors, a dissector, an elevator or a grasping forceps works without power: what it does to tissue in the hand you are moving ends nothing. In the other hand, or in one at rest, it does.
+After "Simulation behind" the result says how far the command got: observe until the card no longer says it, then go on from where the tool is.
 
 observe                 look. '{"pointer":[600,400]}' first moves the pointer there.
 act '{"events":[...]}'  a timeline of inputs, up to 5 s ("maxS" up to 15). Events follow one another; "t" (ms from the start) lets them overlap:
@@ -33,7 +35,7 @@ act '{"events":[...]}'  a timeline of inputs, up to 5 s ("maxS" up to 15). Event
   act does not end on touching or stopping: watch it with short commands.
 Bounded moves; each ends by itself and says why. Those that end short of what you asked are "stopped":
 tipTo  '{"hand":"right","x":620,"y":380,"tolPx":4,"maxS":4}'         arrow keys until the tip is there (sideways only; the tip must be in sight; ends on touching)
-feed   '{"hand":"right","key":"W","until":"touch","maxS":4}'         W (in) or S (out) until the words say touch or stop ("none": only time); "maxMm" 15
+feed   '{"hand":"right","key":"W","until":"touch","maxS":4}'         W (in) or S (out) until the words say touch or stop ("none": only time); "maxMm" 15. A blade's first bite is a touch: cut on with act
 stroke '{"hand":"right","path":[[630,390],[650,400]],"apply":true}'  carry the tip along a line you give (up to 8 points), "apply": powered, "feed": with W, "pxPerS" 25. Only while the tip
                                                                      is in sight; ends on touching or stopping unless "through":true. A tip in the tissue is carried with a drag of act.
 hold   '{"hand":"left","keys":["space"],"ms":1500}'                  hold keys, watching; with power only while the tip is in sight; "through":true as above

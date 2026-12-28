@@ -68,6 +68,9 @@ const KEYS = {left: ['ArrowLeft', 'ArrowLeft', 37], right: ['ArrowRight', 'Arrow
 /** The keys a hand can stay on. Every one is let go at the end of a command unless `keep` names it. A hold taken with G is a latch of the app and
  * needs no key; only a suction's traction lives while G is down, and that ends with the key like any power. */
 const HOLDS = new Set(['left', 'right', 'up', 'down', 'w', 's', 'q', 'e', 'shift', 'alt', 'space', 'enter', 'g']);
+/** What the tools that change tissue without power do to it (`effect` in src/resectionlab/surgical_tools.py): a blade cuts by being drawn, an elevator or a
+ * dissector separates by being pushed, a forceps tears what it holds by being pulled. */
+const BY_HAND = new Set(['incise', 'transect', 'sheet_cut', 'dissect', 'elevate', 'grasp']);
 const POWER = ['space', 'enter'], STEERS = new Set([...HOLDS, 'x', 'p', 'escape']);
 /** The keys that change which tool is where: the operator looks before anything follows them. */
 const CHANGES = new Set(['f', 'l', '[', ']']);
@@ -210,8 +213,12 @@ const tookOf = line => line.kind !== 'effect' ? null : line.tone === 'effect' ? 
 const took = hand => (hand?.lines ?? []).filter(tookOf);
 /** Whether a line was on the card before. The end of a long one goes out of sight and comes back as the card fills up ("…"): that is no new line. */
 const among = (lines, text) => lines.some(old => { const [a, b] = [old, text].map(t => t.replace(/\s*…$/, '')); return old === text || (a !== old && text.startsWith(a)) || (b !== text && old.startsWith(b)); });
+/** The line that says a hand has just taken tissue, or undefined. */
+const newlyTook = (old, hand) => took(hand).find(line => !took(old).some(then => tookOf(then) === tookOf(line)) && !among(linesOf(old, 'effect'), line.text));
 /** What has gone wrong between two readings of the cards, for any command: a refusal, the simulation behind, a hold lost, a tool that is no longer the one
- * in the hand, an injury, tissue taken with no power on. `ours`: what this command itself does (`tool`, `hold`, `power`, `stop`). Null while nothing has. */
+ * in the hand, an injury, tissue changed by a hand that was not to change any. `ours`: what this command itself does (`tool`, `hold`, `power`, `stop`). A hand
+ * that is being moved or just was (`moved`) with a tool that works by being moved (`works`, BY_HAND) changes tissue by design. The other hand, one that is not
+ * moved, one the app carries (a Bring) and any other tool do not. Null while nothing has. */
 function trouble(before, now, ours = {}) {
   for (const [slot, hand] of Object.entries(now?.hands ?? {})) {
     const old = before?.hands?.[slot];
@@ -222,14 +229,24 @@ function trouble(before, now, ours = {}) {
     if (!ours.hold && holds(old) && hand.state && !holds(hand)) return `the ${slot} hand no longer holds`;
     const hurt = linesOf(hand, 'injury').find(text => !among(linesOf(old, 'injury'), text));
     if (hurt) return `${slot} hand: ${hurt}`;
-    const change = !ours.power && took(hand).find(line => !took(old).some(then => tookOf(then) === tookOf(line)) && !among(linesOf(old, 'effect'), line.text));
+    const change = !ours.power && !(now.moved?.includes(slot) && BY_HAND.has(now.works?.[slot])) && newlyTook(old, hand);
     if (change) return `tissue was changed with no power on (${slot} hand): ${change.text}`;
   }
   return null;
 }
+/** Contact that was not there at the start, in words, or null. What has cut has touched: the first bite of a blade can come before any word of touching. */
+const touched = (before, now, wanted = contactOf(before) + 1) => contactOf(now) >= wanted ? 'contact: ' + (stopWords(now)[0] ?? 'touching')
+  : wanted === 1 && newlyTook(before, now) ? 'contact: ' + newlyTook(before, now).text : null;
+/** What an operator is told when the engine fell behind: that this cut the command short, how far it got (`went`), and how to go on. The tool may still be on
+ * its way then, so where it is comes from the next picture. */
+function fellBehind({travelledPx, ofPx, heldS, ofS, event, events, key} = {}) {
+  const far = travelledPx !== undefined ? `after ${travelledPx}${ofPx === undefined ? '' : ` of ${ofPx}`} px` : heldS === undefined ? null : `${heldS} s into ${ofS} s${event ? `, in event ${event} of ${events}${key ? ` (${key.name} held ${key.heldS} of ${key.ofS} s)` : ''}` : ''}`;
+  return `simulation behind: the engine fell behind and this command was cut short${far ? ' ' + far : ''}. Everything is let go; the rest was not sent. Observe until the card no longer says it, then go on from where the tool is.`;
+}
 /** Why a bounded move of one hand ends now, from its words at the start and now, or null. */
 function interruption(before, now, {contact = false, stop = true} = {}) {
-  if (contact && contactOf(now) > contactOf(before)) return 'contact: ' + (stopWords(now)[0] ?? 'touching');
+  const met = contact && touched(before, now);
+  if (met) return met;
   return stop && stopWords(now).find(text => !stopWords(before).includes(text)) || null;
 }
 /** How far, in window pixels at most, the camera has carried the picture between two of the viewer's own camera records. An orbit that is dying out
@@ -467,6 +484,8 @@ function installEyes() {
       if (other?.position && other.hidden !== 'hidden mesh' && (other.inserted || other.visible) && bodyBefore(p.position, view.from, other, name === slot)) return not(`${name} tool in front`);
     return pane().contains(document.elementFromPoint(at.x, at.y)) && !papered(at.x, at.y) ? [Math.round(at.x), Math.round(at.y)] : not('something printed over it');
   };
+  /** What the tool drawn in each hand does to tissue, from the app's own catalogue. For the bridge's rule only: no operator is told. */
+  const works = () => Object.fromEntries(Object.entries(window.__episodeHarness?.lastDrawnFrame?.slots ?? {}).map(([slot, p]) => [slot, (window.__episodeHarness?.lastView?.catalog ?? []).find(t => t.id === p?.instrument)?.effect ?? null]));
   const tips = () => { const slots = window.__episodeHarness?.lastDrawnFrame?.slots, view = slots && eye(); return Object.fromEntries(cards().map(node => [node.dataset.hand, view ? tip(node.dataset.hand, view, slots) : null])); };
 
   // --- what the page itself has heard of the inputs, to confirm that what was let go is up ---
@@ -474,6 +493,22 @@ function installEyes() {
   for (const type of ['keydown', 'keyup']) window.addEventListener(type, e => { if (e.isTrusted) { heard.keys[type === 'keydown' ? 'add' : 'delete'](e.code); note(e); } }, true);
   for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel']) window.addEventListener(type, e => { if (e.isTrusted) { heard.buttons = e.buttons; heard.at = [e.clientX, e.clientY]; if (type !== 'pointermove' || e.buttons) note(e); } }, true);
   window.addEventListener('wheel', e => { if (e.isTrusted) note(e); }, {capture: true, passive: true});
+
+  // --- which hand the inputs move. A key or drag is of the hand that is selected as it goes down, until it is let go (docs/desktop-workflow.md, Both hands
+  // at once), so it is noted here, at the event itself. A change can be of a move for MOVED_MS after it: the engine answers behind the hand, and the card is
+  // drawn after that. ---
+  const MOVED_MS = 1750, moving = new Map(), last = {left: -Infinity, right: -Infinity};
+  const chosen = () => /^navigate$/i.test(flat(lit([...root()?.querySelectorAll('[aria-label="Input mode"] button') ?? []])?.textContent ?? '')) ? null : lit([...root()?.querySelectorAll('.sandbox-hand-pick') ?? []])?.closest('.sandbox-hand').dataset.hand ?? null;
+  const onField = e => e.isTrusted && e.target instanceof Node && !!pane()?.contains(e.target);
+  const rest = what => { const hand = moving.get(what)?.hand; if (moving.get(what)?.goes) last[hand] = performance.now(); moving.delete(what); };
+  window.addEventListener('keydown', e => { if (e.isTrusted && !e.repeat && /^(Arrow(Left|Right|Up|Down)|Key[WSQE])$/.test(e.code) && chosen()) moving.set(e.code, {hand: chosen(), goes: true}); }, true);
+  window.addEventListener('keyup', e => { if (e.isTrusted) rest(e.code); }, true);
+  window.addEventListener('pointerdown', e => { if (onField(e) && e.button === 0 && chosen()) moving.set('drag', {hand: chosen(), goes: false}); }, true);
+  window.addEventListener('pointermove', e => { if (e.isTrusted && moving.has('drag')) moving.get('drag').goes = true; }, true);
+  for (const type of ['pointerup', 'pointercancel']) window.addEventListener(type, e => { if (e.isTrusted && e.button <= 0) rest('drag'); }, true);
+  window.addEventListener('wheel', e => { if (onField(e) && chosen()) last[chosen()] = performance.now(); }, {capture: true, passive: true});
+  window.addEventListener('blur', () => { for (const what of [...moving.keys()]) rest(what); });
+  const moved = () => { for (const {hand, goes} of moving.values()) if (goes) last[hand] = performance.now(); return Object.keys(last).filter(hand => performance.now() - last[hand] < MOVED_MS); };
 
   // --- a lease on what is held: while a key or button is down the bridge says so several times a second (beat). When it has not for LEASE_MS, it is
   // dead or hung and will let nothing go, so the window loses its focus as it would for a person who leaves it: the app's own rule then ends held input. ---
@@ -528,7 +563,7 @@ function installEyes() {
   window.__operatorEyes = {
     /** What a running command goes by: the cards in sight, the label beside the tip, and the tips in sight. */
     look: () => ({hands: hands(), tag: tag(), mode: printed(litIn(root()?.querySelectorAll('[aria-label="Input mode"] button'))) || null,
-      selected: litIn(root()?.querySelectorAll('.sandbox-hand-pick'))?.closest('.sandbox-hand').dataset.hand ?? null, tips: tips(), view: pane()?.dataset.steerProjection ?? null}),
+      selected: litIn(root()?.querySelectorAll('.sandbox-hand-pick'))?.closest('.sandbox-hand').dataset.hand ?? null, tips: tips(), view: pane()?.dataset.steerProjection ?? null, works: works(), moved: moved()}),
     display, tips, serial: () => window.__episodeHarness?.lastDrawnFrame?.serial ?? null,
     /** For the record only: the clock of the status line, in sight or not. */
     seconds: () => { const m = /([\d.,]+) s simulated/.exec(status()); return m ? Number(m[1].replaceAll(',', '')) : null; },
@@ -627,7 +662,7 @@ async function serve(h, {dir, record = dir + '-record', idleS = 900, display = n
 
   // --- the end of the command in hand: whatever ends it lets go at once, and nothing of it is sent after that ---
   let halted = null, deadline = Infinity, inHand = false, letting = null;
-  const halt = reason => { if (halted === null) { halted = reason; letting = letGo(); } };
+  const halt = reason => { if (halted === null) { halted = reason; far = went?.(); letting = letGo(); } };
   const check = () => {
     if (halted === null && over()) halt('the session time is over');
     if (halted === null && now() >= deadline) halt('time is up (maxS)');
@@ -816,7 +851,8 @@ async function serve(h, {dir, record = dir + '-record', idleS = 900, display = n
   };
 
   // --- watching the words while anything goes on ---
-  let words = null, ours = {};
+  let words = null, ours = {}, went = null, far;   // `went`: how far the command in hand has got; `far`: what it said as it was cut short
+  const tenths = ms => Math.round(ms / 100) / 10;
   const look = async () => {
     const seen = await eyes('look()'), why = trouble(words, seen, {...ours, power: ours.power || now() - lastPower < 3000 || POWER.some(name => down.has(name))});
     // A line that is out of sight for a moment is not a new one when it is back.
@@ -847,7 +883,11 @@ async function serve(h, {dir, record = dir + '-record', idleS = 900, display = n
     const acts = plan.ops.some(op => op.op === 'key' && op.down || op.op === 'path');
     if (acts) await showCard(await eyes('hand()'));
     await look();
-    const from = now();
+    const from = now(), reached = {event: 0, key: null};
+    went = () => {
+      const {event, key} = reached, at = now();
+      return {heldS: tenths(at - from), ofS: tenths(plan.lengthMs), event: event + 1, events: list.length, ...(key ? {key: {name: key.name, heldS: tenths(Math.min(key.ms, at - key.from)), ofS: tenths(key.ms)}} : {})};
+    };
     let late = 0, lane = Promise.resolve(), clicked = null, settle = false, bring = null;   // `late`: a click that had to scroll moves what follows it by as much
     const watching = {on: true}, watcher = (async () => { while (watching.on && halted === null) { await look().catch(error => { if (!(error instanceof Stopped)) { fault('window', error); halt(FAULTS.window); } }); await delay(45); } })();
     // The pointer hand works beside the keys: its events follow one another, and a key goes down or up on time meanwhile.
@@ -863,6 +903,7 @@ async function serve(h, {dir, record = dir + '-record', idleS = 900, display = n
         await pause(from + op.at + late);
         // What follows the pointer waits until it has arrived, been seen there and done its part; a key with its own `t` goes beside a movement, but F goes by the pointer.
         if (clicked && ['key', 'click', 'set'].includes(op.op) || op.op === 'key' && (!op.own || op.after || op.key === 'f')) { await lane; clicked = null; await pause(from + op.at + late); }
+        if (op.event !== reached.event) { reached.event = op.event; reached.key = null; }
         if (op.op === 'key' && !op.down) await keyUp(op.key);
         else if (op.op === 'key') {
           await judgeKey(op.key);
@@ -871,6 +912,7 @@ async function serve(h, {dir, record = dir + '-record', idleS = 900, display = n
           if (op.key === 'escape') ours.stop = true;
           if (['g', 'x', 'l'].includes(op.key)) ours.hold = ours.power = true;
           if (CHANGES.has(op.key)) { ours.tool = ours.hold = true; settle = true; if (op.key === 'f') bring = await eyes('hand()'); }
+          if (op.ms > 100) reached.key = {name: op.key, ms: op.ms, from: now()};
           await keyDown(op.key, op.ms === undefined ? undefined : now() + op.ms + op.slack);
         } else if (op.op === 'glide') pointing(async () => { await glide(op.to, op.ms); late = Math.max(late, now() - from - op.at - op.ms); });
         else if (op.op === 'path') pointing(async () => { await followPath(op.points, op.ms); late = Math.max(late, now() - from - op.at - op.ms); });
@@ -968,6 +1010,7 @@ async function serve(h, {dir, record = dir + '-record', idleS = 900, display = n
       const start = await takeHand(hand, 'steer it with act, or change the view'), until = now() + maxS * 1000, first = start.tips[hand];
       if (px(first, goal) > maxPx) throw new Refused(`That is ${Math.round(px(first, goal))} px away; the travel limit is ${maxPx} px (maxPx, at most ${LIMITS.hardPx})`);
       let p = first, travelled = 0, speed = 20, idle = 0, ended = null, legs = 0;
+      went = () => ({offPx: Math.round(px(p, goal)), travelledPx: Math.round(travelled)});
       while (!ended) {
         const leg = arrowLeg(goal[0] - p[0], goal[1] - p[1], speed, tolPx, legs ? 2500 : 250);
         if (px(p, goal) <= tolPx || !leg.length) { ended = px(p, goal) <= tolPx * 1.5 ? 'reached' : 'as near as the arrow keys bring it'; break; }
@@ -1002,9 +1045,11 @@ async function serve(h, {dir, record = dir + '-record', idleS = 900, display = n
       if (goal !== 'none' && !live(start).join('')) throw new Refused('No depth words are in sight to say when it touches');
       const from = now(), limitS = Math.min(maxS, maxMm / LIMITS.steerMmPerS);
       let said = '', saidAt = from, p0 = null;
+      went = () => ({heldS: tenths(now() - from), ofS: tenths(limitS * 1000)});
       await keyDown(which, from + limitS * 1000);
       const ended = await watch(hand, start, from + limitS * 1000, async (row, p) => {
-        if (contactOf(row) >= wanted) return 'contact: ' + (stopWords(row)[0] ?? 'touching');
+        const met = touched(start, row, wanted);
+        if (met) return met;
         // Neither the depth words nor the drawn tip changing for a while: nothing is being fed.
         const now_ = JSON.stringify(live(row));
         if (now_ !== said || p && p0 && px(p, p0) > 1.5 || !p0) { said = now_; p0 = p ?? [0, 0]; saidAt = now(); }
@@ -1029,6 +1074,7 @@ async function serve(h, {dir, record = dir + '-record', idleS = 900, display = n
       if (apply) await keyDown('space', until);
       // The pointer goes on along the path only while the drawn tip keeps up with it: a tool that is held up is not pulled ahead of.
       let s = 0, last = now(), movedAt = last, p = first, travelled = 0;
+      went = () => ({offPx: Math.round(px(p, way.at(-1))), travelledPx: Math.round(travelled), ofPx: Math.round(length)});
       const ended = await watch(hand, start, until, async (_, at) => {
         const t = now(), goal = along(way, s).at;
         travelled += px(at, p);
@@ -1056,6 +1102,7 @@ async function serve(h, {dir, record = dir + '-record', idleS = 900, display = n
       number(ms, 'ms', 50, LIMITS.hardS * 1000); free(names);
       const start = await takeHand(hand, power ? 'power on it would be blind; act does it if you mean to' : ''), from = now();
       if (names.includes('g')) ours.hold = true;
+      went = () => ({heldS: tenths(now() - from), ofS: tenths(ms)});
       for (const name of names) await keyDown(name, keep.includes(name) ? undefined : from + ms);
       const ended = await watch(hand, start, from + ms, async () => null, {sight: power, contact: !through, stop: !through});
       for (const name of names) if (!keep.includes(name)) await keyUp(name);
@@ -1144,7 +1191,7 @@ async function serve(h, {dir, record = dir + '-record', idleS = 900, display = n
       if (!next) { await delay(15); continue; }
       const {name, command, received} = next, {cmd} = command, args = command.args ?? {};
       seq++; lastAt = Date.now();
-      events = []; began = now(); halted = null; letting = null; deadline = Infinity; ours = {};
+      events = []; began = now(); halted = null; letting = null; deadline = Infinity; ours = {}; went = null; far = undefined;
       const base = seen.get(command.on), row = {seq, cmd: cmd ?? null, on: command.on ?? null, observed: base ? [`obs/${command.on}-app.png`, `obs/${command.on}-field.png`] : null, observationAgeS: base ? (received - base.wall) / 1000 : null,
         why: command.why ?? null, command: args, received: new Date(received).toISOString()};
       const hidden = {file: name, sent: command.sent ?? null, decisionS: finishedAt === null ? null : (received - finishedAt) / 1000, appReceived: await clockNow(), appStarted: null, appFinished: null};
@@ -1183,9 +1230,9 @@ async function serve(h, {dir, record = dir + '-record', idleS = 900, display = n
           }
         }
       } catch (error) {
-        const sent = events.length > 0;
+        const sent = events.length > 0; if (!sent) far = undefined;
         if (halted === 'cancelled') result = {status: 'cancelled', ended: 'cancelled'};
-        else if (error instanceof Refused || error instanceof Stopped) result = {status: sent ? 'stopped' : 'REFUSED', ended: (halted ?? error.message) + (sent && error instanceof Refused ? '. What came before it was sent; the rest was not.' : '')};
+        else if (error instanceof Refused || error instanceof Stopped) result = {status: sent ? 'stopped' : 'REFUSED', ended: halted === 'simulation behind' && sent ? fellBehind(far) : (halted ?? error.message) + (sent && error instanceof Refused ? '. What came before it was sent; the rest was not.' : ''), ...far};
         else result = {status: 'error', ended: fault('window', error, seq)};
       }
       // Let go before anything else: before the picture is taken, encoded or stored.

@@ -83,6 +83,28 @@ test('what goes wrong with either hand ends any command', () => {
   assert.match(trouble(was, now(null, card('Scalpel', 'Inserted · inactive', line('effect', 'Removed about 0.4 mm³', {tone: 'effect'})))), /no power on/);
   assert.equal(trouble(was, now(null, card('Scalpel', 'Inserted · active', line('effect', 'Removed about 0.4 mm³', {tone: 'effect'}))), {power: true}), null);
 });
+test('a tool that works by being moved changes tissue by design: in the hand that is moved, and nothing else is excused', () => {
+  const idle = 'Inserted · inactive', took = line('effect', 'Removed tissue.', {tone: 'effect'}), was = {hands: {left: card('Scalpel', idle), right: card('Scalpel', idle)}};
+  const now = (works, moved, ...lines) => ({hands: {...was.hands, right: card('Scalpel', idle, ...lines)}, works: {left: works, right: works}, moved});
+  const catalogue = Object.fromEntries([...fs.readFileSync(path.join(__dirname, '../../src/resectionlab/surgical_tools.py'), 'utf8').matchAll(/_tool\('([^']+)', '[^']+', '[^']+', \[[^\]]*\], '(\w+)'/g)].map(m => [m[1], m[2]]));
+  const by = ['Scalpel', 'Periosteal elevator', 'Dural scissors', 'Microsurgical dissector', 'Micro scissors', 'Tumor forceps', 'Bone flap holder', 'Membrane forceps'];
+  assert.ok(by.every(tool => catalogue[tool]) && Object.keys(catalogue).length > 18);
+  for (const [tool, effect] of Object.entries(catalogue)) {
+    assert.equal(trouble(was, now(effect, ['right'], took)), by.includes(tool) ? null : 'tissue was changed with no power on (right hand): Removed tissue.', tool);
+    for (const moved of [[], ['left'], undefined]) assert.match(trouble(was, now(effect, moved, took)), /no power on \(right hand/, `${tool}, not moved`);
+  }
+  assert.match(trouble(was, now(null, ['right'], took)), /no power on/, 'a tool the page does not know');
+  // What still ends a stroke of a blade.
+  for (const [ends, ...lines] of [[/overload/, took, line('injury', 'Simulated tissue overload')], [/^refused/, took, line('effect', 'Refused: outside the exposed region.', {refused: true})], [/^simulation behind$/, took, line('effect', 'Simulation behind', {refused: true})]])
+    assert.match(trouble(was, now('incise', ['right'], ...lines)), ends);
+});
+test('the first bite of a blade is a touch, also before any word of touching', () => {
+  const at = (text, ...more) => ({lines: [line('depth', text), ...more], tag: null}), bite = line('effect', 'Removed tissue.', {tone: 'effect'});
+  assert.equal(interruption(at('Surface 3.8 mm ahead'), at('Surface 0.0 mm ahead', bite), {contact: true}), 'contact: Removed tissue.');
+  assert.equal(interruption(at('Surface 3.8 mm ahead'), at('Surface 0.0 mm ahead', bite)), null);
+  assert.equal(interruption(at('Touching · tissue 4.4 N'), at('Touching · tissue 4.1 N', bite), {contact: true}), null, 'it was touching at the start');
+  assert.equal(interruption(at('Surface 3.8 mm ahead', bite), at('Surface 3.0 mm ahead', bite), {contact: true}), null, 'the bite before is history');
+});
 test('a line that was cut off and is whole again is no new refusal, and a stop that was asked for is none', () => {
   const hands = (text, slot = 'right') => ({hands: {[slot]: card('Dissector', 'Inserted · inactive', line('effect', text, {refused: true}))}}), whole = 'Bring cancelled by input. Last reported right tip position: 6.5 mm from the pointed place.', cut = 'Bring cancelled by input. Last reported right …';
   assert.equal(trouble(hands(cut), hands(whole)), null); assert.equal(trouble(hands(whole), hands(cut)), null);
@@ -135,7 +157,7 @@ test('arrow legs and path points', () => {
 function fakeApp() {
   const began = performance.now(), down = new Set(), sent = [];
   const s = {display: 'unassisted', hands: {left: {tool: 'Brain retractor', x: 300, y: 300, depth: 6}, right: {tool: 'CUSA', x: 600, y: 300, depth: 6}}, selected: 'right', keyboard: {place: 'field', control: null}, refusal: null, holding: null, sent, down, buttons: 0, frames: 0,
-    grey: 90, hidden: false, scrollable: true, onKey: null, slowCapture: 0, failCapture: null, loseUps: 0, setting: '4', focus: null, moveLabel: null, at: () => performance.now() - began};
+    grey: 90, hidden: false, works: {left: 'retract', right: 'remove'}, effects: {}, moves: {}, movedAt: {}, scrollable: true, onKey: null, slowCapture: 0, failCapture: null, loseUps: 0, setting: '4', focus: null, moveLabel: null, at: () => performance.now() - began};
   let last = began;
   const step = () => {
     const now = performance.now(), dt = (now - last) / 1000, h = s.hands[s.selected];
@@ -144,12 +166,12 @@ function fakeApp() {
     h.depth -= 5 * dt * (down.has('KeyW') - down.has('KeyS'));
   };
   const cardOf = slot => ({tool: s.hands[slot].tool, state: 'Inserted · ' + (slot === s.selected && down.has('Space') ? 'active' : 'inactive'),
-    lines: [...(slot === s.selected ? [line('depth', s.hands[slot].depth > .3 ? `Surface ${s.hands[slot].depth.toFixed(1)} mm ahead` : 'Touching · tissue 0.01 N')] : []), ...(slot === 'left' && s.holding ? [line('holding', s.holding)] : []), ...(slot === 'right' && s.refusal ? [line('effect', s.refusal, {refused: true})] : [])]});
+    lines: [...(slot === s.selected ? [line('depth', s.hands[slot].depth > .3 ? `Surface ${s.hands[slot].depth.toFixed(1)} mm ahead` : 'Touching · tissue 0.01 N')] : []), ...(slot === 'left' && s.holding ? [line('holding', s.holding)] : []), ...(s.effects[slot] ? [line('effect', s.effects[slot], {tone: 'effect'})] : []), ...(slot === 'right' && s.refusal ? [line('effect', s.refusal, {refused: true})] : [])]});
   const drawn = slot => s.hidden ? {tip: null, enters: [s.hands[slot].x + 9, s.hands[slot].y]} : {tip: [Math.round(s.hands[slot].x), Math.round(s.hands[slot].y)]}, tips = () => Object.fromEntries(['left', 'right'].map(slot => [slot, drawn(slot).tip]));
   const controls = {'right hand': ['card', [150, 200]], 'left hand': ['card', [150, 240]], Reset: ['sandbox', [150, 20]], Scalpel: ['tray', [150, 300]], Far: ['tray', [150, 350]], Cases: ['other', [50, 50]], 'Jaw opening · mm': ['toolSettings', [150, 400]]};
   const described = label => { const region = controls[label][0]; return {id: Object.keys(controls).indexOf(label) + 1, label, region, tag: region === 'toolSettings' ? 'input' : 'button', type: region === 'toolSettings' ? 'number' : '', off: false}; };
   const where = label => label === s.moveLabel?.label && s.at() > s.moveLabel.after ? [150, 500] : controls[label][1];
-  const hands = () => ({left: cardOf('left'), right: cardOf('right')}), look = () => ({hands: hands(), tag: cardOf(s.selected).lines[0].text, mode: 'Operate', selected: s.selected, tips: tips(), view: 'v'});
+  const hands = () => ({left: cardOf('left'), right: cardOf('right')}), look = () => ({hands: hands(), tag: cardOf(s.selected).lines[0].text, mode: 'Operate', selected: s.selected, tips: tips(), view: 'v', works: s.works, moved: ['left', 'right'].filter(slot => Object.values(s.moves).includes(slot) || performance.now() - s.movedAt[slot] < 1750)});
   const eyes = {
     look: slot => slot ? {...cardOf(slot), tag: null, selected: s.selected, mode: 'Operate', drawn: drawn(slot)} : look(), cards: () => ({hands: hands()}), tips, hand: () => s.selected, cardOf: () => ({seen: true}), scrolled: () => '0',
     heard: () => [], seconds: () => +(s.at() / 1000).toFixed(1), paused: () => false, held: () => ({keys: [...down], buttons: s.buttons}),
@@ -176,9 +198,9 @@ function fakeApp() {
       sent.push({method, at: s.at(), ...p});
       if (method === 'insertText') s.setting = p.text;
       if (method !== 'dispatchKeyEvent') return;
-      if (p.type === 'keyDown') { if (p.text && s.focus) s.setting = sent.at(-2)?.typed ? s.setting + p.text : p.text; sent.at(-1).typed = !!p.text; if (p.code) down.add(p.code); if (p.code === 'Tab') s.selected = s.selected === 'left' ? 'right' : 'left'; s.onKey?.(p.code); }
+      if (p.type === 'keyDown') { if (p.text && s.focus) s.setting = sent.at(-2)?.typed ? s.setting + p.text : p.text; sent.at(-1).typed = !!p.text; if (p.code) down.add(p.code); if (/^Arrow|^Key[WSQE]$/.test(p.code)) s.moves[p.code] = s.selected; if (p.code === 'Tab') s.selected = s.selected === 'left' ? 'right' : 'left'; s.onKey?.(p.code); }
       else if (s.loseUps-- > 0) throw Error('no answer');
-      else { if (sent.at(-2)?.typed) sent.at(-1).typed = true; down.delete(p.code); }
+      else { if (sent.at(-2)?.typed) sent.at(-1).typed = true; if (s.moves[p.code]) s.movedAt[s.moves[p.code]] = performance.now(); delete s.moves[p.code]; down.delete(p.code); }
     }};
 }
 async function withBridge(options, work) {
@@ -259,6 +281,36 @@ test('T1: a lost hold, another tool in the hand or tissue changed without power 
     setTimeout(() => change(app), 250);
     const act = await tell('act', {events: [{key: 'space', ms: 1500}, {key: 'W', ms: 500}]});
     assert.equal(act.status, 'stopped'); assert.match(act.ended, words); assert.equal(app.down.size, 0); assert.equal(pressed(app, 'KeyW').length, 0);
+  });
+});
+test('a blade goes on cutting while its hand is moved: the stroke runs to its end, a feed ends on the bite, and the other hand, a rest and a Bring are no strokes', async () => {
+  // [tool's effect, whose card, when, what is sent, how it ends]
+  const stroke = {events: [{key: 'W', ms: 300}, {key: 'right', ms: 1500}]}, held = app => app.sent.findLast(e => e.type === 'keyUp' && e.code === 'ArrowRight').at - app.sent.findLast(e => e.type === 'keyDown' && e.code === 'ArrowRight').at;
+  for (const [effect, slot, after, cmd, args, ended] of [['incise', 'right', 200, 'act', stroke, /^done$/], ['dissect', 'right', 900, 'act', stroke, /^done$/], ['elevate', 'right', 900, 'act', stroke, /^done$/], ['grasp', 'right', 900, 'act', stroke, /^done$/],
+    ['incise', 'left', 900, 'act', stroke, /no power on \(left hand/], ['remove', 'right', 900, 'act', stroke, /no power on \(right hand/], ['incise', 'right', 300, 'act', {events: [{key: 'I'}, {wait: 1000}]}, /no power on \(right hand/], ['incise', 'right', 300, 'act', {events: [{key: 'F'}]}, /no power on \(right hand/],
+    ['incise', 'right', 300, 'feed', {hand: 'right', key: 'W', until: 'touch', maxS: 5}, /^contact: Removed tissue/], ['incise', 'right', 300, 'feed', {hand: 'right', key: 'W', until: 'none', maxS: 1}, /^done$/]])
+    await withBridge({}, async ({app, tell}) => {
+      app.works = {left: effect, right: effect};
+      await tell('observe'); setTimeout(() => { app.effects = {[slot]: 'Removed tissue.'}; }, after);
+      const o = await tell(cmd, args), what = `${effect}, ${slot} card, ${cmd} ${JSON.stringify(args)}: ${o.ended}`;
+      assert.match(o.ended, ended, what); assert.equal(o.status, /done|contact/.test(ended.source) ? 'done' : 'stopped', what); assert.equal(app.down.size, 0);
+      if (args === stroke) assert.equal(held(app) > 1400, o.status === 'done', what);
+      if (cmd === 'feed' && args.until === 'touch') assert.ok(app.hands.right.depth > 3, 'it stops at the bite, not at the end of its travel');
+    });
+});
+test('a command cut short by the simulation falling behind says so, how far it got and how to go on', async () => {
+  const late = async (app, tell, cmd, args) => { app.refusal = null; await tell('observe'); setTimeout(() => { app.refusal = 'Simulation behind'; }, 1100); return tell(cmd, args); };
+  await withBridge({}, async ({app, tell}) => {
+    let o = await late(app, tell, 'act', {events: [{key: 'W', ms: 300}, {key: 'right', ms: 4000}], maxS: 5});
+    assert.equal(o.status, 'stopped'); assert.match(o.ended, /^simulation behind: .* cut short [\d.]+ s into 4\.3 s, in event 2 of 2 \(right held [\d.]+ of 4 s\)\. .*Observe until/);
+    assert.ok(o.heldS > .8 && o.heldS < 2.5 && o.key.heldS < o.heldS && o.key.ofS === 4, JSON.stringify(o.key)); assert.equal(app.down.size, 0);
+    o = await late(app, tell, 'feed', {hand: 'right', key: 'S', until: 'none', maxS: 3});
+    assert.match(o.ended, /^simulation behind: .* cut short [\d.]+ s into 3 s\./); assert.ok(o.heldS < 2.5);
+    app.hands.right.depth = 6;
+    o = await late(app, tell, 'stroke', {hand: 'right', path: [[app.hands.right.x + 150, app.hands.right.y]], maxS: 10});
+    assert.match(o.ended, /^simulation behind: .* cut short after \d+ of 150 px\./); assert.equal(o.ofPx, 150);
+    // Sent into one that is behind already, power is not taken on, and nothing was cut short.
+    o = await tell('act', {events: [{key: 'space', ms: 300}]}); assert.equal(o.status, 'REFUSED'); assert.ok(!/cut short/.test(o.ended) && !('heldS' in o), JSON.stringify(o.ended));
   });
 });
 test('A1: a cancel lets go of a G that is down, and a refusal of what a hold was to keep', async () => {
@@ -571,6 +623,19 @@ function windowChecks() {
       out.lines.push([name, status, ended, observation.screen.hands.left.lines]);
       await js(`q('.put').outerHTML = '<small class="sandbox-effect is-effect" title="SECRET">Hold taken.</small>'`); await tell('observe');
     }
+    // Which hand the inputs move, by the page's own events, and a blade's cut on either card meanwhile.
+    out.blade = [];
+    await js(`window.__episodeHarness.lastView = {catalog: [{id: 'x', effect: 'incise'}, {id: 'y', effect: 'retract'}]};
+      window.addEventListener('keydown', e => { if (e.code === 'Tab') { e.preventDefault(); for (const b of document.querySelectorAll('.sandbox-hand-pick')) b.setAttribute('aria-pressed', String(b.getAttribute('aria-pressed') !== 'true')); } })`);
+    const roll = [{key: 'q', ms: 500}, {wait: 400}], tabbed = [{down: 'w'}, {key: 'tab'}, {wait: 700}, {up: 'w'}, {key: 'tab'}];
+    for (const [what, slot, events, tool = 'x'] of [['moved', 'right', roll], ['the other hand', 'left', roll], ['at rest', 'right', [{wait: 900}]], ['dragged', 'right', [{drag: [[500, 400], [560, 420]], ms: 700}]], ['the view dragged', 'right', [{drag: [[500, 400], [560, 420]], ms: 700, button: 'right'}]],
+      ['held through Tab', 'right', tabbed], ['selected only', 'left', tabbed], ['wheel', 'right', [{wheel: 2, at: [500, 400]}, {wait: 700}]], ['a retractor', 'right', roll, 'y']]) {
+      await wait(1800); await js(`for (const p of Object.values(window.__episodeHarness.lastDrawnFrame.slots)) p.instrument = '${tool}'`); await tell('observe');
+      await js(`setTimeout(() => q('.sandbox-hand[data-hand=${slot}] .sandbox-hand-row').insertAdjacentHTML('afterend', '<small class="sandbox-effect is-effect bite">Removed tissue.</small>'), 450)`);
+      const o = await tell('act', {events}); out.blade.push([what, o.ended, 'works' in o.observation.screen || 'moved' in o.observation.screen]);
+      await js(`q('.bite')?.remove(); for (const b of document.querySelectorAll('.sandbox-hand-pick')) b.setAttribute('aria-pressed', String(b.closest('[data-hand]').dataset.hand === 'right'))`);
+    }
+    await js(`delete window.__episodeHarness.lastView; for (const p of Object.values(window.__episodeHarness.lastDrawnFrame.slots)) p.instrument = 'x'`); await tell('observe');
     out.tips = {};
     for (const cover of [.2, .8, 1.1, 5]) { await js(`cover = ${cover}`); out.tips[cover] = (await tell('observe')).observation.drawn; }
     await js('cover = null');
@@ -627,6 +692,8 @@ test('in a real hidden window: only words in sight, only tips in sight, a drag t
   const [inspection, soft, cut] = out.lines;
   assert.deepEqual(inspection, ['inspection', 'done', 'done', [{kind: 'inspection', text: 'At inspection · Cut bone visible'}]]); assert.deepEqual(soft.slice(0, 3), ['too soft', 'done', 'done']);
   assert.equal(cut[1], 'stopped'); assert.match(cut[2], /no power on \(left hand\): Cut tissue/);
+  const unasked = slot => `tissue was changed with no power on (${slot} hand): Removed tissue.`;
+  assert.deepEqual(out.blade, [['moved', 'done'], ['the other hand', unasked('left')], ['at rest', unasked('right')], ['dragged', 'done'], ['the view dragged', unasked('right')], ['held through Tab', 'done'], ['selected only', unasked('left')], ['wheel', 'done'], ['a retractor', unasked('right')]].map(row => [...row, false]));
   assert.equal(screen.selected, 'right'); assert.equal(screen.status, 'Running');
   assert.ok(screen.buttons.some(b => b.label === 'Withdraw left hand') && !screen.buttons.some(b => /pause|reset/i.test(b.label)));
   assert.ok(screen.tray.tools.length > 3 && screen.tray.tools.every(t => /^Tool \d\d$/.test(t.label) && /^does \d$/.test(t.does)));

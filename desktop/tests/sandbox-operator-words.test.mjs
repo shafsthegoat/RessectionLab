@@ -52,3 +52,22 @@ test('every removal the card can say is one, once: also with a stop, a feed or a
     [{text:'Cut along 8 mm.',tone:'effect'},'a blade'],[{text:'Removed under 0.1 mm³ of tissue. Then stopped with the guard foot against bone.',tone:'effect'},'with a stop'],[{text:holdEndText('GRIP_TEAR',false),tone:'none'},'a tear']])
     assert.match(ended([last(note)])??'',/no power on/,`${why}: ${note.text}`);
 });
+
+test('what a blade, scissors, an elevator or a forceps does by being moved ends nothing in the hand that is moved, and everything else on that card still does',()=>{
+  const moves={status:'applied',operation:'move'},applies={status:'applied',operation:'apply',materialChanged:true};
+  // [effect of the tool in the catalogue, its name, a sentence of the page]
+  const said=[['incise','Scalpel',effectNote({...moves,removedSubSamples:3})],['incise','Scalpel',effectNote(applies,{effect:'incise'})],['incise','Scalpel',{text:'Cut along 8 mm.',tone:'effect'}],
+    ['transect','Micro scissors',effectNote(applies,{effect:'transect'})],['sheet_cut','Dural scissors',effectNote(applies,{effect:'sheet_cut'})],['elevate','Periosteal elevator',effectNote({...moves,removedCells:2})],
+    ['dissect','Microsurgical dissector',effectNote({...moves,removedCells:2})],['grasp','Tumor forceps',{text:holdEndText('GRIP_TEAR',false),tone:'none'}]];
+  const put=(tool,works,moved,...lines)=>({hands:{left:{tool,state:'Inserted · inactive',lines:[]},right:{tool,state:'Inserted · inactive',lines}},works:{left:works,right:works},moved});
+  for(const [works,tool,note] of said){
+    const was=put(tool,works,[]),line=last(note);
+    assert.equal(trouble(was,put(tool,works,['right'],line)),null,`${tool}: ${note.text}`);
+    for(const moved of [[],['left']])assert.match(trouble(was,put(tool,works,moved,line)),/no power on \(right hand\)/,`${tool}, moved ${moved}: ${note.text}`);
+    assert.match(trouble(was,put(tool,'retract',['right'],line)),/no power on/,note.text);
+    // Held tissue that is lost with it still ends the command, as the loss of the hold.
+    assert.match(trouble({...was,hands:{...was.hands,right:{...was.hands.right,lines:[{kind:'holding',text:'Attached tissue · 0.8 N'}]}}},put(tool,works,['right'],line)),/no longer holds/,tool);
+    for(const [text,ends] of [['Simulation behind',/^simulation behind$/],['Refused: outside the exposed region.',/^refused/]])assert.match(trouble(was,put(tool,works,['right'],line,{kind:'effect',tone:'refused',text,refused:true})),ends);
+    assert.match(trouble(was,put(tool,works,['right'],line,{kind:'injury',text:'Simulated vessel injury'})),/vessel injury/);
+  }
+});
