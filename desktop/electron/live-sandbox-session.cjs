@@ -3202,6 +3202,12 @@ async function sandboxSession(ctx) {
             out.resetsTaken = out.resets.length;
           }
         };
+        // --steps p: a live operator, a separate agent, chooses every input from what the window shows (sandbox-operator.cjs).
+        if (stepFilter?.includes('p')) {
+          await run('p', () => phase('operate', 'p', async () => { out.operator = await require('./sandbox-operator.cjs').serve({js, send, capture: ctx.capture, size, over: () => Date.now() >= until_()}, ctx.operator); }));
+          if (out.operator) record('p', true);
+          break;
+        }
         await resets();
         await run('a', () => stepA(spec));
         if (extraction) { await run('x', () => phase('extraction', 'x', stepExtraction)); break; }
@@ -3366,7 +3372,7 @@ async function sandboxSession(ctx) {
     out.steps = finalizeSteps(sessionEpisodes);
     out.programme = {steps: out.steps, holdKind: out.holdKind ?? null, resets: out.resets.length, resetsRequired: wanted('j') ? scenarioLib.resetPlan(durationS).length : 0,
       leftAndReturned: !!out.leftAndReturned, revisit: !!out.steps.g?.okCount, requestedSteps: stepFilter, ...(operation ? {sequence: target ? OPERATION_STEPS.filter(step => cross || resting ? 'abcr'.includes(step.id) : step.id !== 'k') : OPERATION_STEPS} : {})};
-    out.completed = !out.error && (ctx.resetCycles > 0 ? out.resetCycles?.length > ctx.resetCycles : out.compared || out.end.wallS >= durationS - 2);
+    out.completed = !out.error && (ctx.resetCycles > 0 ? out.resetCycles?.length > ctx.resetCycles : out.compared || !!out.operator?.ended || out.end.wallS >= durationS - 2);
     out.gates = scenarioLib.evaluateSessionGates({requestedS: durationS, runKind: out.runKind, completed: out.completed, error: out.error, programme: out.programme, total: out.total, windows: out.windows,
       backlog: out.backlog, memory: out.memory, accounting: out.accounting, firstVisibleAccounting: out.firstVisibleAccounting, fieldOrCardAccounting: out.fieldOrCardAccounting, responseAccounting: out.responseAccounting, persistence: out.persistence});
     const totalNoProbe = metricsLib.sessionRangeMetrics(data, [[t0, t1]], excluded.concat(probeRanges));
