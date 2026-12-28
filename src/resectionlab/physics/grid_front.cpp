@@ -37,6 +37,10 @@ MaterialGrid::Front MaterialGrid::tool_front(World& world, int slot, std::uint32
     const double h = std::min({sp.x, sp.y, sp.z}) / GRID_N;
     const double tol = contact ? contact->parameters().stiffToleranceMm : .05;
     const double reach = 127. * uncut_quantum();
+    const bool punch = slot >= 0 && cause == CAUSE_EDGE &&
+        parameter(scene_->instrument(world.hands().hand[slot].instrument)->numbers, "biteRevision") == 1.;
+    std::set<std::uint16_t> bitten;
+    if (punch) for (const auto& e : edits) bitten.insert(label(e.cell));
     // Include the positive side and already cleared neighbours. The physical
     // journal must still contain exactly the cells that lost material.
     std::map<std::int64_t, std::uint64_t> taken;
@@ -50,6 +54,7 @@ MaterialGrid::Front MaterialGrid::tool_front(World& world, int slot, std::uint32
                 for (auto k = std::max<std::int64_t>(0, ijk[2] - radius); k <= ijk[2] + radius && k < nk_; ++k) {
                     const auto c = cell_of(i, j, k);
                     if (!label(c) || owner(c)) continue;
+                    if (punch && !bitten.count(label(c))) continue;
                     const auto& m = cutting->material(label(c));
                     if ((cause == CAUSE_FRAGMENTATION && !(m.fragmentation > 0.)) ||
                         (cause == CAUSE_EDGE && !m.edgeCuttable) || (cause == CAUSE_PUNCTURE && !m.punctures)) continue;
@@ -185,7 +190,12 @@ MaterialGrid::Front MaterialGrid::tool_front(World& world, int slot, std::uint32
         return out;
     }
     std::vector<ToolSolid> solids;
-    if (cause == CAUSE_EDGE || cause == CAUSE_ROTARY) {
+    if (punch) {
+        // The ram has not yet closed in book(). Sample the complete paid
+        // stroke in the same current frame as the retained sample query.
+        const auto bore = punch_throat(shape, pose, cutting->hand(slot).jawAperture);
+        solids.push_back({true, bore.a, bore.b, bore.radius});
+    } else if (cause == CAUSE_EDGE || cause == CAUSE_ROTARY) {
         const auto& cut = cutting->hand(slot);
         const bool flankOnly = cause == CAUSE_ROTARY &&
             parameter(scene_->instrument(hand.instrument)->numbers, "rotaryRevision") == 3.;

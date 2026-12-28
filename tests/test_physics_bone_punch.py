@@ -102,6 +102,19 @@ def test_bad_capacity_is_not_an_unlimited_bite():
         ledge(tool=dict(pw.bone_punch_input(), biteForceN=0.))
 
 
+def test_punch_front_uses_the_bite_radius_above_the_shoe():
+    w = ledge()
+    squeeze(w)
+    # At mid-thickness the closest bound is the wall of the bite.
+    cells = np.ravel_multi_index(([6, 7, 8], [6]*3, [7]*3), (12, 12, 26))
+    _, raw = w.grid.wall_rows(cells)
+    q = w.grid.uncut_quantum
+    front = raw[:, 19:].copy().view(np.int8).reshape(12, 4, 4) * q
+    x, y = (np.arange(12) + .5) / 8., (np.arange(4) + .5) / 8.
+    expected = np.clip(np.hypot(x[:, None] - .45, y[None, :]) - .5, -127*q, 127*q)
+    assert np.abs(front - expected[:, :, None]).max() <= q
+
+
 def test_a_held_press_does_not_mill_and_release_reopens():
     w = ledge()
     w.set_goal(dict(kind='steer', slot='right', velocityMmPerSecond=[0., 0., 0.],
