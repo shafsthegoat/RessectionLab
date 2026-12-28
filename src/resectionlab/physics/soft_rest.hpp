@@ -118,6 +118,7 @@
     // ASSUMED: the largest travel of a held layer's two-state contact flicker taken as rest. A few contact points of a folded
     // hinge change their partner every tick, 0.03 mm each way, about a place that does not move.
     static constexpr double HELD_FLICKER_MM = .05;
+    static constexpr double HELD_STILL_MM = .002;
     static constexpr double FLICKER_MM = 1e-4;   // S4: the largest travel of a two-state active-set flicker taken as rest   // a quiet step moving no node farther than this returns the region to rest
     static constexpr double STILL_MM = 1e-3;     // failure 6: a sheet no farther than this from the scan sits as scanned
     // Only multi-step transactions need copies. The ordinary step tests

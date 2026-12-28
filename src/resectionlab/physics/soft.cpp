@@ -1196,7 +1196,7 @@ void Soft::after_hands(World& world, double dt) {
                 // Failure revision 6: a sheet has no creep to follow, so what is left below FLICKER_MM is contact flicker.
                 const bool flicker = params_.failureRevision >= 6 && R.ratios.empty() && R.mobile.empty() &&
                                      travel <= Impl::FLICKER_MM;
-                if (travel <= Impl::REST_MM || cycle || flicker) {
+                if (travel <= Impl::REST_MM || cycle || flicker || (held && params_.failureRevision >= 8 && impl_->held_still(R))) {
                     for (auto& v : R.v) v = 0.;
                     R.atRest = true;
                     R.restHeld = impl_->rowsAct &&

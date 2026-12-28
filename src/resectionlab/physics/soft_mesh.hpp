@@ -698,6 +698,22 @@
 
     std::int64_t maxElements = 8000;
     bool followHeld = false;
+    // A held layer rests once its tissue as a whole stands still: the root mean square travel by mass is below HELD_STILL_MM in
+    // this tick and over the last three. A chip of a few samples in a crease of a flap goes on changing the corner of the bed it
+    // bears on for ever, and kept two thousand elements awake.
+    static bool held_still(const Region& R) {
+        const auto rms = [&](const std::vector<double>& a, const std::vector<double>& b) {
+            double sum = 0., mass = 0.;
+            for (std::size_t i = 0; i < a.size(); ++i) {
+                sum += R.nodeMassKg[i / 3] * (a[i] - b[i]) * (a[i] - b[i]);
+                mass += R.nodeMassKg[i / 3] / 3.;
+            }
+            return mass > 0. ? std::sqrt(sum / mass) : 0.;
+        };
+        const auto& h = R.history;
+        return h.size() >= 4 && h[3].size() == h[0].size() && h[1].size() == h[0].size() && R.nodeMassKg.size() * 3 == h[0].size() &&
+               rms(h[0], h[1]) <= HELD_STILL_MM && rms(h[0], h[3]) <= HELD_STILL_MM;
+    }
     // An elastic layer that a hold keeps off its place.
     bool held_layer(const Region& R) const { return followHeld && !R.holds.empty() && R.ratios.empty() && !R.in->ogden(); }
     // Which rows a layer bears on retained material with. By default the nearest retained sub-sample gives a row its

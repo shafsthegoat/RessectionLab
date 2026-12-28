@@ -1957,6 +1957,31 @@ def test_a_flap_peeled_off_a_bed_and_left_on_its_line_comes_to_rest(bed):
     assert w.soft.report('sheet')['rounds'] == 0 and awake < 200 and angle > 45.
 
 
+def test_odd_samples_in_the_crease_do_not_keep_a_held_flap_awake():
+    """A cut leaves odd samples under a flap. In the crease they change what they bear on every tick for ever, by more than the
+    tissue moves; the flap rests once its tissue as a whole stands still. Pulled again it moves."""
+    w = tongues(bed=.1, failure=8, stayPullN=2.5, stayStrengthN=20.)
+    rng = np.random.default_rng(0)
+    for i in range(30, 40):
+        for j in range(4, 12):
+            bits = sum(1 << s for s in range(64) if s & 3 < 2 and rng.random() > .1)
+            w.grid.clear(int(np.ravel_multi_index((i, j, 6), (62, 16, 24))), bits)
+    reflect(w)
+    awake = 0
+    for _ in range(200):
+        assert not w.tick()['holdEnds']
+        awake += w.soft.report('sheet')['rounds'] > 0
+    angle, there = tongue(w)
+    print('awake', awake, 'angle', angle)
+    assert awake < 60 and w.soft.report('sheet')['rounds'] == 0 and angle > 45.
+    take_back(w)
+    end = np.asarray(w.stays()[0]['end'])
+    move(w, 'right', end + [0., 0., 4.], 15.)
+    for _ in range(40):
+        w.tick()
+    assert np.linalg.norm(tongue(w)[1] - there) > .2
+
+
 @pytest.mark.parametrize('height', [0., 6.])
 def test_tissue_is_found_where_it_is_as_by_the_wide_search(monkeypatch, height):
     """The search of the displaced elements finds the samples the rest-space search finds, in the same order."""

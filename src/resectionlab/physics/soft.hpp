@@ -225,7 +225,7 @@ struct SoftParameters {
     std::uint32_t lawRevision = 1;  // 1: S5, 2: consistent rotations, 3: material tears, 4: layer contact
     std::uint32_t contactRevision = 1;
     std::uint32_t solverRevision = 1;  // S8 (linear law only): 1: S5's contact rounds, 2: inexact deciding rounds, 3: lagged Cholesky, 4: synchronous Cholesky
-    std::uint32_t failureRevision = 7; // new worlds; 1: historical, 2: atomic, 3: cold restart before arrest, 4: 3 with a converged flicker settle as rest and the held field's reaction after a stop, 5: 3 with the held field's reaction after a stop, 6: 5 with sheets that rest below 0.1 micrometre, 7: 6 with recovering tissue kept in the cover, 8: 7 with independent rigid corner faces on loaded elastic layers
+    std::uint32_t failureRevision = 7; // new worlds; 1: historical, 2: atomic, 3: cold restart before arrest, 4: 3 with a converged flicker settle as rest and the held field's reaction after a stop, 5: 3 with the held field's reaction after a stop, 6: 5 with sheets that rest below 0.1 micrometre, 7: 6 with recovering tissue kept in the cover, 8: 7 with independent rigid corner faces on loaded elastic layers, at rest once their tissue as a whole stands still
     std::uint32_t sheetRevision = 1;   // 2: condensed elastic bricks and persistent anatomy faces for dura and scalp
     // S16 (Soft model archive 19): 2 couples the regions named brain and dura through the pia-arachnoid complex on
     // intact interface cells, a persistent compliant bilateral spring per area replacing the dura's unilateral rows
