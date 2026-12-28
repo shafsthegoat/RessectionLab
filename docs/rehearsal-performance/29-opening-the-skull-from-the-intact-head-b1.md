@@ -292,7 +292,10 @@ evidence of space along the rest of the cut.
 follows the drawn pose of that instrument. A stopped drill can show its angle from the
 local perpendicular. Zero means square to the surrounding table. The estimate uses
 first hits on uncut bone within a 3.6 mm radius, sampled along the shaft at 49 places.
-It needs at least 12 hits, centroid within 1 mm, a well-conditioned fit and at most
+A ray through a cleared cover can reach the table. A cut through bone still
+invalidates that ray, so it cannot substitute a bore floor for the outer table.
+This also works while power is off. The fit needs at least 12 hits, centroid
+within 1 mm, a well-conditioned fit and at most
 0.6 mm RMS residual. Without enough surrounding bone the angle disappears. An empty
 sweep and a missing reading each leave breakthrough unknown.
 
@@ -314,6 +317,14 @@ The hand read *right craniotome · dura overloaded under the tool*. A warning wi
 a named hand remains possible where the measured contact cannot identify one.
 [Tests](../../tests/test_margin_readings.py) cover contact, air, signed tilts, both hands
 and restore. All readings are observations. No action is conditioned on them.
+
+For the [hidden hand-card check](../../desktop/tests/burr-contact-session.test.mjs)
+use an unassisted hidden operator take with an unpowered right or left drill.
+Use W to meet an intact table, back off, tilt with Shift and an arrow, and
+recontact with W before powering. After the take closes, from the repository
+root run `RESECTIONLAB_BURR_TOUCH_SPOOL=/path/to/spool node --test desktop/tests/burr-contact-session.test.mjs`.
+The check uses only the displayed card and delivered keys. It needs a changed
+angle on the same hand and saved app images. It does not steer the operator.
 
 **Bone punch in Sandbox.** With `RESECTIONLAB_NATIVE_BONE_PUNCH=1` a new native scene adds
 the Kerrison punch to the Bone tray. The saved instrument carries `biteRevision=1`,

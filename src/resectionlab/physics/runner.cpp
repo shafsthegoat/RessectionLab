@@ -117,7 +117,10 @@ struct LocalTable {
         }
         const auto cell = grid.cell_of(q[0], q[1], q[2]);
         const auto mask = grid.mask(cell);
-        if (pristine && mask != grid.rest_mask(cell)) return -1;
+        // A cut through the table must never substitute its floor for the
+        // original surface. Missing overlying soft tissue is air, however.
+        if (pristine && mask != grid.rest_mask(cell) &&
+            stop_body(scene, {grid.label(cell), Met::Still}) == StopBody::Bone) return -1;
         if (!(mask >> bit & 1u)) return 0;
         if (grid.owner(cell)) return -1;
         return stop_body(scene, {grid.label(cell), Met::Still}) == StopBody::Bone ? 1 : -1;

@@ -95,3 +95,54 @@ def test_foot_reading_distinguishes_a_stopped_toe_from_a_projecting_one(monkeypa
     assert 0. < wide['underEdgeMm'] <= .251 and 'overloadCount' not in wide
     assert abut['footAgainstBone'] and 'underEdgeMm' not in abut
     assert under['underEdgeMm'] > .5 and 'overloadCount' not in under
+
+
+def _drill_scene(monkeypatch, *, scalp=False):
+    import numpy as np
+    import test_physics_bone as bone
+    from test_physics_grasp import device
+    from test_physics_gravity import MATERIAL
+
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_ROTARY', '3')
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_ROTARY_UNLOAD', '2')
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_ROTARY_CONTACT', '2')
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_ROTARY_PUNCTURE', '2')
+    labels = np.zeros((30, 22, 26), np.uint16)
+    labels[:, :, 10:14] = 1
+    labels[:, :, 9] = 2
+    regions = [dict(id=1, material='bone', densityKgPerM3=1920., **bone.cut.params('bone')),
+               dict(id=2, material='dura', densityKgPerM3=1050., **bone.cut.params('dura', punctureStrengthMPa=1.e-6))]
+    soft = dict(regions=bone.pw.layer_regions(SimpleNamespace(scene=SimpleNamespace(regions=regions))))
+    if scalp:
+        labels[:, :, 18:20] = 3
+        regions.append(dict(id=3, material='scalp', densityKgPerM3=1050.))
+    bit = device('cranial_drill')
+    return bone.native.Scene(labels, np.eye(4), regions, [bit], MATERIAL, soft, [0., 0., 0.]), labels
+
+
+def test_unpowered_angle_sees_past_cleared_cover_but_never_uses_a_cut_floor(monkeypatch):
+    import numpy as np
+    import pytest
+    import test_physics_bone as bone
+    from scipy.spatial.transform import Rotation
+    from test_physics_grasp import goal
+
+    for tilt, cut_layer in [(0., False), (15., False), (0., True)]:
+        scene, labels = _drill_scene(monkeypatch, scalp=True)
+        w = bone.native.World(scene)
+        cells = np.flatnonzero(labels == 3)
+        if cut_layer:
+            top = np.arange(labels.size).reshape(labels.shape)[:, :, 13]
+            cells = np.r_[cells, top.ravel()]
+        w.grid.clear_cells(cells, np.full(len(cells), 2**64 - 1, np.uint64))
+        goal(w, 'exchange', instrument='cranial_drill')
+        q = (Rotation.from_rotvec([0., np.deg2rad(tilt), 0.]) * Rotation.from_quat(bone.cut.DOWN)).as_quat()
+        goal(w, 'place', pose=bone.cut.pose([17., 10., 17.], q))
+        bone.advance(w, [0., 0., -5.], 42)
+        hand = w.hands()[1]
+        assert not hand['active'] and hand['contact']
+        assert 'rotaryLoss' not in hand
+        if cut_layer:
+            assert 'tableAngleDeg' not in hand
+        else:
+            assert hand['tableAngleDeg'] == pytest.approx(tilt, abs=1.)
