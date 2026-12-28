@@ -1080,6 +1080,19 @@ waiting for the view and between poses. It answers `BRING_CANCELLED` or
 read can still take time to finish. No tick is skipped or rescheduled.
 Touch and working-space queries keep their own rules.
 
+For a hand already in the field the direct return uses the actual jaw opening.
+A narrow capsule can pass entirely through a stiff fold without ever exceeding
+the usual 0.7 mm grid allowance. Where that allowance leaves less than a 0.22 mm
+probe radius, the planner checks the capsule against the contact tolerance
+instead. The sweep follows translation and turn at the Bring rates, including
+a turn in place. It bounds motion between samples and refines possible hits
+against stiff samples and displaced flaps. A capsule can back out of existing
+contact. A graze within a quarter of the contact tolerance may cause an
+unnecessary detour. A blocked direct return still needs a clear exterior
+approach. This check changes neither exterior sweeps nor contact.
+`RESECTIONLAB_REFERENCE_PATHS=bring-route-grid-allowance` selects the previous
+direct check. See `tests/test_physics_clearance.py -k thin`.
+
 Where the native binding supports it, every deformed sweep of a surface
 search reads the same restored snapshot under the view lock, with the GIL
 released. `RESECTIONLAB_REFERENCE_PATHS=bring-live-sweeps` selects the earlier

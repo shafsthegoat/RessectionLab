@@ -297,32 +297,93 @@ def approach_clearance(scene, world, slot, instrument, standoff_pose, axis, othe
     return {'clear': blocker is None, 'minGapMm': None if math.isinf(min_gap) else float(min_gap), 'blocker': blocker, 'at': at}
 
 
+def _thin_route_blocked(world, pose_rows, indices, reach, travel, turn, begin, end, tolerance, initial):
+    """Cover the interval with the midpoint capsules enlarged by a bound on either endpoint's travel.
+    Refine only possible hits. The direct move can turn in place and may finish turning before it stops translating.
+    """
+    check_bring()
+    mid = (begin + end) * .5
+    rows = pose_rows(mid)[indices].copy()
+    margin = (travel + turn * reach) * ((end - begin) * .5)
+    rows[:, 6] += margin
+    # A hand starting in contact can leave it. Never lend another capsule that allowance.
+    rows[:, 6] -= initial - tolerance
+    depth = anatomy_penetration(world, rows, np.zeros(3), distal_mm=math.inf)
+    if depth <= tolerance + 1.e-10:
+        return False
+    if depth > tolerance + max(margin) + 1.e-10:
+        return True  # already deeper than allowed at the midpoint
+    if max(margin) <= tolerance * .25:
+        # A conservative refusal near a grazing sample, except while withdrawing from existing contact.
+        if not np.any(initial > tolerance):
+            return True
+        last = pose_rows(end)[indices].copy()
+        last[:, 6] -= initial - tolerance
+        return anatomy_penetration(world, last, np.zeros(3), distal_mm=math.inf) > tolerance + 1.e-10
+    return any(_thin_route_blocked(world, pose_rows, indices, reach, travel, turn, lo, hi, tolerance, initial)
+               for lo, hi in ((begin, mid), (mid, end)))
+
+
 def route_clearance(scene, world, instrument, start_pose, goal_pose, others, *, step_mm=1.5):
-    """The straight way a hand already in the field takes to ``goal_pose`` (the controls' ``move`` goal: position and orientation turn together
-    along the line): the smallest gap to the other tools over poses every ``step_mm``, and the blocker and distance along the way where it first
-    is closer than ``CLEARANCE_MARGIN_MM``. Same answer shape as ``approach_clearance``."""
+    """Check an inserted hand's direct Bring, including narrow parts that could never exceed the grid allowance.
+    Same answer shape as approach_clearance. The previous sampled sweep is selectable with bring-route-grid-allowance.
+    """
     a, b = np.asarray(start_pose['position'], float), np.asarray(goal_pose['position'], float)
     qa, qb = _unit(start_pose['quaternion']), _unit(goal_pose['quaternion'])
     if float(np.dot(qa, qb)) < 0.:
         qb = -qb
     length = float(np.linalg.norm(b - a))
-    count = max(1, int(math.ceil(length / step_mm)))
     min_gap, blocker, at = math.inf, None, None
-    # Where the hand already is, it already is: only a way that goes deeper into stiff anatomy than its start (and than the limit) is blocked.
-    distal = DISTAL_MM if reference_paths.use_reference('bring-capsules-only') else math.inf
-    allowed = max(ROUTE_PENETRATION_MM, anatomy_penetration(world, tool_rows(scene, instrument, start_pose), a, distal_mm=distal) + .25)
+    old = reference_paths.use_reference('bring-capsules-only')
+    distal = DISTAL_MM if old else math.inf
+    old = old or reference_paths.use_reference('bring-route-grid-allowance')
+    aperture = None if old else start_pose.get('jawOpeningMm')
+    start = tool_rows(scene, instrument, {k: start_pose[k] for k in ('position', 'quaternion')}, aperture)
+    allowed = max(ROUTE_PENETRATION_MM, anatomy_penetration(world, start, a, distal_mm=distal) + .25)
+    # Use the same probe floor as surgical_freedom. A narrower axis test could fall between grid samples.
+    thin = np.flatnonzero((start[:, 6] > 0.) & (start[:, 6] < ROUTE_PENETRATION_MM + FREEDOM_PROBE_MM))
+    sweep = not old and len(thin) > 0 and getattr(world, 'grid', None) is not None
+    distance = length
+    if sweep:
+        tolerance = world.contact.parameters()['stiffToleranceMm'] if getattr(world, 'contact', None) else .05
+        initial = np.array([max(tolerance, anatomy_penetration(world, [row], a, distal_mm=math.inf)) for row in start[thin]])
+        reach = np.linalg.norm(start[thin, :6].reshape(-1, 2, 3) - a, axis=2).max(axis=1)
+        half = math.acos(min(1., float(qa @ qb)))
+        # Native move without pivot (hands.cpp steer_pose). The Bring defaults are 15 mm/s and 30 degrees/s.
+        turn_distance = math.degrees(2 * half) * 15. / 30.
+        distance = max(length, turn_distance)
+        turn = math.radians(30. / 15.) * distance if half else 0.
+
+    def position(t):
+        fraction = min(1., t * distance / length) if sweep and length else t
+        return a + (b - a) * fraction
+
+    def pose_rows(t):
+        if sweep and half > 1.e-8:
+            theta = half * min(1., t * distance / turn_distance)
+            q = qa * math.sin(half - theta) + qb * math.sin(theta)
+        else:
+            q = qa + (qb - qa) * t
+        return tool_rows(scene, instrument, {'position': position(t).tolist(), 'quaternion': _unit(q).tolist()}, aperture)
+
+    count = max(1, int(math.ceil(distance / step_mm)))
     for i in range(count + 1):
         check_bring()
         t = i / count
-        pose = {'position': (a + (b - a) * t).tolist(), 'quaternion': _unit(qa + (qb - qa) * t).tolist()}
-        rows = tool_rows(scene, instrument, pose)
+        rows = pose_rows(t)
+        along = min(t * distance, length)
         for name, other in others:
             gap = rows_gap(rows, other)
             min_gap = min(min_gap, gap)
             if gap < CLEARANCE_MARGIN_MM and blocker is None:
-                blocker, at = name, t * length
-        if blocker is None and anatomy_penetration(world, rows, np.asarray(pose['position'], float), distal_mm=distal) > allowed:
-            blocker, at = OPENING_ANATOMY, t * length
+                blocker, at = name, along
+        if blocker is None and anatomy_penetration(world, rows, position(t), distal_mm=distal) > allowed:
+            blocker, at = OPENING_ANATOMY, along
+        if blocker is None and sweep and i:
+            if _thin_route_blocked(world, pose_rows, thin, reach, distance if length else 0., turn, (i - 1) / count, t, tolerance, initial):
+                blocker, at = OPENING_ANATOMY, along
+            elif np.any(initial > tolerance):
+                initial = np.array([max(tolerance, anatomy_penetration(world, [row], a, distal_mm=math.inf)) for row in rows[thin]])
         if blocker is not None:
             break
     return {'clear': blocker is None, 'minGapMm': None if math.isinf(min_gap) else float(min_gap), 'blocker': blocker, 'at': at}
@@ -402,7 +463,7 @@ def choose_site(scene, world, slot, candidates, point, outward, roll_quaternion=
             via_exterior = False
             gap = result['minGapMm']
             if inserted:
-                direct = route_clearance(scene, world, instrument, {'position': hand['position'], 'quaternion': hand['quaternion']}, pose, others)
+                direct = route_clearance(scene, world, instrument, hand, pose, others)
                 tried[-1]['direct'] = direct
                 if direct['clear']:
                     gap = min(gap, direct['minGapMm']) if direct['minGapMm'] is not None and gap is not None else gap
@@ -1395,7 +1456,7 @@ def _yielding_way(scene, geometry, world, instrument, inserted, hand, others, po
             continue
         via_exterior, gap = False, result['minGapMm']
         if inserted:
-            direct = route_clearance(scene, world, instrument, {'position': hand['position'], 'quaternion': hand['quaternion']}, pose, others)
+            direct = route_clearance(scene, world, instrument, hand, pose, others)
             via_exterior = not direct['clear']
         cost = TILT_COST_MM_PER_DEG * tilt + SOFT_COST_MM * result['softMm'] + (EXTERIOR_COST_MM if via_exterior else 0.)
         if best is None or cost < best['costMm']:
@@ -1511,7 +1572,7 @@ def choose_surface(scene, geometry, world, slot, point, outward=None, roll_quate
                 pose, result, back = farther, retry, BORE_SECTION_MM
         via_exterior, gap = False, result['minGapMm']
         if inserted:
-            direct = route_clearance(scene, world, instrument, {'position': hand['position'], 'quaternion': hand['quaternion']}, pose, others)
+            direct = route_clearance(scene, world, instrument, hand, pose, others)
             tried[-1]['direct'] = direct
             if direct['clear']:
                 gap = min(gap, direct['minGapMm']) if direct['minGapMm'] is not None and gap is not None else gap
