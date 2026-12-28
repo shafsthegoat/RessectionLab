@@ -154,6 +154,7 @@ async function startEngine() {
   engine.on('event', payload => {
     if(payload.event==='engineStopped')engineLost();
     if(episodeIpc.event(payload)||!window||window.isDestroyed())return;
+    if(payload.event==='engineStopped'&&payload.requested)return; // the page would ask for a new engine
     // The operation indicator consumes the terminal identity. The request
     // promise delivers the complete native reset view exactly once.
     const {event,op,id}=payload;

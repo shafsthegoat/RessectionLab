@@ -191,6 +191,11 @@ assert(!episodeMode || (stepping === 'r3-40' && !scenario && !plan && !gripPlan 
 assert(!episodeMode || (Number.isFinite(scenarioSeconds) && scenarioSeconds >= 20 && scenarioSeconds <= 1800), 'Use --duration between 20 and 1800 seconds');
 assert(!saveReopen || episodeMode, '--save-reopen requires --episode');
 assert(!sessionMode || sandboxMode, '--session is a --sandbox option');
+// Declared before the run and written into the record: the Resets that only warm up (the gate counts the ten after them), and the seconds at the start of each case
+// that the fit of retained memory leaves out.
+const resetWarmUps = Number(option('--reset-warm-ups') ?? 1), memoryWarmUpS = Number(option('--memory-warm-up-s') ?? 60);
+assert(Number.isInteger(resetWarmUps) && resetWarmUps >= 1 && resetWarmUps <= 20 && (!option('--reset-warm-ups') || Number(option('--reset-cycles') ?? 0) > 0), 'Use --reset-warm-ups between 1 and 20, with --reset-cycles');
+assert(Number.isFinite(memoryWarmUpS) && memoryWarmUpS >= 0, 'Use --memory-warm-up-s with zero or more seconds');
 const longestSession = operatorDir ? 21600 : Number(option('--reset-cycles') ?? 0) > 0 ? 2700 : 1800;
 assert(!sessionMode || (Number.isFinite(scenarioSeconds) && scenarioSeconds >= 30 && scenarioSeconds <= longestSession), `Use --duration between 30 and ${longestSession} seconds`);
 assert(!mixedSession || (sessionMode && !sessionSteps && !(Number(option('--reset-cycles') ?? 0) > 0)), '--mixed-session requires the full Sandbox session');
@@ -1466,7 +1471,7 @@ app.once('browser-window-created', (_, win) => {   // the app's own; the recorde
       // Physical footprint of the sidecar (what macOS charges the process: dirty plus compressed pages), beside its RSS.
       const sampleFootprint = async () => {
         const values = await readFootprints(sidecar.pids());
-        if (values.length && !values.includes(null)) memory.push({at: wall(), sidecarFootprint: Math.round(values.reduce((a, v) => a + v, 0) * 100) / 100});
+        if (values.length && !values.includes(null)) memory.push({at: wall(), sidecarFootprint: Math.round(values.reduce((a, v) => a + v.mib, 0) * 100) / 100});
       };
       let footprintBusy = false;
       const memoryTimer = setInterval(() => {
@@ -2044,7 +2049,7 @@ app.once('browser-window-created', (_, win) => {   // the app's own; the recorde
             sceneVessels: mixedSession ? (() => { try { return JSON.parse(execFileSync(path.join(process.cwd(), '.venv/bin/python'),
               ['-m', 'resectionlab.physics_vessel_targets', source], {encoding: 'utf8', timeout: 120000})); } catch { return []; } })() : [],
             heapUsage: () => wc.debugger.sendCommand('Runtime.getHeapUsage').catch(() => null),
-            resetCycles: Number(option('--reset-cycles') ?? 0), processes: () => ({app: app.getAppMetrics().map(m => ({pid: m.pid, type: m.type})), sidecar: sidecar.pids()}),
+            resetCycles: Number(option('--reset-cycles') ?? 0), resetWarmUps, memoryWarmUpS, processes: () => ({app: app.getAppMetrics().map(m => ({pid: m.pid, type: m.type})), sidecar: sidecar.pids()}),
             heapSnapshot: argv.includes('--heap-snapshots') ? cycle => wc.takeHeapSnapshot(path.join(output, 'reset-' + cycle + '.heapsnapshot')) : undefined,
             launch: {toRunningS: report.launchToRunningS}, film, persist: partial => { report.sandboxSession = slim(partial); persistSoon(); }});
           await readFieldDisplay();
@@ -2095,10 +2100,12 @@ app.once('browser-window-created', (_, win) => {   // the app's own; the recorde
             s.referencePaths = process.env.RESECTIONLAB_REFERENCE_PATHS ?? '';
             // The kernel's per-process high-water marks include short spikes
             // between samples. Query once after active work, before shutdown.
-            const pids = Object.keys(s.footprints?.at(-1)?.processes ?? {}).map(key => key.split('/')[1]);
+            const living = Object.entries(s.processesSeen ?? {}).filter(([, p]) => p.goneAt === null), pids = living.map(([key]) => key.split('/')[1]);
             if (process.platform === 'darwin' && pids.length && !s.highWater) try {
               s.highWater = JSON.parse(execFileSync(path.join(process.cwd(), '.venv/bin/python'),
                 ['-S','scripts/native_session_budget.py', '--footprints', ...pids.map(String)], {encoding:'utf8',timeout:5000}));
+              // One that ended after the last row, as the filming window does.
+              for (const [key, p] of living) if (!s.highWater[key.split('/')[1]]) p.goneAt = Date.now();
             } catch { s.highWater = null; }
             s.activeWindows = liveRender.activeWindows({...s, windowShown: report.windowShown}, rawTrace);
             require('./sandbox-session-trace.cjs').writeSessionTrace(output, rawTrace);

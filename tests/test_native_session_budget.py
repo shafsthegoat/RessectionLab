@@ -62,6 +62,25 @@ def test_rollup_uses_active_events_and_a4_receipts(tmp_path):
     assert result['memory']['completeRssSamples'] == 2
 
 
+def test_growth_over_resets_is_the_last_total_less_the_warm_one(tmp_path):
+    live, trace = fixture(tmp_path)
+    session = live['sandboxSession']
+
+    def row(at, page):
+        return {'at': at, 'processes': {'renderer/1': page, 'gpu/2': 200, 'main/3': 100, 'sidecar/4': 800}}
+
+    session['footprints'] = [row(0, 100) | {'sumMiB': 1200}]
+    session['resetCycles'] = [{'warmUp': i == 0, 'baselineDrawn': True, 'resetToVisibleMs': 900, 'afterReset': {'baselineDigest': 'same'},
+                               'restSamples': [row(i, 100 + 9 * i)] * 6} for i in range(11)]
+    session['resetStillRising'] = True  # a diagnostic, no gate
+    session['resetGrowthMiB'] = {'all': {'endLessStart': 999}}
+    assert summarize(tmp_path, live, trace)['gates']['resetGrowth'] == budget.PASS
+    session['resetCycles'][-1]['restSamples'] = [row(10, 201)] * 6
+    assert summarize(tmp_path, live, trace)['gates']['resetGrowth'] == budget.FAIL
+    session['resetCycles'].pop()
+    assert summarize(tmp_path, live, trace)['gates']['resetGrowth'] == budget.NOT_MEASURED
+
+
 def test_sustained_overspeed_backlog_and_total_rss(tmp_path):
     live, trace = fixture(tmp_path)
     session = live['sandboxSession']
