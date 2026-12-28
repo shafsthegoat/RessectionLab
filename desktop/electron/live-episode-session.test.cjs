@@ -44,6 +44,33 @@ test('an episode is visible at the fence of its first frame drawn whole, not whe
   } finally { Object.assign(globalThis, saved); }
 });
 
+test('both hands are recorded when asked for: every engine pose, and the pose each completed frame showed', () => {
+  const {installSessionRecorder} = require('./live-session-page.cjs');
+  const page = new EventTarget(), saved = {window: globalThis.window, document: globalThis.document};
+  Object.assign(globalThis, {window: {}, document: page});
+  try {
+    installSessionRecorder();
+    const s = window.__sandboxSession, send = (type, detail) => page.dispatchEvent(Object.assign(new Event(type), {detail}));
+    const hand = (x, more) => ({instrument: 'scalpel', position: [x, 0, 0], quaternion: [0, 0, 0, 1], active: false, inserted: true, ...more});
+    const pose = (quantum, slots) => send('surgical-accepted-pose', {loopId: 'a', quantum, simulatedS: quantum / 40, receivedAt: 1000 + quantum, inputSeq: 7, lagS: 0, slots});
+    const frame = (serial, revision, slots) => send('anatomy-frame', {serial, at: serial, submittedAt: serial + .5, engineFrame: {poseStateId: 'episode:a:' + revision, poseRevision: revision, slots}});
+    pose(1, {left: hand(1), right: hand(2)}); frame(1, 1, {left: hand(1), right: hand(2)});
+    assert.equal(s.handPoses, undefined, 'nothing is kept unless it is asked for');
+    s.recordHands(); s.recordHands();
+    const moving = hand(3, {active: true, jawOpeningMm: 4, visible: true, grip: true, held: true, reactionN: .4, softReactionN: 0});
+    pose(2, {left: hand(1), right: moving}); pose(3, {left: hand(1), right: hand(5)});
+    frame(2, 2, {left: hand(1), right: moving}); frame(3, 3, {left: hand(1), right: hand(5)}); frame(4, null, null);
+    moving.position[0] = 99;   // the page goes on to use its own objects
+    send('anatomy-gpu', {serial: 2, completionAt: 12}); send('anatomy-gpu', {serial: 3, completionAt: 13, completed: false});
+    assert.deepEqual(s.handPoses.map(r => [r.at, r.loop, r.revision, r.simulatedS, r.inputSeq, r.slots.left.position[0], r.slots.right.position[0], r.slots.right.jawOpeningMm, r.slots.right.active]), [[1002, 0, 2, .05, 7, 1, 3, 4, true], [1003, 0, 3, .075, 7, 1, 5, null, false]]);
+    const forces = h => [h.grip, h.held, h.softReactionN, h.stopForceN, h.reactionN];
+    assert.deepEqual([forces(s.handPoses[0].slots.right), forces(s.handPoses[0].slots.left)], [[true, true, 0, null, .4], [null, null, null, null, null]], 'no force is not a force of zero');
+    assert.deepEqual(s.handFrames, [{serial: 2, startedAt: 2, submittedAt: 2.5, completedAt: 12, loop: 0, revision: 2, slots: {
+      left: {instrument: 'scalpel', position: [1, 0, 0], quaternion: [0, 0, 0, 1], active: false, inserted: true, visible: false},
+      right: {instrument: 'scalpel', position: [3, 0, 0], quaternion: [0, 0, 0, 1], active: true, inserted: true, visible: true}}}]);
+  } finally { Object.assign(globalThis, saved); }
+});
+
 test('vessel steering follows retained native samples with their current displacement', () => {
   const view = {scene: {regions: [{id: 8, material: 'vessel'}]}, deformation: {7: [1, -2, 3]},
     materialBoundaryV1: {nativeCutFront: 1, subSamplesPerAxis: 4, shape: [3, 2, 2],

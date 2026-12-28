@@ -125,6 +125,22 @@ test('the tool is drawn at the engine pose; interpolation is labelled and never 
   assert.deepEqual(track.drawn('right',5000,true).position,[0,0,4]);  // clamped at the newest engine pose
 });
 
+test('a slow drive does not hold the process that writes a session record, and the pages stay in order',async t=>{
+  const fs=(await import('node:fs')).default,h={longTasks:[],fieldStages:[],renderTasks:[],bandTasks:[]},s={poses:[],fences:[],stale:[],reduced:[],held:[],drawn:[],poseHolds:[]};
+  const pages=new SessionTrace(tmpdir(),code=>runInNewContext(code,{performance,setTimeout,window:{__episodeHarness:h,__sandboxSession:s}}),[]);
+  t.after(()=>pages.close());
+  const write=fs.promises.writeFile;let writing=0;
+  t.mock.method(fs.promises,'writeFile',async(...a)=>{writing++;await new Promise(done=>setTimeout(done,writing===1?120:5));return write(...a);});
+  t.mock.method(fs,'writeFileSync',()=>{throw Error('a synchronous write');});
+  s.fences.push(1);const first=pages.write();s.fences.push(2);
+  let turns=0;const beat=setInterval(()=>turns++,5);t.after(()=>clearInterval(beat));
+  await new Promise(done=>setTimeout(done,20));s.fences.push(3);const second=pages.write();
+  await Promise.all([first,second]);clearInterval(beat);
+  assert.ok(turns>5,'other work went on while the first page was being written');
+  t.mock.restoreAll();
+  assert.deepEqual((await pages.read(EpisodeResponseMeter,()=>({}),false)).trace.fences,[1,2,3]);
+});
+
 test('a session record waits for the drawn answer of an input given just before it is read',async t=>{
   const h={longTasks:[],fieldStages:[],renderTasks:[],bandTasks:[]},log={sent:[],fields:[],rates:[],poses:[],refused:0};
   const s={poses:[],fences:[],stale:[],reduced:[],held:[],drawn:[],poseHolds:[]},run={id:'a',log,meter:new EpisodeResponseMeter(log,{},'a'),poses:{newest:{inputSeq:4,quantum:9}}};

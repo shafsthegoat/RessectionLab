@@ -3278,7 +3278,7 @@ async function sandboxSession(ctx) {
     clearInterval(pageTimer);
     if (drain) await harvest('end');
     out.ends = await js('window.__episodeHarness.ends').catch(() => []);
-    const trace = await js(`(()=>{const s=window.__sandboxSession;return {fences:s.fences,stale:s.stale,reduced:s.reduced,held:s.held,drawn:s.drawn,poseHolds:s.poseHolds,poses:s.poses,loops:s.loops,longTasks:window.__episodeHarness.longTasks}})()`);
+    const trace = await js(`(()=>{const s=window.__sandboxSession;return {fences:s.fences,stale:s.stale,reduced:s.reduced,held:s.held,drawn:s.drawn,poseHolds:s.poseHolds,poses:s.poses,loops:s.loops,longTasks:window.__episodeHarness.longTasks,...(s.handPoses&&{handPoses:s.handPoses,handFrames:s.handFrames})}})()`);
     let archived;
     if (pages) {
       const {EpisodeResponseMeter} = await import('../src/surgical-episode.ts');

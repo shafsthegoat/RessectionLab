@@ -188,6 +188,26 @@ function installSessionRecorder(latency = false, summarize = summarizeEpisode) {
     for (const r of hold?.released ?? []) s.poseHolds.push([r.at, r.quantum, r.geometryRevision, r.heldMs]); });
   s.heldSerials = new Map(); s.held = []; s.poseHolds = [];
   s.drawnSerials = new Map(); s.drawn = [];
+  /** On request (a stream of hand poses is played): what both hands did, on the page's clock. `handPoses`: every pose the engine published, when the
+   * page had it and at which simulated time, with its hold and its forces (null: the engine gave none). `handFrames`: the pose each completed frame showed, from its submission to its GPU fence. They meet at `loop` and `revision`. */
+  s.recordHands = () => {
+    if (s.handPoses) return;
+    s.handPoses = []; s.handFrames = [];
+    const waiting = new Map(), row = (h, more) => ({instrument: h.instrument, position: [...h.position], quaternion: [...h.quaternion], active: !!h.active, inserted: !!h.inserted, ...more});
+    const both = (slots, more) => Object.fromEntries(Object.entries(slots ?? {}).filter(([, h]) => h?.position && h.quaternion).map(([slot, h]) => [slot, row(h, more(h))]));
+    document.addEventListener('surgical-accepted-pose', ({detail: d}) => s.handPoses.push({at: d.receivedAt, loop: loopIndex(d.loopId), revision: d.quantum, simulatedS: d.simulatedS, inputSeq: d.inputSeq ?? null,
+      slots: both(d.slots, h => ({jawOpeningMm: h.jawOpeningMm ?? null, grip: h.grip ?? null, held: h.held ?? null, softReactionN: h.softReactionN ?? null, stopForceN: h.stopForceN ?? null, reactionN: h.reactionN ?? null}))}));
+    document.addEventListener('anatomy-frame', ({detail: d}) => {
+      const e = d.engineFrame;
+      if (e?.poseStateId?.startsWith('episode:') && e.poseRevision != null) waiting.set(d.serial, {serial: d.serial, startedAt: d.at, submittedAt: d.submittedAt, loop: loopIndex(e.poseStateId.split(':')[1]), revision: e.poseRevision, slots: both(e.slots, h => ({visible: !!h.visible}))});
+    });
+    document.addEventListener('anatomy-gpu', ({detail: d}) => {
+      const frame = waiting.get(d.serial);
+      if (!frame) return;
+      waiting.delete(d.serial);
+      if (d.completed !== false && Number.isFinite(d.completionAt)) s.handFrames.push({...frame, completedAt: d.completionAt});
+    });
+  };
   // Each episode's first frame that draws it whole (wall, liquid and removal of one revision, nothing pending), at its GPU fence. After a
   // Reset this is when the baseline is back on the screen; `running` comes earlier.
   s.firstComplete = {};

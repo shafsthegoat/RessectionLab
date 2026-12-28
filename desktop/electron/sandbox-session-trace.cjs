@@ -11,7 +11,8 @@ function takePage(harvest) {
   const h = window.__episodeHarness, s = window.__sandboxSession;
   const run = s.ending ?? globalThis.__resectionlabEpisode;
   const trace = {poses: s.poses.splice(0), fences: s.fences.splice(0), held: s.held.splice(0), drawn: s.drawn.splice(0),
-    stale: s.stale.splice(0), reduced: s.reduced.splice(0), poseHolds: s.poseHolds.splice(0), longTasks: h.longTasks.splice(0)};
+    stale: s.stale.splice(0), reduced: s.reduced.splice(0), poseHolds: s.poseHolds.splice(0), longTasks: h.longTasks.splice(0),
+    ...(s.handPoses && {handPoses: s.handPoses.splice(0), handFrames: s.handFrames.splice(0)})};
   const tasks = {work: s.work?.splice(0) ?? [], stages: h.fieldStages.splice(0),
     render: h.renderTasks.splice(0), bands: h.bandTasks.splice(0)};
   if (!run?.meter.native) return {trace, tasks};
@@ -110,7 +111,8 @@ class SessionTrace {
       const page = await this.js(`(${takePage})(${JSON.stringify(label)})`);
       page.tasks.relay = this.relay.splice(0);
       if (page.checkpoint) this.checkpoints.set(page.id, this.count);
-      fs.writeFileSync(path.join(this.directory, String(this.count++)), serialize(page));
+      // Not synchronously: this process also carries every pose and command of the app, and the drive can take hundreds of ms.
+      await fs.promises.writeFile(path.join(this.directory, String(this.count++)), serialize(page));
     });
     return this.pending;
   }
