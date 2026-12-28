@@ -115,6 +115,15 @@ print(json.dumps(_instrument_input(engine,'craniotome',OPERATIVE_TOOLS['cranioto
 `],{cwd,encoding:'utf8',env:{...process.env,PYTHONPATH:cwd+'src',RESECTIONLAB_NATIVE_ROUTER_SHOE:'2'}}));
   assert.equal(shape.flatTube.openBore,false);
   const pieces=instrumentPieces(shape.parts,shape.profileId,shape.flatTube),solids=solidOf(shape,0);
+  const post=pieces.body.find(p=>p.part.form==='guard-post');
+  const marks=new Set();
+  const z=pieceGeometry([post],0).getAttribute('position');
+  for(let i=0;i<z.count;i+=3)if(post.ink[i*8]<80){
+    const mm=Math.round(-z.getZ(i));
+    assert(Math.abs(z.getZ(i)+mm)<.16);
+    marks.add(mm);
+  }
+  assert.deepEqual([...marks].sort((a,b)=>a-b),Array.from({length:13},(_,i)=>i+1));
   for(const head of ['head','driven-head']){
     const drawn=[...pieces.body,...pieces.handle,...pieces[head]],geometry=pieceGeometry(drawn,0);
     const points=pieceGeometry(pieces[head],0).getAttribute('position');

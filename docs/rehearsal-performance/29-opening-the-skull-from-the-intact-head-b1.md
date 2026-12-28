@@ -225,6 +225,11 @@ scene digest and runner cache key. Recordings without the declarations use their
   assembly at rest and under power. Enter with power off, roll with Q/E so the post trails and draw in short
   strokes. A shallow pass can leave a bridge. Back out along the slot if the foot stops.
 
+The thin post alongside the craniotome has millimetre bands measured from the
+flute's distal plane. Wider marks indicate 5 and 10 mm. These marks travel with
+the instrument. They give a scale for insertion when the working end is out of sight.
+They do not indicate where the inner table or a vessel lies.
+
 The contact diagnostic `tissue_solids(slot)` reports the winning solid indices for the tip and
 shaft from the last stiff tissue probe. An absent index is −1. The two indices are transient
 and clear on restore. The `winning_solid` regression checks a blunt shoe on the table and an
