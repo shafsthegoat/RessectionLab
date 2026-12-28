@@ -1368,6 +1368,45 @@ void Cutting::sharp_edges(World& world, int slot) {
     book(world, slot, edits_of(std::move(taken)), CAUSE_EDGE, static_cast<int>(ToolFlag::SharpEdge));
 }
 
+// ``bladeRevision`` 2, from the contact sweep: samples at rest that hold a blade up. Each costs its share of the edge (a sub-sample
+// of it at the label's cost); all are cut when the hand's pull in the blade's plane, less what the edge already takes, covers
+// them together. Bone is never cut here.
+bool Cutting::nick(World& world, int slot, const std::vector<Vec3>& points, Vec3 lean) {
+    auto& h = hands_[static_cast<std::size_t>(slot)];
+    const auto& hand = world.hands().hand[static_cast<std::size_t>(slot)];
+    const auto* entry = scene_->instrument(hand.instrument);
+    if (!entry || number(entry->numbers, "bladeRevision", 1.) != 2.) return false;
+    const auto& grid = *world.find<MaterialGrid>();
+    const auto& sp = scene_->spacing();
+    const double hs = std::min({sp.x, sp.y, sp.z}) / GRID_N;
+    double radius = 0.;
+    for (const auto& part : world.tool_shape(slot).parts) if (translating_edge(part, entry)) radius = std::max(radius, part.radius);
+    if (!(radius > 0.)) return false;
+    const Plane P = plane_of(hand.quaternion);
+    std::vector<std::pair<std::int64_t, int>> taken;
+    double cost = 0.;
+    for (const auto& q : points) {
+        std::int64_t cell;
+        int sub;
+        if (!lookup(grid, q, &cell, &sub)) continue;
+        const auto& m = materials_[grid.label(cell)];
+        if (!m.edgeCuttable) return false;
+        cost += (m.toughness + m.wedgeMPa * 2. * radius) * hs;
+        taken.emplace_back(cell, sub);
+    }
+    const double pull = coupling_of(entry).stiffness * std::hypot(dot(lean, P.e1), dot(lean, P.e2));
+    if (taken.empty() || cost > std::min(pull, coupling_of(entry).forceCap) - norm(h.edgeForce)) return false;
+    const double area = static_cast<double>(taken.size()) * sp.x * sp.y * sp.z / GRID_SAMPLES / (2. * radius);
+    h.areaMm2 += area;
+    h.areaTotalMm2 += area;
+    h.workNmm += cost / hs * area / static_cast<double>(taken.size());
+    h.workTotalNmm += cost / hs * area / static_cast<double>(taken.size());
+    h.law = "sharpEdge";
+    h.reason.clear();
+    book(world, slot, edits_of(std::move(taken)), CAUSE_EDGE, static_cast<int>(ToolFlag::SharpEdge));
+    return true;
+}
+
 // Closing jaws: each moving edge sweeps from the aperture the edges reached toward the hand's, while the grip pays.
 void Cutting::closing_jaws(World& world, int slot) {
     const auto& grid = *world.find<MaterialGrid>();

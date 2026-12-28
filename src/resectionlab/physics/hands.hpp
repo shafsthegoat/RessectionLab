@@ -41,6 +41,17 @@ constexpr const char* NOT_YET_NATIVE = "NOT_YET_NATIVE";
 //    pressDirZ: -1}}
 // A Bring or tool change that should end at a light touch sends that goal after its stand-off move instead of a move
 // into the tissue. Goals without `pressN` are unchanged (recordings replay to their digests).
+// STROKE (O3, contact.cpp): a `steer` or `move` goal's parameters may carry `stroke` (absent or 0: off, the default). While the
+// tool touches tissue or cuts, 1: a steer mostly along the shaft (more than STROKE_AXIAL of it) presses or lifts as any steer, and the
+// hand remembers how hard it leaned, held between STROKE_LIGHT_N and STROKE_FIRM_N (nothing once it lifts). Any other steer or
+// move draws the tool with that lean along the shaft, so it rides up and down with what it rests on instead of being held at a
+// depth, and the hand keeps most of its force for the draw. The goal's own part along the shaft is left out, and a move ends when
+// it is there across the shaft. 2 (a blade): and the hand leads the edge. It moves the blade only along its own plane, and turns
+// it about its shaft into the direction asked for, as a scalpel is steered: over STROKE_WHEELBASE_MM of travel, never on the spot,
+// where its buried edge holds it, and no faster than the hand turns otherwise. The numbers are ASSUMED. A goal without the
+// parameter is unchanged.
+constexpr double STROKE_WHEELBASE_MM = 1.5, STROKE_HEADING_MM = .5, STROKE_ARRIVED_MM = .02, STROKE_AXIAL = .3,
+                 STROKE_LIGHT_N = 4., STROKE_FIRM_N = 8.;
 
 constexpr int LEFT = 0, RIGHT = 1;
 const char* slot_name(int slot);

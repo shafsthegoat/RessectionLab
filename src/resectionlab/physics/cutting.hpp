@@ -154,6 +154,8 @@ public:
     void before_hands(World& world, double dt) override;
     // The edge law for both hands on this tick's commands; the contact family calls it before its sweep.
     void edges(World& world);
+    // ``bladeRevision`` 2: the sweep asks whether the hand also cuts these samples, which hold the blade up (``lean``: command - tool).
+    bool nick(World& world, int slot, const std::vector<Vec3>& points, Vec3 lean);
     void after_families(World& world, double dt) override;
     void restored(World& world) override;
     void publish(World& world, Publication& out, std::uint64_t revision, bool full) override;
