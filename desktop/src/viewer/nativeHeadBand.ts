@@ -4,6 +4,7 @@
 import {bandSurface, blur, decodeBase64, labelBoundaryRow, Lattice, NORMAL_SIGMA, type BandBase, type BandSurface, type MaterialBoundaryRow} from './materialBoundarySurface.ts';
 import {cutRegions,gapCell,unionFront} from './nativeCutRegions.ts';
 import type {CutFaceKind} from './sourceCutFace.ts';
+import {facingVertices} from './cutGap.ts';
 
 export type HeadSheet = 'skin' | 'skullOuter' | 'skullInner' | 'dura';
 type Sheet = NonNullable<BandBase['pial']>;
@@ -12,6 +13,8 @@ export interface HeadCut {
   kind: CutFaceKind;
   wall: Pick<BandSurface, 'positions' | 'normals' | 'wall' | 'owners'>;
   depth: Float32Array; total: Float32Array;
+  /** Per wall vertex the one it faces across the cut (`cutGap.ts`); scalp only. */
+  facing?: Int32Array;
   patches: {sheet: HeadSheet; patch: BandSurface['patch']; hidden: Uint32Array}[];
   rims: number; welded: number; rimVertices:number; rimFallbacks:number;
   /** Outer-surface footprint for trimming the existing planning ink. */
@@ -283,7 +286,8 @@ function cutLayer(base: BandBase, source: HeadSource, kind: CutFaceKind, rows: M
   add(outer[kind],top.faces,0);
   if (both) add('skullInner',both.faces,top.faces.length);
   const opening = {axis:z, from:[low[x],low[y]], size:[nx,ny], n, removed};
-  return {kind, opening, wall:{positions,normals,wall,owners}, depth,total,patches, rims:result.stats.pialLoops, welded:result.stats.weldedLoops,
+  return {kind, opening, wall:{positions,normals,wall,owners}, depth,total,
+    facing:kind==='scalp'?facingVertices(positions,normals,spacingMm):undefined, patches, rims:result.stats.pialLoops, welded:result.stats.weldedLoops,
     rimVertices:result.stats.rimVertices??0,rimFallbacks:result.stats.rimFallbacks??0};
 }
 

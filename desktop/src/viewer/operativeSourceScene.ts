@@ -23,6 +23,7 @@ import {placeInSourceFrame} from './sceneGeometry.ts';
 import {tractColor} from './tractDisplay.ts';
 import {bindToBody, clipSheet, compactPart, directionToVoxel, foldVertices, hingeFoldProfile, kerfWall, normalsToVoxel, PlanarLoop, partAttribute, rasToVoxel, sheetEdgeWall, splitSheet, transportVertices, voxelToRas, type BodyBinding, type HingeFold, type MeshPart} from './sourceSurfaceGeometry.ts';
 import {NativeHeatFinish, boneSurfaceFinish, cutFaceFinish, duraSheetFinish, type CutFaceKind} from './sourceCutFace.ts';
+import {gapsOf} from './cutGap.ts';
 import {POOL_SURFACE_MIN_CELLS,WET_COAT_REACH,type LazyFluidFloor,type WetFloorBuffer} from './surgicalFieldOptics.ts';
 import {WallLining} from './wallLining.ts';
 import {bleedingFilms, cavityDepths, cavityMouthTop, cavityWallFinish, type OozeSite} from './cavityWallFinish.ts';
@@ -1039,6 +1040,11 @@ export class OperativeSourceScene {
       const n = poseNativeGeometry(mesh.geometry, pose, array => new THREE.BufferAttribute(array, 3), rules.get(kind));
       moved += n;
       if (n) mesh.frustumCulled = false;
+      const facing = mesh.geometry.userData.facing as Int32Array | undefined, gap = mesh.geometry.getAttribute('cutGap');
+      if (facing && gap) {
+        gapsOf(mesh.geometry.getAttribute('position').array, facing, gap.array as Float32Array, this.voxelMm());
+        gap.needsUpdate = true;
+      }
     }
     measureEpisodeField('native-sheets', sheetStart, {...trace,rows:moved});
     this.nativePoseStats = {posedVertices: moved, deformedCells: deformation.rowCount, poseMs: performance.now() - started};
@@ -1091,7 +1097,7 @@ export class OperativeSourceScene {
       const layer = this.bodies.get(kind)?.intact[0]?.layer ?? layers[0] ?? kind;
       add(surface.sheet, layer, {bone: 'skull', scalp: 'skin', dura: 'dura'}[kind], 'surface', {});
       add(surface.wall, layer, {bone: 'diploe', scalp: 'extracranial', dura: 'dura'}[kind], 'wall', {cutDepth: [depth, 1], cutTotal: [total, 1]},
-        material => cutFaceFinish(material, kind));
+        material => cutFaceFinish(material, kind, false, 'open'));
     }
     return meshes;
   }
@@ -2287,11 +2293,13 @@ export class OperativeSourceScene {
   }
   private headWall(geometry:THREE.BufferGeometry,layer:string,kind:HeadCut['kind'],owners:Int32Array) {
     const piece = this.piece(geometry, layer, kind==='scalp'?'extracranial':kind==='bone'?'diploe':'dura','wall',owners,'head');
-    cutFaceFinish(piece.mesh.material as THREE.MeshStandardMaterial,kind);
+    cutFaceFinish(piece.mesh.material as THREE.MeshStandardMaterial,kind,false,kind==='scalp'?'gape':'closed');
     piece.mesh.name = 'source-native-wall:'+kind;
     piece.mesh.castShadow = false;
     return piece;
   }
+  /** The millimetres of one position unit of the head's sheets and walls (the grid is uniform). */
+  private voxelMm() { return Math.hypot(this.affine[0][0], this.affine[1][0], this.affine[2][0]) || 1; }
   private headSamples?:THREE.Group;
   /** One wall of each head layer without an area, never in the scene: the first cut finds its shader program made. */
   headWallSamples() {
@@ -2324,7 +2332,7 @@ export class OperativeSourceScene {
       const layer=this.bodies.get(kind)?.intact[0]?.layer;
       if(!layer)continue;
       const geometry=geometryOf(new Float32Array(9),new Float32Array(9),new Uint32Array([0,1,2]));
-      for(const name of ['cutDepth','cutTotal'])geometry.setAttribute(name,new THREE.BufferAttribute(new Float32Array(3),1));
+      for(const name of kind==='scalp'?['cutDepth','cutTotal','cutGap']:['cutDepth','cutTotal'])geometry.setAttribute(name,new THREE.BufferAttribute(new Float32Array(3),1));
       const piece=this.headWall(geometry,layer,kind,new Int32Array(3));
       this.removePiece(piece,false);
       samples.add(piece.mesh);
@@ -2357,7 +2365,7 @@ export class OperativeSourceScene {
         this.headWalls.delete(key);
       }
       if(!cut)continue;
-      const {kind,wall,patches,depth,total,rims,welded,opening}=cut;
+      const {kind,wall,patches,depth,total,facing,rims,welded,opening}=cut;
       const layer = this.bodies.get(kind)?.intact[0]?.layer;
       if (!layer) continue;
       for (const {sheet,hidden,patch:part} of patches) {
@@ -2386,6 +2394,10 @@ export class OperativeSourceScene {
       const geometry = geometryOf(wall.positions,wall.normals,wall.wall);
       geometry.setAttribute('cutDepth',new THREE.BufferAttribute(depth,1));
       geometry.setAttribute('cutTotal',new THREE.BufferAttribute(total,1));
+      if(facing){
+        geometry.userData.facing=facing;
+        geometry.setAttribute('cutGap',new THREE.BufferAttribute(gapsOf(wall.positions,facing,new Float32Array(depth.length),this.voxelMm()),1));
+      }
       const piece = this.headWall(geometry,layer,kind,wall.owners);
       piece.mesh.userData.rims = {rims,welded,rimVertices:cut.rimVertices,rimFallbacks:cut.rimFallbacks};
       piece.mesh.visible = this.visibility(layer);

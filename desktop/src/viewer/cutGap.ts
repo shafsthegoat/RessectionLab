@@ -5,28 +5,39 @@ const CELL_MM = 1, REACH_MM = 3;
 /** Per vertex the facing vertex of the opposite wall (-1: none within reach). Normals point out of the tissue; `mm` is the
  * length of one position unit. */
 export function facingVertices(positions: ArrayLike<number>, normals: ArrayLike<number>, mm = 1): Int32Array {
-  const count = positions.length / 3, out = new Int32Array(count).fill(-1), bins = new Map<string, number[]>();
-  const bin = (v: number, axis: number) => Math.floor(positions[3 * v + axis] * mm / CELL_MM);
+  const count = positions.length / 3, out = new Int32Array(count).fill(-1);
+  if (!count) return out;
+  const low = [Infinity, Infinity, Infinity], high = [-Infinity, -Infinity, -Infinity];
+  for (let v = 0; v < 3 * count; v++) { low[v % 3] = Math.min(low[v % 3], positions[v]); high[v % 3] = Math.max(high[v % 3], positions[v]); }
+  const scale = mm / CELL_MM, ny = Math.floor((high[1] - low[1]) * scale) + 3, nz = Math.floor((high[2] - low[2]) * scale) + 3;
+  // Buckets as linked lists: `head` by cell, `next` by vertex.
+  const head = new Map<number, number>(), next = new Int32Array(count).fill(-1);
+  const bin = (value: number, axis: number) => Math.floor((value - low[axis]) * scale) + 1;
+  const key = (a: number, b: number, c: number) => (a * ny + b) * nz + c;
   for (let v = 0; v < count; v++) {
-    const key = `${bin(v, 0)},${bin(v, 1)},${bin(v, 2)}`, list = bins.get(key);
-    if (list) list.push(v); else bins.set(key, [v]);
+    const at = key(bin(positions[3 * v], 0), bin(positions[3 * v + 1], 1), bin(positions[3 * v + 2], 2));
+    next[v] = head.get(at) ?? -1;
+    head.set(at, v);
   }
-  const reach = Math.ceil(REACH_MM / CELL_MM);
   for (let v = 0; v < count; v++) {
-    const nx = normals[3 * v], ny = normals[3 * v + 1], nz = normals[3 * v + 2], length = Math.hypot(nx, ny, nz);
+    const length = Math.hypot(normals[3 * v], normals[3 * v + 1], normals[3 * v + 2]);
     if (!(length > 0)) continue;
-    const a = bin(v, 0), b = bin(v, 1), c = bin(v, 2);
+    const px = positions[3 * v], py = positions[3 * v + 1], pz = positions[3 * v + 2],
+      nx = normals[3 * v] / length, ny_ = normals[3 * v + 1] / length, nz_ = normals[3 * v + 2] / length;
     let best = REACH_MM;
-    for (let i = -reach; i <= reach; i++) for (let j = -reach; j <= reach; j++) for (let k = -reach; k <= reach; k++) {
-      const list = bins.get(`${a + i},${b + j},${c + k}`);
-      if (list) for (const w of list) {
-        const x = (positions[3 * w] - positions[3 * v]) * mm, y = (positions[3 * w + 1] - positions[3 * v + 1]) * mm,
-          z = (positions[3 * w + 2] - positions[3 * v + 2]) * mm, d = Math.hypot(x, y, z);
-        if (!(d > 0 && d < best) || (x * nx + y * ny + z * nz) < .7 * d * length) continue;
-        const facing = normals[3 * w] * nx + normals[3 * w + 1] * ny + normals[3 * w + 2] * nz;
-        if (facing > -.3 * length * Math.hypot(normals[3 * w], normals[3 * w + 1], normals[3 * w + 2])) continue;
-        best = d;
-        out[v] = w;
+    // Outward along the normal, a cell at a time, until nothing nearer can follow.
+    for (let step = 0; step * CELL_MM - CELL_MM < best; step++) {
+      const s = step * CELL_MM / mm, a = bin(px + s * nx, 0), b = bin(py + s * ny_, 1), c = bin(pz + s * nz_, 2);
+      for (let i = a - 1; i <= a + 1; i++) for (let j = b - 1; j <= b + 1; j++) for (let k = c - 1; k <= c + 1; k++) {
+        if (i < 0 || j < 0 || k < 0 || j >= ny || k >= nz) continue;
+        for (let w = head.get(key(i, j, k)) ?? -1; w >= 0; w = next[w]) {
+          const x = (positions[3 * w] - px) * mm, y = (positions[3 * w + 1] - py) * mm, z = (positions[3 * w + 2] - pz) * mm, d = Math.hypot(x, y, z);
+          if (!(d > 0 && d < best) || x * nx + y * ny_ + z * nz_ < .7 * d) continue;
+          const facing = normals[3 * w] * nx + normals[3 * w + 1] * ny_ + normals[3 * w + 2] * nz_;
+          if (facing > -.3 * Math.hypot(normals[3 * w], normals[3 * w + 1], normals[3 * w + 2])) continue;
+          best = d;
+          out[v] = w;
+        }
       }
     }
   }

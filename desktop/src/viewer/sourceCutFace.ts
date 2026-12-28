@@ -47,8 +47,10 @@ const PALETTE: Record<CutFaceKind, string[]> = {
   dura: ['#e8ddd8'],
 };
 
-/** Install the layered cut-face finish in a kerf-wall material (idempotent). */
-export function cutFaceFinish(material: THREE.MeshStandardMaterial, kind: CutFaceKind, preserveSurface = false) {
+/** Install the layered cut-face finish in a kerf-wall material (idempotent). `light` says how a scalp wall is lit below its
+ * edge: as a closed cut, by the measured gape of the cut (`cutGap` attribute, `cutGap.ts`), or as a face in the open. */
+export function cutFaceFinish(material: THREE.MeshStandardMaterial, kind: CutFaceKind, preserveSurface = false, light: 'closed' | 'gape' | 'open' = 'closed') {
+  const gape = light === 'gape';
   if (material.userData.cutFace === kind) return;
   material.userData.cutFace = kind;
   const colours = PALETTE[kind].map((hex) => new THREE.Color(hex));
@@ -56,8 +58,9 @@ export function cutFaceFinish(material: THREE.MeshStandardMaterial, kind: CutFac
   material.onBeforeCompile = (shader, renderer) => {
     previous.call(material, shader, renderer);
     colours.forEach((c, i) => (shader.uniforms[`uCut${i}`] = {value: c}));
-    shader.vertexShader = 'attribute float cutDepth;attribute float cutTotal;varying float vCutDepth;varying float vCutTotal;varying vec3 vCutRest;\n' +
-      shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvCutDepth=cutDepth;vCutTotal=cutTotal;vCutRest=position;');
+    shader.vertexShader = (gape ? 'attribute float cutGap;varying float vCutGap;\n' : '') +
+      'attribute float cutDepth;attribute float cutTotal;varying float vCutDepth;varying float vCutTotal;varying vec3 vCutRest;\n' +
+      shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n' + (gape ? 'vCutGap=cutGap;' : '') + 'vCutDepth=cutDepth;vCutTotal=cutTotal;vCutRest=position;');
     const uniforms = colours.map((_, i) => `uniform vec3 uCut${i};`).join('');
     let body: string;
     if (kind === 'bone') body = `
@@ -84,17 +87,18 @@ export function cutFaceFinish(material: THREE.MeshStandardMaterial, kind: CutFac
       float galea=deep+.55*(t-deep);
       c=mix(c,uCut3,smoothstep(deep-w,deep+w,d));
       c=mix(c,uCut4,smoothstep(galea-w,galea+w,d));
-      // The open wound: its edge keeps the skin's own colour, and the gap darkens with its depth below the edge (blood-wet tissue in a
-      // narrow slot that the light barely reaches), so a cut reads as a gap and not as a pale line.
-      c=mix(c,vec3(.16,.035,.035),.6*smoothstep(.25,1.1,d));
+      // Its edge keeps the skin's own colour. Light reaches a point of the wall through the mouth of the cut: a closed cut is a dark
+      // line below its lips, and the layers show as the lips are drawn apart (cutGap.ts).
+      float open=${gape ? 'vCutGap/(vCutGap+d+.01)' : light === 'open' ? '1.' : '0.'};
+      c=mix(c,vec3(.16,.035,.035),(1.-smoothstep(.12,.6,open))*${gape ? '.85' : '.6'}*smoothstep(.25,1.1,d));
       diffuseColor.rgb=${preserveSurface ? 'mix(diffuseColor.rgb,c,smoothstep(0.,.15,d))' : 'c'};`;
     else body = `
       diffuseColor.rgb=uCut0*(.96+.06*cutNoise(vCutRest*4.));`;
     const condition = preserveSurface ? 'if (vCutDepth > 0.0)' : '';
-    shader.fragmentShader = 'varying float vCutDepth;varying float vCutTotal;varying vec3 vCutRest;' + uniforms + '\n' + FINISH + '\n' +
+    shader.fragmentShader = (gape ? 'varying float vCutGap;' : '') + 'varying float vCutDepth;varying float vCutTotal;varying vec3 vCutRest;' + uniforms + '\n' + FINISH + '\n' +
       shader.fragmentShader.replace('#include <color_fragment>', '#include <color_fragment>\n' + condition + '{' + body + '}');
   };
-  material.customProgramCacheKey = () => key + '/cut-face-v' + (kind === 'scalp' ? 3 : 2) + '-' + kind + (preserveSurface ? '/incision' : '');
+  material.customProgramCacheKey = () => key + '/cut-face-v' + (kind === 'scalp' ? 4 : 2) + '-' + kind + (light === 'closed' ? '' : '/' + light) + (preserveSurface ? '/incision' : '');
   material.needsUpdate = true;
 }
 
