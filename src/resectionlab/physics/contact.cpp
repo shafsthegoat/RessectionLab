@@ -1833,8 +1833,6 @@ void Contact::after_hands(World& world, double dt) {
         const double law = number(h.goal->spec.parameters, "stroke", 0.);
         const Coupling k = coupling_of(scene_->instrument(h.instrument));
         if ((kind != GoalKind::Steer && kind != GoalKind::Move) || law <= 0. || h.goal->spec.hasPivot) continue;
-        const auto* cutting = world.find<Cutting>();
-        if (!c.contact && !(cutting && cutting->hand(slot).frontValid)) continue;
         const Vec3 from = c.actual.position + c.offset;            // the command of the last tick
         const Vec3 shaft = unit(rotate(unit(h.quaternion), {0., 0., 1.}));
         const Vec3 asked = kind == GoalKind::Move ? h.goal->spec.pose.position - from : h.position - from;
@@ -1845,6 +1843,9 @@ void Contact::after_hands(World& world, double dt) {
             else h.parameters.emplace(at, key, value);
         };
         const Vec3 across = asked - shaft * dot(asked, shaft);
+        const auto* cutting = world.find<Cutting>();
+        if (c.contact || (cutting && cutting->hand(slot).frontValid)) keep("strokeSinkMm", STROKE_SINK_MM);
+        else if (!(number(h.parameters, "strokeSinkMm", 0.) > 0.)) continue;
         // Pressing while drawing: the stroke goes on, drawn firmly.
         const bool firm = kind == GoalKind::Steer && dot(asked, shaft) > STROKE_AXIAL * norm(asked) && norm(across) > STROKE_AXIAL * norm(asked);
         if (firm && k.stiffness > 0.) keep("strokeLeanMm", STROKE_FIRM_N / k.stiffness);
@@ -1852,6 +1853,7 @@ void Contact::after_hands(World& world, double dt) {
             // The hand presses or lifts: an ordinary steer. What it leans on now is what the next stroke is drawn with.
             const double newtons = std::clamp(k.stiffness * dot(c.offset, shaft), STROKE_LIGHT_N, STROKE_FIRM_N);
             keep("strokeLeanMm", dot(asked, shaft) > 0. && k.stiffness > 0. ? newtons / k.stiffness : 0.);
+            if (dot(asked, shaft) < 0.) keep("strokeSinkMm", 0.);
             continue;
         }
         const double left = norm(across), speed = kind == GoalKind::Move ? h.goal->spec.speed : left / dt;
@@ -1871,11 +1873,13 @@ void Contact::after_hands(World& world, double dt) {
             const Vec3 flat = rotate(unit(c.actual.quaternion), {0., 1., 0.});
             step = step - flat * dot(step, flat);
         }
-        // The drawn tool rides up and down with what it rests on.
+        // The drawn tool rides up and down with what it rests on. Where its own cut left it nothing to rest on it sinks to the next tissue.
         const double lean = number(h.parameters, "strokeLeanMm", k.stiffness > 0. ? STROKE_LIGHT_N / k.stiffness : 0.);
         h.position = from + step;
         const double miss = lean - dot(h.position - c.actual.position, shaft);
-        h.position = h.position + shaft * std::min(miss, STEER_MAX_SPEED_MM_PER_S * dt);
+        const double down = std::min(miss, STEER_MAX_SPEED_MM_PER_S * dt);
+        h.position = h.position + shaft * down;
+        if (!c.contact) keep("strokeSinkMm", number(h.parameters, "strokeSinkMm", 0.) - std::max(0., down));
         if (kind == GoalKind::Move && left < STROKE_ARRIVED_MM) h.goal->finish(GoalStatus::Done);
     }
     // RELEASE (a goal's ``releasePush``): the hand may lean on what stops the tool, its command up to the cap's offset beyond

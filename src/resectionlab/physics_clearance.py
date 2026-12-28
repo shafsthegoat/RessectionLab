@@ -245,10 +245,10 @@ def approach_clearance(scene, world, slot, instrument, standoff_pose, axis, othe
     return {'clear': blocker is None, 'minGapMm': None if math.isinf(min_gap) else float(min_gap), 'blocker': blocker, 'at': at}
 
 
-def route_clearance(scene, world, instrument, start_pose, goal_pose, others, *, step_mm=1.5):
+def route_clearance(scene, world, instrument, start_pose, goal_pose, others, *, step_mm=1.5, soft=False):
     """The straight way a hand already in the field takes to ``goal_pose`` (the controls' ``move`` goal: position and orientation turn together
     along the line): the smallest gap to the other tools over poses every ``step_mm``, and the blocker and distance along the way where it first
-    is closer than ``CLEARANCE_MARGIN_MM``. Same answer shape as ``approach_clearance``."""
+    is closer than ``CLEARANCE_MARGIN_MM``. Same answer shape as ``approach_clearance``. ``soft``: tissue the tool would touch blocks the way too."""
     a, b = np.asarray(start_pose['position'], float), np.asarray(goal_pose['position'], float)
     qa, qb = _unit(start_pose['quaternion']), _unit(goal_pose['quaternion'])
     if float(np.dot(qa, qb)) < 0.:
@@ -270,9 +270,46 @@ def route_clearance(scene, world, instrument, start_pose, goal_pose, others, *, 
                 blocker, at = name, t * length
         if blocker is None and anatomy_penetration(world, rows, np.asarray(pose['position'], float), distal_mm=distal) > allowed:
             blocker, at = OPENING_ANATOMY, t * length
+        if soft and blocker is None and _meets_soft(world, rows):
+            blocker, at = 'soft tissue', t * length
         if blocker is not None:
             break
     return {'clear': blocker is None, 'minGapMm': None if math.isinf(min_gap) else float(min_gap), 'blocker': blocker, 'at': at}
+
+
+LIFTS_MM = (8., 16., 32.)   # how far a hand is drawn back along its shaft before it goes over tissue to its next place
+
+
+def _meets_soft(world, rows):
+    """Whether the posed capsules reach more than ``SOFT_TOUCH_MM`` into soft material (brain, tumour, scalp) where it rests."""
+    grid = getattr(world, 'grid', None)
+    names = [c for c in getattr(grid, 'material_classes', ()) if c not in STIFF_CLASSES]
+    for row in rows if names else ():
+        if row[6] <= SOFT_TOUCH_MM:
+            continue
+        solid = {'kind': 'capsule', 'a': tuple(float(v) for v in row[:3]), 'b': tuple(float(v) for v in row[3:6]), 'radius': float(row[6]) - SOFT_TOUCH_MM}
+        cells, _ = grid.samples_inside(solid, names)
+        if any(not (hasattr(grid, 'owner') and grid.owner(int(cell))) for cell in cells):
+            return True
+    return False
+
+
+def way_over(scene, world, instrument, hand, pose, others):
+    """``(direct, lift mm, via exterior)``: how a hand in the field gets to ``pose``. Straight, when nothing is in the way; from outside the head when another
+    tool or stiff anatomy is. Soft tissue does not stop a tool, but a blade cuts the skin it touches on its way: the hand is then drawn back along its shaft,
+    taken over at that height and let down along the new approach (which the caller has swept), by the least of ``LIFTS_MM`` that is clear.
+    ``RESECTIONLAB_REFERENCE_PATHS=bring-through-soft`` keeps the straight way through soft tissue."""
+    start = {'position': list(hand['position']), 'quaternion': list(hand['quaternion'])}
+    direct = route_clearance(scene, world, instrument, start, pose, others)
+    if not direct['clear'] or reference_paths.use_reference('bring-through-soft'):
+        return direct, 0., not direct['clear']
+    if route_clearance(scene, world, instrument, start, pose, others, soft=True)['clear']:
+        return direct, 0., False
+    for lift in LIFTS_MM:
+        up, over = ({'position': (np.asarray(p['position'], float) - shaft_axis(p['quaternion']) * lift).tolist(), 'quaternion': p['quaternion']} for p in (start, pose))
+        if route_clearance(scene, world, instrument, start, up, others)['clear'] and route_clearance(scene, world, instrument, up, over, others, soft=True)['clear']:
+            return direct, lift, False
+    return direct, 0., True
 
 
 def approaches(outward, away_from=None, *, tilts=TILTS_DEG):
@@ -345,18 +382,16 @@ def choose_site(scene, world, slot, candidates, point, outward, roll_quaternion=
                 continue
             # A hand already in the field goes straight to the stand-off (a ``move`` goal); when that line is blocked and the way down the corridor is
             # clear, the hand is drawn out first and comes in that way (``viaExterior``).
-            via_exterior = False
+            via_exterior, lift = False, 0.
             gap = result['minGapMm']
             if inserted:
-                direct = route_clearance(scene, world, instrument, {'position': hand['position'], 'quaternion': hand['quaternion']}, pose, others)
+                direct, lift, via_exterior = way_over(scene, world, instrument, hand, pose, others)
                 tried[-1]['direct'] = direct
                 if direct['clear']:
                     gap = min(gap, direct['minGapMm']) if direct['minGapMm'] is not None and gap is not None else gap
-                else:
-                    via_exterior = True
             cost = across + TILT_COST_MM_PER_DEG * tilt + (EXTERIOR_COST_MM if via_exterior else 0.)
             if best is None or cost < best['costMm']:
-                best = {'site': site.tolist(), 'axis': axis.tolist(), 'tiltDeg': tilt, 'minGapMm': gap, 'veins': candidate['veins'], 'viaExterior': via_exterior,
+                best = {'site': site.tolist(), 'axis': axis.tolist(), 'tiltDeg': tilt, 'minGapMm': gap, 'veins': candidate['veins'], 'viaExterior': via_exterior, 'liftMm': lift,
                         'costMm': cost, 'normal': np.asarray(candidate['normal'], float).tolist() if candidate.get('normal') is not None else None}
     if best is not None:
         return best, tried, None
@@ -1336,13 +1371,12 @@ def _yielding_way(scene, geometry, world, instrument, inserted, hand, others, po
         tried.append({'site': point.tolist(), 'tiltDeg': tilt, 'rule': rule, 'pass': 'yielding', **result})
         if not result['clear']:
             continue
-        via_exterior, gap = False, result['minGapMm']
+        via_exterior, lift, gap = False, 0., result['minGapMm']
         if inserted:
-            direct = route_clearance(scene, world, instrument, {'position': hand['position'], 'quaternion': hand['quaternion']}, pose, others)
-            via_exterior = not direct['clear']
+            _, lift, via_exterior = way_over(scene, world, instrument, hand, pose, others)
         cost = TILT_COST_MM_PER_DEG * tilt + SOFT_COST_MM * result['softMm'] + (EXTERIOR_COST_MM if via_exterior else 0.)
         if best is None or cost < best['costMm']:
-            best = {'site': point.tolist(), 'axis': axis.tolist(), 'tiltDeg': tilt, 'rule': rule, 'minGapMm': gap, 'viaExterior': via_exterior,
+            best = {'site': point.tolist(), 'axis': axis.tolist(), 'tiltDeg': tilt, 'rule': rule, 'minGapMm': gap, 'viaExterior': via_exterior, 'liftMm': lift,
                     'costMm': cost, 'normal': normal.tolist(), 'surface': surface['label'], 'surfaceKind': surface['kind'],
                     'snappedMm': surface.get('snappedMm', 0.), 'wasInside': surface.get('wasInside', False), 'yields': result['yields'],
                     # the way ends where the tool first touches soft material; ``bring-soft-cap`` keeps the W1b version, which goes on to the stand-off and presses to the hand's cap
@@ -1392,16 +1426,14 @@ def choose_surface(scene, geometry, world, slot, point, outward=None, roll_quate
         if not result['clear']:
             blockers[result['blocker']] = blockers.get(result['blocker'], 0) + 1
             continue
-        via_exterior, gap = False, result['minGapMm']
+        via_exterior, lift, gap = False, 0., result['minGapMm']
         if inserted:
-            direct = route_clearance(scene, world, instrument, {'position': hand['position'], 'quaternion': hand['quaternion']}, pose, others)
+            direct, lift, via_exterior = way_over(scene, world, instrument, hand, pose, others)
             tried[-1]['direct'] = direct
             if direct['clear']:
                 gap = min(gap, direct['minGapMm']) if direct['minGapMm'] is not None and gap is not None else gap
-            else:
-                via_exterior = True
         cost = TILT_COST_MM_PER_DEG * tilt + (EXTERIOR_COST_MM if via_exterior else 0.)
-        candidate = {'site': point.tolist(), 'axis': axis.tolist(), 'tiltDeg': tilt, 'rule': rule, 'minGapMm': gap, 'viaExterior': via_exterior,
+        candidate = {'site': point.tolist(), 'axis': axis.tolist(), 'tiltDeg': tilt, 'rule': rule, 'minGapMm': gap, 'viaExterior': via_exterior, 'liftMm': lift,
                      'costMm': cost, 'normal': normal.tolist(), 'surface': surface['label'], 'surfaceKind': surface['kind'],
                      'snappedMm': surface.get('snappedMm', 0.), 'wasInside': surface.get('wasInside', False)}
         if prefer_clear and result['maxStiffMm'] > tol:

@@ -22,6 +22,9 @@ namespace {
 constexpr double INF = std::numeric_limits<double>::infinity();
 constexpr double DEFAULT_EDGE_RADIUS_MM = .01;        // B2's fixture wedge (not from the literature)
 constexpr double DEFAULT_INCLUDED_ANGLE_DEG = 15.;
+// ``bladeRevision`` 2: how many samples the swept volume may run ahead of what the rows have paid, once the edge has gone past them. The rows see the
+// lattice along lines and the kerf meets it in whole samples: without this a sample stays standing in the wall of the cut, or across it, here and there.
+constexpr double KERF_DEBT = 16.;
 constexpr double MAX_ADVANCE_MM = 1.;   // one tick's kerf never runs further than the contact sweep's chunk
 constexpr double WALL_N_PER_MM = 1e6;   // an edge row on material without a cutting toughness: never cut
 constexpr int MAX_TRIAL_STEPS = 64;
@@ -189,7 +192,7 @@ void HandCut::load(Reader& r, std::uint32_t version) {
         for (auto n = r.count(12); n; --n) {
             const auto label = r.u32();
             const auto volume = r.f64();
-            if (label > 65535 || !(volume >= 0.)) invalid("kerf");
+            if (label > 65535 || !(volume >= -KERF_DEBT) || !std::isfinite(volume)) invalid("kerf");
             kerfMm3[static_cast<std::uint16_t>(label)] = volume;
         }
     }
@@ -1318,7 +1321,15 @@ void Cutting::sharp_edges(World& world, int slot) {
                 continue;
             }
             auto& volume = paid[grid.label(points[n].cell)];
-            if (volume < sample) {
+            const auto passed = [&] {
+                for (const auto i : sharp) {
+                    const Vec3 along = caps[i].b - caps[i].a, from = points[n].p - caps[i].a;
+                    const Vec3 at = caps[i].a + along * std::clamp(dot(from, along) / std::max(dot(along, along), 1e-12), 0., 1.);
+                    if (norm(points[n].p - at) < caps[i].radius - tol && dot(points[n].p - at, motion_of(P, T.position, at, d)) > 0.) return false;
+                }
+                return true;
+            };
+            if (volume < sample - (beside && !(smooth && smooth->hard(grid.label(points[n].cell))) && passed() ? KERF_DEBT * sample : 0.)) {
                 const auto& m = materials_[grid.label(points[n].cell)];
                 const double width = 2. * radiusMax, cost = m.toughness + m.wedgeMPa * width;
                 if (!beside || !(cost * hs <= spare)) continue;

@@ -982,6 +982,9 @@ export interface BringPlan {
   /** A hand already in the field whose straight way to the stand-off is blocked by another tool, while the way down the corridor is clear (native world): it is
    * drawn out first and comes in from outside (`bringToStandoff`). */
   viaExterior?: boolean;
+  /** A hand already in the field whose straight way would touch tissue (a blade on it would cut it): drawn back this far along its shaft, taken over, and let
+   * down along the new approach. */
+  liftMm?: number;
 }
 
 // --- G1: an approach that keeps the field visible -------------------------------------------------------------------------------
@@ -1170,7 +1173,7 @@ export function siteQuestion(native: boolean, slot: string, point: readonly numb
 /** What the engine's answer means for a bring: a plan, or the sentence for a hand that cannot be brought (the control says it on the card and moves nothing),
  * or null where the Python engine's start answers a legacy refusal and the rules of `planBring` apply. Every refusal reaches the card with the engine's own reason;
  * the advice after it is chosen by the refusal's CODE, never by reading the sentence. */
-export type SiteReply = {status: 'site'; siteRasMm: readonly number[]; outwardRasUnit: readonly number[]; approachRasUnit?: readonly number[]; veinEstimateVoxels?: number; routeViaExterior?: boolean; distanceFromPointMm?: number; surface?: string; yielding?: string[]; standoffMm?: number; touchBackMm?: number}
+export type SiteReply = {status: 'site'; siteRasMm: readonly number[]; outwardRasUnit: readonly number[]; approachRasUnit?: readonly number[]; veinEstimateVoxels?: number; routeViaExterior?: boolean; routeLiftMm?: number; distanceFromPointMm?: number; surface?: string; yielding?: string[]; standoffMm?: number; touchBackMm?: number}
   | {status: 'refused'; code: string; reason: string};
 /** The advice that follows a refusal's reason, by code (engine: desktop_bridge.sandbox_working_site, physics_clearance.Refusal). */
 export const refusalAdvice = (code: string, slot: string): string | null => ({
@@ -1201,6 +1204,7 @@ export function siteOutcome(slot: string, reply: SiteReply | null | undefined, r
   if (plan && reply?.status === 'site' && reply.yielding?.length) { plan.yielding = reply.yielding; plan.touchBackMm = reply.touchBackMm ?? 0; }
   if (plan && native && reply?.status === 'site' && (reply.veinEstimateVoxels ?? 0) > 0) plan.vesselVoxels = reply.veinEstimateVoxels;
   if (plan && native && reply?.status === 'site' && reply.routeViaExterior) plan.viaExterior = true;
+  if (plan && native && reply?.status === 'site' && (reply.routeLiftMm ?? 0) > 0) plan.liftMm = reply.routeLiftMm;
   // A registered site answers with the nearest of its places, which can lie beside the point asked: the card says how far.
   if (plan && reply?.status === 'site' && !reply.surface) plan.offsetMm = reply.distanceFromPointMm;
   return plan ? {plan} : null;
@@ -1370,6 +1374,13 @@ export async function bringToStandoff(port: BringPort, slot: EpisodeSlot, plan: 
     where = 'outside the head';
   }
   progress('moving');
+  const raised = (pose: HandPose, mm: number): HandPose => ({...pose, position: arr(vec(pose.position).addScaledVector(vec(shaftAxis(pose)), -mm))});
+  const here = port.hand(slot);
+  if (plan.liftMm && !drawnOut && here?.inserted) for (const pose of [raised({position: here.position, quaternion: here.quaternion}, plan.liftMm), raised(plan.standoff, plan.liftMm)]) {
+    const over = await port.send({kind: 'move', slot, pose, speedMmPerSecond: bringLimits.speedMmPerSecond});
+    if (!over.ok) return {ok: false, cause: over.status === 'cancelled' || over.status === 'replaced' ? 'stopped' : 'refused',
+      message: `${refusalSentence(slot, 'move', over.reason, other())} The ${name} instrument is above the tissue, on its way over.`, contactStop: over.reason === 'CONTACT_FORCE_LIMIT'};
+  }
   // The way was planned on the undeformed material; the tissue may have moved since (a hold, a neighbour's retraction). Where the engine can, the move ends on the tick the hand
   // first touches anything, never at the hand's cap: arriving at the stand-off of a way that ends at a touch is that contact; any earlier one is the tissue having moved.
   const moved = await port.send({kind: 'move', slot, pose: plan.standoff, speedMmPerSecond: bringLimits.speedMmPerSecond, ...(port.stopOnContact ? {parameters: {stopOnContact: 1}} : {})});

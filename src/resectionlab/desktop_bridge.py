@@ -186,7 +186,8 @@ def _surface_working_site(native_clearance: Any, point: np.ndarray, outward: Any
             "standoffRasMm": (site + approach * stand).tolist(), "standoffMm": stand, "touchBackMm": float(answer.get("touchBackMm") or 0.),
             "distanceFromPointMm": float(np.linalg.norm(site - point)), "veinEstimateVoxels": 0,
             "source": SANDBOX_SURFACE_SOURCE, "surface": answer["surface"], "rule": answer["rule"], "snappedMm": answer.get("snappedMm", 0.), "wasInside": bool(answer.get("wasInside")), "yielding": list(answer.get("yields") or []),
-            "clearance": answer["clearance"], "routeViaExterior": bool(answer.get("viaExterior"))}
+            "clearance": answer["clearance"], "routeViaExterior": bool(answer.get("viaExterior")),
+                    "routeLiftMm": float(answer.get("liftMm") or 0.)}
 
 
 def sandbox_working_site(session: Any, args: dict, native_clearance: Any = None) -> dict:
@@ -289,7 +290,8 @@ def sandbox_working_site(session: Any, args: dict, native_clearance: Any = None)
                     "approachRasUnit": approach.tolist(), "normalRasUnit": answer["normal"],
                     "standoffRasMm": (site + approach * SANDBOX_SITE_STANDOFF_MM).tolist(), "standoffMm": SANDBOX_SITE_STANDOFF_MM,
                     "distanceFromPointMm": float(np.linalg.norm(site - point)), "veinEstimateVoxels": answer["veins"],
-                    "source": SANDBOX_SITE_SOURCE, "clearance": answer["clearance"], "routeViaExterior": bool(answer.get("viaExterior"))}
+                    "source": SANDBOX_SITE_SOURCE, "clearance": answer["clearance"], "routeViaExterior": bool(answer.get("viaExterior")),
+                    "routeLiftMm": float(answer.get("liftMm") or 0.)}
     chosen = choose_working_site(found, point, avoid, separation)
     if chosen is None and surfaced:
         return _surface_working_site(native_clearance, point, outward, args,

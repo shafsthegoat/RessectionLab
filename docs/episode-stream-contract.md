@@ -955,7 +955,8 @@ requires a confirmed release after Resume and a subsequent tick.
   lifting forgets it) and moves only across the shaft, so the tool rides up and down with what it rests on. A steer mostly
   along the shaft is an ordinary press or lift; one that presses while it moves draws firmly (8 N). `2` is for a blade: it moves only in its own
   plane and turns about its shaft toward the asked direction as it travels (1.5 mm of travel, at most 60 degrees/s, never on
-  the spot). The engine sets the roll, so a `move` goal's own quaternion follows it. The numbers are assumed, not measured on
+  the spot). The engine sets the roll, so a `move` goal's own quaternion follows it. Where its own cut left the tool nothing to
+  rest on it is still drawn and sinks up to 1 mm to find it. The numbers are assumed, not measured on
   a surgeon's hand. The desktop sends `2` for a native scalpel moved by arrows or an image drag, with the motion slid along
   the line of sight into the plane across the shaft (`live-manipulation.ts acrossShaft`). A goal without it is unchanged
   (`physics/contact.cpp` STROKE).

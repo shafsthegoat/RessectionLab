@@ -71,7 +71,10 @@ class AnalyticGrid:
             if self.empty is not None:
                 inside &= ~self.empty(centres)
             if inside.any():
-                cells.append(int(np.ravel_multi_index(tuple(cell_ijk), self.geometry.shape)))
+                cell = int(np.ravel_multi_index(tuple(cell_ijk), self.geometry.shape))
+                if names is not None and self.material_classes[self.material_class(cell)] not in names:
+                    continue   # the native grid answers for the asked classes only
+                cells.append(cell)
                 masks.append(int(sum(1 << int(s) for s in np.flatnonzero(inside))))
         return np.array(cells, dtype=np.int64), np.array(masks, dtype=np.uint64)
 
@@ -226,6 +229,29 @@ def test_a_retractor_beside_the_point_re_aims_the_approach_and_one_across_it_ref
     chosen, tried, why = _choose(scene, slot, across, [0., 0., -7.9])
     assert chosen is None and why.code == 'SURFACE_BLOCKED' and 'left instrument (brain retractor)' in why and 'Skull cortical bone' in why
     assert why.startswith('no clear approach for the cusa to Skull cortical bone')
+
+
+def test_a_hand_is_lifted_over_soft_tissue_its_straight_way_would_touch(monkeypatch):
+    """A blade that touches skin on its way to the next place cuts it (the scratches of 2026-12-27): over a ridge the hand is lifted, on a plain it goes straight."""
+    from resectionlab import reference_paths
+
+    def placed(geometry):
+        scene, world = _world(geometry, right_inserted=True)
+        world.hands = lambda: [{'slot': 'right', 'instrument': 'cusa', 'inserted': True, 'position': [-14., 0., 4.], 'quaternion': DOWN},
+                               {'slot': 'left', 'instrument': 'brain_retractor', 'inserted': True}]
+        return scene, world
+    ridge = Lattice(lambda p: np.where((p[:, 2] <= 0.) | ((np.abs(p[:, 0]) < 3.) & (p[:, 2] <= 7.)), 1, 0))
+    scene, world = placed(ridge)
+    chosen, tried, why = _choose(scene, ridge, world, [14., 0., .2])
+    assert why is None and (chosen['liftMm'], chosen['viaExterior']) == (8., False)
+    assert tried[0]['direct']['clear'], 'soft tissue does not stop the tool: only the lift keeps it off'
+    monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', frozenset({'bring-through-soft'}))
+    chosen, _, _ = _choose(scene, ridge, world, [14., 0., .2])
+    assert (chosen['liftMm'], chosen['viaExterior']) == (0., False)
+    monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', frozenset())
+    flat = _flat()
+    scene, world = placed(flat)
+    assert _choose(scene, flat, world, [14., 0., .2])[0]['liftMm'] == 0.
 
 
 def test_a_retractor_left_in_the_field_is_a_surface_and_the_hands_own_tool_is_not():

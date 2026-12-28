@@ -123,6 +123,16 @@ test('an inserted hand is only moved; an active one is switched off first',async
   assert.deepEqual(e.calls.map(c=>c.kind),['deactivate','move']);assert.deepEqual(stages,['switching-off','moving']);
 });
 
+test('a hand whose straight way would touch tissue is lifted along its shaft, taken over and let down along the approach',async()=>{
+  const start={inserted:true,position:[0,0,-3]},e=engine({start}),before={position:[...start.position],quaternion:[...e.port.hand('left').quaternion]};
+  assert.equal((await bringToStandoff(e.port,'left',{...plan0,liftMm:8},()=>{})).ok,true);
+  assert.deepEqual(e.calls.map(c=>c.kind),['move','move','move']);
+  const [up,over,down]=e.calls.map(c=>c.pose),back=(from,to,pose)=>shaftAxis(pose).every((v,i)=>Math.abs(from.position[i]-8*v-to.position[i])<1e-9);
+  assert.ok(back(before,up,before)&&back(plan0.standoff,over,plan0.standoff));assert.deepEqual(down,plan0.standoff);
+  const stopped=engine({start,results:{move:()=>({ok:false,status:'refused',reason:'CONTACT_FORCE_LIMIT'})}});
+  assert.equal((await bringToStandoff(stopped.port,'left',{...plan0,liftMm:8},()=>{})).cause,'refused');assert.equal(stopped.calls.length,1);
+});
+
 test('a hand in the field whose straight way is blocked is drawn out first and comes in down the corridor; a refused withdrawal stops it with the reason',async()=>{
   let e=engine({start:{inserted:true,position:[0,0,-3]}});const stages=[];
   const result=await bringToStandoff(e.port,'left',{...plan0,viaExterior:true},s=>stages.push(s));
@@ -546,6 +556,8 @@ test('the native world tells a vessel estimate under the site on the card and do
 test('the native answer says when a hand in the field has to come in from outside',()=>{
   const site={status:'site',siteRasMm:[1,2,3],outwardRasUnit:[0,0,1],approachRasUnit:[0,0,1],routeViaExterior:true};
   assert.equal(siteOutcome('right',site,null,true).plan.viaExterior,true);
+  assert.equal(siteOutcome('right',{...site,routeViaExterior:false,routeLiftMm:8},null,true).plan.liftMm,8);
+  assert.equal(siteOutcome('right',{...site,routeLiftMm:8},null,false).plan.liftMm,undefined);
   assert.equal(siteOutcome('right',site,null,false).plan.viaExterior,undefined,'the Python engine never draws a hand out for it');
   assert.equal(siteOutcome('right',{...site,routeViaExterior:false},null,true).plan.viaExterior,undefined);
 });
