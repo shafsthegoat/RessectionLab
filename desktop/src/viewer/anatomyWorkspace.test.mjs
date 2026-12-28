@@ -1432,3 +1432,63 @@ test('the refresh-paced reference keeps drawing an unchanged live field',()=>pol
   f.r.acceptPosePacket(pose(2));await Promise.resolve();
   assert.equal(f.r.renderSerial,2);
 }));
+
+test('a new native unit can resolve the same image but never reuse changed field, tool or lamp inputs',()=>fencedFrame(f=>{
+  const r=f.r;
+  const {pose}=liveNative(f);
+  const base=r.surgicalInteraction.view;
+  Object.assign(base.episodeDisplay,{slotGeometryRevisions:{right:1},slotGeometryPending:[],hands:{}});
+  Object.assign(base,{deformation:[],removed:[],fluid:{},leftInstruments:[]});
+  let tick=1;
+  const image=(update={},metadata={})=>{
+    const view={...r.surgicalInteraction.view,...update};
+    view.episodeDisplay={...view.episodeDisplay,revision:++tick,poseRevision:tick,elapsedSeconds:tick/40,...metadata};
+    r.surgicalInteraction={...r.surgicalInteraction,view};
+    r.requestSurgicalRender(view,true);
+    return r.microscopeRevision(view);
+  };
+  const unchanged=()=>{const rev=image();assert.equal(image(),rev);return rev;};
+  let rev=unchanged();
+  const changed=(update={},metadata={})=>{
+    const next=image(update,metadata);
+    assert.notEqual(next,rev);assert.equal(image(),next);rev=next;
+  };
+  r.acceptPosePacket({...pose(tick),slots:pose(1).slots});
+  assert.equal(image(),rev,'the tick is newer, the instrument has not moved');
+  r.acceptPosePacket(pose(tick));changed();
+  for(const delta of [{active:true},{driven:true},{jawOpeningMm:.25},{inserted:true},{instrument:'another'},
+    {quaternion:[0,1,0,0]},{position:[1.00000001,0,0]}]){
+    const packet=pose(tick);packet.slots.right={...pose(1).slots.right,...delta};r.acceptPosePacket(packet);changed();
+  }
+  const left=[{id:1,index:0,jawOpeningMm:1,position:[0,2,0],quaternion:[0,0,0,1]}];
+  r.acceptPosePacket({...pose(tick),left});changed();
+  r.acceptPosePacket({...pose(tick),slots:r.posePacket.slots,left:[{...left[0],jawOpeningMm:0}]});changed();
+  changed({deformation:[]});changed({removed:[1]});changed({fluid:{0:1}});
+  changed({materialBoundaryV1:{bandDigest:'wall'}});
+  changed({},{slotGeometryRevisions:{right:2}});
+  changed({},{fieldRevisions:{deformation:8}});
+  changed({},{episodeId:'reset'});
+  r.requestSurgicalRender(base);changed(); // light probe
+  r.requestRender(false);changed(); // non-surgical update
+  window.resectionApi={viewerReferencePaths:['native-unit-redraw']};
+  assert.notEqual(image(),image());
+  r.disposed=true;
+}));
+
+test('two unchanged native publications composite and fence twice from one anatomy image',()=>polled(async f=>{
+  const {r}=f,rect={left:0,top:0,width:100,height:100},draws=[];
+  const {done}=liveNative(f);
+  Object.assign(r,{panes:{...r.panes,anatomy:{dataset:{},getBoundingClientRect:()=>rect}},
+    workspaceSettings:{showOrientationGuide:false,microscope:{fieldMm:35},operativeView:'surgeon'},
+    prepareVesselDepth(){},hasTranslucentCranialSurfaces:()=>false,visibleVesselSlabContext:()=>undefined,
+    microscopeOptics:{render(...args){draws.push(args[9]);return {adaptive:false,width:100,height:100};}}});
+  Object.assign(r.renderer,{setViewport(){},setScissor(){}});
+  await Promise.resolve();done();assert.ok(await until(()=>r.gpuSync===null));
+  const previous=r.surgicalInteraction,view={...previous.view,stateId:'next'};
+  view.episodeDisplay={...view.episodeDisplay,revision:2,elapsedSeconds:2/40};
+  r.surgicalInteraction={...previous,view};r.queueSurgicalPublication(r.surgicalInteraction);
+  await Promise.resolve();done();assert.ok(await until(()=>r.gpuSync===null));
+  assert.deepEqual(f.ready,['first','next']);
+  assert.equal(f.events.filter(e=>e.type==='anatomy-gpu'&&e.detail.completed).length,2);
+  assert.equal(draws.length,2);assert.ok(Number.isFinite(draws[0]));assert.equal(draws[1],draws[0]);
+}));

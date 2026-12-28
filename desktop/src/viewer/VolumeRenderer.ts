@@ -556,7 +556,7 @@ export class VolumeRenderer {
     const pose=this.posePacket;
     pose.admittedAt=performance.now();
     // A pose is a change of the scene: without a new scene revision the microscope could reuse its previous picture.
-    if(installed.nativeWorldV1){this.requestSurgicalRender(installed);this.drawInstalled(()=>this.posePacket===pose);}
+    if(installed.nativeWorldV1){this.requestSurgicalRender(installed,true);this.drawInstalled(()=>this.posePacket===pose);}
   }
   private refinementStarted=0;
   private readonly onControlsStart = () => { if (this.flight) { cancelAnimationFrame(this.flight.frame); this.flight = undefined; this.showInstruments(); } this.interaction.start(); };
@@ -1196,7 +1196,7 @@ export class VolumeRenderer {
     const target=interaction.preview??interaction.view;
     if(target===this.publishedSurgicalView&&target===this.lastSubmittedSurgicalView&&!this.pendingSurgicalPublication&&!this.graphicsLost&&
       (!interaction.requireSettledGeometry||this.publishedSettledGeometry)){this.publishedSurgicalInteraction=interaction;interaction.onDisplayReady?.(target);return;}
-    this.pendingSurgicalPublication=interaction;this.creditInstalledUnit();this.requestSurgicalRender(target);
+    this.pendingSurgicalPublication=interaction;this.creditInstalledUnit();this.requestSurgicalRender(target,!!interaction.onUnitInstalled);
     this.checkNativeFence?.();
     if(target?.nativeWorldV1&&interaction.onUnitInstalled&&!interaction.preview&&target!==this.lastSubmittedSurgicalView)
       this.drawInstalled(()=>this.pendingSurgicalPublication===interaction&&!this.deferredPending&&!this.modelStage&&!this.requestedSourceMotion);
@@ -2953,7 +2953,7 @@ export class VolumeRenderer {
     if(appearanceChanged||motionApplied)this.surgicalAppearanceWork={stateId:view.stateId,startedAt,ms:performance.now()-startedAt,motionMs,motionApplied,effectMs,sourceMs};
     if(view.episodeDisplay)measureEpisodeField('viewer-install',startedAt,{episodeId:view.episodeDisplay.episodeId,revision:view.episodeDisplay.revision});
     if(!interaction.preview){this.admitDeferred(view.stateId);if(interaction.practiceHud)this.extendContinuous();}
-    this.requestSurgicalRender(view);
+    this.requestSurgicalRender(view,!!interaction.onUnitInstalled);
   }
   private instrumentFor(view:SurgicalView,id:string){
     const navigationInstrument=view.navigationV1?.instrument;
@@ -4175,13 +4175,39 @@ export class VolumeRenderer {
   }
 
 
-  private requestSurgicalRender(view?:SurgicalView|null){
+  // A native publication advances the clock even at rest. It must still
+  // install, composite, fence and publish. Only its resolved microscope
+  // colour and depth can survive, and only across unit/pose requests.
+  private resolvedUnit?:{revision:number;view:SurgicalView;inputs:string;outcome:SurgicalInteraction['outcome']};
+  private microscopeRevision(view:SurgicalView){
+    const d=view.episodeDisplay,ui=this.surgicalInteraction,prior=this.resolvedUnit;
+    this.resolvedUnit=undefined;
+    if(!d||!ui?.onUnitInstalled||ui.preview||this.surgicalGhost?.visible||this.surgicalPath?.visible||
+      ui.planningOverlay||ui.flowDisplay||ui.playbackDisplay||ui.materialSection||this.surgicalFieldResources?.pending||
+      useReference('native-unit-redraw'))return this.sceneRevision;
+    // Ordered FIELD keeps untouched lanes by identity. Compare their revisions
+    // as well (an ordered buffer can be edited in place). POSE can run ahead
+    // of the view, and either hand can leave an instrument on its arm.
+    const inputs=JSON.stringify([d.episodeId,d.fieldRevisions,d.corticalRevision,d.slotGeometryRevisions,d.slotGeometryPending,
+      d.hands,d.stale,view.slots,view.leftInstruments,this.posePacket?.slots,this.posePacket?.left,
+      ui.effectiveActivation,ui.selectedSlot,ui.mode,ui.readOnly,ui.insertedInstrumentsOnly]);
+    const same=prior&&inputs===prior.inputs&&ui.outcome===prior.outcome&&
+      Object.keys(view).length===Object.keys(prior.view).length&&
+      (Object.keys(view) as (keyof SurgicalView)[]).every(k=>k==='stateId'||k==='episodeDisplay'||k==='slots'||k==='leftInstruments'||
+        view[k]===prior.view[k]);
+    const revision=same?prior.revision:this.sceneRevision;
+    this.resolvedUnit={revision,view,inputs,outcome:ui.outcome};
+    return revision;
+  }
+
+  private requestSurgicalRender(view?:SurgicalView|null,unit=false){
     // Surgical overlays, pose and field lighting live in the 3D scene.
     // Raster commits, cursor, layers, framing, layout and fusion have
     // independent slice invalidations even in the same installation.
-    this.requestRender(!(view?.nativeWorldV1&&view.episodeDisplay&&!useReference('native-full-redraw')));
+    this.requestRender(!(view?.nativeWorldV1&&view.episodeDisplay&&!useReference('native-full-redraw')),false,unit);
   }
-  private requestRender(slicesChanged=true,continuousRefresh=false): void {
+  private requestRender(slicesChanged=true,continuousRefresh=false,unit=false): void {
+    if(!continuousRefresh&&!unit)this.resolvedUnit=undefined;
     this.scanVolume?.invalidate?.();
     clearTimeout(this.refineTimer);this.refineTimer=undefined;
     if(slicesChanged)this.sliceRevision++;
@@ -4296,7 +4322,7 @@ export class VolumeRenderer {
           slabContext,!!(renderedView?.nativeWorldV1&&renderedView.episodeDisplay),
           renderedView?.nativeWorldV1&&renderedView.episodeDisplay&&!this.surgicalInteraction?.preview&&
           !this.scenarios?.hasArterialPulse&&!surgicalAnimationActive&&!this.deferredPending&&!episodeWaiting&&
-          !this.interacting&&!this.requestedSourceMotion&&!this.modelStage&&!useReference('native-full-redraw')?this.sceneRevision:undefined,()=>this.sourceScene?.headWallSamples());
+          !this.interacting&&!this.requestedSourceMotion&&!this.modelStage&&!useReference('native-full-redraw')?this.microscopeRevision(renderedView):undefined,()=>this.sourceScene?.headWallSamples());
       else if ((this.replayActive&&!this.scanVolume.carvedCells) || this.passiveActive||(!this.scanVolume.active&&!cranialSurfaces))
         surfaceQuality=this.surfaceInteraction.render(this.renderer,this.scene,this.camera,main.w,main.h,reducedResolution,this.budget.longEdge,()=>{viewport(this.panes.anatomy);},slabContext);
       else scanQuality=this.scanVolume.render(this.scene,this.camera,main.w,main.h,reducedResolution,()=>{viewport(this.panes.anatomy);},

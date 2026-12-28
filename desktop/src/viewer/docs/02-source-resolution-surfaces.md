@@ -197,21 +197,27 @@ between synchronous admission steps on this path. A timed-out check
 leaves the scheduled poll intact. A completed frame cannot start the
 next draw halfway through a buffer swap. A unit or pose is drawn as soon
 as it is installed, and a unit that also changed the displayed anatomy
-commits in the same step when nothing is left to prepare. A pose is a
-change of the scene, so the microscope never reuses its last picture for
-it. While nothing new has arrived, the live picture repeats every
-28 ms instead of back to back: a repeat holds the GPU for 10–15 ms and
-the next unit would wait for it. Select `native-timer-only` to compare
+commits in the same step when nothing is left to prepare. A change in
+either hand or in a parked instrument invalidates the microscope
+picture, including when a pose arrives ahead of a field. While nothing
+new has arrived, the live picture repeats every 28 ms. A repeat holds
+the GPU for 10–15 ms and the next unit would wait for it. Select `native-timer-only` to compare
 the prior schedule. [Tests](../anatomyWorkspace.test.mjs).
 
 Both native paths keep [slice textures](../sliceFrameCache.ts) through
 3D-only changes. A volume commit, cursor, fusion, layout, framing
 or appearance change still invalidates them. The [microscope](../microscopeOptics.ts)
 can reuse its full-size colour and depth when a stationary scene is
-asked for another refresh without any change. Scene revision, view
-and projection matrices and both dimensions must agree. The optics
-composite always runs. Select `native-full-redraw` to turn off both
-reuse rules. See [the pixel checks](../../../../docs/rehearsal-performance/30-first-drawn-contact-a14.md#first-drawn-contact-a14-december-20).
+asked for another refresh without any change. In a settled live field,
+a new unit can keep the microscope revision when only the clock has
+advanced. Compare the field and geometry revisions, both sets of
+displayed poses, activation and the other scene inputs. A separate
+change such as a lamp adjustment invalidates that comparison. View
+and projection matrices and both dimensions must still agree. Each
+unit still runs the optics composite and takes its own fence. Select
+`RESECTIONLAB_REFERENCE_PATHS=native-unit-redraw` to force the previous
+redraw on every unit or pose. Select `native-full-redraw` to turn off
+both microscope and slice reuse. See [the pixel checks](../../../../docs/rehearsal-performance/30-first-drawn-contact-a14.md#first-drawn-contact-a14-december-20).
 
 The A13 reference path (`RESECTIONLAB_REFERENCE_PATHS=native-worker-first`)
 retains the installation credit through a second worker reply ([NativeBandPose](../nativeBandPose.ts)). It keeps
