@@ -247,6 +247,13 @@ new has arrived, the live picture repeats every 28 ms. A repeat holds
 the GPU for 10–15 ms and the next unit would wait for it. Select `native-timer-only` to compare
 the prior schedule. [Tests](../anatomyWorkspace.test.mjs).
 
+A live native view flushes the draw commands before the synchronous
+depth probes on `anatomy-frame`. The probes still use the submitted
+pose and geometry. The same single GPU fence after the listeners
+controls completion and publication. Set
+`RESECTIONLAB_REFERENCE_PATHS=native-late-flush` to flush only after
+the listeners. [Tests](../anatomyWorkspace.test.mjs).
+
 Both native paths keep [slice textures](../sliceFrameCache.ts) through
 3D-only changes. A volume commit, cursor, fusion, layout, framing
 or appearance change still invalidates them. The [microscope](../microscopeOptics.ts)

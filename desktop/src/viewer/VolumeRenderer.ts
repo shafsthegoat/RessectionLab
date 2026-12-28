@@ -4403,6 +4403,14 @@ export class VolumeRenderer {
         if(data.steerProjection!==projection)data.steerProjection=projection;
       }else delete data.steerProjection;
     }
+    const gl=this.renderer.getContext() as WebGL2RenderingContext;
+    // The Sandbox reads depth synchronously on anatomy-frame. Start the
+    // submitted draws before those probes. Keep the final fence and flush
+    // after all listeners, including any work they submit themselves.
+    if(renderedView?.nativeWorldV1&&renderedView.episodeDisplay&&!useReference('native-late-flush')){
+      try{gl.flush();}
+      catch{this.rendering=false;this.failSurgicalFrame(publication,'The GPU could not submit the requested image frame. Reopen the source before continuing.');return;}
+    }
     this.canvas.dispatchEvent(new CustomEvent('anatomy-frame',{bubbles:true,detail:{serial,at:frameStarted,submittedAt,cpuMs,cpuMeasurement:'CPU-frame-submission',interactive,reducedResolution,volume:this.scanVolume.active,sliceDraws,vesselSlabContext:!!slabContext,vesselDepthSeparation:this.vesselDepthSeparation.active,longEdge:scanQuality?Math.max(scanQuality.width,scanQuality.height):reducedResolution?this.budget.longEdge:1300,scanQuality,
       resources:{...this.renderer.info.memory},drawCalls:this.renderer.info.render.calls,drawStatistics:{...this.renderer.info.render},gpuTimingSupported:this.gpuTimer?.supported??false,
       estimatedAllocation:this.estimateAllocation(),displayWork:{...this.displayWork},workers:{source:this.sourceWorkerActive?1:0,replay:this.replayWorker?1:0,modeled:this.modelWorker?1:0,picking:this.picking?.stats().workerLive??0},surfaceQuality,
@@ -4436,7 +4444,6 @@ export class VolumeRenderer {
     if(surgicalAnimationActive)this.needsFrame=true;
     const pulse=this.scenarios?.tick(performance.now(),!!this.microscopeTissueView());
     if(pulse!=null&&!this.scenarioPulse)this.scenarioPulse=setTimeout(()=>{this.scenarioPulse=undefined;this.requestRender(false);},pulse);
-    const gl=this.renderer.getContext() as WebGL2RenderingContext;
     if(this.disposed||this.graphicsLost){this.rendering=false;return;}
     let sync:WebGLSync|null=null;
     try{sync=gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE,0);}catch{/* Report the matching request below. */}

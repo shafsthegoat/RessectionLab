@@ -1368,6 +1368,35 @@ test('failed checkpoint cannot advertise a completed frame',()=>fencedFrame(f=>{
   assert.equal(f.events.find(e=>e.type==='anatomy-gpu').detail.completed,false);
 }));
 
+test('native flush lets the GPU draw during depth probes while publication still waits for its fence',()=>{
+  for(const which of ['live','reference','scan'])fencedFrame(f=>{
+    const order=[];
+    if(which==='reference')window.resectionApi={viewerReferencePaths:['native-late-flush']};
+    const request=f.request(which);
+    if(which!=='scan')Object.assign(request.view,{nativeWorldV1:{},episodeDisplay:{episodeId:'bone',revision:1,fieldRevisions:{}}});
+    f.gl.flush=()=>order.push('flush');
+    f.onEvent=e=>{if(e.type==='anatomy-frame')order.push('probe');};
+    f.tick();
+    assert.deepEqual(order,which==='live'?['flush','probe','flush']:['probe','flush']);
+    assert.deepEqual(f.ready,[]);
+    assert.equal(f.live.size,1);
+    f.complete();
+    assert.deepEqual(f.ready,[which]);
+    assert.equal(f.live.size,0);
+  });
+});
+
+test('a failed early flush rejects a live publication without advertising a frame',()=>fencedFrame(f=>{
+  const request=f.request('failed');
+  Object.assign(request.view,{nativeWorldV1:{},episodeDisplay:{episodeId:'bone',revision:1,fieldRevisions:{}}});
+  f.gl.throwFlush=true;
+  f.tick();
+  assert.equal(f.errors.length,1);
+  assert.deepEqual(f.ready,[]);
+  assert.equal(f.live.size,0);
+  assert.equal(f.events.some(e=>e.type==='anatomy-frame'),false);
+}));
+
 test('native 3D changes leave slice contents intact and invalidate the microscope target',()=>fencedFrame(f=>{
   const v={nativeWorldV1:{},episodeDisplay:{episodeId:'cut',revision:1}};
   f.r.sceneRevision=0;
