@@ -2020,8 +2020,8 @@ def test_failure_policy_declaration_enters_the_digest_only_when_declared_and_is_
     scene, world = _policy_world(3)
     assert world.soft.parameters['failureRevision'] == 1   # the environment overrides the scene on creation
     with pytest.raises(ValueError, match='failure revision'):
-        _policy_world(8)
-    monkeypatch.setenv('RESECTIONLAB_NATIVE_FAILURE', '8')
+        _policy_world(10)
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_FAILURE', '10')
     with pytest.raises(ValueError, match='failure revision'):
         native.World(scene)
 
