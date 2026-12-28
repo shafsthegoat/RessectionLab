@@ -1071,11 +1071,6 @@ steer or move without a positive press can also pass when it unloads the hand. T
 both hands from one latest published native frame. It takes the dot product of requested translation
 with the reaction on this hand (`reactionN - contactForceN`, since the coupling force is the hand's
 push on the tool). A positive component beyond numerical roundoff qualifies. For a pose goal the
-**Moved tissue on Bring.** The pointed place is read against deforming tissue where it stands, so a point on bone or pericranium that a
-reflected flap has uncovered is a surface. The undeformed reading still found the flap lying there and refused with `NO_SURFACE`. Tissue
-moved by 0.05 mm or more within 60 mm is posed by the soft solve's displacement; all else is the grid's own answer.
-`RESECTIONLAB_REFERENCE_PATHS=bring-tissue-at-rest` selects the undeformed reading.
-
 native steering law computes the first translation from the command pose, including pivot constraints.
 A pure turn or tangent does not establish unloading. With no frame, withdrawal and the original
 release controls remain available. The rule describes intent at admission. The field may change
@@ -1111,6 +1106,11 @@ released. `RESECTIONLAB_REFERENCE_PATHS=bring-live-sweeps` selects the earlier
 per-sweep runner mailbox reads. Older builds use those reads too. Actual
 motion still runs the current world's contact solver on every tick. See
 `tests/test_physics_way_ladder.py` and `tests/test_physics_way_query.py`.
+
+**Moved tissue on Bring.** The pointed place is read against deforming tissue where it stands, so a point on bone or pericranium that a
+reflected flap has uncovered is a surface. The undeformed reading still found the flap lying there and refused with `NO_SURFACE`. Tissue
+moved by 0.05 mm or more within 60 mm is posed by the soft solve's displacement; all else is the grid's own answer.
+`RESECTIONLAB_REFERENCE_PATHS=bring-tissue-at-rest` selects the undeformed reading.
 
 ## Pause, resume and reset
 

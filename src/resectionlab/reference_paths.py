@@ -14,7 +14,6 @@ sample of the capsule around the stroke, tests them for each axis, and asks the 
 instead of building the cells near each axis tried, reading the cells' constants from the scene's table and gathering the stiff samples once
 for a wider capsule. Both answer number for number.
 
-``bring-tissue-at-rest`` reads the pointed surface on the undeformed grid, where a reflected flap still covers what it has uncovered.
 For Bring on the pointed surface, ``bring-lean-first`` ranks all permitted ways by lean and withdrawal alone. By default a way that
 stays within the contact tolerance of stiff anatomy takes priority over one relying on the broader grid allowance.
 

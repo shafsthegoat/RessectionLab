@@ -75,11 +75,11 @@ class AnalyticGrid:
                 if names is not None and self.material_classes[self.material_class(cell)] not in names:
                     continue   # the native grid answers for the asked classes only
                 cells.append(cell)
-    def mask(self, cells):
-        return np.where(self.geometry.labels.ravel()[np.asarray(cells, np.int64)] > 0, np.uint64(2 ** 64 - 1), np.uint64(0))
-
                 masks.append(int(sum(1 << int(s) for s in np.flatnonzero(inside))))
         return np.array(cells, dtype=np.int64), np.array(masks, dtype=np.uint64)
+
+    def mask(self, cells):
+        return np.where(self.geometry.labels.ravel()[np.asarray(cells, np.int64)] > 0, np.uint64(2 ** 64 - 1), np.uint64(0))
 
     def owner(self, cell):
         return 1 if int(cell) in self.owned else 0
@@ -168,6 +168,9 @@ def test_bone_and_dura_are_named_by_their_regions():
     assert _choose(scene, bone, world, [0., 0., .2])[0]['surface'] == 'Skull cortical bone'
     # a one-voxel dura over cortex: the label of the nearest sample names it
     layers = Lattice(lambda p: np.where(p[:, 2] <= -1.2, 7, np.where(p[:, 2] <= 0., 6, 0)))
+    scene, world = _world(layers)
+    chosen, _, why = _choose(scene, layers, world, [0., 0., .2])
+    assert why is None and chosen['surface'] == 'Dura (assumed)' and chosen['tiltDeg'] < 15.
 
 
 class FoldedFlap:
@@ -192,8 +195,8 @@ class FoldedFlap:
 def _covered_bone():
     """Bone below z = 0 under 6 mm of scalp."""
     return Lattice(lambda p: np.where(p[:, 2] <= 0., 4, np.where(p[:, 2] <= 6., 1, 0)))
-    scene, world = _world(layers)
-    chosen, _, why = _choose(scene, layers, world, [0., 0., .2])
+
+
 def test_bone_uncovered_by_a_folded_flap_is_a_surface_and_bone_still_covered_is_not(monkeypatch):
     geometry = _covered_bone()
     scene, world = _world(geometry)
@@ -213,9 +216,6 @@ def test_bone_uncovered_by_a_folded_flap_is_a_surface_and_bone_still_covered_is_
     assert turned['label'] == 'Scalp skin' and np.allclose(turned['normal'], UP, atol=.1)
     monkeypatch.setattr(pc.reference_paths, 'REFERENCE_PATHS', frozenset({'bring-tissue-at-rest'}))
     assert answer(True, place) == 'NO_SURFACE'
-
-
-    assert why is None and chosen['surface'] == 'Dura (assumed)' and chosen['tiltDeg'] < 15.
 
 
 def _cavity(x=4., y=4., depth=8.):
