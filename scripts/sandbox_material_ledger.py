@@ -424,7 +424,7 @@ def note_aspiration(credited, delta, by_tool, suction, candidate=None):
 
 
 class Ledger:
-    def __init__(self, world, geometry, density, regions):
+    def __init__(self, world, geometry, density, regions, *, start_loose=None):
         self.geometry, self.density = geometry, density
         self.lab = geometry.labels.ravel()
         self.size = int(self.lab.max()) + 1
@@ -456,12 +456,28 @@ class Ledger:
         _, self.archived_cleared, base_owners = grid_inventory(archive["materialGrid"])
         self.prepared = prepared_centres(archive.get("contact"), base_owners["cell"][base_owners["body"] < LOOSE_BODY])
         self.prepared_cache = None
-        occupied = self.start != 0
-        occupied[base_owners["cell"]] = False
-        components, n = ndimage.label(occupied.reshape(geometry.labels.shape))
-        sizes = np.bincount(components.ravel())
-        sizes[0] = 0
-        self.islands = np.flatnonzero((components.ravel() != 0) & (components.ravel() != sizes.argmax())) if n > 1 else np.array([], dtype=np.int64)
+        self.start_loose = start_loose
+        if start_loose is None:
+            occupied = self.start != 0
+            occupied[base_owners["cell"]] = False
+            components, n = ndimage.label(occupied.reshape(geometry.labels.shape))
+            sizes = np.bincount(components.ravel())
+            sizes[0] = 0
+            self.islands = np.flatnonzero((components.ravel() != 0) & (components.ravel() != sizes.argmax())) if n > 1 else np.array([], dtype=np.int64)
+        else:
+            # Keep a sample identity through adoption. A small unsupported
+            # part of one cell may share it with a supported part.
+            self.start_loose = {int(c): int(self.start[c]) & mask for c, mask in start_loose.items()}
+            for c, body in base_owners:
+                if body >= LOOSE_BODY:
+                    self.start_loose[int(c)] = int(self.start[c])
+                else:
+                    self.start_loose.pop(int(c), None)  # prepared exposure
+            self.islands = np.fromiter(self.start_loose, dtype=np.int64)
+            self.island_masks = np.fromiter(self.start_loose.values(), dtype=np.uint64)
+            self.loose_at_start = totals(self.lab[self.islands], counts(self.island_masks), self.size)
+            for label, n in self.start_crumb_source_unknown.items():
+                self.loose_at_start[label] += n
         self.baseline_cut_aspiration = self.cut["removedByFlag"].get("suction", 0)
 
     @staticmethod
@@ -654,8 +670,12 @@ class Ledger:
         deferred_source, archived_crumbs, archived_crumb_asp = attachment_inventory(archive.get("attach"))
         deferred = np.setdiff1d(np.asarray(deferred_source, dtype=np.int64), owner_rows["cell"])
         excluded = np.concatenate((owner_rows["cell"], deferred))
-        islands = self.islands[~np.isin(self.islands, excluded)]
-        island_amounts = totals(self.lab[islands], counts(world.grid.mask(islands)), self.size)
+        static = ~np.isin(self.islands, excluded)
+        islands = self.islands[static]
+        masks = world.grid.mask(islands)
+        if self.start_loose is not None:
+            masks = masks & self.island_masks[static]
+        island_amounts = totals(self.lab[islands], counts(masks), self.size)
         row[ATTACHED] -= island_amounts
         row[LOOSE] += island_amounts
         deferred_masks = world.grid.mask(deferred)
@@ -730,6 +750,31 @@ class Ledger:
                   "clearedUnresolvedByLabel": cleared_unknown, "preparedSampleRows": prepared_table,
                   "startIslandSamplesStillInGrid": int(island_amounts.sum()),
                   "aspiratedByInstrument": {tool: dict(n) for tool, n in self.aspirated.items()}}
+        if self.start_loose is not None:
+            # Physical destinations stay in rows, including old pieces. Only
+            # material which began supported can be charged to the take.
+            outside = np.zeros(self.size, dtype=np.int64)
+            for cells in body_place.values():
+                for c, places in cells.items():
+                    outside[self.lab[c]] += (places.get(EXTRACTED, 0) & self.start_loose.get(c, 0)).bit_count()
+            removed = np.zeros_like(outside)
+            aspirated = np.zeros_like(outside)
+            for c, m in zip(edited.tolist(), lost.tolist()):
+                old = m & self.start_loose.get(c, 0)
+                removed[self.lab[c]] += old.bit_count()
+                aspirated[self.lab[c]] += (old & self.known_aspirated.get(c, 0)).bit_count()
+            result["initialLooseExitSamples"] = outside + aspirated
+            result["initialLooseClearedSamples"] = removed - aspirated
+            # Legacy crumb bins carry a landing cell, never a source id.
+            # Do not charge an unidentified exit to either population.
+            unknown = row[ASPIRATED].copy()
+            for c, mask in self.known_aspirated.items():
+                unknown[self.lab[c]] -= mask.bit_count()
+            for _, label, n in crumb_rows:
+                unknown[label] += n
+            ambiguous = set(np.flatnonzero((removed > aspirated) & (unknown > 0)))
+            ambiguous.update(self.start_crumb_source_unknown)
+            result["unknownStartAttributionLabels"] = sorted(ambiguous)
         if full:
             result["maps"] = self.maps(world, map_bits, edited, lost)
             result["injuries"] = self.injuries(world)
@@ -828,7 +873,11 @@ def collateral_net_loss(first, last, volume, lesion):
     unseen = (np.asarray(last["clearedUnresolvedByLabel"]) - np.asarray(first["clearedUnresolvedByLabel"])) * volume
     exits = (last["rows"][EXTRACTED] + last["rows"][ASPIRATED]
              - first["rows"][EXTRACTED] - first["rows"][ASPIRATED]) * volume
-    return tuple({i: n for i, n in enumerate(amounts) if i and i not in lesion}
+    if "initialLooseExitSamples" in first:
+        exits -= (last["initialLooseExitSamples"] - first["initialLooseExitSamples"]) * volume
+        unseen -= (last["initialLooseClearedSamples"] - first["initialLooseClearedSamples"]) * volume
+    unknown = set(first.get("unknownStartAttributionLabels", ())) | set(last.get("unknownStartAttributionLabels", ()))
+    return tuple({i: None if i in unknown else n for i, n in enumerate(amounts) if i and i not in lesion}
                  for amounts in (exits + unseen, unseen))
 
 
@@ -942,7 +991,20 @@ def run(args):
                         Volume.load(args.head) if args.head else None, inside_rule=args.inside_rule, skin_labels=skin)
     regions = {name: Volume.load(path) if path else None for name, path in
                (("target", args.target), ("predeclared-residual", args.residual))}
-    ledger = Ledger(world, geometry, density, regions)
+    start_loose = None
+    if getattr(args, "start_rule", 1) == 2:
+        # Inventory a private copy. Even older recordings need folded
+        # exposure owners excluded. Never change the replay declaration.
+        inventory = native.World(scene, meta["hands"], rate)
+        inventory.restore(baseline, omitted_rigid=omitted_rigid if omitted_rigid in (4, 5, 6, 7) else 0)
+        if inventory.attach is None or not hasattr(inventory.attach, "start_islands"):
+            raise ValueError("native start inventory unavailable, use --start-rule 1 for the legacy report")
+        support = max(5, inventory.attach.parameters["supportRevision"])
+        if support == 5:
+            inventory.attach.set_parameters({"supportRevision": support})
+        start_loose = {c: mask for c, _, mask in inventory.attach.start_islands(inventory)}
+        del inventory
+    ledger = Ledger(world, geometry, density, regions, start_loose=start_loose)
     volume = abs(float(np.linalg.det(affine[:3, :3]))) / 64
     lesion = args.lesion_label or [e["id"] for e in table if
                                    any(term in e.get("name", "").lower() for term in ("tumour", "tumor", "lesion"))]
@@ -979,11 +1041,15 @@ def run(args):
         "sampleSpacingMm": np.linalg.norm(affine[:3, :3], axis=0) / 4,
         "headCellSpacingMm": np.linalg.norm(geometry.head.affine[:3, :3], axis=0),
     }
+    if start_loose is not None:
+        report.update(startRuleRevision=2, inventorySupportRevision=support,
+                      looseAtStartMm3ByLabel={i: n * volume for i, n in enumerate(ledger.loose_at_start) if i})
     previous_hands = world.hands()
     active_ticks = [0]
     tick_times = []
     full = True
     snapshots = {}
+    unknown_rates = False
     timing_points = {end // 2}
     calls = 0
     issue_ticks = 0
@@ -999,6 +1065,9 @@ def run(args):
                 row = scored["rows"]
                 issue_ticks += bool(scored["issues"])
                 net = int(row[[EXTRACTED, ASPIRATED]][:, lesion].sum())
+                if start_loose is not None:
+                    net -= int(scored["initialLooseExitSamples"][lesion].sum())
+                    unknown_rates |= bool(set(lesion).intersection(scored["unknownStartAttributionLabels"]))
                 snapshots[tick] = net
                 if checkpoint:
                     maps = scored.pop("maps")
@@ -1068,6 +1137,8 @@ def run(args):
                                  "lateActiveMinutes": late_minutes, "earlyMm3PerActiveMinute": early_rate,
                                  "lateMm3PerActiveMinute": late_rate,
                                  "fractionalSlowdown": 1 - late_rate / early_rate if early_rate and late_rate is not None else None}
+    if unknown_rates:
+        report["phaseRemovalRates"] = report["activeHalfRates"] = None
     report["injuryCauseBits"] = {1: "edge", 2: "fragmentation", 4: "puncture", 8: "tear", 16: "rotary",
                                  32: "break", 64: "coagulation", 128: "separation", 256: "overload"}
     report["wallSeconds"] = time.monotonic() - started
@@ -1086,6 +1157,8 @@ def main():
     parser.add_argument("--every-tick", action="store_true")
     parser.add_argument("--inside-rule", type=int, choices=(1, 2), default=1,
                         help="1: frozen envelope (default). 2: also test exterior air over retained scalp skin.")
+    parser.add_argument("--start-rule", type=int, choices=(1, 2), default=2,
+                        help="1: legacy occupancy report. 2: separate native loose-at-start samples (default).")
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--lesion-label", action="append", type=int)
     for name in ("head", "target", "residual"):

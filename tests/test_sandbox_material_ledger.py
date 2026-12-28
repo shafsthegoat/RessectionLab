@@ -14,6 +14,10 @@ from resectionlab import physics_world
 
 @pytest.fixture
 def scene():
+    return make_scene(2)
+
+
+def make_scene(island_label):
     native = physics_world.module()
     if native is None:
         pytest.skip(physics_world.unavailable_reason())
@@ -21,7 +25,7 @@ def scene():
     labels[1:6, 1:6, 1:6] = 1
     labels[2, 2, 2:5] = 2
     labels[1, 2, 2] = 3  # bone in the frozen head mask
-    labels[7, 7, 7] = 2  # disconnected island at the start
+    labels[7, 7, 7] = island_label  # disconnected island at the start
     table = [{"id": i, "material": name, "densityKgPerM3": 1000.}
              for i, name in enumerate(("soft_tissue", "tumor", "bone"), 1)]
     material = {"subSamplesPerAxis": 4, "bandMm": 2., "pialDistanceQuantumMm": 0., "law": "none",
@@ -311,3 +315,79 @@ def test_recorded_drill_and_punch_take_no_longer_reads_zero():
     last = {"rows": np.zeros((6, 5), np.int64), "clearedUnresolvedByLabel": np.array([0, 0, 0, 0, 5181])}
     loss, unseen = collateral_net_loss(first, last, 1 / 64, [2])
     assert loss[4] == unseen[4] == 80.953125
+
+
+def test_entry_is_not_a_new_loss_and_supported_material_still_counts(monkeypatch):
+    """Take 47 had 10 mm³ of unsupported tissue enter as bodies. Occupancy alone found only 1 mm³."""
+    import sandbox_material_ledger as scorer
+    scene = make_scene(1)
+    _, world, labels = scene
+    sources = [int(c) for c in np.flatnonzero(labels == 1)[:9]] + [int(cell(labels, (7, 7, 7)))]
+    full = (1 << 64) - 1
+    proxy, old, publication = setup(scene)
+    proxy.pose = (4., 4., 4.)
+    old.geometry.head = Volume(np.ones((16, 16, 16), bool), np.eye(4))
+    ledger = Ledger(proxy, old.geometry, old.density, {}, start_loose=dict.fromkeys(sources, full))
+    first = ledger.score(proxy, 0, hands())
+    assert first["rows"][LOOSE, 1] == ledger.loose_at_start[1] == 640
+    assert old.score(proxy, 0, hands())["rows"][LOOSE, 1] == 64
+
+    def fixture_pose(entry):
+        cells, poses = rigid_inventory(entry)
+        return cells, {b: dict(p, position=proxy.pose, asleep=proxy.asleep) for b, p in poses.items()}
+
+    monkeypatch.setattr(scorer, "rigid_inventory", fixture_pose)
+    for index, source in enumerate(sources):
+        world.rigid.make_body_from_cells((1 << 20) + index, [source], {1: 1000., 2: 1000.})
+    publish(proxy, ledger, publication, 1)
+    old.rows = ledger.rows.copy()
+    assert old.score(proxy, 1, hands())["rows"][LOOSE, 1] == 640
+    after = ledger.score(proxy, 1, hands())
+    assert not after["issues"]
+    np.testing.assert_array_equal(first["rows"], after["rows"])
+    # A previously attached cell now comes out with all ten older pieces.
+    world.rigid.make_body_from_cells((1 << 20) + 10, [int(np.flatnonzero(labels == 1)[10])], {1: 1000.})
+    proxy.pose, proxy.asleep = (24., 4., 4.), True
+    publish(proxy, ledger, publication, 2)
+    last = ledger.score(proxy, 2, hands())
+    assert not last["issues"]
+    assert last["rows"][EXTRACTED, 1] == 704
+    assert collateral_net_loss(first, last, 1 / 64, [2])[0][1] == 1.
+
+
+def test_start_mask_splits_a_cell_without_hiding_new_damage(scene):
+    _, _, labels = scene
+    proxy, old, publication = setup(scene)
+    c = int(cell(labels, (1, 2, 2)))
+    ledger = Ledger(proxy, old.geometry, old.density, {}, start_loose={c: 0xff})
+    first = ledger.score(proxy, 0, hands())
+    assert first["rows"][LOOSE, 3] == 8
+    proxy.grid.clear(c, 0xffff)
+    publish(proxy, ledger, publication, 1)
+    last = ledger.score(proxy, 1, hands())
+    assert not last["issues"] and last["rows"][LOOSE, 3] == 0
+    assert collateral_net_loss(first, last, 1 / 64, [2])[0][3] == 8 / 64
+
+
+def test_initially_loose_suction_and_unlinked_crumb(scene, monkeypatch):
+    import sandbox_material_ledger as scorer
+    _, _, labels = scene
+    proxy, old, publication = setup(scene)
+    a, b = (int(cell(labels, (2, 2, z))) for z in (2, 3))
+    ledger = Ledger(proxy, old.geometry, old.density, {}, start_loose={a: 0xff, b: 1})
+    first = ledger.score(proxy, 0, hands())
+    proxy.grid.clear(a, 0xffff)
+    proxy.tool_samples = 16
+    publish(proxy, ledger, publication, 1, outcomes=[
+        {"slot": "right", "effect": "fragmentation", "removedByLabel": {2: 16}},
+    ])
+    cut = ledger.score(proxy, 1, hands())
+    assert cut["initialLooseExitSamples"][2] == 8
+    assert collateral_net_loss(first, cut, 1 / 64, [1])[0][2] == 8 / 64
+    proxy.grid.clear(b, 1)
+    proxy.crumb = [(cell(labels, (2, 3, 3)), 2, 1)]
+    monkeypatch.setattr(scorer, "attachment_inventory", lambda _: ((), proxy.crumb.copy(), {}))
+    publish(proxy, ledger, publication, 2)
+    last = ledger.score(proxy, 2, hands())
+    assert last["unknownStartAttributionLabels"] == [2]
+    assert collateral_net_loss(first, last, 1 / 64, [1])[0][2] is None
