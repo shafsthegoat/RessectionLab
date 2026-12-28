@@ -3,7 +3,7 @@
  * Reuse the cortical band's tetrahedra, gradient normals, triangle subdivision and weld. */
 import {bandSurface, blur, decodeBase64, labelBoundaryRow, Lattice, NativeCrossings, NORMAL_SIGMA, type BandBase, type BandSurface, type MaterialBoundaryRow} from './materialBoundarySurface.ts';
 import {cutRegions,gapCell,unionFront} from './nativeCutRegions.ts';
-import type {CutFaceKind} from './sourceCutFace.ts';
+import {cutFaceBands, type CutFaceKind} from './cutFaceBands.ts';
 import {facingVertices} from './cutGap.ts';
 
 export type HeadSheet = 'skin' | 'skullOuter' | 'skullInner' | 'dura';
@@ -173,9 +173,31 @@ function indexInterior(interior:Set<number>, rows:MaterialBoundaryRow[], fronts:
   for(const cell of empty)interior.add(cell);
 }
 
+/** The scalp's own layers, where a start names them: skin, fat with galea, and what lies between the galea and the bone. */
+export type Strata = readonly [Set<number>, Set<number>, Set<number>];
+export function strataOf(regions: {id:number; material:string; name:string}[]): Strata | undefined {
+  const of = (pattern: RegExp) => new Set(regions.filter(r => headKind(r)==='scalp' && pattern.test(r.name)).map(r => r.id));
+  const strata = [of(/skin/i), of(/subcutaneous|galea and|and galea/i), of(/areolar|pericrani/i)] as const;
+  for (const id of strata[2]) strata[1].delete(id);
+  return strata.every(ids => ids.size) ? strata : undefined;
+}
+
+/** The cut face's finish knows a scalp by shares of its thickness (`cutFaceBands`). Where the start names the layers, the depth it is
+ * given is moved within the wall so that each of its bands covers the layer of that name: `skin` and `fat` are the depths (mm) at
+ * which those two end. */
+export function strataDepth(d: number, total: number, skin: number, fat: number) {
+  const {outer, inner} = cutFaceBands('scalp', total), galea = inner+.55*(total-inner);
+  const from = [0, skin, skin+.75*(fat-skin), fat, total], to = [0, outer, inner, galea, total];
+  for (let k=1;k<5;k++) if (d<=from[k] || k===4) {
+    const span = from[k]-from[k-1];
+    return span>1e-6 ? to[k-1]+Math.min(1,(d-from[k-1])/span)*(to[k]-to[k-1]) : to[k];
+  }
+  return d;
+}
+
 /** A scalp cut ends at bone without cutting it. Only the bone band clips both tables. */
 function cutLayer(base: BandBase, source: HeadSource, kind: CutFaceKind, rows: MaterialBoundaryRow[],
-  labels: Set<number>, quantumMm: number, gapRows=false, cache?:HeadCrossings, interior?:Set<number>): HeadCut | undefined {
+  labels: Set<number>, quantumMm: number, gapRows=false, cache?:HeadCrossings, interior?:Set<number>, strata?:Strata): HeadCut | undefined {
   const topSheet = source.sheets[outer[kind]], lower = inner[kind], bottomSheet = lower && source.sheets[lower];
   if (!topSheet) return;
   const {shape, n, spacingMm, outward} = base, [, sy, sz] = shape;
@@ -335,6 +357,42 @@ function cutLayer(base: BandBase, source: HeadSource, kind: CutFaceKind, rows: M
     total[v] = floor!==undefined && floor<roof ? (roof-floor)*spacingMm : source.duraThicknessMm;
     depth[v] = Number.isFinite(roof) ? Math.max(0, Math.min(total[v], (roof-sign*positions[3*v+z])*spacingMm)) : 0;
   }
+  if (kind==='scalp' && strata) {
+    // Shares of the layers in a column of cells, from the rest labels, averaged over its neighbours and between columns.
+    const sx = shape[x], cells = new Map<number, [number, number, number]>(), shares = new Map<number, [number, number] | null>();
+    const count3 = (i:number, j:number) => {
+      const key = i*shape[y]+j;
+      let c = cells.get(key);
+      if (!c) {
+        cells.set(key, c=[0,0,0]);
+        if (i>=0 && j>=0 && i<sx && j<shape[y]) for (let k=Math.max(0,lattice.g0[z]/n|0);k<Math.min(shape[z],(lattice.g0[z]+lattice.size[z])/n);k++) {
+          const label = base.labels[i*cellStride[x]+j*cellStride[y]+k*cellStride[z]];
+          for (let layer=0;layer<3;layer++) if (strata[layer].has(label)) c[layer]++;
+        }
+      }
+      return c;
+    };
+    const share = (i:number, j:number) => {
+      const key = i*shape[y]+j;
+      let s = shares.get(key);
+      if (s===undefined) {
+        const sum = [0,0,0];
+        for (let a=-1;a<2;a++) for (let b=-1;b<2;b++) count3(i+a,j+b).forEach((v,l) => { sum[l] += v; });
+        const all = sum[0]+sum[1]+sum[2];
+        shares.set(key, s = sum[2] ? [sum[0]/all, (sum[0]+sum[1])/all] : null);
+      }
+      return s;
+    };
+    for (let v=0;v<owners.length;v++) {
+      const px = positions[3*v+x], py = positions[3*v+y], i = Math.floor(px), j = Math.floor(py);
+      let skin = 0, fat = 0, weight = 0;
+      for (let a=0;a<2;a++) for (let b=0;b<2;b++) {
+        const s = share(i+a,j+b), w = (a ? px-i : 1-px+i)*(b ? py-j : 1-py+j);
+        if (s) { skin += w*s[0]; fat += w*s[1]; weight += w; }
+      }
+      if (weight>1e-6) depth[v] = strataDepth(depth[v], total[v], skin/weight*total[v], fat/weight*total[v]);
+    }
+  }
   // Each side uses its original material and its own source face numbers.
   const patches: HeadCut['patches'] = [];
   function add(sheet: HeadSheet, faces: number[], offset: number) {
@@ -375,7 +433,7 @@ export function buildHeadCuts(base: BandBase, source: HeadSource, regions: {id:n
     const edited = rows.filter(row => labels.has(row[1]) && !baseline.has(row[0]) && !labelBoundaryRow(row) &&
       (Array.isArray(row[2]) || row[4]));
     if (!edited.some(row => Array.isArray(row[2]))) continue;
-    const cut = cutLayer(base,source,kind,edited,labels,quantumMm);
+    const cut = cutLayer(base,source,kind,edited,labels,quantumMm,false,undefined,undefined,strataOf(regions));
     if (cut) cuts.push(cut);
   }
   return cuts;
@@ -431,10 +489,12 @@ export class NativeHeadCuts {
   private readonly gapRows:boolean;
   private readonly cache?:HeadCrossings;
   private readonly held=new Map<string,number[]>();
+  private readonly strata?:Strata;
   constructor(base:BandBase, source:HeadSource, regions:{id:number;material:string;name:string}[], quantum:number, gapRows=false, sparse=false) {
     if(sparse)this.cache=new HeadCrossings();
     this.gapRows=gapRows;
     this.base=base;this.source=source;this.quantum=quantum;
+    this.strata=strataOf(regions);
     this.baseline=new Set(source.baseline);
     this.axis=[0,1,2].reduce((a,b)=>Math.abs(base.outward[a])>Math.abs(base.outward[b])?a:b);
     for(const kind of ['scalp','bone','dura'] as const)
@@ -483,7 +543,7 @@ export class NativeHeadCuts {
         retired.delete(id);
         if(prior&&prior.length===keys.length&&keys.every((c,i)=>prior[i]===c&&!this.changed.has(c)))continue;
         const rows=keys.map(c=>this.rows.get(c)!);
-        const result=rows.some(row=>Array.isArray(row[2]))?cutLayer(this.base,this.source,kind,rows,labels,this.quantum,this.gapRows,this.cache,this.interior):undefined;
+        const result=rows.some(row=>Array.isArray(row[2]))?cutLayer(this.base,this.source,kind,rows,labels,this.quantum,this.gapRows,this.cache,this.interior,this.strata):undefined;
         if(result||prior)delta.set(id,result??null);
         this.held.set(id,keys);
       }

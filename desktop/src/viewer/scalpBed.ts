@@ -49,7 +49,7 @@ export function borderHeights(R: ArrayLike<number>, N: ArrayLike<number>, vertic
 
 export class ScalpBed {
   readonly under = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshStandardMaterial({color: '#d9a795', roughness: .42, vertexColors: true, side: THREE.DoubleSide}));
-  readonly bed = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshStandardMaterial({color: '#dcc0ab', roughness: .4, vertexColors: true}));
+  readonly bed = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshStandardMaterial({color: '#cf9180', roughness: .34, vertexColors: true}));
   private skull?: THREE.BufferGeometry;
   private home = new Map<number, number[]>();
   private made = new Set<number>();

@@ -6,28 +6,12 @@
  * two numbers: outer table, diploe and inner table on bone; skin, fat, galea
  * and pericranium on scalp; a single pale band on the dura. The layer
  * thicknesses are illustrative proportions of the measured face, not
- * segmented layers. */
+ * segmented layers. Where a start names the scalp's layers, a cut's depths are
+ * moved so that the bands fall on them (`strataDepth`, `nativeHeadBand.ts`). */
 import * as THREE from 'three';
 
-export type CutFaceKind = 'bone' | 'scalp' | 'dura';
-
-/** Band edges (mm from the top of the face) for a face `total` mm deep. */
-export function cutFaceBands(kind: CutFaceKind, total: number) {
-  const d = Math.max(0, total);
-  if (kind === 'bone') {
-    // Outer table about a third, inner table about a fifth of the vault, within adult ranges.
-    let outer = Math.min(2.2, Math.max(0.8, 0.32 * d)), inner = Math.min(1.5, Math.max(0.6, 0.2 * d));
-    if (outer + inner > 0.85 * d) { const s = (0.85 * d) / (outer + inner); outer *= s; inner *= s; }
-    return {outer, inner: d - inner};
-  }
-  if (kind === 'scalp') {
-    // Skin (epidermis and dermis), subcutaneous fat, galea, loose areolar tissue and pericranium.
-    const dermis = Math.min(2.2, Math.max(0.6, 0.3 * d));
-    const deep = Math.min(1.6, Math.max(0.5, 0.22 * d));
-    return {outer: Math.min(dermis, 0.5 * d), inner: Math.max(d - deep, 0.6 * d)};
-  }
-  return {outer: d, inner: d};
-}
+import type {CutFaceKind} from './cutFaceBands.ts';
+export {cutFaceBands, type CutFaceKind} from './cutFaceBands.ts';
 
 const FINISH = `
 float cutHash(vec3 q){q=fract(q*.1031);q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}
@@ -43,7 +27,7 @@ const PALETTE: Record<CutFaceKind, string[]> = {
   // cortical outer table, cancellous diploe (red-brown marrow), cortical inner table
   bone: ['#e9dcc3', '#94573f', '#e2d3b8'],
   // epidermis, dermis, subcutaneous fat, galea, areolar tissue and pericranium
-  scalp: ['#9c5e4e', '#dcab9b', '#e0bd78', '#eee6dc', '#c79f92'],
+  scalp: ['#9c5e4e', '#dcab9b', '#e6ae7c', '#eee6dc', '#c79f92'],
   dura: ['#e8ddd8'],
 };
 

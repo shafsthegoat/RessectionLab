@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {buildHeadCuts, corticalRows, NativeHeadCuts} from './nativeHeadBand.ts';
+import {buildHeadCuts, corticalRows, NativeHeadCuts, strataDepth} from './nativeHeadBand.ts';
+import {cutFaceBands} from './cutFaceBands.ts';
 import {directedLoops} from './materialBoundarySurface.ts';
 
 const shape = [12,12,14], id = (x,y,z) => (x*12+y)*14+z;
@@ -68,6 +69,34 @@ test('native masks cut each source layer with its own finish and a shared rim wi
   }
   t.diagnostic(`${samples} rim points, max error ${worst} mm`);
   assert.ok(worst<=1e-5);
+});
+
+test('where the start names the layers of the scalp, a cut wall shows each at its own depth',()=>{
+  // Skin 1, fat with galea 1, loose tissue 1 and pericranium 1 cell of the 4 mm scalp above the skull at 7.65.
+  const named=[...regions,{id:18,name:'Loose areolar tissue under the galea (assumed)',material:'soft_tissue'},
+    {id:19,name:'Pericranium under the scalp (assumed)',material:'soft_tissue'}];
+  const relabel={8:19,9:18,10:2,11:1}, own=labels.slice(), edits=[];
+  for(const [cell,label] of [...labels.entries()])if(label===1||label===2)own[cell]=relabel[cell%14];
+  for(const [c,l,...rest] of rows)if(l<=2)edits.push([c,relabel[c%14],...rest]);
+  const at={1:[],2:[],18:[],19:[]}, plain=[];
+  for(const [names,into] of [[named,at],[named.slice(0,5).concat({...named[5],name:'x scalp'},{...named[6],name:'y scalp'}),plain]]){
+    const [cut]=buildHeadCuts({...base,labels:own},source,names,edits,quantum);
+    for(let v=0;v<cut.depth.length;v++){
+      const {outer,inner}=cutFaceBands('scalp',cut.total[v]), galea=inner+.55*(cut.total[v]-inner), d=cut.depth[v];
+      const band=d<outer?'skin':d<inner?'fat':d<galea?'galea':'deep', label=own[cut.wall.owners[v]];
+      (Array.isArray(into)?into:into[label])?.push(Array.isArray(into)?[label,band]:band);
+    }
+  }
+  const share=(bands,...of)=>bands.filter(b=>of.includes(b)).length/bands.length;
+  assert.ok(at[19].length>20&&share(at[19],'deep')>.95,JSON.stringify([at[19].length,share(at[19],'deep')]));
+  assert.ok(share(at[18],'deep')>.8&&share(at[1],'skin')>.8&&share(at[2],'fat','galea')>.8,JSON.stringify([share(at[18],'deep'),share(at[1],'skin'),share(at[2],'fat','galea')]));
+  // Without the names the finish has shares alone, and the loose layer looks like fat and galea.
+  const loose=plain.filter(([l])=>l===18).map(([,b])=>b);
+  assert.ok(share(loose,'deep')<.2,String(share(loose,'deep')));
+  for(const t of [3,7,12]){
+    let last=-1;
+    for(let d=0;d<=t;d+=.05){const x=strataDepth(d,t,.3*t,.6*t);assert.ok(x>=last&&x<=t);last=x;}
+  }
 });
 
 test('mask-only scalp removal reaches the sloped roof without replacing any signed gap samples',()=>{
