@@ -66,6 +66,7 @@ def test_a_blocked_bring_tells_where_the_tool_would_stop_coming_in_not_where_the
         return answer(False, 'stiff', label=4, at=length - 6.)
     chosen, tried, why = pc.choose_surface(scene, cap, world, 'right', np.array([0., 0., -10.2]), UP, Q0, native_way=pc.NativeWay(coming_in, budget=0))
     assert chosen is None and why.code == 'SURFACE_BLOCKED' and tried[0]['at'] == 0. and why.told == {'straightStopMm': 6.}
+    assert '; straight in, Skull cortical bone would stop it 6 mm short of the stand-off; in the way: Skull cortical bone (' in why
     start, axis = asked[-1]
     assert np.allclose(axis, [0., 0., -1.]) and np.allclose(start + axis * pc.SWEEP_BACK_MM, np.array(tried[0]['site']) - axis * pc.STANDOFF_MM)
 

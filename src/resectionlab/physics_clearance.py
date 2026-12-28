@@ -1396,21 +1396,22 @@ def surface_clearance(scene, geometry, world, instrument, standoff_pose, axis, o
     return result
 
 
-def blocked_ways(tried, point, axis, roll_quaternion, native):
-    """What can be said of blocked ways without naming anatomy. ``straightStopMm``: how far short of the stand-off the tool is stopped as it comes in along ``axis``,
+def blocked_ways(geometry, tried, point, axis, roll_quaternion, native):
+    """What can be said of blocked ways without naming anatomy, and what stops the tool on the straight way (None: not measured). ``straightStopMm``: how far short of the stand-off the tool is stopped as it comes in along ``axis``,
     the first way tried, by one more native sweep (none: not told). The ``at`` of a tried way is another place: the blocked pose nearest the stand-off.
     ``instrumentInTheWay``: another instrument that blocks ways, and whether it blocks all of them."""
-    told, blocked = {}, [t for t in tried if t.get('blocker')]
+    told, straight, blocked = {}, None, [t for t in tried if t.get('blocker')]
     if native is not None:
         pose = {'position': (np.asarray(point, float) - axis * STANDOFF_MM).tolist(), 'quaternion': quaternion_about(axis, roll_quaternion).tolist()}
         native.budget = max(native.budget, 1)
         answer = native.sweep(pose, axis, SWEEP_BACK_MM)
         if answer is not None and not answer['clear']:
-            told['straightStopMm'] = float(SWEEP_BACK_MM - answer['blockedAtMm'])
+            straight = _tissue_now(geometry, {}, answer, SWEEP_BACK_MM)
+            told['straightStopMm'] = straight['at']
     names = [t['blocker'] for t in blocked if t['blockerClass'] == 'tool']
     if names:
         told['instrumentInTheWay'] = {'name': max(dict.fromkeys(names), key=names.count), 'everyWay': len(names) == len(blocked)}
-    return told
+    return told, straight and straight['blocker']
 
 
 def surface_axes(normal, outward=None, previous=None):
@@ -1620,12 +1621,12 @@ def choose_surface(scene, geometry, world, slot, point, outward=None, roll_quate
     if not tried:
         return None, tried, Refusal(f'no way toward {surface["label"]} faces it: every axis lies along its surface or through it', 'NO_FACING_WAY')
     reach = max(t['tiltDeg'] for t in tried)
-    # The way that got nearest (blocked farthest from the stand-off) is the one the surgeon would change: say what stops it and where, then what stops every way.
-    nearest = max((t for t in tried if t.get('blocker')), key=lambda t: (t['at'] if t['at'] is not None else -1., -t['tiltDeg']), default=None)
-    closest = f'the way that gets nearest ({nearest["tiltDeg"]:.0f} degrees) is stopped by {nearest["blocker"]} {nearest["at"]:.0f} mm behind the stand-off; ' if nearest else ''
+    # What stops the tool as it comes straight in, and where, when a sweep on the tissue as it is now says so; then what is in the way of all of them.
+    told, stopped_by = blocked_ways(geometry, tried, point, axes[0][0], roll_quaternion, native_way)
+    short = told.get('straightStopMm', 0.)
+    straight = f'straight in, {stopped_by} would stop it {"just" if short < .5 else f"{short:.0f} mm"} short of the stand-off; ' if stopped_by else ''
     return None, tried, Refusal(f'no clear approach for the {_words(instrument)} to {surface["label"]} within {reach:.0f} degrees of its surface normal; '
-                                f'{closest}in the way: {named or "something"}', 'SURFACE_BLOCKED',
-                                blocked_ways(tried, point, axes[0][0], roll_quaternion, native_way))
+                                f'{straight}in the way: {named or "something"}', 'SURFACE_BLOCKED', told)
 
 
 # A held advance is 5 mm/s. Look ahead through one working stroke, including the stand-off.

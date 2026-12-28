@@ -207,8 +207,8 @@ def test_a_tool_is_not_offered_a_way_through_the_material_of_the_world_and_the_r
     chosen, tried, why = _choose(scene, cap, world, [0., 0., -10.2])
     n = len(tried)
     assert chosen is None and why.code == 'SURFACE_BLOCKED' and n >= 100
-    assert str(why) == ('no clear approach for the cusa to Dura (assumed) within 80 degrees of its surface normal; the way that gets nearest (0 degrees) is stopped by '
-                        f'Skull cortical bone 0 mm behind the stand-off; in the way: Skull cortical bone ({n} of {n} ways)')
+    assert str(why) == ('no clear approach for the cusa to Dura (assumed) within 80 degrees of its surface normal; '
+                        f'in the way: Skull cortical bone ({n} of {n} ways)')
     assert all(t['blocker'] == 'Skull cortical bone' for t in tried) and len(tried) >= 100
     assert why.told == {}     # no other instrument, and without the native sweep no distance is claimed
 

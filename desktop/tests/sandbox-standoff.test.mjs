@@ -609,7 +609,7 @@ test('unassisted, no Bring sentence names a parenchymal label or a vessel that i
   }
   // A blocked way: the engine names every blocker of the scene, in view or not. Unassisted says how near the best way gets and names none of them.
   const all=rows.map(row=>row.name);
-  const reason=`no clear approach for the suction to ${all[0]} within 60 degrees of its surface normal; the way that gets nearest (20 degrees) is stopped by ${all.at(-1)} 12 mm behind the stand-off; in the way: ${all.join(', ')}`;
+  const reason=`no clear approach for the suction to ${all[0]} within 60 degrees of its surface normal; straight in, ${all.at(-1)} would stop it 12 mm short of the stand-off; in the way: ${all.join(', ')}`;
   for(const code of ['SURFACE_BLOCKED','NO_CLEAR_APPROACH','NO_FACING_WAY','NO_SURFACE','OWN_INSTRUMENT','A_CODE_OF_LATER']){
     const refusal=labels=>siteOutcome('right',{status:'refused',code,reason,straightStopMm:12.4},null,true,labels).refused,plain=refusal(false);
     assert.deepEqual(all.filter(name=>plain.toLowerCase().includes(name.toLowerCase())),[],plain);
