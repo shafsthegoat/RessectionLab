@@ -1274,3 +1274,12 @@ The cursor continues across an accepted per-tick transition of the persistent ep
 The four reader function signatures and row layouts above apply throughout. The engine and the bridge carry the transition hooks (`begin_wall_transition`, `accept_wall_transition`). Twelve focused journal and publisher tests passed with those hooks in place.
 
 The rollback hooks (`save_wall_checkpoint`, `restore_wall_checkpoint` in the engine, the world clock and the rollback journal) register a copy when the trajectory takes it and check that exact state object, its saved field dict, and the pending transition when the copy becomes current. The redo journal registers the replacement before it replays accepted substeps so subsequent writes join the same journal. Its verification-only copy restores the original live field and has no effect on wall lineage. The two contact tests exercise repeated stops, then another cut, on both the redo and per-substep-copy paths.
+
+## Stationary jaw commands
+
+An unpowered native move may specify both `parameters.jawMotionRevision = 1` and
+`parameters.jawOpeningMm`. At an already reached pose the first tick still sends the aperture
+through ordinary contact and grasp processing. A held load can resist closure or be released by
+opening. A tool without jaws refuses with `TOOL_HAS_NO_JAWS`. No position or activation change
+is requested. Older commands keep the existing `TARGET_ALREADY_REACHED` behavior.
+See [stationary, loaded and restore controls](../tests/test_physics_jaw_move.py).
