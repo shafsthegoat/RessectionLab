@@ -23,6 +23,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 
 GAP_BINS_MS = (20, 40, 75, 125, 250, 500, 1000)
+MAX_GAP_MS = 250  # The gate: a film with one longer gap between presentations fails.
 FRAME_HASH = "murmur3"
 NEAR_SIZE = (64, 36)
 NEAR_MEAN = 0.35
@@ -354,12 +355,12 @@ def verify(args):
         failures.append("presentation timestamps do not increase strictly")
     bins = Counter(bisect_left(GAP_BINS_MS, gap) for gap in gaps)
     long = [{"fromS": round(pts[i] - first, 6), "toS": round(pts[i + 1] - first, 6), "ms": gap}
-            for i, gap in enumerate(gaps) if gap > 250]
+            for i, gap in enumerate(gaps) if gap > MAX_GAP_MS]
     worst_index = max(range(len(gaps)), key=gaps.__getitem__) if gaps else None
     worst = None if worst_index is None else {"fromS": round(pts[worst_index] - first, 6),
                                                "ms": gaps[worst_index]}
-    if worst and worst["ms"] > 1000:
-        failures.append("decoded presentation gap exceeds 1 s")
+    if long:
+        failures.append(f"decoded presentation gap exceeds {MAX_GAP_MS} ms ({len(long)} of {len(gaps)}, worst {worst['ms']:.1f} ms)")
 
     counts = Counter(changes)
     unique = len(changes) - counts["exact"]

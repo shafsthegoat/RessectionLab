@@ -82,6 +82,16 @@ def test_exact_and_near_duplicates_are_distinguished(tmp_path):
     assert result["uniqueConsecutiveFrames"] == 2
 
 
+@pytest.mark.parametrize("extra, gap, code", [(.15, 250, 0), (.17, 270, 1)])
+def test_the_gate_is_no_gap_over_250_ms(tmp_path, extra, gap, code):
+    # Matroska: the MP4 muxer marks the last frame after a retimed gap as discarded.
+    film = make_film(tmp_path / "gate.mkv", rf"settb=1/1000,setpts=PTS+{extra}/TB*gte(N\,10)")
+    got, result = verify(film)
+    assert result["worstGap"]["ms"] == pytest.approx(gap)
+    assert got == code, result["failures"]
+    assert result["failures"] == ([] if code == 0 else ["decoded presentation gap exceeds 250 ms (1 of 19, worst 270.0 ms)"])
+
+
 @pytest.mark.parametrize("bounds, inside, before", [
     ((3000, 3800), 0, 1),     # the still window before the session
     ((2900, 3800), 1, 0),     # the gap reaches into the session
@@ -99,7 +109,7 @@ def test_a_long_gap_fails_wherever_it_is_and_the_report_says_where(tmp_path, bou
             "at": bounds[1], "wallS": (bounds[1] - bounds[0]) / 1000}}
         live.write_text(json.dumps(receipt))
     code, result = verify(film, "--live", live)
-    assert code == 1 and result["failures"] == ["decoded presentation gap exceeds 1 s"]
+    assert code == 1 and result["failures"] == ["decoded presentation gap exceeds 250 ms (1 of 19, worst 2100.0 ms)"]
     assert result["worstGap"] == {"fromS": .9, "ms": 2100}
     if bounds:
         held = result["sessionGaps"]

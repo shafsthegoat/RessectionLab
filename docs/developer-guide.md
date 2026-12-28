@@ -165,7 +165,7 @@ movie and trace. Use a fresh evidence output directory.
 
 The verifier checks decoded presentation timestamps, gaps, adjacent full-frame
 hashes and a separate near-duplicate threshold. The nominal container frame rate
-is advisory. Gaps over one second, decode errors and disagreement with recorded
+is advisory. Any gap over 250 ms, decode errors and disagreement with recorded
 wall time beyond the stated tolerance fail verification, wherever
 in the film they are. When per-frame capture times place the app session in the film,
 the report also states its interval and lists the gaps before, in and after it. When
