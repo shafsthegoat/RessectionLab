@@ -1692,6 +1692,39 @@ def test_sheet_revision_reproduces_cantilever_and_affine_patch(layer):
     np.testing.assert_allclose(s.nodes(layer)['u'], rest @ grad.T, atol=1e-9)
 
 
+@pytest.mark.parametrize('cells_per_element', [1, 2])
+def test_anatomy_neighbours_follow_edits_and_restore(monkeypatch, cells_per_element):
+    def floor(labels):
+        labels[1:-1, 1:-1, 3] = 2
+        labels[3:6, 9, 3] = 0
+
+    def run(paths, workers):
+        monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', paths)
+        world, soft = coupon((8, 8, 2), cells_per_element=cells_per_element, young=70e6, nu=.45,
+                             region_name='scalp', extra_labels=floor, gravity=(0., 0., -9.81))
+        soft.set_parameters({'workers': workers, 'permuteTasks': workers > 1})
+        soft.declare('scalp', (4., 4., 1.), (5., 5., 2.))
+        soft.set_density('scalp', [1040.])
+        out = []
+        for j, dx in enumerate((0., .125, .25, .5, .125, -.125, -.5, .25, 0.)):
+            if j == 1:
+                saved = world.snapshot()
+            if j == 2:
+                world.grid.clear_solid(dict(kind='capsule', a=[1., 1., -.125], b=[5., 6., -.125], radius=.32), ['bone'])
+            if j == 3:
+                world.grid.set_owner((6 * 16 + 10) * 10 + 3, 17)
+            if j == 6:
+                world.restore(saved)
+            soft.set_dirichlet('scalp', 1, (4., 4., 1.), (5., 5., 2.), (dx, -.125, -.01))
+            world.tick()
+            r = soft.report('scalp')
+            assert r['converged'] and r['anatomyRows'] > 0
+            out.append((world.digest(), r['anatomyRows'], r['anatomyActive'], r['anatomyForceN']))
+        return out
+
+    assert run('', 4) == run('soft-direct-neighbours', 1)
+
+
 @pytest.mark.parametrize('sheet', [1, 2])
 def test_anatomy_box_search_matches_full_rings_outside_the_image(monkeypatch, sheet):
     # Shift the entire fixed sheet past a trimmed bone surface and beyond
