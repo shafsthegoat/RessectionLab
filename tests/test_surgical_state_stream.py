@@ -467,3 +467,18 @@ def test_native_wall_changed_indices_require_the_exact_sent_snapshot():
             reference = stream.record(stream.WALL, revision, expected, held)
             assert stream._record_section(actual) == stream._record_section(reference)
         history.append(current)
+
+
+def test_the_page_reads_every_field_the_engine_can_send():
+    """A field number the page does not know ends the session at its first record (surgical-state-stream.ts, ``SPEC``)."""
+    import re
+    from pathlib import Path
+    source = (Path(__file__).parents[1] / 'desktop/src/surgical-state-stream.ts').read_text()
+    numbers = {name: int(value) for name, value in re.findall(r'(FIELD_\w+)=(\d+)', source)}
+    page = {numbers[name]: (label, kind, dtype) for name, label, kind, dtype in
+            re.findall(r"\[(FIELD_\w+)\]:\{name:(?:'(\w+)'|\w+),kind:'(\w+)',dtype:DTYPE_(\w+)", source)}
+    for field, spec in stream.TYPED.items():
+        if field == stream.WALL:
+            continue
+        assert field in page, f'field {field} ({spec[0]}) is unknown to the page'
+        assert page[field][0] in (spec[0], '') and page[field][1] == spec[1]
