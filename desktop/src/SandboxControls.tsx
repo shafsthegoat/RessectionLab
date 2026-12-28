@@ -8,6 +8,7 @@ import {DepthChip,useDepthCue,useDrawnHands} from './SandboxDepth';
 import {surfaceUnder} from './sandbox-probe';
 import {useUnassisted} from './field-display';
 import {cutLineText} from './viewer/cutInspection';
+import {holdsTissue} from './viewer/hostSceneDisplay';
 import type {CutLine} from './viewer/cutInspection';
 import {feltBy,jawHoldText,lastStopText,stillDrawn,touchDepthText,touchingLine,touchTag} from './sandbox-touch';
 import {pressCapture,pressStamp} from './press-stamp';
@@ -335,7 +336,7 @@ export function SandboxControls({c,blocked,params,onLeave,onRestartEngine,world=
         </button>
         {inspecting&&boreView&&c.slot===slot&&<small role="status" className="sandbox-effect">At inspection · {boreView}</small>}
         <div className="sandbox-hand-row">
-          <small className="sandbox-hand-state">{model.state}{oldName&&` · ${oldName} still drawn`}</small>
+          <small className="sandbox-hand-state">{model.state}{oldName&&` · ${oldName} still drawn`}{inspecting&&shown.inserted&&!holdsTissue(drawn)&&' · not drawn here'}</small>
           <div className="sandbox-hand-actions">
             {sandbox.native&&<button type="button" aria-label={`Let go with ${handName(slot).toLowerCase()}`}
               disabled={!shown.instrument||!running||working||sandbox.pausing||!!change?.stage||!operate}

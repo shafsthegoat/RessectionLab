@@ -65,6 +65,16 @@ test('declared exact Q1 body hides only represented rounded anatomy, restores it
   const bytes=[...mask];r.setSurgical(input);assert.equal(r.surfaces.get('body').visible,false);assert.equal(r.surfaces.get('other').visible,true);assert(r.surgicalEffects.getObjectByName('effect:planar-blade-q1-surface'));assert.deepEqual([...mask],bytes);
   r.setSurgical({...input,view:{...input.view,planarBladeManeuver:undefined}});assert.equal(r.surfaces.get('body').visible,true);assert.equal(r.surgicalEffects.getObjectByName('effect:planar-blade-q1-surface'),undefined);assert.deepEqual([...mask],bytes);
 });
+test('while a cut is inspected the instrument that holds tissue stays drawn, one that holds nothing does not, and all come back',()=>{
+  const r=renderer(),input=interaction(),view=grip=>({...input.view,metrics:{},episodeDisplay:{episodeId:'e',revision:1,stale:[],fieldRevisions:{},slotGeometryPending:[],hands:{left:{grip,held:false},right:{grip:false,held:false}}}});
+  r.panes={anatomy:{clientWidth:100,clientHeight:100,dataset:{}}};
+  const drawn=()=>['left','right'].map(name=>r.surgicalGroup.visible&&r.surgicalSlots.get(name).group.visible);
+  r.setSurgical({...input,view:view(true)});assert.deepEqual(drawn(),[true,true]);
+  r.setInstrumentsHidden(true);assert.deepEqual(drawn(),[true,false]);
+  r.setSurgical({...input,view:view(true)});assert.deepEqual(drawn(),[true,false],'a new state keeps it so');
+  r.setSurgical({...input,view:view(false)});assert.deepEqual(drawn(),[false,false],'the hold is gone');
+  r.setInstrumentsHidden(false);assert.deepEqual(drawn(),[true,true]);
+});
 test('pose-only rehearsal edits retain all accepted geometry and only transform the resident ghost',()=>{
   const r=renderer(),input=interaction(),before=structuredClone(input.view);r.setSurgical(input);
   const accepted=r.surgicalGroup.children.slice(),ghost=r.surgicalGhost.children[0],counts={...r.displayWork};

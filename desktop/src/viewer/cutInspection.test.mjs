@@ -140,8 +140,19 @@ test('the view of a long narrow cut shows all of it down to its floor, with the 
   assert.ok(Math.abs(camera.up.reduce((sum, v, i) => sum + v * (camera.position[i] - camera.target[i]), 0)) < 1e-6);
 });
 
+test('the whole of a long cut is in a pane of any shape, whichever way it runs', () => {
+  for (const aspect of [.6, .8, 1, 1.7]) for (const long of [20, 44, 50]) {
+    const site = cutLineOf(slit(long, ramp, {lean: 0}), [], [0, 0, 1], null), {settings, line} = inspectCutMicroscope(site, base, [0, 0, 1], aspect);
+    assert.ok(Math.min(settings.fieldMm, aspect * settings.fieldMm) > line.lengthMm + 5, `${long} mm in a field ${settings.fieldMm} mm high, aspect ${aspect}`);
+    assert.ok(Math.abs(line.seenMm - line.lengthMm) < 1e-9);
+  }
+  const {line} = cutLineOf(slit(70, ramp, {lean: 0}), [], [0, 0, 1], [0, 0, 0]);
+  assert.ok(line.seenMm < 54 && line.lengthMm > 65);
+  assert.match(cutLineText(line, false), /mm long, 5\d mm of it in the picture, /);
+});
+
 test('only the labelled display says how much of a cut reaches the bone', () => {
-  const line = {lengthMm: 35.2, depthMm: [.75, 6.21], throughMm: 28.7, along: [1, 0, 0], probes: []};
+  const line = {lengthMm: 35.2, depthMm: [.75, 6.21], seenMm: 35.2, throughMm: 28.7, along: [1, 0, 0], probes: []};
   assert.equal(cutLineText(line, false), 'Cut in view: 35 mm long, 0.8 to 6.2 mm deep.');
   assert.match(cutLineText(line, true), /reaches the bone along 29 mm/);
   // The depths beside the cut are written for the assisted display only.

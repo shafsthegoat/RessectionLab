@@ -15,10 +15,11 @@ export interface CutSite {
 /** What a ruler laid along the drawn cut and a probe set down in it read, mm. `through`: the length along which its wall goes down to the far side
  * of its layer (the bone, for the scalp), which only the assisted display says. `along`: the direction of the cut, unit, world. */
 export interface CutLine {lengthMm: number; depthMm: [number, number]; throughMm: number; along: Point3;
+  /** The length in view: less than the whole of a cut too long for one picture. */ seenMm: number;
   /** Its depth at even steps from end to end, with the place at its mouth (world). */ probes: {at: Point3; depthMm: number}[]}
 /** A cut's own measures in words. How much of it reaches the bone is the reconstruction's knowledge: only with the labelled display. */
-export function cutLineText({lengthMm, depthMm: [least, most], throughMm}: CutLine, labelled: boolean): string {
-  const said = `Cut in view: ${Math.round(lengthMm)} mm long, ${least.toFixed(1)} to ${most.toFixed(1)} mm deep.`;
+export function cutLineText({lengthMm, seenMm, depthMm: [least, most], throughMm}: CutLine, labelled: boolean): string {
+  const said = `Cut in view: ${Math.round(lengthMm)} mm long${lengthMm - seenMm > 2 ? `, ${Math.round(seenMm)} mm of it in the picture` : ''}, ${least.toFixed(1)} to ${most.toFixed(1)} mm deep.`;
   return labelled ? `${said} It reaches the bone along ${Math.round(throughMm)} mm.` : said;
 }
 export interface DrawnSurface {positions: ArrayLike<number>; index: ArrayLike<number> | null; normals?: ArrayLike<number> | null;
@@ -198,7 +199,7 @@ export function cutLineOf(wall: DrawnSurface, others: DrawnSurface[], outward: P
   const depths = found.map(f => f.depthMm), reach = (radius + 6) ** 2;
   return {mouth: centre.toArray() as Point3, floor, axis: axis.toArray() as Point3, depthMm: Math.max(...depths), radiusMm: radius, boundedSearch: true,
     blocked: occlusion([wall, ...others], (x, y, z) => (x - centre.x) ** 2 + (y - centre.y) ** 2 + (z - centre.z) ** 2 > reach, true),
-    line: {lengthMm, probes, depthMm: [Math.min(...depths), Math.max(...depths)], throughMm: lengthMm * found.filter(f => f.left <= THROUGH_MM).length / found.length,
+    line: {lengthMm, seenMm: lengthMm * seen.length / found.length, probes, depthMm: [Math.min(...depths), Math.max(...depths)], throughMm: lengthMm * found.filter(f => f.left <= THROUGH_MM).length / found.length,
       along: seen[seen.length - 1].mouth.clone().sub(seen[0].mouth).normalize().toArray() as Point3}};
 }
 

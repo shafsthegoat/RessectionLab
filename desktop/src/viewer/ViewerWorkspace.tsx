@@ -349,7 +349,7 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
         const near=tool?[...tool.position] as Point3:null;
         const geometry=renderer.inspectionGeometry(tool?.instrument==='cranial_drill'||tool?.instrument==='craniotome',near);
         if(!geometry){report('none');return;}
-        const here=renderer.getCameraState(),from=here.position.map((v,i)=>v-here.target[i]) as Point3;
+        const here=renderer.getCameraState(),aspect=renderer.fieldAspect(),from=here.position.map((v,i)=>v-here.target[i]) as Point3;
         const fly=(found:ReturnType<typeof inspectCutMicroscope>|null)=>{
           if(!found){report('none');return;}
           const line=found.line,camera=line?withUp(microscopeCamera(found.settings),here.up):microscopeCamera(found.settings);
@@ -368,7 +368,7 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
         };
         if(!episode){
           const site=inspectionSite(geometry,near);
-          fly(site&&inspectCutMicroscope(site,microscope,from));
+          fly(site&&inspectCutMicroscope(site,microscope,from,aspect));
           return;
         }
         worker??=new Worker(new URL('./cutInspection.worker.ts',import.meta.url),{type:'module'});
@@ -378,7 +378,7 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
           if(valid())fly(data.found);
         };
         worker.onerror=()=>{worker?.terminate();worker=undefined;report('busy');};
-        worker.postMessage({id,geometry,near,microscope,from});
+        worker.postMessage({id,geometry,near,microscope,from,aspect});
       };
       if(!displayPending.current||episode&&drawnEpisode.current===episode){enter();return;}
       const waited=performance.now(),timer=setInterval(()=>{

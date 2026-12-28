@@ -41,7 +41,7 @@ import {LabelTextureUpdates} from './labelTextureUpdates';
 import {MAX_ENGINE_REFERENCE_BYTES} from './engineImplicitSurface';
 import type {EnginePartitionRequest,EngineSurfaceReference} from './engineImplicitSurface';
 import {HOST_BRAIN_KINDS,HOST_HEAD_KINDS} from './hostSurfaceFairing';
-import {installCropSection,presentParkedTool} from './hostSceneDisplay';
+import {holdsTissue,installCropSection,presentParkedTool} from './hostSceneDisplay';
 import {fillsView} from '../sandbox.ts';
 import {unassisted} from '../field-display.ts';
 import {LABEL_ONLY_KINDS} from './scanTissue.ts';
@@ -1276,6 +1276,9 @@ export class VolumeRenderer {
       const parked=group.userData.parked===true;
       presentParkedTool(group,parked&&(!live||surgeon));
     }
+    if(!this.instrumentsHidden)return;
+    const hands=(interaction?.preview??interaction?.view)?.episodeDisplay?.hands;
+    for(const [name,{group}] of this.surgicalSlots??[])if(!holdsTissue(hands?.[name]))group.visible=false;
   }
   /** A host head is a modeled engine scene whose layers declare provenance. */
   private hostScene(){return !!modeledAnatomy(this.volume)&&this.volume.compartments.some(layer=>layer.provenance);}
@@ -2235,6 +2238,8 @@ export class VolumeRenderer {
     this.requestRender();
   }
 
+  /** Width to height of the operative picture. */
+  fieldAspect(): number { return this.camera.aspect; }
   getCameraState(): ViewerCameraState {
     return {position:this.camera.position.toArray() as Point3,target:this.controls.target.toArray() as Point3,up:this.camera.up.toArray() as Point3};
   }
@@ -3972,10 +3977,12 @@ export class VolumeRenderer {
   private surfaceAlongHeld?: {key: string; revision: number; hit: {distance: number; material: string | null; object: string} | null};
   /** Sandbox, read-only: the latest cut as drawn (rim, floor samples, ray test against the drawn surfaces), or null. */
   inspectionGeometry(preferBone = false, near: Point3 | null = null) { return this.sourceScene?.inspectionGeometry(preferBone, near) ?? null; }
-  /** The inspection view looks at the tissue: the drawn instruments (and their effect marks) are not drawn while it is on (a handpiece on the bore's axis fills the
-   * view and hides the cut); they are drawn again on return. Only their drawing changes; poses, contact and the engine are untouched. */
+  /** The inspection view looks at the tissue. An instrument that holds tissue is drawn, since the wound is open because of it, and so are lines and
+   * instruments left in the field. A hand's instrument that holds nothing is not drawn (a handpiece on the bore's axis fills the view and hides
+   * the cut), nor are the effect marks; both are drawn again on return. Only the drawing changes; poses, contact and the engine are untouched. */
   setInstrumentsHidden(hidden: boolean): void {
     this.instrumentsHidden = hidden;
+    this.presentParkedTools();
     this.showInstruments();
     this.requestRender(false);
   }
@@ -4014,7 +4021,7 @@ export class VolumeRenderer {
       // Off the line, on the side that is upper in the picture.
       const from = at[Math.max(0, i - 1)], to = at[Math.min(at.length - 1, i + 1)], long = Math.hypot(to[0] - from[0], to[1] - from[1]) || 1;
       const side = to[0] < from[0] ? -1 : 1, x = at[i][0] + 18 * side * (to[1] - from[1]) / long, y = at[i][1] - 18 * side * (to[0] - from[0]) / long;
-      mark.style.transform = `translate(${x.toFixed(1)}px,${y.toFixed(1)}px) translate(-50%,-50%)`;
+      mark.style.transform = `translate(${Math.max(14, Math.min(width - 14, x)).toFixed(1)}px,${y.toFixed(1)}px) translate(-50%,-50%)`;
       mark.style.visibility = x > 0 && x < width && y > 0 && y < height ? '' : 'hidden';
     });
   }
@@ -4023,7 +4030,8 @@ export class VolumeRenderer {
     if (!this.surgicalGroup) return;
     const pane = this.panes.anatomy, view = {camera: {position: this.camera.position.toArray(), target: this.controls.target.toArray(), up: this.camera.up.toArray(),
       verticalFovDeg: this.camera.fov}, pane: {width: pane.clientWidth, height: pane.clientHeight}};
-    this.surgicalGroup.visible = !this.instrumentsHidden && !(this.flight && [...this.surgicalSlots?.values() ?? []].some(({group}) =>
+    if (this.surgicalEffects) this.surgicalEffects.visible = !this.instrumentsHidden;
+    this.surgicalGroup.visible = !(this.flight && [...this.surgicalSlots?.values() ?? []].some(({group}) =>
       fillsView(view, {tip: group.position.toArray(), axis: new THREE.Vector3(0, 0, 1).applyQuaternion(group.quaternion).toArray()})));
   }
   /** Move the camera, target, up and field of view to a state over `ms` (ease in-out); `done` runs once at the end. Any other camera

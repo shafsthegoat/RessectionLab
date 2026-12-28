@@ -131,7 +131,7 @@ function openingMicroscope(view:SurgicalView,exposure:OperativeExposure,outward:
  * (wall, pial patch and pia, and the drawn instruments, as `site.blocked` reads them), nearest the current
  * view among equals. The current camera direction is `from`; `floorVisible` says whether any sampled sight line reaches the
  * floor at all (a narrow bore can hide it from every near-axis view: the view is then the least obstructed one). */
-export function inspectCutMicroscope(site:CutSite,base:MicroscopeSettings,from:Point3):{settings:MicroscopeSettings;floorVisible:number;sampled:number;line?:CutLine}{
+export function inspectCutMicroscope(site:CutSite,base:MicroscopeSettings,from:Point3,aspect=1):{settings:MicroscopeSettings;floorVisible:number;sampled:number;line?:CutLine}{
   const outward=new THREE.Vector3(...site.axis).normalize();
   const reference=Math.abs(outward.z)>.95?new THREE.Vector3(0,1,0):new THREE.Vector3(0,0,1);
   const right=new THREE.Vector3().crossVectors(reference,outward).normalize();
@@ -166,8 +166,8 @@ export function inspectCutMicroscope(site:CutSite,base:MicroscopeSettings,from:P
   }
   const tilt=new THREE.Vector3().crossVectors(outward,side).normalize();
   const azimuth=Math.atan2(outward.dot(new THREE.Vector3().crossVectors(right,tilt)),right.dot(tilt));
-  // A long cut is shown from end to end.
-  const field=site.line?Math.min(60,Math.max(12,2*site.radiusMm+8)):Math.min(30,Math.max(12,2.2*(site.radiusMm+site.depthMm*Math.tan(THREE.MathUtils.degToRad(angleDeg)))+8));
+  // A long cut is shown from end to end, whichever way it runs across a pane of this width to height (the field is the pane's height).
+  const field=site.line?Math.max(12,(2*site.radiusMm+8)/Math.min(1,aspect)):Math.min(30,Math.max(12,2.2*(site.radiusMm+site.depthMm*Math.tan(THREE.MathUtils.degToRad(angleDeg)))+8));
   return {settings:{...base,target:target.toArray() as Point3,outward:outward.toArray() as Point3,angleDeg,azimuthDeg:angleDeg?THREE.MathUtils.radToDeg(azimuth):0,
     workingDistanceMm:distance,fieldMm:field,focusOffsetMm:0},floorVisible:bestClear,sampled:points.length,line:site.line};
 }
