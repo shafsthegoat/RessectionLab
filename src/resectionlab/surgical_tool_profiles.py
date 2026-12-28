@@ -21,8 +21,14 @@ PROFILE_IDS = (
     'scalpel_long_blade', 'craniotome_router',
     # Flat-faced CUSA tube, selected only by the removal field's cusaTipRevision 2.
     'cusa_flat_tip',
+    # Native pointer geometry revision 2. Preserve all recorded profile indices.
+    'navigation_pointer',
 )
 PROFILE_INDEX = {name: index for index, name in enumerate(PROFILE_IDS, 1)}
+# Medtronic Navigation 9732296 long pointer, 2.5 mm ball diameter.
+# https://accessgudid.nlm.nih.gov/devices/00885074416922
+# The shaft, handle and tracking reference remain research assumptions.
+NAVIGATION_BALL_RADIUS_MM = 1.25
 # Instrument geometry revision 3 keeps every revision 2 device except these two,
 # whose distal working lengths reach through real scalp and skull thickness.
 REVISION_3_PROFILES = {'scalpel': 'scalpel_long_blade', 'craniotome': 'craniotome_router'}
@@ -131,6 +137,12 @@ def profile_segments(index, aperture_mm):
         end=(.6,0,0) if name=='dissector' else (0,0,0)
         form={'dissector':'blunt-hook','subcortical_probe':'probe-tip','fixation_driver':'driver-bit'}[name]
         part((0,0,-3),end,.48,form)
+    elif name=='navigation_pointer':
+        # The distal pole is the tracked point
+        # (local origin), one radius beyond the centre of the ball.
+        r = NAVIGATION_BALL_RADIUS_MM
+        shaft(-r)
+        axial(-r, -r, r, 'probe-tip')
     elif name=='cortical_probe':
         shaft(-4)
         for side in (-1,1):
@@ -174,6 +186,7 @@ ASSEMBLIES = {
     'periosteal_elevator':(165.,65.,4.3,'flat'),
     'dissector':(175.,76.,3.,'pencil'),
     'cortical_probe':(165.,72.,3.8,'pencil'),
+    'navigation_pointer':(165.,72.,3.8,'pencil'),
     'subcortical_probe':(165.,72.,3.8,'pencil'),
     'fixation_driver':(136.,48.,6.5,'driver'),
     'bipolar_forceps':(195.,75.,2.1,'spring'),

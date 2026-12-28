@@ -117,6 +117,31 @@ test('scene navigation pointer uses accepted capsules and stays hidden when with
   r.setSurgical({...input,view:withdrawn,insertedInstrumentsOnly:true,readOnly:true});
   assert.equal(r.surgicalSlots.has('right'),false);
 });
+test('the navigation ball has one distal pole at the accepted tip after rotation',()=>{
+  const r=renderer(),input=interaction(),id='navigation_pointer',zero=[0,0,0];
+  const parts=[
+    {a0:[0,0,-40],b0:[0,0,-1.25],a1:zero,b1:zero,radius:.5,role:'shaft',form:'shaft'},
+    {a0:[0,0,-1.25],b0:[0,0,-1.25],a1:zero,b1:zero,radius:1.25,role:'working',form:'probe-tip'},
+  ];
+  const pointer={...tool(id),radiusMm:1.25,assembly:{instrument:id,profileId:id,parts}};
+  const accepted={...slot(id),inserted:true,quaternion:[0,Math.SQRT1_2,0,Math.SQRT1_2]};
+  const view={...input.view,navigationV1:{instrument:pointer},slots:{...input.view.slots,right:accepted}};
+  r.setSurgical({...input,view,selectedSlot:'right',insertedInstrumentsOnly:true,readOnly:true});
+  const mesh=r.surgicalSlots.get('right').group;
+  mesh.updateMatrixWorld(true);
+  const pole=new THREE.Vector3(...accepted.position),centre=pole.clone().add(new THREE.Vector3(-1.25,0,0));
+  let nearest=Infinity,outer=0;
+  mesh.traverse(m=>{
+    if(!m.isMesh)return;
+    const v=m.geometry.attributes.position;
+    for(let i=0;i<v.count;i++){
+      const p=new THREE.Vector3().fromBufferAttribute(v,i).applyMatrix4(m.matrixWorld);
+      nearest=Math.min(nearest,p.distanceTo(pole));
+      if(p.x>centre.x)outer=Math.max(outer,p.distanceTo(centre));
+    }
+  });
+  assert.ok(nearest<1e-6 && Math.abs(outer-1.25)<1e-6);
+});
 test('observed effective activation colors both tools without mutating latched state and hides the editable ghost',()=>{
   const r=renderer(),input=interaction(),before=structuredClone(input.view);
   r.setSurgical({...input,readOnly:true,effectiveActivation:{left:true,right:false}});

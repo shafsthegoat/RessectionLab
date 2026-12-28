@@ -1308,6 +1308,18 @@ The four reader function signatures and row layouts above apply throughout. The 
 
 The rollback hooks (`save_wall_checkpoint`, `restore_wall_checkpoint` in the engine, the world clock and the rollback journal) register a copy when the trajectory takes it and check that exact state object, its saved field dict, and the pending transition when the copy becomes current. The redo journal registers the replacement before it replays accepted substeps so subsequent writes join the same journal. Its verification-only copy restores the original live field and has no effect on wall lineage. The two contact tests exercise repeated stops, then another cut, on both the redo and per-substep-copy paths.
 
+## Native navigation pointer
+
+At native scene construction, `RESECTIONLAB_NATIVE_POINTER=2` records `pointerGeometryRevision=2`
+and a dedicated assembly for the navigation pointer. The 1.25 mm ball radius comes from the
+[Medtronic Navigation 9732296 long pointer](https://accessgudid.nlm.nih.gov/devices/00885074416922)
+with a 2.5 mm ball diameter. The straight shaft of radius 0.5 mm, handle dimensions and tracked
+reference are assumptions. The ball centre is 1.25 mm behind the pose along local +Z. Its distal
+pole is the pose origin and the point used by navigation, including when the shaft is tilted.
+The tissue can touch any part of the sphere. No correction moves the navigation point to a
+lateral contact. The viewer uses the same assembly. The original two-electrode pointer alias
+remains the default. Neither option changes the cortical probe or the overload criteria.
+
 ## Stationary jaw commands
 
 An unpowered native move may specify both `parameters.jawMotionRevision = 1` and

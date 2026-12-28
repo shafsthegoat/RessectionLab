@@ -82,7 +82,7 @@ NAVIGATION_POINTER = _tool('Navigation pointer', 'Navigation', 'probe', [], 'nav
 
 
 def navigation_pointer_parameters(params, revision=1):
-    """Operative geometry of the pointer: the existing slender probe profile."""
+    """Original operative alias. A native scene may select a dedicated ball in physics_world."""
     return {**params, 'radiusMm': NAVIGATION_POINTER['radiusMm'],
             'operativeToolProfileV1': operative_profile('cortical_probe', revision),
             **({'operativeToolAssemblyRevision': 2} if revision in (2, 3) else {})}

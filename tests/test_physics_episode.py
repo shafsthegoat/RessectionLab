@@ -1258,6 +1258,60 @@ def test_native_probe_contact_without_coagulation(name):
     assert world.fluid.ledger()['electricalJ'] == 0.
 
 
+def test_navigation_ball_replaces_only_the_pointer_and_rests_at_its_reported_pole(monkeypatch):
+    from resectionlab.surgical_tools import NAVIGATION_POINTER, OPERATIVE_TOOLS, navigation_pointer_parameters
+    from test_physics_cutting import hands, soft_block
+
+    params = navigation_pointer_parameters({'jawOpeningMm': 0.}, 3)
+    engine = SimpleNamespace(_operative=True, parameters=lambda slot: params)
+    name = 'navigation_pointer'
+    monkeypatch.delenv('RESECTIONLAB_NATIVE_POINTER', raising=False)
+    old = physics_world._instrument_input(engine, name, NAVIGATION_POINTER)
+    probe = physics_world._instrument_input(engine, 'cortical_probe', OPERATIVE_TOOLS['cortical_probe'])
+    assert old['toolShape'] == probe['toolShape']
+    assert [s['radius'] for s in probe['toolShape']['parts'] if s['role'] == 'working'] == [.32, .32]
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_POINTER', '2')
+    assert physics_world._instrument_input(engine, 'cortical_probe', OPERATIVE_TOOLS['cortical_probe']) == probe
+    tool = physics_world._instrument_input(engine, name, NAVIGATION_POINTER)
+    shape = tool['toolShape']
+    assert shape['profileId'] == name and tool['pointerGeometryRevision'] == 2
+    tip, = (s for s in shape['parts'] if s['role'] == 'working')
+    assert tip['a0'] == tip['b0'] == (0., 0., -1.25) and tip['radius'] == 1.25
+    assert not any(tip['a1'] + tip['b1']) and tool['electrodePowerW'] == 0.
+    native = physics_world.module()
+    scene = soft_block(dict(bluntRevision=2., punctureStrengthMPa=.010), young=866., tools=[tool])
+    monkeypatch.delenv('RESECTIONLAB_NATIVE_POINTER')
+    assert next(t for t in scene.instruments if t['id'] == name)['numbers']['pointerGeometryRevision'] == 2
+    assert scene.tool_shape(name)['profileId'] == name
+    assert physics_world._instrument_input(engine, name, NAVIGATION_POINTER) == old
+    world = native.World(scene, hands(right=(name, (8., 8., 10.2))), 40.)
+    world.soft.set_parameters(dict(workers=2))
+    world.contact.set_parameters({'regionHalfMm': (10., 10., 10.)})
+    world.set_goal(dict(slot='right', kind='steer', velocityMmPerSecond=[0., 0., -1.]))
+    for _ in range(200):
+        world.tick()
+        if np.linalg.norm(world.contact.hand('right')['softForceN']) >= .00495:
+            break
+    world.set_goal(dict(slot='right', kind='steer', velocityMmPerSecond=[0., 0., 0.],
+                        parameters=dict(pressN=.005, pressDirZ=-1.)))
+    for _ in range(20):
+        world.tick()
+    assert np.linalg.norm(world.contact.hand('right')['softForceN']) == pytest.approx(.005, abs=.00025)
+    checkpoint = world.snapshot()
+    for trial in range(2):
+        if trial:
+            world.restore(checkpoint)
+        world.set_goal(dict(slot='right', kind='apply', seconds=.025))
+        sample = world.tick()['outcomes'][0]['tipSample']
+        assert sample['contact'] and sample['tipRasMm'] == pytest.approx(world.hands()[1]['position'])
+        if trial:
+            assert world.digest() == prior
+        prior = world.digest()
+    ledger = world.cutting.ledger()
+    # A blunt overload remains visible. A 5 mN rest is not a safety criterion.
+    assert set(ledger['lacerated'].values()) == {256} and not ledger['removedByLabel']
+
+
 def test_native_bipolar_outcome_reports_each_ticks_delivered_heat():
     from test_physics_fluid import bipolar, cavity_block, hands
     tool = {**bipolar(), 'effect': 'coagulate'}

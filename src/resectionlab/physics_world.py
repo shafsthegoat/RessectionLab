@@ -184,6 +184,13 @@ def _instrument_input(engine, name, tool):
             # Sensing electrodes are not powered coagulators.
             entry['electrodePowerW'] = 0.
         index = params['operativeToolProfileV1']
+        if name == 'navigation_pointer' and os.environ.get('RESECTIONLAB_NATIVE_POINTER') == '2':
+            # The native scene freezes both the revision and the actual
+            # assembly. Loading a recorded scene never consults the switch.
+            from .surgical_tool_profiles import PROFILE_INDEX, NAVIGATION_BALL_RADIUS_MM
+            index = PROFILE_INDEX[name]
+            entry.update(pointerGeometryRevision=2, radiusMm=NAVIGATION_BALL_RADIUS_MM,
+                         readoutRadiusMm=NAVIGATION_BALL_RADIUS_MM)
         shape = tool_shape_input(index, params.get('operativeToolAssemblyRevision', 1), params['jawOpeningMm'])
         if index == flat.profile_index():
             shape['flatTube'] = dict(start=(0., 0., -flat.exact_length(engine)), end=(0., 0., 0.),
