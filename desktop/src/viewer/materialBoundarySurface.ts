@@ -135,6 +135,7 @@ export const nativeSections=Array.from({length:256},(_,signs)=>TETRAHEDRA.flatMa
 }));
 
 
+const NO_VERTEX: readonly number[] = [];
 /** Minimum total squared bridge length along two oriented, closed loops.
  * Each move consumes one edge. The terminal pair must close both loops,
  * and no edge can cross the distance limit. Bound the retry allocation
@@ -1349,7 +1350,7 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
       gx += w * ga[0]; gy += w * ga[1]; gz += w * ga[2];
     }
     VP.push(px, py, pz); VS.push(Math.abs(s) < SNAP_MM ? 0 : s);
-    const l = Math.hypot(gx, gy, gz) || 1;
+    const l = Math.sqrt(gx * gx + gy * gy + gz * gz) || 1;
     VNor.push(-gx / l, -gy / l, -gz / l);
     return v;
   };
@@ -1853,11 +1854,11 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
       let best = -1, distance = Infinity;
       const bx = Math.floor(p[0] * 2), by = Math.floor(p[1] * 2), bz = Math.floor(p[2] * 2);
       for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++)
-        for (const v of bucket.get(bucketKey(bx + dx, by + dy, bz + dz)) ?? []) {
-          const d = Math.hypot(VP[3 * v] - p[0], VP[3 * v + 1] - p[1], VP[3 * v + 2] - p[2]);
+        for (const v of bucket.get(bucketKey(bx + dx, by + dy, bz + dz)) ?? NO_VERTEX) {
+          const d = (VP[3 * v] - p[0]) ** 2 + (VP[3 * v + 1] - p[1]) ** 2 + (VP[3 * v + 2] - p[2]) ** 2;
           if (d < distance) { distance = d; best = v; }
         }
-      return {vertex: best, distance};
+      return {vertex: best, distance: Math.sqrt(distance)};
     };
     // Measure the entire clipped edge before matching. Even an unmatched loop
     // has a sheet rim. Its missing distances must not disappear from the count.
