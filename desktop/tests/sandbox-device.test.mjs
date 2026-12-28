@@ -137,3 +137,23 @@ test('stationary aperture is explicit and a later null never reopens held tissue
     assert.equal(b.goals('right','move').at(-2).parameters.jawMotionRevision,undefined);
   } finally {b.close();}
 });
+
+test('a small sideways tremor cannot mask a return from a stop along the reach',async()=>{
+  const {b,send}=await open();
+  try {
+    send('left');send('right');
+    for(const slot of ['left','right']){
+      send(slot,.78,{position:[.78,-.03,0]});
+      send(slot,.8);
+    }
+    b.pose({left:{position:[.5,0,0]},right:{position:[.5,0,0]}});
+    // The last two increments have a positive dot product on both sides.
+    send('left',.78,{position:[.78,.03,0]});
+    send('right',.82,{position:[.82,.03,0]});
+    await b.settle();
+    const end=slot=>b.goals(slot,'move').at(-1).pose.position;
+    assert.ok(end('left')[0]<.5 && end('left')[0]>.45);
+    assert.equal(end('left')[1],.03);
+    assert.deepEqual(end('right'),[.82,.03,0]);
+  } finally {b.close();}
+});

@@ -45,7 +45,10 @@ class ReturnPath {
   private offset = new Vector3();
   correct(delta: Vector3, before: Vector3, residual: Vector3) {
     if (delta.lengthSq() > 1e-16) {
-      if (delta.dot(this.direction) < 0 && delta.dot(residual) < 0) {
+      // A lateral tremor can make consecutive increments point the same way
+      // even when the hand has reversed along the reach from its anchor.
+      const returning = this.direction.dot(before) >= 0 && delta.dot(before) < 0;
+      if ((returning || delta.dot(this.direction) < 0) && delta.dot(residual) < 0) {
         this.span.copy(before);
         this.offset.copy(residual);
       }
