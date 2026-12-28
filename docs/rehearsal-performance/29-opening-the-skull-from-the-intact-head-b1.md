@@ -324,12 +324,13 @@ advancing tick of a press. A subsequent no-chip message cannot rule out
 injury earlier in that press. The cranial drill has no automatic clutch.
 
 For the [hidden hand-card check](../../desktop/tests/burr-contact-session.test.mjs)
-use an unassisted hidden operator take with an unpowered right or left drill.
-Use W to meet an intact table, back off, tilt with Shift and an arrow, and
-recontact with W before powering. After the take closes, from the repository
-root run `RESECTIONLAB_BURR_TOUCH_SPOOL=/path/to/spool node --test desktop/tests/burr-contact-session.test.mjs`.
-The check uses only the displayed card and delivered keys. It needs a changed
-angle on the same hand and saved app images. It does not steer the operator.
+use the spool of any closed, unassisted hidden take that touched bone with an unpowered
+drill. From the repository root run
+`RESECTIONLAB_BURR_TOUCH_SPOOL=/path/to/spool node --test desktop/tests/burr-contact-session.test.mjs`.
+The check reads only the displayed card and the delivered keys. It looks at every unpowered
+contact wherever it falls in the take, and fails if a contact on bone printed no angle or if
+the angle changed by more than the tilt keys held between two looks allow. It does not steer
+the operator and asks for no particular order of touches.
 
 **Bone punch in Sandbox.** With `RESECTIONLAB_NATIVE_BONE_PUNCH=1` a new native scene adds
 the Kerrison punch to the Bone tray. The saved instrument carries `biteRevision=1`,
