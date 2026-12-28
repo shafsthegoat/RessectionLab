@@ -160,6 +160,17 @@ test('an edit sends only the pieces near it',()=>{
   assert.ok(delta.size>0&&delta.size<=6*2,`${delta.size} pieces`);
   tiles.stage({set:[],drop:[]});
   assert.equal(screen.take(tiles).size,0);
+  // A cut that deepens under the skin does not rebuild the rim round the whole of it.
+  const shallow=[[20,20,40,20,14,.15]],deep=[[20,20,40,20,9,.15]],one=new TiledHeadCuts(base,source,regions,quantum,true),its=new Screen();
+  one.stage({set:[...rowsOf(shallow).values()],drop:[]});its.take(one);
+  assert.ok(one.spent.rim>0);
+  one.stage(edit(rowsOf(shallow),rowsOf([...shallow,[30,20,31,20,13,.15]])));
+  assert.ok(its.take(one).size>0);
+  assert.equal(one.spent.rim,0);
+  one.stage(edit(rowsOf([...shallow,[30,20,31,20,13,.15]]),rowsOf(deep)));its.take(one);
+  const again=new TiledHeadCuts(base,source,regions,quantum,true),fresh=new Screen();
+  again.stage({set:[...rowsOf(deep).values()],drop:[]});fresh.take(again);
+  assert.equal(apart(canonical(its.pieces.values()),canonical(fresh.pieces.values())).differ,0);
   // The same rows once more change nothing on the screen.
   tiles.stage({set:[...after.values()].slice(0,200),drop:[]});
   assert.equal(screen.take(tiles).size,0);

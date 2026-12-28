@@ -10,6 +10,7 @@ import {FacingWalls, type Facing} from './cutGap.ts';
 import type {CutFaceKind} from './cutFaceBands.ts';
 
 export const HEAD_TILE = 8;
+const RIM_REACH = 5; // samples: a cube at a sheet, the gradient of its corners and one to spare
 const REACH = 4;   // cells between two cuts that are built apart, as in the whole build
 type Patch = HeadCut['patches'][number];
 interface Part {positions: Float32Array; normals: Float32Array; owners: Int32Array; wall: Uint32Array; depth: Float32Array; total: Float32Array; patches: Patch[]; hash: string}
@@ -44,6 +45,9 @@ class TiledCut {
   private faces: NonNullable<BandLattice['pialClip']>['faces'] = new Map();
   private walks: RimWalkCache = {previous: [], next: [], hits: 0};
   private begun = false;
+  /** Changes since the rim was last built, and whether one of them came near a registered sheet. */
+  private pending: Int32Array[] = [];
+  private atSheet = true;
   rims = {rims: 0, welded: 0, rimVertices: 0, rimFallbacks: 0};
   private readonly owner: TiledHeadCuts;
   readonly kind: CutFaceKind;
@@ -82,20 +86,30 @@ class TiledCut {
       if (!same) { for (const c of work) refill.add(c); this.filled.clear(); }
       else for (const c of this.filled) this.copy(old!,field,c);
       this.fill(refill,same ? undefined : old,dirty,undefined);
-      this.crossings = new NativeCrossings(); this.faces = new Map(); this.begun = false;
+      this.crossings = new NativeCrossings(); this.faces = new Map(); this.begun = false; this.pending = []; this.atSheet = true;
       moved = true; spent.relaid++;
     } else this.fill(work,old,dirty,edits);
     const filled = performance.now(), out = new Set<number>();
+    this.pending.push(...edits);
     spent.fields += filled-begun;
     if (moved) for (const [key,tile] of this.tiles) if (!dirty.has(key)) tile.rimCubes = this.cubes(key)[1];
     if (!dirty.size) return out;
+    let same = true;
     for (const key of dirty) {
-      const [deep, rimCubes] = this.cubes(key), held = this.tiles.get(key), part = deep.length ? this.deep(deep) : undefined;
+      const [deep, rimCubes] = this.cubes(key), held = this.tiles.get(key), was = held?.rimCubes ?? NONE, part = deep.length ? this.deep(deep) : undefined;
       if (held?.deep?.hash!==part?.hash) out.add(key);
+      same &&= was.length===rimCubes.length && was.every((c,i) => c===rimCubes[i]);
       this.tiles.set(key,{deep: held?.deep?.hash===part?.hash ? held?.deep : part, rim: held?.rim, rimCubes});
     }
+    if (this.begun && same && !this.atSheet) {
+      // A cut that deepens under the skin leaves the rim as it is.
+      for (const [key,tile] of this.tiles) if (!tile.deep && !tile.rim && !tile.rimCubes.length) this.tiles.delete(key);
+      spent.wall += performance.now()-filled;
+      return out;
+    }
     const cubes = Int32Array.from([...this.tiles.values()].flatMap(t => Array.from(t.rimCubes))).sort();
-    const walled = performance.now(), parts = this.rim(cubes,edits);
+    const walled = performance.now(), parts = this.rim(cubes,this.pending);
+    this.pending = []; this.atSheet = false;
     spent.wall += walled-filled; spent.rim += performance.now()-walled;
     for (const [key,tile] of this.tiles) {
       const part = parts.get(key);
@@ -159,6 +173,7 @@ class TiledCut {
         for (const u of [i-3,i+2]) for (const v of [j-3,j+2])
           dirty.add(columnKey(Math.floor((u/n+field.low[x])/HEAD_TILE)+1,Math.floor((v/n+field.low[y])/HEAD_TILE)+1));
         if (k1<0) continue;
+        this.atSheet ||= this.near(i,j,k0,k1);
         const p = [0,0,0];
         p[x] = i; p[y] = j; p[z] = k0;
         for (let d=0;d<3;d++) { box[d] = Math.min(box[d],p[d]); }
@@ -167,6 +182,15 @@ class TiledCut {
       }
       if (box[3]>=0) edits?.push(Int32Array.from(box));
     }
+  }
+  /** Whether samples k0 to k1 of a column are read by the wall at a registered sheet, or by the clip of the sheet itself. */
+  private near(i: number, j: number, k0: number, k1: number) {
+    const {roof, floor, both, height, lattice, axes: [x,y]} = this.field!, nx = lattice.size[x], ny = lattice.size[y], {n} = this.owner.base;
+    if (this.kind==='dura') return true;
+    const high = Math.max(height[k0],height[k1])+RIM_REACH/n, low = Math.min(height[k0],height[k1])-RIM_REACH/n;
+    for (let a=Math.max(0,i-RIM_REACH);a<=Math.min(nx-1,i+RIM_REACH);a++) for (let b=Math.max(0,j-RIM_REACH);b<=Math.min(ny-1,j+RIM_REACH);b++)
+      if (!(high<roof[a*ny+b]) || both && !(low>floor![a*ny+b])) return true;   // NaN: a column without this tissue
+    return false;
   }
   /** The cubes of a tile that the wall crosses, below the sheets and at them. */
   private cubes(key: number): [Int32Array, Int32Array] {

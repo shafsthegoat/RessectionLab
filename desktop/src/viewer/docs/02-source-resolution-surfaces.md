@@ -263,7 +263,7 @@ draws; `dropRetiringBand` then removes it in the same task. A Reset still keeps 
 The three layers are built in [tiles of 8 × 8 cells](../headCutTiles.ts) across the outward axis, so an edit costs its own
 neighbourhood: it works out the columns of samples it changed, marches the wall of their tiles, and sends the pieces that are
 then different. The rim at the registered sheets runs round closed loops and stays one build per cut with held crossings, so it
-still grows with the length of the cut. A wall vertex may face one in another piece ([facing walls](../cutGap.ts)). The page poses,
+still grows with the length of the cut; an edit that stays clear of the sheets, as when a cut deepens, leaves it out. A wall vertex may face one in another piece ([facing walls](../cutGap.ts)). The page poses,
 and measures the gap of, only the pieces that moved or were exchanged. A shallow cut takes the thickness of the whole tissue
 for its layers. `RESECTIONLAB_REFERENCE_PATHS=native-head-whole` builds each cut whole after every edit, as before.
 [Tests](../headCutTiles.test.mjs) hold random sequences of cuts, deepening and removal byte for byte against a fresh build of the
