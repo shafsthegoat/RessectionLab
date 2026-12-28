@@ -1,4 +1,4 @@
-import {inspectionSite} from './cutInspection';
+import {inspectionSite,visibleBoneBed} from './cutInspection';
 import {endsInspectionKey,HAND_INPUT_EVENT} from './inspectionExit';
 import {inspectCutMicroscope,microscopeCamera,microscopeFov} from './microscope';
 import {surgicalFieldAmounts} from '../full-case-presentation';
@@ -340,7 +340,8 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
       const microscope=current.microscope,enter=()=>{
         if(!valid())return;
         const started=performance.now(),inserted=Object.values(view.slots??{}).filter(slot=>slot.inserted);
-        const tool=inserted.find(slot=>slot.active)??inserted[0];
+        const cutter=inserted.find(slot=>slot.instrument==='cranial_drill'||slot.instrument==='craniotome');
+        const tool=inserted.find(slot=>slot.active)??cutter??inserted[0];
         const near=tool?[...tool.position] as Point3:null;
         const geometry=renderer.inspectionGeometry(tool?.instrument==='cranial_drill'||tool?.instrument==='craniotome');
         if(!geometry){report('none');return;}
@@ -351,7 +352,13 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
           if(!found.floorVisible){report('hidden');return;}   // the narrow bore hides the floor from every near-axis view: the view stays where it is
           renderer.setInstrumentsHidden(true);
           inspectReturn.current=inspectReturn.current??{camera:here,microscope};
-          renderer.flyCamera(camera,microscopeFov(found.settings),700,()=>changeSettings({...latestSettings.current,microscope:found.settings,camera}));
+          renderer.flyCamera(camera,microscopeFov(found.settings),700,()=>{
+            changeSettings({...latestSettings.current,microscope:found.settings,camera});
+            if (geometry.bone && valid() && inspectReturn.current) {
+              const bed=visibleBoneBed(camera,(p,d)=>renderer.surfaceAlong(p,d));
+              report('bone-view',{bed});
+            }
+          });
           report('inspecting',{floorVisible:found.floorVisible,sampled:found.sampled,angleDeg:found.settings.angleDeg,searchMs:Math.round(performance.now()-started)});
         };
         if(!episode){

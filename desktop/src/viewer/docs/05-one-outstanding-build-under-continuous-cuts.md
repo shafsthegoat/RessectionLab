@@ -100,7 +100,11 @@ viewer can inspect the bone walls directly. The search tests sight lines
 against both clipped skull tables, the scalp, their patches and any loose
 pieces in view. The deepest visible wall samples can be the lower lip
 of a through-hole. The inspection is a camera view and cannot certify a
-complete kerf. See the [native head tests](../nativeHeadBand.test.mjs).
+complete kerf. The selected hand card reports what first intercepted the
+centre ray or the surrounding 0.9 mm ring at arrival. A patch of assumed dura
+can be visible through a partial opening. A covered or unrecognised floor
+stays unclear. The report is a snapshot of that inspection and disappears
+on return to work. See the [native head tests](../nativeHeadBand.test.mjs).
 The bone search skips runs of triangles whose bounds miss the ray and stops
 when even an unobstructed view at the remaining angles cannot improve the
 current score. Set `RESECTIONLAB_REFERENCE_PATHS=bone-inspection-rays`

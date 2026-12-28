@@ -82,3 +82,16 @@ test('bounded bone inspection agrees with exhaustive rays and stops once the bes
     }
   }
 });
+
+test('the bone inspection card reports the first visible surface within the bore only', async()=>{
+  const {visibleBoneBed}=await import('./cutInspection.ts');
+  const camera={position:[0,0,160],target:[0,0,0],up:[0,1,0]};
+  const pick=object=>()=>({object,distance:160});
+  assert.equal(visibleBoneBed(camera,pick('source-native-wall:bone')),'Cut bone visible');
+  assert.equal(visibleBoneBed(camera,pick('source-surface:dura')),'Assumed dura visible');
+  assert.equal(visibleBoneBed(camera,pick('source-native-patch:skin')),'Floor unclear');
+  assert.equal(visibleBoneBed(camera,()=>null),'Floor unclear');
+  assert.equal(visibleBoneBed(camera,()=>({object:'source-surface:dura',distance:190})),'Floor unclear');
+  assert.equal(visibleBoneBed(camera,(_,dir)=>({object:dir[0]>.003?'source-native-patch:dura':'source-native-wall:bone',distance:160})),
+    'Assumed dura visible');
+});

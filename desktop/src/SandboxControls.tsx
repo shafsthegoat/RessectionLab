@@ -221,11 +221,18 @@ export function SandboxControls({c,blocked,params,onLeave,onRestartEngine,world=
   const onScreen=useDrawnHands(nativeId,c.slot,()=>setTick(t=>t+1));
   const depth=nativeId?onScreen.depth:legacyDepth;
   const drawnHand=(slot:string,instrument:string|null|undefined)=>{const hand=onScreen.slots[slot];return hand&&(instrument==null||hand.instrument===instrument)?hand:undefined;};
+  const [boreView,setBoreView]=useState<string|null>(null);
   const [inspecting,setInspecting]=useState(false),[inspectHidden,setInspectHidden]=useState<'hidden'|'none'|null>(null);
   const [askingWorld,setAskingWorld]=useState<SandboxWorldId|null>(null);
   const asking=confirming||askingWorld!==null;
   useEffect(()=>{
-    const listener=(event:Event)=>{const state=(event as CustomEvent).detail?.state;setInspecting(state==='inspecting');setInspectHidden(state==='hidden'||state==='none'?state:null);};
+    const listener=(event:Event)=>{
+      const {state,bed}=(event as CustomEvent).detail??{};
+      if(state==='bone-view'){setBoreView(bed);return;}
+      setBoreView(null);
+      setInspecting(state==='inspecting');
+      setInspectHidden(state==='hidden'||state==='none'?state:null);
+    };
     document.addEventListener('operative-inspect-state',listener);
     return ()=>document.removeEventListener('operative-inspect-state',listener);
   },[]);
@@ -320,6 +327,7 @@ export function SandboxControls({c,blocked,params,onLeave,onRestartEngine,world=
           title={(c.slot===slot?'Selected · Tab takes the other hand':'Take this hand (Tab)')+' · '+model.tool}>
           <strong>{slot} hand</strong><span>{model.tool}</span>
         </button>
+        {inspecting&&boreView&&c.slot===slot&&<small role="status" className="sandbox-effect">At inspection · {boreView}</small>}
         <div className="sandbox-hand-row">
           <small className="sandbox-hand-state">{model.state}{oldName&&` · ${oldName} still drawn`}</small>
           <div className="sandbox-hand-actions">

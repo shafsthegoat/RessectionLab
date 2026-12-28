@@ -103,7 +103,7 @@ export interface InspectionSurface {
   matrix: number[]; index: ArrayLike<number> | null; position: Attribute;
   normal?: Attribute; motion?: Attribute; posedNormal?: Attribute;
 }
-export interface InspectionGeometry {boundedSearch?: boolean; walls: InspectionSurface[]; others: InspectionSurface[]; outward: Point3}
+export interface InspectionGeometry {bone?: boolean; boundedSearch?: boolean; walls: InspectionSurface[]; others: InspectionSurface[]; outward: Point3}
 
 /** Reconstruct the displayed vertices, preserving tile order and the posed normal selection.
  * Native inspection does this and the camera search on a single immutable worker snapshot. */
@@ -140,4 +140,24 @@ export function inspectionSite(geometry: InspectionGeometry, near: Point3 | null
     surface={positions,normals,index};
   }
   return cutSiteOf(surface, geometry.others.map(world), geometry.outward, near, geometry.boundedSearch);
+}
+
+/** Inspect the first drawn surface on the centre ray and a small ring in
+ * the same view. A glimpse alongside a sloping wall can show the bed even
+ * when the centre still meets bone. Never name tissue behind a cover. */
+export function visibleBoneBed(camera:{position:Point3;target:Point3;up:Point3},
+  first:(origin:Point3,direction:Point3)=>{distance:number;object:string}|null) {
+  const forward=new THREE.Vector3(...camera.target).sub(new THREE.Vector3(...camera.position));
+  const distance=forward.length();
+  const right=forward.clone().cross(new THREE.Vector3(...camera.up)).normalize();
+  const up=right.clone().cross(forward).normalize();
+  let bone=false;
+  for (const [x,y] of [[0,0],[-.9,0],[.9,0],[0,-.9],[0,.9],[-.65,-.65],[.65,-.65],[-.65,.65],[.65,.65]]) {
+    const direction=forward.clone().addScaledVector(right,x).addScaledVector(up,y).normalize();
+    const hit=first(camera.position,direction.toArray() as Point3);
+    if (!hit || Math.abs(hit.distance-distance)>5) continue;
+    if (/^source-(?:surface|fixed|native-patch):dura$/.test(hit.object)) return 'Assumed dura visible';
+    if (hit.object==='source-native-wall:bone') bone=true;
+  }
+  return bone?'Cut bone visible':'Floor unclear';
 }
