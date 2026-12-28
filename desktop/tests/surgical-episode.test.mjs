@@ -8,6 +8,7 @@ import {tmpdir} from 'node:os';
 import {runInNewContext} from 'node:vm';
 import {SessionTrace} from '../electron/sandbox-session-trace.cjs';
 import {sessionAccounting,sessionInputRows,summarizeEpisode} from '../electron/live-episode-session.cjs';
+import {archivedRemoval,operatorInputClocks,stepRemovals} from '../electron/live-session-accounting.cjs';
 import {decodeEpisodeField,decodeEpisodeInputEffects,episodeInstruments,episodeOutcomeText,episodeView,episodeViewFields,episodeWall,EpisodeFieldConsumer,EpisodeGoalSender,EpisodeMaterialWall,EpisodePoseTrack,EpisodeResponseMeter,EpisodeViewFields,goalOfAction,goalOfIntent,pendingGoal} from '../src/surgical-episode.ts';
 import {EpisodeRun} from '../src/surgical-episode-run.ts';
 import {engineWalls} from '../src/viewer/nativeWallRecord.ts';
@@ -1944,4 +1945,47 @@ test('a command refused behind a failed safety step swallows nothing after it: e
     assert.deepEqual([sent.length,sent[0]?.transport,sent[0]?.refused],[1,undefined,undefined],blocked.kind);
     assert.deepEqual(run.goals({left:move},320),[],'an unrefused goal is held as before');
   }
+});
+
+test('the removal of a step and of a take comes from the archived command effects, after the page meter was emptied', () => {
+  const goal = (seq, slot, at) => ({at, inputAt: at, seq, slot, command: 'episodeGoal', goal: {kind: 'apply', slot}, eventTimed: true});
+  const sent = [goal(1, 'right', 100), goal(2, 'left', 200), goal(3, 'right', 900)];
+  const effect = (inputSeq, revision, removedSubSamples, removedByLabel) => ({inputSeq, slot: inputSeq === 2 ? 'left' : 'right', revision, status: 'accepted', operation: 'apply', movedMm: 0,
+    removedSubSamples, ...(removedByLabel ? {removedByLabel, removalLaw: 'sharpEdge'} : {noRemovalReason: 'NO_MATERIAL_IN_REACH'})});
+  const page = new EpisodeResponseMeter({sent}, {}, 'e1'); page.native = page.hasInputEffects = true;
+  page.effect(effect(1, 5, 40, {skin: 30, fat: 10}));
+  const history = [page.takeHistory()];
+  page.effect(effect(1, 6, 69, {fat: 69})); page.effect(effect(2, 7, 3, {vessels: 3})); page.effect(effect(3, 9, 0));
+  history.push(page.takeHistory());
+  assert.equal(page.summary().commandEvidence.reduce((a, c) => a + (c.engineEffects ?? []).length, 0), 0, 'the page meter keeps nothing of them');
+  const meter = EpisodeResponseMeter.fromMeasurement(page.measurementState(), sent);
+  for (const h of history) meter.appendHistory(h);
+  const episodes = [JSON.parse(JSON.stringify(summarizeEpisode({id: 'e1', meter, log: {sent, rates: [], poses: [], fields: []}}, false)))];
+  const take = archivedRemoval(episodes);
+  assert.deepEqual([take.removedSubSamples, take.commands, take.commandsThatRemoved, take.unlabelledSubSamples], [112, 3, 2, 0]);
+  assert.deepEqual(take.removedByLabel, {skin: 30, fat: 79, vessels: 3});
+  assert.deepEqual([take.laws, take.reasons], [{sharpEdge: 112}, {NO_MATERIAL_IN_REACH: 1}]);
+  assert.equal(archivedRemoval(episodes, {slot: 'left'}).removedSubSamples, 3);
+  assert.equal(archivedRemoval(episodes, {from: 300, to: 400}), null, 'no archived command is not zero');
+  const run = (id, start, end) => ({id, ok: true, reason: null, start, end});
+  const steps = stepRemovals([run('p', 50, 1000), run('b', 50, 150), run('d', 150, 250), run('a', 300, 400)], episodes, new Set(['b', 'd']));
+  assert.deepEqual([steps.p.removed, steps.p.ok], [112, true], "the operator's step reports what was taken out");
+  assert.deepEqual([steps.b.removed, steps.b.ok], [109, true]);
+  assert.deepEqual([steps.d.removed, steps.d.ok], [3, false], 'a cutting step is judged on the right hand');
+  assert.deepEqual([steps.a.removed, steps.a.ok], [null, true]);
+});
+
+test('every input of a live operator is timed to its first drawn tool and its first drawn effect, or says why not', () => {
+  const heard = [{command: 1, at: 100, type: 'keydown', code: 'KeyW'}, {command: 2, at: 200, type: 'keydown', code: 'ShiftLeft'}, {command: 3, at: 300, type: 'keydown', code: 'Space'}];
+  const command = (seq, inputAt, reason, eventTimed = true) => ({seq, slot: 'right', inputAt, eventTimed, responseEvidence: {classification: 'applied', reason}});
+  const episode = {latency: {commands: [command(5, 100, 'ok'), command(6, 100, 'ok'), command(7, 300, 'NO_MATERIAL_IN_REACH'), command(8, 999, 'ok')],
+    drawnTool: [{seq: 6, inputAt: 100, ms: 90, frameSerial: 12, effect: 'move'}, {seq: 5, inputAt: 100, ms: 48, frameSerial: 11, effect: 'move'}],
+    firstVisible: [{seq: 6, inputAt: 100, ms: 130, frameSerial: 14, effect: 'removal'}]}};
+  const {rows, summary} = operatorInputClocks(heard, [episode]);
+  assert.deepEqual([rows[0].engineCommands, rows[0].tool.ms, rows[0].tool.frame, rows[0].physical.ms, rows[0].physical.effect, rows[0].reason], [2, 48, 11, 130, 'removal', undefined]);
+  assert.equal(rows[1].reason, 'no engine command came of it');
+  assert.deepEqual([rows[2].tool, rows[2].reason], [null, 'NO_MATERIAL_IN_REACH']);
+  assert.deepEqual(summary, {inputs: 3, withEngineCommand: 2, drawnToolMs: {timed: 1, p50: 48, p95: 48, max: 48}, physicalEffectMs: {timed: 1, p50: 130, p95: 130, max: 130},
+    notTimed: {NO_MATERIAL_IN_REACH: 1}, commandsOfNoHeardInput: 1});
+  assert.equal(operatorInputClocks(heard, [{latency: {...episode.latency, commands: [command(5, 100, 'ok', false)], drawnTool: [], firstVisible: []}}]).rows[0].reason, 'its command has no event time');
 });

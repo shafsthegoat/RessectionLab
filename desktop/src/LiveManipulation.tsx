@@ -9,7 +9,7 @@ import {aspirationParameterSpecs, suctionGripAvailable} from './cusa-research';
 import {episodeOutcomeText} from './surgical-episode';
 import type {EpisodeSlot} from './surgical-episode';
 import {followLine, lineCaptured, lineLimits, lineSteering, projectOnLine} from './sandbox-line.ts';
-import {extractGoal,gripLimits,gripNear,handKeys,handKeysText,handHolds, heldWhat,takeGoal} from './sandbox';
+import {extractGoal,handKeys,handKeysText,handHolds, heldWhat,takeGoal} from './sandbox';
 
 type Drag = {surface: HTMLElement; id: number; x: number; y: number; tilt: boolean; lastDelta: [number, number]};
 type PlanarEndpoint = PlanarEndpointBinding & {surface: HTMLElement; id: number; origin: [number, number]; sample: [number, number] | null; sampleAt?: number};
@@ -99,12 +99,12 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
     const {c, armed} = latest.current;
     const canGrip = suctionGripAvailable(c.view, name);
     return {canGrip, keys: armed === undefined ? null :
-      handKeys(c.view?.catalog.find(t => t.id === c.view?.slots[name]?.instrument), canGrip)};
+      handKeys(c.view?.catalog.find(t => t.id === toolOf(name)), canGrip)};
   }
   /** Sandbox: a hand with no instrument, or whose instrument is being changed, takes no input. */
   function closed(name: string) {
     const {c, armed} = latest.current;
-    return armed !== undefined && (!toolOf(name) || !c.view?.slots[name]?.instrument || c.sandbox?.toolChanges?.[name]?.stage != null);
+    return armed !== undefined && (!toolOf(name) || !c.view?.slots[name]?.instrument || (c.sandbox?.handBusy?.(name) ?? c.sandbox?.toolChanges?.[name]?.stage != null));
   }
   /** Only the selected hand's words are shown. */
   function say(s: Hand, text: string) { if (s.slot === latest.current.c.slot) setStatus(text); }
@@ -467,7 +467,7 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
 
   function keyDown(event: KeyboardEvent) {
     if (event.target === event.currentTarget) lineSteering.free = event.altKey;
-    if (event.target !== event.currentTarget || event.metaKey || event.ctrlKey || event.altKey) return;
+    if (event.target !== event.currentTarget || event.metaKey || event.ctrlKey || (event.altKey && latest.current.armed === undefined)) return;
     reconcile();
     const s = picked(), {c, armed} = latest.current, {canGrip, keys} = toolKeys(s.slot);
     const slot = c.view?.slots[s.slot];
@@ -481,27 +481,27 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
     event.preventDefault();
     event.stopImmediatePropagation();
     for (const each of hands()) each.planarEndpoint = null;
-    if (event.code === 'Escape') { stopAll(event.timeStamp); c.sandbox?.stopStrokes?.(event.timeStamp); return; }
+    const interrupted = !event.repeat && c.sandbox?.cancelBring?.(s.slot as EpisodeSlot, event.timeStamp);
+    if (event.code === 'Escape') {
+      if (event.repeat) return;
+      if (!interrupted) stopAll(event.timeStamp);
+      c.sandbox?.stopStrokes?.(event.timeStamp);
+      return;
+    }
     // A key already down is with the hand that took it until it is released.
     if (holder(event.code) || closed(s.slot)) return;
     if ((event.code === gripKey && retained) || event.code === extractKey) {
       // A retained hold is a discrete goal of the hand (not a held gesture): G takes it, G again releases it, X extracts.
       if (event.repeat) return;
       const name = s.slot as EpisodeSlot, holds = heldWhat(c.view, s.slot);
-      // G again while its closing stroke is still under way lets go: it does not start a second stroke further on.
+      // A second tap can interrupt motion, but only a confirmed purchase can be released.
       const closing = event.code === gripKey && ['grasp', 'hold'].includes(c.sandbox?.strokePending?.(name) ?? '');
-      const held = closing || handHolds(c.sandbox?.handState?.(name), c.view?.episodeDisplay?.hands[s.slot], holds);
+      if (closing) { c.sandbox.stopStrokes(event.timeStamp, name); return; }
+      const held = handHolds(c.sandbox?.handState?.(name), c.view?.episodeDisplay?.hands[s.slot], holds);
       const grasp = slot.parameters?.jawOpeningMm ?? s.params.jawOpeningMm;
-      // Over the grip of an exposure body (the dural flap) the closing stroke aims at the grip, as the engine test does; elsewhere it is the plain stroke.
-      const tool = c.view?.catalog.find(t => t.id === slot.instrument), what = holds;
-      const grip = event.code === gripKey && newest ? gripNear(c.view, newest.position, tool?.effect, gripLimits.reachMm) : null;
-      if (event.code === gripKey && grip && !held && keys!.take?.type === 'grasp') {
-        // The grip of a flap: the open jaws are carried onto it, then closed (use-surgical graspAtGrip).
-        void c.sandbox.graspAtGrip(name, grip, {...(grasp === undefined ? {} : {jawOpeningMm: grasp}), ...keys!.closing}, event.timeStamp);
-        return;
-      }
+      const what = holds;
       const goal = event.code === gripKey ? takeGoal(keys!, name, held, grasp === undefined ? {} : {jawOpeningMm: grasp},
-        newest ?? undefined, grip, c.sandbox?.handState?.(name)?.softReactionN) : extractGoal(keys!, name, held, what);
+        newest ?? undefined, c.sandbox?.handState?.(name)?.softReactionN) : extractGoal(keys!, name, held, what);
       if (goal) c.runEpisodeControl(goal, event.timeStamp);
       else if (event.code === extractKey) say(s, held && what && what !== 'tissue' ? `X extracts only tissue held by forceps; ${what} is released with G.` : 'Grasp tissue first (G), then X extracts it.');
       return;
@@ -814,7 +814,7 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
       {engaged&&slot.instrument==='frazier_suction'&&view?.steppingModelV1?.revision===3&&!canGrip&&
         <span>Suction grip requires a declared traction model in this checkpoint.</span>}
     </div>
-    {keys && slot.instrument && <p className="surgical-note live-keys" aria-label="Keys of the selected tool">{handKeysText(keys, held, slot.active, heldWhat(view, c.slot), gripNear(view, accepted(s)?.position ?? slot.position, view?.catalog.find(t => t.id === slot.instrument)?.effect, gripLimits.reachMm)?.noun ?? null)}</p>}
+    {keys && slot.instrument && <p className="surgical-note live-keys" aria-label="Keys of the selected tool">{handKeysText(keys, held, slot.active, heldWhat(view, c.slot))}</p>}
     {gripRunning && slot.active && <p role="status" className="practice-pose">{held ? liveHand ? 'Tissue held' : `Tissue held · ${heldCellCount} source cell${heldCellCount === 1 ? '' : 's'}` :
       liveHand&&gripOutcome ? `No purchase · ${gripOutcome}` : 'Vacuum on · awaiting tissue contact'}</p>}
     {requested && <p className="practice-pose">Requested tip {coordinates(requested.position)} mm RAS · gap {amount(gap!.mm, 2)} mm, {amount(gap!.deg, 1)}°

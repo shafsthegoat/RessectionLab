@@ -256,11 +256,11 @@ test('a hand card shows what it holds and its last effect, and the effect text r
   assert.equal(find(tree,'small','Left hand last effect'),undefined);
 });
 
-test('a hold taken or let go in place is on the card with the accepted pose, before any new field view',()=>{
+test('a current hold needs the frame even when a newer accepted pose exists',()=>{
   const c=controller({native:true},{right:{instrument:'brain_retractor',inserted:true}}),drawn=held=>{c.view.episodeDisplay={episodeId:'episode',hands:{right:{grip:false,held,contact:true,contactLimited:false,outcomeClass:null}}};};
   const card=held=>find(controls(c,[false,0,{loopId:'episode',quantum:17,inputSeq:9,slots:{right:{instrument:'brain_retractor',inserted:true,active:false,grip:false,held}}}]),'small','Right hand holding');
   drawn(false);
-  assert.match(text(card(true)),/^Holding tissue/);
+  assert.equal(card(true),undefined);
   drawn(true);
   assert.equal(card(false),undefined);
 });
@@ -276,7 +276,7 @@ test('each hand card has a Bring button (F) that asks for the working point; the
   c.view.catalog.push({id:'frazier_suction',name:'Frazier suction',category:'Fluid',effect:'suction',materials:[],radiusMm:1});
   c.view.episodeDisplay={hands:{left:{grip:false,held:false,contact:false,contactLimited:false,outcomeClass:null},right:{grip:false,held:false,contact:false,contactLimited:false,outcomeClass:null}}};
   c.view.physics={suctionTractionV1:{enabled:true,profile:{schema:'resectionlab.suction-traction.v2'}}};
-  const cue={cue:{state:'above',text:'3.0 mm above the surface',words:'3.0 mm above the surface',atLimit:false,mm:3},tip:null,material:null};
+  const cue={of:'right:frazier_suction',cue:{state:'above',text:'3.0 mm above the surface',words:'3.0 mm above the surface',atLimit:false,mm:3},tip:null,material:null};
   const tree=controls(c,[false,0,null,cue]);
   const bring=find(tree,'button','Bring right hand to the working point');
   assert.ok(bring,'a Bring button on the right hand card');assert.ok(find(tree,'button','Bring left hand to the working point'));
@@ -314,7 +314,7 @@ test('a move asks at send time what it may tell the jaws; the panel hands its tr
   const params={jawOpeningMm:2,gripForceN:.5};
   const tree=withHooks([false,0,null],()=>Controls({c,blocked:false,params}));
   assert.equal(named(tree,'LiveManipulation').props.params,params);
-  assert.equal(text(find(tree,'small','Right hand holding')),'Jaws gripping');
+  assert.equal(find(tree,'small','Right hand holding'),undefined,'no frame confirms the hold yet');
   const hands=twoHands(),asked=[];
   try{
     hands.c.sandbox.jawParameters=(slot,tray,apply)=>{asked.push([slot,apply]);return {kept:1};};
@@ -324,16 +324,16 @@ test('a move asks at send time what it may tell the jaws; the panel hands its tr
   }finally{hands.done();}
 });
 
-test('G reads the flap grip from the engine\'s newest hand, not from the panel\'s',()=>{
+test('G closes from the newest pose without steering at a flap',()=>{
   const flap=twoHands(),taken=[];
   try{
     flap.c.view.slots.right={...flap.c.view.slots.right,instrument:'tumor_forceps',position:[0,0,40]};
     flap.c.view.operativeExposureV1={exteriorNormalRas:[0,0,1],bodies:{dura:{gripMm:[0,0,0]}}};
     flap.c.episodeHand=()=>({position:[0,0,2],quaternion:[0,0,0,1],instrument:'tumor_forceps',active:false});
-    flap.c.sandbox.graspAtGrip=(slot,grip)=>taken.push([slot,grip.name]);
-    flap.c.runEpisodeControl=goal=>taken.push([goal.kind]);
+    flap.c.runEpisodeControl=goal=>taken.push(goal);
     flap.down('KeyG');
-    assert.deepEqual(taken,[['right','dura']],'the tool is 2 mm from the grip; the panel still has it 40 mm away');
+    assert.deepEqual(taken.map(g=>g.kind),['grasp']);
+    assert.deepEqual(taken[0].pose.position,[0,0,6]);
   }finally{flap.done();}
 });
 
@@ -741,4 +741,27 @@ test('G switches suction off that stayed on after its release failed, and is a n
     hands.fire('keydown',{code:'KeyG',stamp:400});
     assert.deepEqual([hands.loops.length,hands.loops.at(-1).at,sent.length],[2,400,1]);
   }finally{hands.done();}
+});
+
+test('the visible tray distinguishes a dressing from a grasp and uses the selected hand',()=>{
+  const c=controller();
+  c.view.catalog.push({id:'navigation_pointer',name:'Navigation pointer',category:'Navigation',effect:'navigate'});
+  c.view.catalog.push({id:'dressing_forceps',name:'Dressing forceps',category:'Field materials',effect:'place_dressing'});
+  const tray=trayOf(c);
+  const dressing=find(tray,'button','Dressing forceps');
+  assert.match(text(dressing),/places a dressing/i);
+  assert.match(text(find(tray,'button','Navigation pointer')),/reports position/i);
+  assert.match(text(find(tray,'button','Tumor forceps')),/grasps/i);
+  dressing.props.onClick({timeStamp:1});
+  assert.deepEqual(c.calls.at(-1),['tool','right','dressing_forceps']);
+});
+
+test('choosing a view or a hand returns to the whole tray, settings keep their scroll position',()=>{
+  const root=find(panel(controller(),{sandbox:true,preparedEntry:true}),'section','Surgical instrument toolbox');
+  const inspector={scrollTop:520};
+  const click=control=>root.props.onClick({target:{closest:selector=>selector.split(',').map(s=>s.trim()).includes(control)?{}:null},
+    currentTarget:{closest:selector=>selector==='.case-panel'?inspector:null}});
+  click('.surgeon-view input');assert.equal(inspector.scrollTop,520);
+  click('.surgeon-view-modes button');assert.equal(inspector.scrollTop,0);
+  inspector.scrollTop=180;click('.sandbox-hand-pick');assert.equal(inspector.scrollTop,0);
 });

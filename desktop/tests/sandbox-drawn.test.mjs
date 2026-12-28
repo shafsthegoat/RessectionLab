@@ -120,14 +120,18 @@ test('a force that changes is written with the frame that draws it, however soon
   assert.match(s.right(),/0\.58 N/);
 });
 
-test('a frame naming a pose this page no longer holds keeps the words, and before any drawn pose the accepted one is said',async()=>{
+test('a missing frame match clears contact until the next match',async()=>{
   const s=session();
   await s.accept(1,{right:vein(.3)});
-  assert.match(s.right(),/0\.30 N/,'no frame of this episode yet');
+  assert.doesNotMatch(s.right(),/vein/);
   await s.draw(1);await s.accept(2,{right:vein(.9)});await s.draw(999);
-  assert.match(s.right(),/0\.30 N/);
+  assert.match(s.right(),/unknown/i);
   await s.draw(2);
   assert.match(s.right(),/0\.90 N/);
+  document.dispatchEvent(new CustomEvent('anatomy-frame',{detail:{engineFrame:{poseStateId:'episode:native:2',poseRevision:2}}}));
+  await later(0);
+  assert.match(s.right(),/unknown/i);
+  assert.doesNotMatch(s.right()+s.tag(),/vein/);
 });
 
 test('the other tool’s name never takes the drawn contact of the tool it replaced',async()=>{
@@ -167,12 +171,13 @@ test('contact and the contact limit are said for the tick whose flags say them, 
   await s.accept(1,{right:hand({contact:true,contactLimited:true})});await s.draw(1);await later();
   assert.equal(s.right(),'Touching · held at the contact limit');
   await s.accept(2,{right:hand()});await s.draw(2);
-  assert.equal(s.right(),'Surface 0.3 mm ahead','the flags dropped and the words with them, at once');
-  assert.equal(s.tag(),'Surface 0.3 mm ahead');
+  assert.equal(s.right(),'Surface 0.3 mm ahead along the shaft','the flags dropped and the words with them, at once');
+  assert.equal(s.tag(),s.right());
   assert.equal(s.depthState(),'above');
   // A shaft against bone with the surface ahead: the line says touching and so does its state, which the drivers read.
   await s.accept(3,{right:hand({stopShaft:'bone'})});await s.draw(3);
   assert.match(s.right(),/touching estimated bone against the shaft/);
+  assert.equal(s.tag(),s.right());
   assert.equal(s.depthState(),'touching');
 });
 
@@ -183,4 +188,46 @@ test('the tag stays inside the field and clear of the time and residual readout 
   assert.equal(chipTop(640,chip,690,readout),585,'above the readout it would cover');
   assert.equal(chipTop(640,{...chip,left:100,right:280},690,readout),624,'beside it, only kept inside the field');
   assert.equal(chipTop(640,chip,690),624,'no readout drawn');
+});
+
+test('distance and grip follow the drawn pose together, including a skipped frame',async t=>{
+  const probe=e=>{if(e.detail.kind==='along')e.detail.reply({distance:5-e.detail.origin[2],material:'brain',object:'field'});};
+  document.addEventListener('operative-surface-probe',probe);
+  t.after(()=>document.removeEventListener('operative-surface-probe',probe));
+  const s=session();
+  await s.accept(1,{right:hand()});await s.draw(1);
+  await s.accept(2,{right:hand({position:[0,0,1]})});
+  await s.accept(3,{right:hand({position:[0,0,4],grip:true,held:true})});await later();
+  assert.match(s.right(),/5.0 mm ahead/);
+  assert.equal(s.line('Right hand holding'),'');
+  await s.draw(2);assert.match(s.tag(),/4.0 mm ahead/);
+  await s.draw(3);assert.match(s.tag(),/1.0 mm ahead/);assert.match(s.line('Right hand holding'),/Holding/);
+  await s.draw(999);assert.match(s.right(),/unknown/i);assert.equal(s.tag(),'');assert.equal(s.line('Right hand holding'),'');
+});
+
+test('a blade describes the observed translation in its rolled plane',async()=>{
+  const s=session();
+  s.c.view.catalog.push(tool('scalpel','Scalpel','incise'));
+  const show=async(q,x,quaternion=[0,0,0,1])=>{
+    await s.accept(q,{right:hand({instrument:'scalpel',position:[x,0,0],quaternion})});
+    await s.draw(q,{right:{instrument:'scalpel'}});
+  };
+  await show(1,0);await show(2,1);assert.match(s.line('Right hand blade'),/edge leads/i);
+  await show(3,2,[0,0,Math.SQRT1_2,Math.SQRT1_2]);assert.match(s.line('Right hand blade'),/flat is across/i);
+  await show(4,2);assert.doesNotMatch(s.line('Right hand blade'),/leads|across/i);
+});
+
+test('a tip behind the displayed surface has no positive clearance or projected marker',async t=>{
+  const prior=document.querySelector;
+  document.querySelector=()=>({dataset:{steerProjection:JSON.stringify({position:[0,0,100],target:[0,0,0],up:[0,1,0],verticalFovDeg:30})},
+    getBoundingClientRect:()=>({left:0,top:0,width:400,height:300})});
+  let distance=10.6;
+  const probe=e=>e.detail.reply(e.detail.kind==='under'?[0,0,5]:{distance,material:'brain',object:'field'});
+  document.addEventListener('operative-surface-probe',probe);
+  t.after(()=>{document.querySelector=prior;document.removeEventListener('operative-surface-probe',probe);});
+  const s=session();
+  await s.accept(1,{right:hand()});await s.draw(1);
+  assert.doesNotMatch(s.right(),/ahead/);assert.equal(s.tag(),'');
+  distance=7;await s.accept(2,{right:hand({contact:true})});await s.draw(2);
+  assert.equal(s.right(),'Touching');assert.doesNotMatch(s.tag(),/mm/);
 });

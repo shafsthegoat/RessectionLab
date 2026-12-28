@@ -663,6 +663,84 @@ def test_native_admission_counts_warns_blocks_and_rearms_on_the_runner_clock():
     assert [e['effects'][0]['inputSeq'] for e in events if e['kind'] == 'inputEffects'] == denied
 
 
+@pytest.mark.parametrize('cut', [False, True], ids=['sideways-on-bone', 'in-scalp-cut'])
+@pytest.mark.parametrize('revision', [2, 3])
+def test_loaded_hand_admission_and_replay(monkeypatch, cut, revision):
+    """T01: load the spring with ordinary steering, then try both hands at 80 ticks of debt."""
+    from resectionlab import reference_paths
+    from test_physics_cutting import blade, coupon_scene, hands, params
+
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_INPUT_ADMISSION', '3')
+    monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', frozenset(['native-input-block-all'] if revision == 2 else []))
+    scene = coupon_scene(params('scalp'), tools=[blade(cap=20.)])
+    start = hands(right=('blade', (10., 5., 2.6) if cut else (10., -2., -1.)), left=('blade', (10., 30., 3.)))
+    runner = physics_world.module().Runner(scene, start, 40., real_time=False)
+    into = [0., 0., -15.] if cut else [0., 15., 0.]
+    push = dict(kind='steer', slot='right', velocityMmPerSecond=into)
+    runner.post(dict(command='setGoal', goal=push))
+    removed = 0
+    for _ in range(60):
+        runner.step()
+        removed += runner.frame()['hands'][1]['removedSubSamples']
+    runner.post(dict(command='cancelGoal', slot='right'))
+    runner.step(10)
+    frame = runner.frame()
+    held = frame['hands'][1]
+    assert held['contact'] and np.linalg.norm(held['contactForceN']) == pytest.approx(20.)
+    if cut:
+        assert removed > 0
+    else:
+        assert stream.STOP_BODIES[held['stopBodies'][0]] == 'bone'
+
+    owner = NativeEpisodeRunner('loaded')
+    owner._epoch_start = 0.
+    wall = (runner.revision + 80) / 40.
+    owner._runner = SimpleNamespace(input_status=lambda: runner.input_status(wall), rate_hz=40.,
+                                    input_admission_revision=runner.input_admission_revision, post=runner.post)
+    owner._publication = SimpleNamespace(frame=frame)
+    assert owner._admission()['inputAdmissionRevision'] == revision
+
+    def post(goal, allowed):
+        seq = owner.post('setGoal', goal=goal, inputEpochMs=1000 * wall)
+        refused = [p['reason'] for i, op, p, _ in owner._pymail if op == 'refuse' and i == seq]
+        assert refused == ([] if allowed else ['SIMULATION_BEHIND'])
+
+    pull = dict(push, velocityMmPerSecond=[-v for v in into])
+    post(push, False)
+    post(dict(pull, apply=True), False)
+    post(dict(pull, parameters={'pressN': 1.}), False)
+    post(dict(kind='activate', slot='left'), False)
+    post(dict(pull, slot='left'), revision == 3)
+    post(pull, revision == 3)
+    assert runner.step(80) == 80
+    assert len(runner.command_log()) == 2  # no new input on an older tick
+    runner.step(4)
+    left, right = runner.frame()['hands']
+    if revision == 3:
+        assert left['position'] != start['left']['position']
+        assert np.linalg.norm(right['contactForceN']) < 20.
+        assert np.dot(np.subtract(right['position'], held['position']), into) < 0.
+        assert owner._admission()['inputAdmission']['acceptedBehind'] == 2
+    else:
+        assert left['position'] == start['left']['position']
+        assert len(runner.command_log()) == 2  # native relaxation alone can change the resting force
+    again = physics_world.module().Runner(scene, start, 40., real_time=False)
+    for at, seq, command in runner.command_log():
+        again.step(at - again.revision)
+        assert again.post(command) == seq
+    again.step(runner.revision - again.revision)
+    assert again.digest() == runner.digest()
+
+    wall += 3.
+    post(dict(kind='withdraw', slot='right'), revision == 3)
+    post(dict(kind='move', slot='right', pose=dict(position=[10., -3., 8.], quaternion=[1., 0., 0., 0.])), revision == 3)
+    for kind in ('deactivate', 'release', 'letGo'):
+        post(dict(kind=kind, slot='right'), True)
+    owner.post('cancelGoal', slot='left')
+    owner.post('stopEpisode')
+    assert owner._stop
+
+
 def test_native_publisher_retires_only_translated_commands(monkeypatch):
     from resectionlab import reference_paths
 

@@ -67,14 +67,14 @@ export function touchOf(h: TouchFields | undefined, layers: ReadonlyArray<Layer>
  * answer still on its way or one kept from before cannot name what has been left or withdrawn. On an older stream, `ask`'s answer. */
 export async function namedNow(hand: TouchFields | null | undefined, layers: ReadonlyArray<Layer>, ask: () => Promise<string | null>): Promise<string | null> {
   const touch = touchOf(hand ?? undefined, layers);
-  return touch === undefined ? ask() : touch?.on ?? null;
+  return touch === undefined ? ask() : touch?.on || null;
 }
 /** The note of a hand the engine stopped at contact: what it was on in that tick (a last effect is history, and says so); without the
  * tick's fields `kept`, what a query found at this pose. */
 export function stopNote(hand: TouchFields | null | undefined, layers: ReadonlyArray<Layer>, kept: string | null): string {
   const touch = touchOf(hand ?? undefined, layers);
   if (touch === undefined) return kept ?? 'Stopped at contact.';
-  return touch ? `Stopped at contact · it was on ${touch.on}.` : 'Stopped at contact.';
+  return touch?.on ? `Stopped at contact · it was on ${touch.on}.` : 'Stopped at contact.';
 }
 /** The sentence of what is touched: a stop where the stiff things push with a load (or their push is UNKNOWN while the hand
  * pushes past the tissue), else a touch, then their own force. `resting`: a placed instrument, which is not a stopped hand. */
@@ -92,14 +92,14 @@ export function touchText(h: {softReactionN?: number; stopForceN?: number}, touc
 function vesselText({vessels, forceN, together}: Touch, stop: boolean): string | null {
   if (!vessels || forceN === 0) return null;
   if (!stop && typeof forceN !== 'number') return `${vessels} tolerance UNKNOWN`;
-  return `${vessels} ${together ? 'may be loaded' : 'loaded'} · tolerance UNKNOWN`;
+  return `${vessels} ${together || forceN == null ? 'may be loaded' : 'loaded'} · tolerance UNKNOWN`;
 }
 
 /** Everything the card and the tag can say of each hand's pose, as they would word it: any change of it redraws them at once.
  * A force is told apart from zero however small it is, and by the thresholds the words turn on. */
-export function wordedKey(slots: Record<string, TouchedHand & {instrument?: string; inserted?: boolean; contact?: boolean; contactLimited?: boolean; reactionN?: number; placedReactionN?: number}>): string {
+export function wordedKey(slots: Record<string, TouchedHand & {instrument?: string; inserted?: boolean; placed?: boolean; active?: boolean; contact?: boolean; contactLimited?: boolean; reactionN?: number; placedReactionN?: number}>): string {
   const force = (n: number | null | undefined) => n === undefined ? '' : n === null ? '?' : n === 0 ? '0' : `${forceWords(n)}${n >= PLACED_LOAD_THRESHOLD_N ? '!' : ''}`;
-  return Object.entries(slots).map(([name, h]) => [name, h.instrument, h.inserted, h.contact, h.contactLimited, h.held, h.grip,
+  return Object.entries(slots).map(([name, h]) => [name, h.instrument, h.inserted, h.contact, h.contactLimited, h.held, h.grip, h.active, h.placed,
     force(h.reactionN), force(h.softReactionN), force(h.stopForceN), force(h.placedReactionN), force(h.stiffForceN), namesStop(h),
     String(h.stopTip), String(h.stopShaft), String(h.instrumentTip), String(h.instrumentShaft)].join(':')).join('|');
 }
@@ -134,10 +134,5 @@ export const touchingLine = (forces: string | null) => forces && capital(forces)
 /** The tag beside the tip, from a stream with the tick's fields: the card's own words of what is touched and what pushes back,
  * and how far the surface ahead still is where the drawn tip is clear of it. */
 export function touchTag(cue: DepthCue, words: Words, felt: {said?: string | null; stopped: boolean}, forces: string | null): DepthCue {
-  if (!felt.said) {
-    const text = [words.text, forces].filter(Boolean).join(' · ');
-    return {...cue, text: text ? capital(text) : null};
-  }
-  const ahead = cue.state === 'above' && cue.words ? cue.words.charAt(0).toLowerCase() + cue.words.slice(1) : null;
-  return {...cue, state: 'touching', text: capital([forces, ahead, words.atLimit && !felt.stopped && !felt.said.startsWith(limitText) ? limitText : null].filter(Boolean).join(' · '))};
+  return {...cue, state: felt.said ? 'touching' : cue.state, text: touchDepthText(words, felt, forces)};
 }

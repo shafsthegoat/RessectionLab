@@ -144,9 +144,114 @@ test('X, Let go and a tool change end what a move may not say; a new instrument 
       b.pose({right:{grip:false,held:false}});b.end('right',how);b.pose();await b.settle();
       if(how==='extract'){const from=b.posted.length;await nudge(b);assert.deepEqual([...new Set(b.jaws('right',from))],['kept'],how);}
       else{
-        b.c().sandbox.exchange('right','tumor_forceps',6);b.pose({right:{instrument:'tumor_forceps',position:[0,0,1]}});await b.settle();
+        b.pose({right:{instrument:'',inserted:false}});
+        b.c().sandbox.exchange('right','tumor_forceps',6);b.pose({right:{instrument:'tumor_forceps',inserted:true,position:[0,0,1]}});await b.settle();
         const from=b.posted.length;await nudge(b);assert.deepEqual([...new Set(b.jaws('right',from))],[2],how);
       }
     }finally{b.close();}
   }
+});
+
+test('G ignores nearby grip cells and Escape stops the single closing stroke',async()=>{
+  for(const x of [6,8,14,null]){
+    const b=await bench();
+    try{
+      if(x!==null)b.c().view.operativeExposureV1={exteriorNormalRas:[0,0,-1],objects:[],bodies:{dura:{cells:[],centersMm:[],gripMm:[x,0,0]},scalp:{cells:[],centersMm:[]},bone:{cells:[],centersMm:[]}}};
+      b.down('KeyG');b.up('KeyG');await b.settle();
+      b.down('Escape');b.up('Escape');await b.settle();
+      assert.deepEqual(b.said('right'),['grasp','cancel']);
+      assert.deepEqual(b.goals('right')[0].pose.position,[0,0,4]);
+      b.end('right','grasp','cancelled');b.pose();await b.settle();
+      assert.deepEqual(b.said('right'),['grasp','cancel']);
+    }finally{b.close();}
+  }
+});
+
+test('Alt leaves movement and Escape available without a marked line',async()=>{
+  const b=await bench();
+  try{
+    b.down('ArrowUp',{altKey:true});b.tick();await b.settle();
+    b.down('Escape',{altKey:true});await b.settle();
+    assert.deepEqual(b.said('right'),['steer+moving','cancel']);
+  }finally{b.close();}
+});
+
+test('G waits for the confirming pose even if the end event is already here',async()=>{
+  for(const held of [true,false]){
+    const b=await bench();
+    try{
+      release(b);await b.settle();b.end('right','grasp');await b.settle();
+      assert.equal(b.c().sandbox.strokePending('right'),'grasp');
+      release(b);await b.settle();
+      assert.deepEqual(b.said('right'),['grasp']);
+      b.pose({right:{held,grip:held}});await b.settle();
+      assert.equal(b.c().sandbox.strokePending('right'),null);
+      release(b);assert.equal(b.said('right').at(-1),held?'release':'grasp');
+    }finally{b.close();}
+  }
+});
+
+test('refused exchange keeps the released jaws and the setting shows the measured opening',async()=>{
+  const b=await bench({traySeed:{jawOpeningMm:0}});
+  try{
+    b.c().setParameters({jawOpeningMm:0});b.sync();
+    await take(b);release(b);await released(b);b.pose({right:{jawBits:0x4200}});
+    b.c().runEpisodeControl({kind:'exchange',slot:'right',instrument:'cusa'},5);await b.settle();
+    b.end('right','exchange','refused','refused-tool');b.pose();await b.settle();
+    const from=b.posted.length;await nudge(b);
+    assert.deepEqual([...new Set(b.jaws('right',from))],['kept']);
+    assert.equal(b.c().parameters.jawOpeningMm,3);
+    b.c().setParameters({jawOpeningMm:0});b.sync();
+    assert.equal(b.c().parameters.jawOpeningMm,0);
+  }finally{b.close();}
+});
+
+test('an early contact effect does not borrow the preceding pose’s vein',async()=>{
+  const b=await bench();
+  try{
+    b.pose({right:{stopTip:5}});
+    b.emit({kind:'inputEffects',revision:4,effects:[{inputSeq:1,slot:'right',status:'partial',revision:4,contactStop:'CONTACT_FORCE_LIMIT'}]});
+    await b.settle();
+    assert.equal(b.c().sandbox.handNote('right')?.text,'Stopped at contact.');
+  }finally{b.close();}
+});
+
+test('an empty take reported before its sequence acknowledgement returns to the tray opening',async()=>{
+  const b=await bench();
+  try{
+    release(b);b.end('right','grasp');b.pose();await b.settle();
+    assert.equal(b.c().sandbox.strokePending('right'),null);
+    const from=b.posted.length;await nudge(b);
+    assert.deepEqual([...new Set(b.jaws('right',from))],[2]);
+  }finally{b.close();}
+});
+
+test('Unassisted on an intact start never reads a plan or offers an unpointed pilot site',async()=>{
+  const reads=[],plan=new Proxy({},{get:(_,name)=>{reads.push(name);}});
+  const b=await bench({unassisted:true,plan,inserted:false});
+  try{
+    const from=b.posted.length;
+    assert.equal(b.c().sandbox.incisionLine,null);
+    assert.equal(b.c().sandbox.openingPlan,null);
+    assert.equal(await b.c().sandbox.bring('right',null,performance.now()),false);
+    await b.settle();
+    assert.match(b.c().sandbox.toolChanges.right.message,/no working point/);
+    assert.deepEqual(b.said('right',from),[]);
+    assert.deepEqual(reads,[]);
+  }finally{b.close();}
+});
+
+test('first Unassisted exchange outside the field neither asks about a site nor reports a failed approach',async()=>{
+  let asked=0;
+  const b=await bench({unassisted:true,inserted:false,sandboxWorkingSite:async()=>{asked++;}});
+  try{
+    const from=b.posted.length;
+    const done=b.c().sandbox.chooseTool('right','cusa',performance.now());
+    await b.settle();b.end('right','exchange','accepted');b.pose({right:{instrument:'cusa'}});
+    assert.equal(await done,true);await b.settle();
+    assert.equal(asked,0);
+    assert.deepEqual(b.said('right',from),['exchange']);
+    assert.equal(b.c().sandbox.toolChanges.right?.message??null,null);
+    assert.match(b.c().sandbox.handNote('right')?.text??'',/exchanged/i);
+  }finally{b.close();}
 });

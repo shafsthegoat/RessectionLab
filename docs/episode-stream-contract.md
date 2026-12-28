@@ -1006,6 +1006,28 @@ The summary counts each accepted mailbox command in the warning band (`acceptedB
 `summarize-live-practice.mjs` add those counts across episodes. Either count fails a timed session's input latency
 gate, including when a refused goal has no matching frame. Recordings and untimed checks cannot qualify.
 
+**Native admission revision 3** is opt-in with `RESECTIONLAB_NATIVE_INPUT_ADMISSION=3`. The episode
+declares it at start, in its summary and on the recording. It keeps revision 2's native scheduling,
+warning threshold and hysteresis. `RESECTIONLAB_REFERENCE_PATHS=native-input-block-all` selects the
+revision 2 refusals and `native-input-immediate` still selects revision 1.
+
+While blocked, Withdraw joins cancellation, release, letting go, deactivation and Stop as always
+admitted by the backlog gate. It remains a swept motion on its scheduled tick. An unpowered
+steer or move without a positive press can also pass when it unloads the hand. The mailbox reads
+both hands from one latest published native frame. It takes the dot product of requested translation
+with the reaction on this hand (`reactionN - contactForceN`, since the coupling force is the hand's
+push on the tool). A positive component beyond numerical roundoff qualifies. For a pose goal the
+native steering law computes the first translation from the command pose, including pivot constraints.
+A pure turn or tangent does not establish unloading. With no frame, withdrawal and the original
+release controls remain available. The rule describes intent at admission. The field may change
+before application and ordinary contact still decides what moves.
+
+If only the opposite hand bears load, the free hand can steer or move without applying power or
+pressing, or place a withdrawn instrument subject to the usual exterior checks. When neither hand
+bears load the ordinary overload block still applies. No activation or powered stroke bypasses it.
+Revision 3 counts all accepted commands from four ticks onward, including the exemptions at 40 or
+more. They still fail the timed input gate. See `tests/test_physics_episode.py -k loaded_hand_admission`.
+
 ## Pause, resume and reset
 
 The mailbox takes two more commands, and the bridge one more request. All three work on the one existing writer and the
@@ -1049,7 +1071,7 @@ While paused no tick runs and simulated time does not advance. `episodeAck`, `re
 `inputSeq` and the same `revision`, `simSeconds`, `stateId` and `deactivated`.
 
 **`resumeEpisode`** (no arguments) excludes the paused wall time from pacing. Python uses `EpisodeLoop.rebase`.
-Native admission revision 2 shifts the schedule only by the pause duration, preserving both pre-pause debt
+Native admission revisions 2 and 3 shift the schedule only by the pause duration, preserving both pre-pause debt
 and any tick started early before the pause. It emits `{kind: 'resumed', inputSeq, revision}`. When already running it emits the
 same event and does nothing else. The paused wall time (from the pause to the resume, or to the stop) is added to the
 summary's `pausedSeconds`: it is outside the wall budget and the rate statistics (the rate window restarts at the

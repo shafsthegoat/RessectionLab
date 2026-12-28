@@ -583,6 +583,45 @@ def _record(directory, episode_id, runner, inputs, hands, rate, scene_digest, ad
         print(f'{RECORD}: recording failed: {error!r}', file=sys.stderr, flush=True)
 
 
+def _relieves_load(goal, frame, rate):
+    """Admission only. Read both hands from one publication without consuming Runner.frame() events."""
+    kind = goal['kind']
+    if kind == 'withdraw':
+        return True
+    if (not frame or kind not in ('move', 'steer', 'place') or goal.get('apply')
+            or (goal.get('parameters') or {}).get('pressN', 0.) > 0.):
+        return False
+    hand, mate = frame['hands']
+    if hand['slot'] != goal['slot']:
+        hand, mate = mate, hand
+
+    def loaded(h):
+        return h['limited'] or h['tissueReactionN'] > 0. or any(h['contactForceN']) or any(h['reactionN'])
+
+    if not loaded(hand):
+        # Only the other hand bears load. A placement still has to pass the exterior guard.
+        return loaded(mate) and (kind != 'place' or not hand['inserted'])
+    if kind == 'place':
+        return False
+    if kind == 'steer':
+        delta = goal['velocityMmPerSecond']
+    else:
+        # The native controller steers the spring's command, not the constrained tip. A pivot
+        # can change this first step or turn in place, so use the actual steering law.
+        spec = physics_world.module().validate_goal(goal)
+        command = dict(position=hand['commandPosition'], quaternion=hand['commandQuaternion'])
+        intent = dict(target=spec['pose'], speedMmPerSecond=spec['speedMmPerSecond'],
+                      angularDegPerSecond=spec['angularDegPerSecond'], pivot=spec['pivot'])
+        step, moved, blocked = physics_world.module().steer_pose(command, intent, 1. / rate)
+        if blocked or not moved:
+            return False
+        delta = np.subtract(step['position'], command['position'])
+    # Contact::force is the hand ON the tool. Grasp::reaction is already ON the hand.
+    # A positive projection along the resultant reaction unloads the hand to first order.
+    reaction = np.subtract(hand['reactionN'], hand['contactForceN'])
+    return np.dot(delta, reaction) > 1e-12 * math.hypot(*delta) * math.hypot(*reaction)
+
+
 class NativeEpisodeRunner:
     """One persistent episode on the native world: its mailbox (any thread) and its run (the one publisher thread)."""
 
@@ -605,6 +644,8 @@ class NativeEpisodeRunner:
         self._seq = 0
         self._accepted_behind = collections.Counter()
         self._refused_behind = 0
+        self._allow_unloading = (os.environ.get('RESECTIONLAB_NATIVE_INPUT_ADMISSION') == '3'
+                                 and not reference_paths.use_reference('native-input-block-all'))
         self.tool_goals = 0   # goals and cancels posted: a working-space measure under way gives up when the hands are used
         self._stop = None
         self._stop_seq = None
@@ -643,7 +684,8 @@ class NativeEpisodeRunner:
 
     def _admission(self):
         status = self._runner.input_status()
-        return {'inputAdmissionRevision': self._runner.input_admission_revision,
+        scheduler = self._runner.input_admission_revision
+        return {'inputAdmissionRevision': 3 if self._allow_unloading and scheduler == 2 else scheduler,
                 'inputAdmission': {'warnTicks': status['warnTicks'], 'refuseTicks': status['refuseTicks'],
                                    'acceptedBehind': sum(self._accepted_behind.values()),
                                    'acceptedBehindByCommand': dict(self._accepted_behind),
@@ -708,12 +750,16 @@ class NativeEpisodeRunner:
             # has an input sequence and an effect, but no command in the physics replay.
             if self.real_time and self._runner is not None and not self._paused:
                 status = self._runner.input_status()
-                if status['blocked'] and command == 'setGoal' and payload['goal']['kind'] not in ('deactivate', 'release', 'letGo'):
+                if (status['blocked'] and command == 'setGoal'
+                        and payload['goal']['kind'] not in ('deactivate', 'release', 'letGo')
+                        and not (self._allow_unloading and _relieves_load(
+                            payload['goal'], self._publication.frame if self._publication else None, self._runner.rate_hz))):
                     self._refused_behind += 1
                     self._pymail.append((seq, 'refuse', {'command': command, 'reason': 'SIMULATION_BEHIND', **payload}, arrived))
                     self._python_entry(seq)
                     return seq
-                if not refusal and status['warnTicks'] <= status['behindTicks'] < status['refuseTicks']:
+                if (not refusal and status['warnTicks'] <= status['behindTicks']
+                        and (self._allow_unloading or status['behindTicks'] < status['refuseTicks'])):
                     self._accepted_behind[command] += 1
             if command == 'setGoal':
                 goal = payload['goal']

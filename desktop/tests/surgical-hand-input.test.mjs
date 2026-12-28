@@ -66,9 +66,8 @@ async function session(){
     close(){harness.close();EpisodeGoalSender.prototype.push=push;Object.assign(globalThis,{document:before.document,window:before.window,requestAnimationFrame:before.raf,cancelAnimationFrame:before.caf});}};
 }
 
-test('a Bring, a tray change and a flap approach take their own hand at once: its input is put down and it is busy before anything is planned',async()=>{
-  for(const [name,take] of [['Bring',c=>c.sandbox.bring('right',null,30)],['tray change',c=>c.sandbox.chooseTool('right','bipolar_forceps',30)],
-    ['flap approach',c=>c.sandbox.graspAtGrip('right',{name:'dura',position:[0,0,5],outward:[0,0,1],noun:'dural flap'},{},30)]]){
+test('a Bring and a tray change take their own hand at once: its input is put down and it is busy before anything is planned',async()=>{
+  for(const [name,take] of [['Bring',c=>c.sandbox.bring('right',null,30)],['tray change',c=>c.sandbox.chooseTool('right','bipolar_forceps',30)]]){
     const s=await session();
     try{
       const right=s.start('right',10),left=s.start('left',11);
@@ -87,7 +86,6 @@ test('a Bring, a tray change and a flap approach take their own hand at once: it
 test('the command that ends a hand\'s held input carries the stamp of the input that asked for it',async()=>{
   for(const [name,take] of [['Withdraw',c=>c.runEpisodeControl({kind:'withdraw',slot:'right'},40)],['Bring',c=>void c.sandbox.bring('right',null,40)],
     ['tray change',c=>void c.sandbox.chooseTool('right','bipolar_forceps',40)],['direct exchange',c=>c.sandbox.exchange('right','bipolar_forceps',40)],
-    ['flap approach',c=>void c.sandbox.graspAtGrip('right',{name:'dura',position:[0,0,5],outward:[0,0,1],noun:'dural flap'},{},40)],
     ['pause',c=>c.sandbox.pause(40)],['Navigate',c=>c.sandbox.setMode('navigate',40)]]){
     const s=await session();
     try{
@@ -131,4 +129,21 @@ test('the steering is told which commands carry the tool away, and reads the ins
     void s.c().sandbox.bring('right',null,40);
     assert.deepEqual(told.at(-1),['right',true]);
   }finally{s.close();}
+});
+
+test('closing the panel retires the watchdog of an unanswered tray goal',async()=>{
+  const s=await session(),timers=[],cleared=[],schedule=globalThis.setTimeout,clear=globalThis.clearTimeout;
+  globalThis.clearTimeout=t=>{if(timers.includes(t))cleared.push(t);clear(t);};
+  globalThis.setTimeout=(fn,ms,...args)=>{
+    const t=schedule(fn,ms,...args);
+    if(ms===90000)timers.push(t);
+    return t;
+  };
+  try{
+    s.start('right',10);s.pose();await flush();
+    void s.c().sandbox.chooseTool('right','bipolar_forceps',40);await flush();
+    assert.equal(timers.length,1);
+    s.close();await flush();
+    assert.deepEqual(cleared,timers);
+  }finally{globalThis.setTimeout=schedule;globalThis.clearTimeout=clear;timers.forEach(clearTimeout);}
 });

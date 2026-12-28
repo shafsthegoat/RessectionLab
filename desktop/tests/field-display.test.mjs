@@ -144,3 +144,13 @@ test('uncut surfaces: unassisted every parenchymal label has one colour, gloss a
   for(const one of plain)assert.deepEqual(one,plain[0]);
   assert.notDeepEqual(labelled[0],labelled[1]);assert.notDeepEqual(vein,blue);
 });
+
+test('the operative clock advances while anatomy stays committed and ignores a different episode',()=>{
+  const view={stateId:'fixed',episodeDisplay:{episodeId:'current',elapsedSeconds:1756,stale:[],hands:{}},
+    metrics:{elapsedSeconds:0},slots:{right:{instrument:'cranial_drill',active:false,inserted:true}},removed:[],observations:[]};
+  const read=episodeId=>renderToStaticMarkup(React.createElement(Hud,{view,liveClock:{episodeId,elapsedSeconds:1831},
+    interaction:{practiceHud:{episodeId:'current',originalTargetVolumeMm3:10},selectedSlot:'right'},unassisted:true}));
+  assert.match(read('current'),/>30:31</);
+  assert.match(read('previous'),/>29:16</);
+  assert.equal(view.episodeDisplay.elapsedSeconds,1756);
+});

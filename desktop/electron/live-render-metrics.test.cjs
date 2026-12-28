@@ -9,6 +9,7 @@ test('admission counts span episodes, expose missing episodes and fail a timed l
   const session = {runKind: 'timed', ends: [end('first', 3, 2), end('second', 5, 0)],
     gates: [{id:'input-latency',status:'PASS'}, {id:'frames',status:'PASS'}],
     gatesWithoutProbe: [{id:'input-latency',status:'NOT MEASURED'}]};
+  session.ends[1].summary.inputAdmissionRevision = 3;
   measureInputAdmission(session);
   measureInputAdmission(session);
   assert.equal(session.inputAdmission.acceptedBehind, 8);

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {Quaternion,Vector3} from 'three';
 import {approachFor,bringLimits,bringWithApproaches,markPointed,goalNote,bringToStandoff,changeTool,depthCue,latchContact,exteriorPlacement,heldWhat,handKeys,holdingText,orientAlong,placementHops,planBring,plainReason,
-  refusalSentence,sandboxHotkey,shaftAxis,siteBringPlan,arrivalText,siteOutcome,siteFailure,contactText,restContactNote,contactAskNeeded,toolMoved,forgetWorking,pressOffer,touchGoal,touchPress,siteQuestion,standoffGap,standoffPose,strokeCard,workingPoint} from '../src/sandbox.ts';
+  refusalSentence,sandboxHotkey,shaftAxis,siteBringPlan,arrivalText,siteOutcome,siteFailure,contactText,restContactNote,contactAskNeeded,toolMoved,forgetWorking,siteQuestion,standoffGap,standoffPose,strokeCard,workingPoint} from '../src/sandbox.ts';
 import {microscopeBasis,projectToPane} from '../src/live-manipulation.ts';
 
 const dist=(a,b)=>Math.hypot(...a.map((v,i)=>v-b[i]));
@@ -230,10 +230,10 @@ test('a tray change refused because the other hand is in the way names it on the
 // --- depth -------------------------------------------------------------------------------------------------------------
 test('the depth cue says above, touching and inside from the engine contact flag and the measured surface; with no measure it says only what the flag knows',()=>{
   const cue=input=>depthCue({inserted:true,contact:false,aboveMm:null,...input}),said=({state,mm,text})=>({state,mm,text});
-  assert.deepEqual(said(cue({aboveMm:3.04})),{state:'above',mm:3.04,text:'Surface 3.0 mm ahead'});
+  assert.deepEqual(said(cue({aboveMm:3.04})),{state:'above',mm:3.04,text:'Surface 3.0 mm ahead along the shaft'});
   assert.equal(cue({aboveMm:.2}).state,'touching','within half a millimetre of the displayed surface');
   assert.equal(cue({aboveMm:5,contact:true}).state,'touching','the engine\'s contact flag wins');
-  assert.equal(cue({aboveMm:5,contact:true}).text,'Touching at the side · surface 5.0 mm ahead','what is touched is not at the surface ahead');
+  assert.equal(cue({aboveMm:5,contact:true}).text,'Touching at the side · surface 5.0 mm ahead along the shaft','what is touched is not at the surface ahead');
   assert.equal(cue({aboveMm:1.2,contact:true}).text,'Touching');
   assert.deepEqual(said(cue({aboveMm:-2.26,trustInside:true,contact:true})),{state:'inside',mm:2.26,text:'2.3 mm past the drawn surface along the shaft'});
   assert.equal(cue({aboveMm:-2.26,trustInside:false}).state,'unknown','without a trustworthy surface, inside is never invented');
@@ -243,7 +243,7 @@ test('the depth cue says above, touching and inside from the engine contact flag
   assert.equal(cue({}).state,'unknown');assert.equal(cue({}).text,null);
   assert.equal(cue({contact:true}).text,'Touching');assert.equal(cue({contact:true}).mm,null,'no number without a measure');
   assert.equal(cue({contact:true,contactLimited:true}).text,'Touching · held at the contact limit');
-  assert.equal(cue({aboveMm:40.3}).text,'Surface 40.3 mm ahead','a far tool still shows that it moves');
+  assert.equal(cue({aboveMm:40.3}).text,'Surface 40.3 mm ahead along the shaft','a far tool still shows that it moves');
   assert.deepEqual(said(depthCue({inserted:false,contact:true,aboveMm:3})),{state:'unknown',text:null,mm:null},'a withdrawn hand has no depth');
 });
 
@@ -381,7 +381,7 @@ test('a hand stopped at contact names what it is stopped on, nearest first, at m
     'Stopped on Skull cortical bone against the shaft, Tumour rim against the shaft (0.6 mm in).');
 });
 
-test('a way that first touches soft tissue ends there: the stand-off is the engine\'s, farther back, and the hand does not press unless the engine offers a light press',async()=>{
+test('a way that first touches soft tissue ends there: the stand-off is the engine\'s, farther back, and the hand never adds an automatic press',async()=>{
   const reply={status:'site',siteRasMm:[0,0,-10],outwardRasUnit:[0,0,1],approachRasUnit:[0,0,1],surface:'Cerebral cortex',yielding:['Cerebral cortex'],standoffMm:13,touchBackMm:9};
   const out=siteOutcome('left',reply,null,true).plan;
   assert.equal(out.touchBackMm,9);assert.ok(Math.abs(dist(out.standoff.position,[0,0,3])-0)<1e-9,'13 mm out along the approach axis, not 4');
@@ -390,21 +390,10 @@ test('a way that first touches soft tissue ends there: the stand-off is the engi
   let e=engine({start:{inserted:true}});
   await bringToStandoff(e.port,'left',out,()=>{});
   assert.deepEqual(e.calls.map(c=>c.kind),['move']);
-  // with it, one steer goal rests the tool on the tissue along the approach axis at the declared light force
-  e=engine({start:{inserted:true}});e.port.touchPress=touchPress;
+  // Even a runner advertising press support must not get a persistent steer.
+  e=engine({start:{inserted:true}});e.port.touchPress={pressN:.02,seconds:1};
   await bringToStandoff(e.port,'left',out,()=>{});
-  assert.deepEqual(e.calls.map(c=>c.kind),['move','steer']);
-  const press=e.calls[1];
-  assert.deepEqual(press.velocityMmPerSecond,[0,0,0]);assert.equal(press.parameters.pressN,0.02);
-  assert.ok(touchPress.pressN>=touchPress.rangeN[0]&&touchPress.pressN<=touchPress.rangeN[1]);
-  assert.ok(angle([press.parameters.pressDirX,press.parameters.pressDirY,press.parameters.pressDirZ],[0,0,-1])<1e-6,'down the approach');
-  // a clear way never presses
-  e=engine({start:{inserted:true}});e.port.touchPress=touchPress;
-  await bringToStandoff(e.port,'left',{...out,touchBackMm:0},()=>{});
   assert.deepEqual(e.calls.map(c=>c.kind),['move']);
-  // what the engine declares
-  assert.equal(pressOffer({nativeWorld:{steerPress:true}}),touchPress);assert.equal(pressOffer({nativeWorld:{}}),null);assert.equal(pressOffer(undefined),null);
-  assert.deepEqual(touchGoal('left',[0,0,-1]).parameters,{pressN:0.02,pressDirX:0,pressDirY:0,pressDirZ:-1});
 });
 
 test('a tool change never enters tissue: the new tool is asked for by place, with ways clear of soft tissue, and a refusal leaves it withdrawn with its reason',async()=>{
@@ -492,11 +481,11 @@ test('a Bring move ends at the first contact the engine reports: short of the st
   e=engine({start:{inserted:true},results:{move:()=>stoppedAt(e,.3)()}});e.port.stopOnContact=true;
   result=await bringToStandoff(e.port,'left',plan0,()=>{});
   assert.equal(result.ok,true);assert.deepEqual(e.calls.map(c=>c.kind),['move']);
-  // a way that ends at a touch holds wherever it first touched, with the light press
+  // a way that ends at a touch reports a premature stop even on a runner offering a press
   const touch={...plan0,touchBackMm:6};
-  e=engine({start:{inserted:true},results:{move:()=>stoppedAt(e,5)()}});e.port.stopOnContact=true;e.port.touchPress=touchPress;
+  e=engine({start:{inserted:true},results:{move:()=>stoppedAt(e,5)()}});e.port.stopOnContact=true;e.port.touchPress={pressN:.02,seconds:1};
   result=await bringToStandoff(e.port,'left',touch,()=>{});
-  assert.equal(result.ok,true);assert.deepEqual(e.calls.map(c=>c.kind),['move','steer']);assert.equal(e.calls[1].parameters.pressN,touchPress.pressN);
+  assert.equal(result.ok,false);assert.equal(result.cause,'short');assert.deepEqual(e.calls.map(c=>c.kind),['move']);
 });
 
 test('a stopped hand is asked about once per stop, not on every frame it stays stopped',()=>{

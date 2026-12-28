@@ -9,11 +9,12 @@ import {createServer} from 'vite';
 import {fileURLToPath} from 'node:url';
 import path from 'node:path';
 
-let server,cache,useSurgical,Steering;
+let server,cache,useSurgical,Steering,display;
 before(async()=>{
   const output=fileURLToPath(new URL('../../testcases/outputs/fullcase-20261228/H2/',import.meta.url));await mkdir(output,{recursive:true});cache=await mkdtemp(path.join(output,'test-vite-'));
   server=await createServer({root:fileURLToPath(new URL('../',import.meta.url)),cacheDir:cache,logLevel:'error',optimizeDeps:{noDiscovery:true,include:[]},server:{middlewareMode:true,hmr:false,ws:false},appType:'custom'});
   ({useSurgical}=await server.ssrLoadModule('/src/use-surgical.ts'));
+  display=await server.ssrLoadModule('/src/field-display.ts');
   ({LiveManipulation:Steering}=await server.ssrLoadModule('/src/LiveManipulation.tsx'));
 });
 after(async()=>{await server?.close();if(cache)await rm(cache,{recursive:true,force:true});});
@@ -40,6 +41,8 @@ const pad=length=>(8-length%8)%8;
 function poseFrame(loop,quantum,inputSeq,hands){
   const names=Object.keys(hands),payload=Buffer.alloc(88+112*names.length);payload[47]=names.length;
   names.forEach((name,i)=>{const at=88+112*i,h=hands[name];payload.write(name,at,'utf8');payload.write(h.instrument,at+16,'utf8');
+    if(h.jawBits!=null){payload.writeUInt32LE(payload.readUInt32LE(80)|2048,80);payload.writeUInt16LE(h.jawBits,at+14);}
+    if(h.stopTip!=null){payload.writeUInt32LE(payload.readUInt32LE(80)|1024,80);payload[at+10]=h.stopTip;}
     h.position.forEach((v,k)=>payload.writeDoubleLE(v,at+48+8*k));payload.writeDoubleLE(1,at+48+48);
     payload[at+104]=(h.active?1:0)|(h.inserted?2:0)|(h.grip?4:0)|(h.held?8:0);payload[at+105]=255;});
   payload.writeDoubleLE(quantum/40,0);payload.writeDoubleLE(100+quantum/40,8);
@@ -52,18 +55,18 @@ function poseFrame(loop,quantum,inputSeq,hands){
 
 /** An opened native Sandbox episode with both hands in the field, the steering mounted over a fake field and pad. The panel's
  * view keeps the poses it opened with: only POSE frames move. */
-export async function bench({right='tumor_forceps',left='cusa',traySeed={jawOpeningMm:2},episodeDisplay}={}){
+export async function bench({right='tumor_forceps',left='cusa',traySeed={jawOpeningMm:2},episodeDisplay,sandboxWorkingSite,operativeExposureV1,nativeWorld,unassisted=false,inserted=true,plan=null}={}){
   const affine=[[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]],regions=[{id:1,name:'brain',material:'soft_tissue',color:'#ccc',target:false}];
   const source={caseHash:'case',shape:[2,2,2],affine,frame:'RAS+',mri:new Float32Array(8),compartments:[{name:'brain',kind:'soft_tissue',color:'#ccc',mask:new Uint8Array(8).fill(1)}]};
-  const hand={position:[0,0,0],quaternion:[0,0,0,1],parameters:{},inserted:true,active:false,grip:[]};
+  const hand={position:[0,0,0],quaternion:[0,0,0,1],parameters:{},inserted,active:false,grip:[]};
   const tool=(id,effect,geometry)=>({id,name:id,category:'x',effect,geometry,materials:[],radiusMm:1.5});
   const view={stateId:'editable',steppingModelV1:{revision:3,worldClockHz:40},scene:{sceneId:'scene',shape:source.shape,resolutionMm:[1,1,1],affine,regions},
-    catalog:[tool('tumor_forceps','grasp','forceps'),tool('cusa','remove','cusa'),tool('brain_retractor','retract','retractor')],
+    operativeExposureV1,catalog:[tool('tumor_forceps','grasp','forceps'),tool('cusa','remove','cusa'),tool('brain_retractor','retract','retractor')],
     slots:{left:{...hand,instrument:left},right:{...hand,instrument:right,parameters:{...traySeed}}},metrics:{elapsedSeconds:0},removed:[],moved:[],history:[],flapComponents:[],...(episodeDisplay?{episodeDisplay}:{})};
   const result={caseHash:'case',branchId:'episode',position:1,branches:[{id:'episode',steps:1}],view,outcome:null,
     practiceEpisode:{episodeId:'episode',parent:{branchId:'main',position:0,stateId:'editable',checkpointSeal:'seal'}}};
   const posted=[];let listener=null,stream=null;const listeners=[];
-  const api={async surgicalRehearsal(){return result;},surgicalEpisode:()=>new Promise(()=>{}),
+  const api={sandboxWorkingSite,async surgicalRehearsal(){return result;},surgicalEpisode:()=>new Promise(()=>{}),
     async episodeInput(args){posted.push(args);return {episodeId:args.episodeId,accepted:true,inputSeq:posted.length};},
     episodeFieldConsumed(){},onEvent:cb=>{listeners.push(cb);return()=>{};},onStream:cb=>{stream=cb;return()=>{};}};
   const element=()=>Object.assign(new EventTarget(),{dataset:{},focus(){},getAttribute:()=>null,setAttribute(){},removeAttribute(){},
@@ -76,7 +79,8 @@ export async function bench({right='tumor_forceps',left='cusa',traySeed={jawOpen
   const before=Object.fromEntries(Object.keys(globals).map(name=>[name,globalThis[name]]));Object.assign(globalThis,globals);
   const hook=component(),steering=component();let c;
   const tray=()=>({jawOpeningMm:c.parameters.jawOpeningMm??2});
-  const hands=()=>useSurgical(source,api,true,false,false,false,'away');
+  if(unassisted)display.showSandboxField(true);
+  const hands=()=>useSurgical(source,api,true,false,false,false,'away',plan);
   const sync=()=>{c=hook.render(hands);
     // The pad's ref is set inside the draw, before the steering's effect runs.
     steering.render(()=>{const walk=node=>{if(Array.isArray(node))node.forEach(walk);else if(node?.props){if(node.props['aria-label']==='Manipulation pad')node.props.ref.current=padElement;walk(node.props.children);}};
@@ -85,12 +89,12 @@ export async function bench({right='tumor_forceps',left='cusa',traySeed={jawOpen
   c=hook.render(hands);await flush();
   c=hook.render(hands);c.interaction.onDisplayReady(c.interaction.view);c=sync();
   let quantum=0;
-  const state={left:{instrument:left,position:[0,0,0],inserted:true},right:{instrument:right,position:[0,0,0],inserted:true}};
+  const state={left:{instrument:left,position:[0,0,0],inserted},right:{instrument:right,position:[0,0,0],inserted}};
   c.selectSlot('right');c=sync();
   // The first command starts the episode; a no-op release of an idle hand does.
   c.runEpisodeControl({kind:'deactivate',slot:'left'},1);
   const id=posted[0].episodeId,emit=live=>{for(const cb of listeners)cb({id,event:'live',live});};
-  emit({kind:'started',engine:'native'});await flush();
+  emit({kind:'started',engine:'native',nativeWorld});await flush();
   /** One POSE frame, after changing the named hands. */
   const pose=(changes={})=>{for(const [name,change] of Object.entries(changes))Object.assign(state[name],change);
     quantum++;stream(poseFrame(id,quantum,posted.length,state));c=sync();};
@@ -100,7 +104,7 @@ export async function bench({right='tumor_forceps',left='cusa',traySeed={jawOpen
     emit({kind:'goal',slot,goal:kind,status,outcomeClass,revision:quantum+1,inputSeq:seq,setSeq:seq});};
   const fire=(type,more)=>{padElement.dispatchEvent(Object.assign(new Event(type,{cancelable:true}),{repeat:false,...more}));c=sync();};
   pose();end('left','deactivate');pose();await flush();
-  return {posted,pose,end,sync,
+  return {posted,pose,end,sync,emit,
     c:()=>c,
     select(slot){c.selectSlot(slot);c=sync();},
     async settle(){await flush();await flush();c=sync();},
@@ -118,7 +122,7 @@ export async function bench({right='tumor_forceps',left='cusa',traySeed={jawOpen
     /** What the moves of a hand sent from `from` on told its jaws: a number, or 'kept' for nothing. */
     jaws(slot,from=0){return posted.slice(from).filter(p=>p.command==='setGoal'&&p.goal.slot===slot&&['steer','move'].includes(p.goal.kind))
       .map(p=>p.goal.parameters?.jawOpeningMm??'kept');},
-    close(){steering.close();hook.close();Object.assign(globalThis,before);}};
+    close(){steering.close();hook.close();if(unassisted)display.showSandboxField(false);Object.assign(globalThis,before);}};
 }
 /** One short arrow move: down, a frame, up. */
 export async function nudge(b){await b.settle();b.down('ArrowUp');b.tick();b.pose();b.up('ArrowUp');await b.settle();}
