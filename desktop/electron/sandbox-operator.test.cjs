@@ -311,6 +311,10 @@ test('what follows a move waits until the page has the pointer there', async () 
     assert.ok(of('ShiftLeft').at < button('mouseDown').at && of('ShiftLeft', 'keyUp').at > button('mouseUp').at);
     const f = await tell('act', {events: [{move: [230, 40]}, {key: 'F'}]});
     assert.equal(f.status, 'done'); assert.ok(of('KeyF').at >= arrived(230, 40).at + 80, 'F goes when the page has seen the pointer there');
+    // So slow that the page has long had the pixel beside it when the last step goes out: that is not there yet.
+    await tell('observe');
+    const slow = await tell('act', {events: [{move: [233, 40], ms: 300}, {key: 'I'}]});
+    assert.equal(slow.status, 'done'); assert.ok(of('KeyI').at >= arrived(233, 40).at + 80, 'nor one pixel short of it');
     await tell('observe');
     app.pointerLag = 5000;
     const lost = await tell('act', {events: [{move: [600, 500]}, {t: 10, key: 'F'}], maxS: 10}), presses = app.sent.filter(e => e.type === 'keyDown' && e.code === 'KeyF').length;
