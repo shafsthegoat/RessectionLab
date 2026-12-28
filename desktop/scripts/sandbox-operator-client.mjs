@@ -10,6 +10,8 @@ const HELP = `node desktop/scripts/sandbox-operator-client.mjs --dir DIR COMMAND
 The world runs at 1x all the time, also while you think. Every command waits for its result and then prints compact JSON: "status", why it ended ("ended"),
 and a new observation: its "id", "app" (PNG of the window) and "field" (PNG of the operative pane, sharper), "screen" (the words in sight and the places of
 buttons and tools; "…" stands for words that are cut off or covered) and "drawn" (the pixel of each tool's tip; null when the tip is not in sight).
+"samePicture": the field picture is pixel for pixel the one you were given before. "pictureAgeMs": how long the window had drawn nothing newer when it was taken. The world has gone on
+meanwhile: if that is seconds, what you did last may not be on the picture yet, and the next one can look different at once.
 The tip of a tool with jaws is the point midway between their ends. A grasping tool shows it with one jaw in sight: if the other is buried, that point can lie under tissue.
 Points are [x, y] in window pixels = pixels of the app PNG. From a pixel (a, b) of the field PNG: x = pane[0] + a / fieldScale, y = pane[1] + b / fieldScale.
 

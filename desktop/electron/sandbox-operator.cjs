@@ -21,6 +21,8 @@ const EXPOSED = [
   ['app', 'the whole app window as drawn, one image pixel per window pixel'],
   ['field', 'the operative field pane of the same capture, at the resolution of the display'],
   ['fieldScale', 'field image pixels per window pixel: how the two pictures belong together'],
+  ['samePicture', 'the field picture is pixel for pixel the one given before it'],
+  ['pictureAgeMs', 'how long the window had drawn no newer moment of the world when the picture was taken'],
   ['withheld', 'why there is no picture: the window shows another display of tissue labels than this take'],
   ['fault', 'why there is no picture: a fixed sentence'],
   ['t.app', 'the clock as the 3D view prints it'],
@@ -277,7 +279,7 @@ function changedSince(then, now) {
     if (old.tool && hand.tool && old.tool !== hand.tool) changes.push(`${slot} hand now has ${hand.tool}`);
     if (old.state && hand.state && old.state !== hand.state) changes.push(`${slot} hand: ${hand.state}`);
     for (const text of [...refusals(hand), ...linesOf(hand, 'injury', 'progress')]) if (![...refusals(old), ...linesOf(old, 'injury', 'progress')].includes(text)) changes.push(`${slot} hand: ${text}`);
-    if (linesOf(old, 'progress').length && hand.state && !linesOf(hand, 'progress').length) changes.push(`${slot} hand: the change it was in is over`);
+    if (linesOf(old, 'progress').length && hand.state && !linesOf(hand, 'progress').length) changes.push(`${slot} hand: its card no longer says "${linesOf(old, 'progress')[0]}"`);
     if (holds(old) && hand.state && !holds(hand)) changes.push(`${slot} hand no longer holds`);
     if (cameFree(old, hand)) changes.push(`what the ${slot} hand holds has come free`);
   }
@@ -511,6 +513,10 @@ function installEyes() {
   const works = () => Object.fromEntries(Object.entries(window.__episodeHarness?.lastDrawnFrame?.slots ?? {}).map(([slot, p]) => [slot, (window.__episodeHarness?.lastView?.catalog ?? []).find(t => t.id === p?.instrument)?.effect ?? null]));
   const tips = () => { const slots = window.__episodeHarness?.lastDrawnFrame?.slots, view = slots && eye(); return Object.fromEntries(cards().map(node => [node.dataset.hand, view ? tip(node.dataset.hand, view, slots) : null])); };
 
+  // When the window last drew another moment of the world. A frame drawn again of the same one, for a pointer or a view that moves, does not count.
+  const fresh = {at: null, of: null};
+  document.addEventListener('anatomy-frame', e => { const of = e.detail?.engineFrame?.poseRevision ?? null; if (of !== fresh.of) { fresh.of = of; fresh.at = performance.now(); } });
+
   // --- what the page itself has heard of the inputs, to confirm that what was let go is up ---
   const heard = {keys: new Set(), buttons: 0, log: []}, note = e => { if (heard.log.length < 4000) heard.log.push({at: e.timeStamp, type: e.type, ...(e.code ? {code: e.code} : {button: e.button, x: e.clientX, y: e.clientY})}); };
   for (const type of ['keydown', 'keyup']) window.addEventListener(type, e => { if (e.isTrusted) { heard.keys[type === 'keydown' ? 'add' : 'delete'](e.code); note(e); } }, true);
@@ -588,6 +594,7 @@ function installEyes() {
     look: () => ({hands: hands(), tag: tag(), mode: printed(litIn(root()?.querySelectorAll('[aria-label="Input mode"] button'))) || null,
       selected: litIn(root()?.querySelectorAll('.sandbox-hand-pick'))?.closest('.sandbox-hand').dataset.hand ?? null, tips: tips(), view: pane()?.dataset.steerProjection ?? null, works: works(), moved: moved(), where: Object.fromEntries(Object.entries(window.__episodeHarness?.lastDrawnFrame?.slots ?? {}).map(([slot, p]) => [slot, p?.position ?? []]))}),
     display, tips, serial: () => window.__episodeHarness?.lastDrawnFrame?.serial ?? null,
+    sinceNew: () => fresh.at === null ? null : performance.now() - fresh.at,
     /** For the record only: the clock of the status line, in sight or not. */
     seconds: () => { const m = /([\d.,]+) s simulated/.exec(status()); return m ? Number(m[1].replaceAll(',', '')) : null; },
     paused: () => /^paused/i.test(status()),
@@ -1233,16 +1240,16 @@ async function serve(h, {dir, record = dir + '-record', idleS = 900, display = n
   painter.on('message', ({id, ...done}) => { const {resolve, reject} = painting.get(id); painting.delete(id); if (done.error) reject(new Error(done.error)); else resolve(done); });
   painter.on('error', error => { for (const {reject} of painting.values()) reject(error); painting.clear(); });
   const given = new Set(), seen = new Map(), costs = [];
-  let newest = null, paints = 0;
+  let newest = null, paints = 0, lastField = null;
   const paneBox = (pane, w, tall) => { const [l, t, r, b] = pane ?? [0, 0, width, height], scale = w / width; return [Math.max(0, l * scale), Math.max(0, t * scale), Math.min(w, r * scale), Math.min(tall, b * scale)].map(Math.round); };
   const observe = async seq => {
     const id = seq + Array.from({length: 2}, () => 'bcdfghjkmnpqrstvwxz'[randomInt(19)]).join(''), wall = Date.now(), t = {wall: new Date(wall).toISOString()}, t0 = now();
-    const raw = await eyes('screen()'), before = await eyes('serial()'), t1 = now();
+    const raw = await eyes('screen()'), before = await eyes('serial()'), ageBefore = await eyes('sinceNew()'), t1 = now();
     const mark = shown => { if (report.display.seen.at(-1)?.display !== shown) report.display.seen.push({display: shown ?? null, from: seq, at: t.wall}); };
     const other = shown => display && shown !== display && {id, t, withheld: `This take is ${display}, and the window shows another display of tissue labels: no picture until it is back`};
     mark(raw.screen.display);
     if (other(raw.screen.display)) return {shown: other(raw.screen.display), hidden: {}};
-    const image = await picture(), t2 = now(), after = await eyes('serial()'), tips = await eyes('tips()'), shownAfter = await eyes('display()');
+    const image = await picture(), t2 = now(), ageAfter = await eyes('sinceNew()'), t2b = now(), after = await eyes('serial()'), tips = await eyes('tips()'), shownAfter = await eyes('display()');
     mark(shownAfter);
     if (other(shownAfter)) return {shown: other(shownAfter), hidden: {}};
     const {width: w, height: tall} = image.getSize(), names = {app: file('obs', id + '-app.png'), field: file('obs', id + '-field.png')};
@@ -1256,7 +1263,10 @@ async function serve(h, {dir, record = dir + '-record', idleS = 900, display = n
     const buttons = raw.controls.filter(c => !forbidden(c.judged)).map(({label, at, pressed, off}) => ({label, at, ...(pressed ? {pressed} : {}), ...(off ? {off} : {})}));
     const cost = Object.fromEntries(Object.entries({readMs: t1 - t0, captureMs: t2 - t1, copyMs: t3 - t2, encodeMs, writeMs, wall}).map(([name, value]) => [name, Math.round(value)]));
     costs.push(cost);
-    const shown = expose({id, ...names, fieldScale: w / width, t: {...raw.t, ...t}, screen: {...raw.screen, buttons}, drawn});
+    // A newer moment drawn while the picture was taken may be on it or not: then the age is the most it can be.
+    const age = ageBefore === null || ageAfter === null ? null : ageAfter < ageBefore ? ageBefore + t2 - t1 : ageAfter - (t2b - t2);
+    const same = sha256[1] === lastField; lastField = sha256[1];
+    const shown = expose({id, ...names, samePicture: same, ...(age === null ? {} : {pictureAgeMs: Math.max(0, Math.round(age))}), fieldScale: w / width, t: {...raw.t, ...t}, screen: {...raw.screen, buttons}, drawn});
     newest = id;
     given.add(id);
     seen.set(id, {wall, look: raw.look, grid, pane: raw.screen.pane});

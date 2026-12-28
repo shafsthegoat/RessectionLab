@@ -139,6 +139,9 @@ test('a decision is stale when what was shown is no longer so', () => {
     [{hands: {...then.hands, right: card('CUSA', 'Inserted · inactive', line('effect', 'Refused: no', {refused: true}))}}, /Refused: no/], [{hands: {...then.hands, right: card('CUSA', 'Inserted · inactive', line('progress', 'Bringing it to the working point…'))}}, /Bringing/],
     [{hands: {...then.hands, left: card('Brain retractor', 'Inserted · inactive', line('holding', 'Suction on · nothing gripped'))}}, /no longer holds/]])
     assert.match(changedSince(then, now(more)).join(), words);
+  // An answer that came while a tool was still being exchanged (O3, session 10, seq 105): the card had only stopped saying so, and nothing was over.
+  const exchange = now({hands: {...then.hands, right: card('Scalpel', 'Withdrawn', line('progress', 'Changing the tool…'))}});
+  assert.deepEqual(changedSince(exchange, {...structuredClone(exchange), hands: {...then.hands, right: card('Scalpel', 'Withdrawn')}}), ['right hand: its card no longer says "Changing the tool…"']);
   const a = Buffer.alloc(200 * 200 * 4, 90), b = Buffer.from(a);
   for (let y = 0; y < 60; y++) b.fill(200, y * 800, y * 800 + 240);
   assert.equal(unlike(cells(a, 200, [0, 0, 200, 200]), cells(a, 200, [0, 0, 200, 200])), 0);
@@ -164,7 +167,7 @@ test('arrow legs and path points', () => {
 function fakeApp() {
   const began = performance.now(), down = new Set(), sent = [];
   const s = {display: 'unassisted', hands: {left: {tool: 'Brain retractor', x: 300, y: 300, depth: 6}, right: {tool: 'CUSA', x: 600, y: 300, depth: 6}}, selected: 'right', keyboard: {place: 'field', control: null}, refusal: null, holding: null, sent, down, buttons: 0, frames: 0,
-    grey: 90, hidden: false, works: {left: 'retract', right: 'remove'}, effects: {}, moves: {}, movedAt: {}, scrollable: true, onKey: null, slowCapture: 0, failCapture: null, loseUps: 0, setting: '4', focus: null, moveLabel: null, at: () => performance.now() - began};
+    grey: 90, hidden: false, works: {left: 'retract', right: 'remove'}, effects: {}, moves: {}, movedAt: {}, scrollable: true, onKey: null, slowCapture: 0, failCapture: null, loseUps: 0, setting: '4', focus: null, moveLabel: null, newAt: null, at: () => performance.now() - began};
   let last = began;
   const step = () => {
     const now = performance.now(), dt = (now - last) / 1000, h = s.hands[s.selected];
@@ -184,7 +187,7 @@ function fakeApp() {
     heard: () => [], seconds: () => +(s.at() / 1000).toFixed(1), paused: () => false, held: () => ({keys: [...down], buttons: s.buttons}),
     pointer: () => s.pointer ?? null,
     why: () => ({}), drawnFrom: () => null, beat: () => { s.beats = (s.beats ?? 0) + 1; const n = s.lapsed ?? 0; s.lapsed = 0; return n; },
-    display: () => s.display, status: () => `Running · ${(s.at() / 1000).toFixed(1)} s simulated`, serial: () => ++s.frames, keyboard: () => s.focus ? {place: 'control', control: described(s.focus)} : s.keyboard,
+    display: () => s.display, status: () => `Running · ${(s.at() / 1000).toFixed(1)} s simulated`, serial: () => ++s.frames, sinceNew: () => s.newAt === null ? null : s.at() - s.newAt, keyboard: () => s.focus ? {place: 'control', control: described(s.focus)} : s.keyboard,
     at: (x, y) => { const label = Object.keys(controls).find(l => Math.hypot(where(l)[0] - x, where(l)[1] - y) < 15); return {place: label ? 'panel' : x > 200 && x < 800 ? 'field' : 'panel', control: label ? described(label) : null}; },
     named: label => controls[label] ? [{...described(label), at: where(label), seen: label !== 'Far', ...(label === 'Far' ? {turn: s.scrollable ? {at: [120, 120], by: 100} : null, scroll: {at: [120, 120], by: 100}} : {}), value: s.setting}] : [],
     screen: () => ({t: {app: '0:01'}, look: look(), frame: {before: s.frames}, controls: [], drawn: {left: drawn('left'), right: drawn('right')}, screen: {display: s.display, status: 'Running', selected: s.selected, hands: hands(), pane: [200, 0, 800, 600]}}),
@@ -263,6 +266,20 @@ test('the loop: look, move, feed, refuse, keep and time out', async () => {
 });
 
 // ---- the independent review of December 27 (RV2), part A: each of these failed on the bridge it read -------------------------------------
+test('an answer says when its picture is the one before and how long nothing newer has been drawn', async () => {
+  await withBridge({}, async ({app, tell}) => {
+    const told = async () => { const {samePicture, pictureAgeMs} = (await tell('observe')).observation; return [samePicture, pictureAgeMs]; };
+    assert.deepEqual(await told(), [false, undefined], 'the first picture is no repeat, and an age that is not known is not given');
+    app.newAt = app.at(); await wait(400);
+    const [same, age] = await told(); assert.equal(same, true); assert.ok(age >= 390 && age < 1000, String(age));
+    const [, older] = await told(); assert.ok(older > age);
+    app.grey = 120; app.newAt = app.at();
+    const [next, young] = await told(); assert.equal(next, false); assert.ok(young < 390, String(young));
+    // A newer moment is drawn while the picture is taken: whether it is on it is not known, so the age is the most it can be.
+    app.newAt = app.at() - 2000; app.slowCapture = 300; setTimeout(() => { app.newAt = app.at(); }, 150);
+    const [, most] = await told(); assert.ok(most >= 2290 && most < 3000, String(most));
+  });
+});
 test('T1: after a failed exchange nothing of the command follows, and nothing follows it unseen', async () => {
   await withBridge({}, async ({app, tell}) => {
     const first = await tell('observe');
@@ -739,6 +756,9 @@ function windowChecks() {
     const answer = async name => { for (let i = 0; i < 2000; i++) { if (fs.existsSync(dir + '/out/' + name)) return last = JSON.parse(fs.readFileSync(dir + '/out/' + name, 'utf8')); await wait(10); } throw Error('no answer ' + name); }, tell = (...a) => answer(ask(...a));
     const said = o => { const {app, field, id, t, ...rest} = o.observation; return {...rest, clock: t.app}; };
     out.first = said(await tell('observe'));
+    // The viewer's own event for a drawn frame: another moment of the world, then the same one drawn again and again, as for a view that moves.
+    await js(`window.drawn = poseRevision => document.dispatchEvent(new CustomEvent('anatomy-frame', {detail: {engineFrame: {poseRevision}}})); drawn(1); window.again = setInterval(() => drawn(1), 50)`);
+    await wait(700); out.old = said(await tell('observe')); await js(`clearInterval(again); q('canvas').style.background = '#a33'; drawn(2)`); out.young = said(await tell('observe'));
     // The page's own markup of an inspection (SandboxControls.tsx) and of a removal, each put on the card while a command runs.
     out.lines = [];
     for (const [name, html] of [['inspection', '<small role="status" class="sandbox-effect">At inspection · Cut bone visible</small>'], ['too soft', '<small class="sandbox-effect is-none">Nothing happened: the tool did not press hard enough to cut this tissue.</small>'],
@@ -827,6 +847,8 @@ test('in a real hidden window: only words in sight, only tips in sight, a drag t
   const out = JSON.parse(/^RESULT (.*)$/m.exec(printed)[1]);
   assert.ok(!JSON.stringify(out).includes('SECRET'), 'nothing hidden, collapsed, cut off, scrolled out, in a title or in an accessibility label');
   const {screen, clock, drawn} = out.first;
+  assert.ok(!out.first.samePicture && !('pictureAgeMs' in out.first)); assert.ok(out.old.samePicture && out.old.pictureAgeMs >= 690, 'drawn again, not newer');
+  assert.ok(!out.young.samePicture && out.young.pictureAgeMs < 690, JSON.stringify([out.young.samePicture, out.young.pictureAgeMs]));
   assert.equal(clock, '16:57'); assert.match(screen.hands.right.tool, /^A tool .*…$/); assert.deepEqual(screen.hands.left.lines, [{kind: 'effect', text: 'Hold taken.'}]);
   const [inspection, soft, cut] = out.lines;
   assert.deepEqual(inspection, ['inspection', 'done', 'done', [{kind: 'inspection', text: 'At inspection · Cut bone visible'}]]); assert.deepEqual(soft.slice(0, 3), ['too soft', 'done', 'done']);
