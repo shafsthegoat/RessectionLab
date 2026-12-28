@@ -351,3 +351,97 @@ def test_replay_gauss_audit_is_read_only():
     r = trace.gauss_audit(world.soft, 'brain')
     assert r['points'] == 64 and r['nonpositive'] == 0 and r['minJ'] == 1.
     assert world.snapshot() == before
+
+
+def _gripped_region(revision, shift, lift):
+    import physics_brain_manipulation as probes
+    # A 4 x 12 x 12 mm tongue. Start just two mm beyond the jaw centre
+    # on +Y. The narrow side limits the original active region.
+    w, start, _ = probes.fixture('twist', 'ogden-elastic-1', 1., solver=revision, tongue_half_width=6)
+    w.soft.declare('brain', (12., 7., 8.), (13., 5.05, 9.))
+    w.set_goal(dict(kind='grasp', slot='right', parameters={'jawOpeningMm': 0.}))
+    for _ in range(12):
+        w.tick()
+    x, y, z = start['right']
+    w.set_goal(dict(kind='move', slot='right', pose=probes.pose((x, y+shift, z+lift), probes.DOWN),
+                    speedMmPerSecond=5., angularDegPerSecond=45.))
+    for _ in range(round(8 * (shift**2 + lift**2)**.5) + 5):
+        w.tick()
+        assert w.soft.report('brain')['converged'] and not w.attach.report()['parted']
+    assert w.grasp.hand('right')['holding'] and w.soft.report('brain')['elements'] == 168
+    return w
+
+
+@pytest.mark.parametrize('shift,lift', [(1., 1.), (2., 0.)])
+def test_ogden_held_region_growth(shift, lift):
+    import numpy as np
+    import native_tick_trace as trace
+
+    def expand(world):
+        world.soft.declare('brain', (12., 10., 8.), (13., 11., 9.))
+        world.tick()
+        report = world.soft.report('brain')
+        assert report['elements'] == 312 and report['topologyChanged']
+        return report
+
+    old = _gripped_region(1, shift, lift)
+    assert expand(old)['fallback']
+    assert np.linalg.norm(old.grasp.hand('right')['reactionN']) == 0.
+    w = _gripped_region(6, shift, lift)
+    snapshot = w.snapshot()
+    before = np.linalg.norm(w.grasp.hand('right')['reactionN'])
+    assert before > .005
+    result = expand(w)
+    assert result['converged'] and not result['fallback']
+    assert trace.gauss_audit(w.soft, 'brain')['minJ'] > 0.
+    assert w.grasp.hand('right')['holding']
+    assert np.linalg.norm(w.grasp.hand('right')['reactionN']) > .5 * before
+    digest = w.digest()
+    w.restore(snapshot)
+    assert w.snapshot() == snapshot and w.soft.parameters['solverRevision'] == 6
+    w.soft.set_parameters({'workers': 2, 'permuteTasks': True})
+    assert expand(w)['converged'] and w.digest() == digest
+    with pytest.raises(ValueError, match='solver revision'):
+        w.soft.set_parameters({'solverRevision': 5})
+
+
+def test_ogden_rest_region_growth_has_no_load(monkeypatch):
+    import numpy as np
+    monkeypatch.setattr(Q, 'BRAIN_LAW', 'ogden-elastic-1')
+    monkeypatch.setattr(Q, 'SOLVER_REVISION', 6)
+    w, side = Q.cube_world(4, 2., 4261.4, .49, [], 40., -19.)
+    w.soft.declare('brain', (2., 4., 4.), (2., 4., 4.))
+    w.tick()
+    assert w.soft.report('brain')['elements'] == 32
+    w.soft.declare('brain', (4., 4., 4.), (4., 4., 4.))
+    w.tick()
+    assert w.soft.report('brain')['elements'] == 64
+    assert np.count_nonzero(w.soft.nodes('brain')['u']) == 0
+
+
+def test_ogden_pending_growth_restores_during_grip():
+    import numpy as np
+    import physics_brain_manipulation as probes
+    w, _, _ = probes.fixture('twist', 'ogden-elastic-1', 1., solver=6, tongue_half_width=6)
+    w.contact.set_parameters(dict(autoRegion=True, regionHalfMm=(6., 5., 7.), recentreMm=.5))
+    w.set_goal(dict(kind='grasp', slot='right', parameters={'jawOpeningMm': 0.}))
+    for _ in range(12):
+        w.tick()
+    w.set_goal(dict(kind='move', slot='right', pose=probes.pose((12., 13., 15.), probes.DOWN),
+                    speedMmPerSecond=5., angularDegPerSecond=45.))
+    for _ in range(8):
+        w.tick()
+    w.contact.set_parameters(dict(regionHalfMm=(14., 14., 16.)))
+    for _ in range(4):
+        w.tick()
+    assert w.soft.report('brain')['installTick'] == 25
+    state = w.snapshot()
+    w.tick()
+    report = w.soft.report('brain')
+    assert report['installed'] and report['fringeAdded'] > 0 and report['converged']
+    assert np.linalg.norm(w.grasp.hand('right')['reactionN']) > .005
+    digest = w.digest()
+    w.restore(state)
+    w.soft.set_parameters({'workers': 1})
+    w.tick()
+    assert w.digest() == digest

@@ -169,9 +169,10 @@ void Soft::load(Reader& r, std::uint32_t version) {
     if ((version < 13 && (version == 11) != nonlinear_) ||
         (version >= 10 && (params.lawRevision < (nonlinear_ || version >= 12 ? 1u : 2u) || params.lawRevision > 4)))
         throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: soft law revision");
-    const bool floor = scene_->soft()->solverRevision == 5;
-    params.solverRevision = version >= 12 ? r.u32() : (floor ? 5u : 1u);
-    if (floor ? ((version != 11 && version != 13) || params.solverRevision != 5) :
+    const auto declaredSolver = scene_->soft()->solverRevision;
+    const bool fixedSolver = declaredSolver >= 5;
+    params.solverRevision = version >= 12 ? r.u32() : (fixedSolver ? declaredSolver : 1u);
+    if (fixedSolver ? ((version != 11 && version != 13) || params.solverRevision != declaredSolver) :
         version >= 16 ? (nonlinear_ || params.solverRevision != 1) : version >= 14 ? (nonlinear_ || params.solverRevision != (version == 14 ? 3u : 4u)) : version < 13 ? params.solverRevision != (version == 12 ? 2u : 1u)
                      : params.solverRevision != 1 && (nonlinear_ || params.solverRevision != 2))
         throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: soft solver revision");

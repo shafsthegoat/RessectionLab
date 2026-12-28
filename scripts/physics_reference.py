@@ -240,8 +240,8 @@ def cube_world(n, h, young, nu, prony, rate, alpha=None):
         soft['regions'][0].update(materialLaw='ogden-1', ogdenAlpha=[alpha])
         if BRAIN_LAW == physics_world.OGDEN_ELASTIC:
             soft['regions'][0]['provenanceJson'] = json.dumps({'brainLaw': BRAIN_LAW})
-    if SOLVER_REVISION == 5:
-        soft['solverRevision'] = 5
+    if SOLVER_REVISION in (5, 6):
+        soft['solverRevision'] = SOLVER_REVISION
     scene = nat.Scene(labels, affine, [{'id': 1, 'material': 'soft_tissue'}], [], EMPTY_GRID, soft)
     world = nat.World(scene, None, rate)
     if SOLVER_REVISION == 4:
@@ -1778,8 +1778,8 @@ def main(argv=None):
     parser.add_argument('--coupling-revision', type=int, choices=(1, 2, 3),
                         default=int(os.environ.get('RESECTIONLAB_NATIVE_COUPLING') or 1),
                         help='brain and dura interface, 1 unilateral, 2 staggered, 3 joint with tensile release')
-    parser.add_argument('--solver-revision', type=int, choices=(1, 3, 4, 5), default=1,
-                        help='recorded solver (1), linear factor solvers (3 and 4) or Ogden A1 solver (5)')
+    parser.add_argument('--solver-revision', type=int, choices=(1, 3, 4, 5, 6), default=1,
+                        help='recorded solver (1), linear factor solvers (3 and 4) or Ogden A1 solvers (5 and 6)')
     parser.add_argument('--contact-revision', type=int, choices=(3, 4), default=3,
                         help='Q2 probe surface (3) or mesh pressure on each original fixture surface (4)')
     parser.add_argument('--brain-law', choices=('linear-corotational', 'ogden-1', physics_world.OGDEN_ELASTIC, 'both'), default='linear-corotational')
@@ -1794,10 +1794,10 @@ def main(argv=None):
         if SOLVER_REVISION != 1 or args.brain_law != 'linear-corotational':
             parser.error(f'coupling {args.coupling_revision} uses the linear constitutive family with solver 1')
         args.out = str(Path(args.out) / f'coupling-{args.coupling_revision}')
-    if SOLVER_REVISION == 5:
+    if SOLVER_REVISION in (5, 6):
         if args.brain_law != physics_world.OGDEN_ELASTIC:
-            parser.error('solver 5 probes require --brain-law ogden-elastic-1')
-        args.out = str(Path(args.out) / 'solver-5')
+            parser.error(f'solver {SOLVER_REVISION} probes require --brain-law ogden-elastic-1')
+        args.out = str(Path(args.out) / f'solver-{SOLVER_REVISION}')
     if SOLVER_REVISION == 3:
         if args.brain_law != 'linear-corotational' or (not args.merge and
                 (not args.cases or set(args.cases.split(',')) - {'A1d', 'A2b', 'A5', 'B1', 'B2', 'IND'})):

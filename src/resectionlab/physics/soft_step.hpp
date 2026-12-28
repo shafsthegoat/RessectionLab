@@ -327,15 +327,16 @@
         double scale = 0.;
         // -dPi/du on free DOFs. Project the contact set directly from the
         // candidate configuration, including when a paired face is newly added.
-        const auto evaluate = [&](bool assemble = true, bool restart = false) {
+        const auto evaluate = [&](bool assemble = true, bool restart = false, bool projectHessian = false) {
             const auto start = now_ms();
+            const auto kernel = projectHessian ? hex8::ogden<true> : hex8::ogden<false>;
             std::vector<std::uint8_t> bad(P);
             lane(R).run((P + PIECE_CHUNK - 1) / PIECE_CHUNK, [&](std::size_t t) {
                 for (auto p = t*PIECE_CHUNK; p < std::min(P, (t+1)*PIECE_CHUNK); ++p) {
                     double u[24];
                     gather(R, R.pieces[p], x, u);
-                    bad[p] = !hex8::ogden(R.ref, u, S.pmu[p], R.pieces[p].alpha, S.pkappa[p],
-                                          memory[p], stress[p], &force[24*p], assemble ? &S.tangent[p] : nullptr);
+                    bad[p] = !kernel(R.ref, u, S.pmu[p], R.pieces[p].alpha, S.pkappa[p],
+                                     memory[p], stress[p], &force[24*p], assemble ? &S.tangent[p] : nullptr);
                 }
             });
             rep.setupMs += now_ms() - start;
@@ -386,11 +387,11 @@
         const auto accept = [&](double norm) {
             rep.newtonResiduals.push_back(norm);
             rep.residual = scale > 0. ? norm / scale : norm;
-            // Solver 5 only. At full unloading the force used for normalization
+            // Solvers 5 and 6. At full unloading the force used for normalization
             // can itself be roundoff. Keep reporting the true relative residual.
             // 1 fN on the entire free vector is 1e-12 of a millinewton.
             rep.converged = std::isfinite(norm) && (rep.residual <= params.tolerance ||
-                                                    (params.solverRevision == 5 && norm <= 1.e-15));
+                                                    (params.solverRevision >= 5 && norm <= 1.e-15));
         };
         const auto last = [&] {
             for (std::size_t i = 0; i < x.size(); ++i) if (!S.fixed[i]) x[i] = R.u[i];
@@ -411,7 +412,7 @@
             // At contact use the last accepted field, since a row may have
             // switched sides or a cut changed its embedding.
             const bool predict = !statics && R.contacts.empty() && !R.dirichlet.empty();
-            canRetry = params.solverRevision == 5 && predict;
+            canRetry = params.solverRevision >= 5 && predict;
             if (!predict) last();
             double norm = evaluate();
             if (predict && !std::isfinite(norm)) {
@@ -456,6 +457,13 @@
             if (ogden && valid && slides()) accept(evaluate());
             if (ogden && (!valid || rep.converged || rep.rotationIterations >= maxCorrections)) {
                 if (!rep.converged && retry()) continue;
+                break;
+            }
+            // A stalled elastic solve needs a positive descent metric that
+            // retains the large-strain stiffness at a separating edge.
+            const bool projected = safeguard && params.solverRevision == 6 && !B;
+            if (projected && !std::isfinite(evaluate(true, false, true))) {
+                if (retry()) continue;
                 break;
             }
             // The Ogden residual already includes the unilateral forces. Its active
@@ -555,7 +563,7 @@
                 if (!project && !useDual) assemblePressure();
                 const double tSetup = now_ms();
                 if (ogden) {
-                    if (!safeguard) values.tangent = &S.tangent;
+                    if (!safeguard || projected) values.tangent = &S.tangent;
                     else {
                         // The Hessian of a compressed trial can be indefinite.
                         // Use the undeformed tangent as a positive metric for
@@ -756,7 +764,7 @@
                 // end the step here. Never retry an intentional pressure
                 // predictor (update would change the set), or change a
                 // successful step. Keep the same operator and tolerance.
-                if (!result.converged && params.failureRevision >= 3 && (params.solverRevision == 1 || params.solverRevision == 5) &&
+                if (!result.converged && params.failureRevision >= 3 && (params.solverRevision == 1 || params.solverRevision >= 5) &&
                     !ogden && !statics && (!trial || !R.seam.empty()) && !guarded && !sweep && !impact && !reactions && !update(false)) {
                     const auto failed = result;
                     ++R.tickColdRestarts;
@@ -892,11 +900,15 @@
             }
             if (ogden) {
                 ++rep.rotationIterations;
+                // A failed PCG block can leave a small descending increment in
+                // another component. Its positive slope says nothing about
+                // the stalled component. Request a safeguarded direction.
+                const bool failedDirection = params.solverRevision == 6 && !rep.converged && !safeguard;
                 const auto from = x;
                 const double slope = std::inner_product(delta.begin(), delta.end(), residual.begin(), 0.);
                 rep.converged = false;
                 rep.residual = scale > 0. ? rep.newtonResiduals.back() / scale : rep.newtonResiduals.back();
-                if (!(slope > 0.) || !std::isfinite(slope)) {
+                if (failedDirection || !(slope > 0.) || !std::isfinite(slope)) {
                     if (safeguard) {
                         if (retry()) continue;
                         break;

@@ -76,6 +76,72 @@
 
     // Transfer only at the fixed boundary. A common node inherits the first retained corner
     // in canonical order, including when the first piece at that node is newly admitted.
+    // Solver 6. Extend kinematics over newly admitted nodes alone. Average
+    // one lattice-edge layer at a time. Node indices encode the bonds of
+    // each piece, so no displacement crosses a severed face. Nodes in a
+    // component with no predecessor retain their zero initial state.
+    static void extend_field(Region& R, const std::vector<int>& source) {
+        std::vector<std::vector<int>> links(source.size());
+        std::vector<int> front;
+        for (const auto& p : R.pieces) {
+            for (int c = 0; c < 8; ++c) {
+                const int n = p.nodes[c];
+                if (source[n] >= 0) continue;
+                for (int axis : {1, 2, 4}) {
+                    const int m = p.nodes[c ^ axis];
+                    links[n].push_back(m);
+                }
+            }
+        }
+        std::vector<int> depth(source.size(), -1);
+        for (std::size_t n = 0; n < source.size(); ++n) {
+            if (source[n] >= 0) depth[n] = 0;
+            else if (std::any_of(links[n].begin(), links[n].end(), [&](int m) { return source[m] >= 0; })) {
+                front.push_back(int(n));
+                depth[n] = 1;
+            }
+        }
+        for (std::size_t i = 0; i < front.size(); ++i) {
+            const int n = front[i];
+            int count = 0;
+            for (int m : links[n]) {
+                if (depth[m] < 0) {
+                    depth[m] = depth[n] + 1;
+                    front.push_back(m);
+                } else if (depth[m] < depth[n]) {
+                    for (int k = 0; k < 3; ++k) {
+                        R.u[3*n+k] += R.u[3*m+k];
+                        R.v[3*n+k] += R.v[3*m+k];
+                    }
+                    ++count;
+                }
+            }
+            for (int k = 0; k < 3; ++k) {
+                R.u[3*n+k] /= count;
+                R.v[3*n+k] /= count;
+            }
+        }
+        // Relax short-wavelength variations tangential to the incoming
+        // boundary. The fixed pass count makes the interpolation local and
+        // independent of worker order. Each incident piece contributes its
+        // three edges. No inherited value is relaxed.
+        std::vector<double> next(3 * front.size());
+        for (auto* x : {&R.u, &R.v}) {
+            for (int pass = 0; pass < 8; ++pass) {
+                for (std::size_t i = 0; i < front.size(); ++i) {
+                    const int n = front[i];
+                    for (int k = 0; k < 3; ++k) {
+                        double sum = 0.;
+                        for (int m : links[n]) sum += (*x)[3*m+k];
+                        next[3*i+k] = .5 * ((*x)[3*n+k] + sum / links[n].size());
+                    }
+                }
+                for (std::size_t i = 0; i < front.size(); ++i)
+                    std::copy_n(&next[3*i], 3, &(*x)[3*front[i]]);
+            }
+        }
+    }
+
     static void transfer(Region& T, Region& R) {
         std::vector<int> source(T.nodeLattice.size(), -1);
         for (auto& p : T.pieces) {
@@ -96,6 +162,8 @@
         };
         gather(R.u, T.u);
         gather(R.v, T.v);
+        if (T.extendField && !R.u.empty() && std::find(source.begin(), source.end(), -1) != source.end())
+            extend_field(T, source);
         T.history.resize(R.history.size());
         for (std::size_t i = 0; i < R.history.size(); ++i) gather(R.history[i], T.history[i]);
         T.pairs = std::move(R.pairs);

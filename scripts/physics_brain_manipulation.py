@@ -23,9 +23,9 @@ LINEAR = 'linear-corotational'
 MODES = ('retract', 'twist', 'spread')
 
 
-def fixture(mode, law, scale, offset=0., solver=1):
+def fixture(mode, law, scale, offset=0., solver=1, *, tongue_half_width=2):
     """24 × 20 × 14 cortex, cavity 8 × 12 × 8 or incision 2 × 10 × 8.
-    Twist uses a 4 × 4 × 12 tongue on a 4 mm thick base. All have 2 mm elements.
+    Twist defaults to a 4 × 4 × 12 tongue on a 4 mm thick base. All have 2 mm elements.
     """
     native = ref.native()
     labels = np.zeros((28, 24, 24), np.uint16)
@@ -34,7 +34,7 @@ def fixture(mode, law, scale, offset=0., solver=1):
     y = 10. + offset
     if mode == 'twist':
         tissue[:, :, 4:] = 0
-        tissue[10:14, 8:12, 4:16] = 1
+        tissue[10:14, 10-tongue_half_width:10+tongue_half_width, 4:16] = 1
         tool = jaws(gripForceCapN=1., gripStiffnessNPerMm=.1)
         tool['toolShape']['defaultAperture'] = 5.
         start = {'right': [12., y, 14.]}
@@ -183,10 +183,10 @@ def main():
     p.add_argument('--scale', type=float, choices=(.5, 1., 2.))
     p.add_argument('--law', choices=(LINEAR, pw.OGDEN_ELASTIC))
     p.add_argument('--force-mn', type=int, choices=(50, 100, 200), help='close the loop on each hand reaction')
-    p.add_argument('--solver', type=int, choices=(1, 5), default=1)
+    p.add_argument('--solver', type=int, choices=(1, 5, 6), default=1)
     args = p.parse_args()
-    if args.solver == 5 and args.law != pw.OGDEN_ELASTIC:
-        p.error('solver 5 requires --law ogden-elastic-1')
+    if args.solver in (5, 6) and args.law != pw.OGDEN_ELASTIC:
+        p.error(f'solver {args.solver} requires --law ogden-elastic-1')
     args.out.mkdir(parents=True, exist_ok=False)
     for mode in ([args.case] if args.case else MODES):
         for law in ([args.law] if args.law else [LINEAR, pw.OGDEN_ELASTIC]):

@@ -674,3 +674,34 @@ human dura's numbers, pinned over a 10 mm opening) carries 0.61 N (27G) and 1.74
 The manifest also records the discrepancies found against the named references (the
 2020 scalp paper is about acellular scalp, with native tissue as its control) and the
 three weakest points of this specification.
+
+#### Ogden region growth
+
+Declare `RESECTIONLAB_NATIVE_SOFT_SOLVER=6` when creating a new Ogden
+scene. The elastic reference and manipulation probes take
+`--solver-revision 6` and `--solver 6` respectively. As with revision 5,
+the scene digest binds the revision. Existing worlds retain their solver.
+The absolute floor and the single retry of revision 5 still apply.
+
+A growing region can bring in nodes beside a displaced edge. Starting them
+at rest can fold an element or leave the linearized solve without a useful
+direction. Revision 6 retains the inherited nodal motion exactly and
+initializes new displacement and velocity from connected piece edges in
+successive layers. Eight half-weight Jacobi sweeps smooth only the new
+values. This interpolation is an assumed numerical boundary treatment.
+A new component with no predecessor starts at rest. A hold retains its
+target and the step embeds it on the updated mesh.
+
+If a linear solve fails in one component, another may still supply a small
+descending direction. Revision 6 requests a safeguarded step in that case.
+For elastic Ogden this step projects negative eigenvalues of the local
+material tangent to zero. The actual constitutive force, line search,
+contact constraints, convergence test and failure policy stay in effect.
+
+Run `tests/test_physics_reference.py -k "ogden_held_region or ogden_rest_region or ogden_pending_growth"`.
+The held test widens a region on a 4 × 12 × 12 mm tongue attached to a fixed
+bed. One move brings the grip 1 mm across and 1 mm up. A second moves 2 mm
+across. Both test the 168 to 312 element transition and a restore on the
+preceding tick. A second test also restores the pending asynchronous
+installation while the jaws hold tissue. This is a numerical regression. It does not calibrate tissue
+or establish a frame-time bound.

@@ -110,6 +110,7 @@ struct Soft::Impl {
         int s = 2, m = 8, words = 8;
         std::array<std::int64_t, 3> E{}, NL{};
         hex8::Reference ref;
+        bool extendField = false;
         bool sheet = false;
         std::vector<std::int16_t> slot;      // label -> index in in->labels, -1
         std::vector<std::uint8_t> sliding;   // label -> 1 when a sliding label
@@ -300,13 +301,14 @@ void check_soft_input(const SoftSceneInput& soft, const std::vector<std::uint16_
                       const std::vector<std::uint16_t>& declared) {
     (void)labels;
     if (soft.contactRevision != 1 && soft.contactRevision != 4) invalid("contact revision");
-    if (soft.solverRevision < 1 || soft.solverRevision > 5) invalid("solver revision");
+    if (soft.solverRevision < 1 || soft.solverRevision > 6) invalid("solver revision");
     if (soft.couplingRevision && (*soft.couplingRevision < 1 || *soft.couplingRevision > 3)) invalid("coupling revision");
     for (const auto k : {soft.couplingNormalNPerMm3, soft.couplingTangentialNPerMm3})
         if (k && (soft.couplingRevision.value_or(1) == 1 || !(*k > 0.) || !std::isfinite(*k))) invalid("coupling stiffness");
     if (soft.failureRevision > 7) invalid("failure revision");
     const bool nonlinear = std::any_of(soft.regions.begin(), soft.regions.end(), [](const auto& g) { return g.ogden(); });
-    if (soft.solverRevision == 5 && !nonlinear) invalid("solver 5 requires an Ogden region");
+    if (soft.solverRevision >= 5 && !nonlinear)
+        invalid("solver " + std::to_string(soft.solverRevision) + " requires an Ogden region");
     if (soft.solverRevision >= 2 && soft.solverRevision <= 4 && nonlinear)
         invalid("solver revisions 2 to 4 require the linear law");
     const auto known = [&](std::uint16_t l) { return std::binary_search(declared.begin(), declared.end(), l); };
@@ -505,6 +507,7 @@ Soft::Soft(std::shared_ptr<const Scene> scene, const MaterialGrid* grid)
         Impl::Region R;
         nonlinear_ |= g.ogden();
         R.in = &g;
+        R.extendField = input->solverRevision == 6 && g.ogden();
         R.s = g.cellsPerElement;
         R.m = 4 * R.s;
         R.words = std::max(1, R.m * R.m * R.m / 64);
@@ -618,9 +621,9 @@ void Soft::set_parameters(const SoftParameters& p) {
         invalid("free soft 2 requires the default soft law, solver and contact");
     if (p.lawRevision < 1 || p.lawRevision > 4) invalid("law revision");
     if (p.contactRevision != 1 && p.contactRevision != 4) invalid("contact revision");
-    // The Ogden residual floor belongs to the immutable scene (archive 11
+    // Ogden solvers 5 and 6 belong to the immutable scene (archive 11
     // has no mutable solver field). A live world cannot acquire or lose it.
-    if (scene_->soft()->solverRevision == 5 ? p.solverRevision != 5 :
+    if (scene_->soft()->solverRevision >= 5 ? p.solverRevision != scene_->soft()->solverRevision :
         p.solverRevision < 1 || p.solverRevision > 4 || (nonlinear_ && p.solverRevision != 1))
         invalid("solver revision");
     if (!(p.tolerance > 0.) || !std::isfinite(p.tolerance)) invalid("tolerance");
