@@ -20,9 +20,9 @@ from test_physics_cutting import DOWN, drive, hands, native, params, scalpel_ent
 SHAPE = (40, 14, 22)
 
 
-def slab(height, *, scalp=4, cover=0, thick=99, tools=(), outsideBone=0., layer=None, soft=None, **numbers):
+def slab(height, *, scalp=4, cover=0, thick=99, tools=(), outsideBone=0., layer=None, soft=None, base='bone', **numbers):
     """Bone up to ``height(i)`` cells (its uppermost ``thick`` of them), ``cover`` cells of pericranium and ``scalp`` cells of scalp on it; 1 mm cells, x along i.
-    Under thinner bone lies tissue. ``outsideBone`` tells the scalp from it, ``layer`` adds numbers to the pericranium."""
+    ``base`` is what the bone is called; any other name has none of its numbers. Under thinner bone lies tissue. ``outsideBone`` tells the scalp from it, ``layer`` adds numbers to the pericranium."""
     labels = np.zeros(SHAPE, np.uint16)
     for i in range(2, SHAPE[0] - 2):
         top = int(height(i))
@@ -31,7 +31,7 @@ def slab(height, *, scalp=4, cover=0, thick=99, tools=(), outsideBone=0., layer=
         labels[i, 2:-2, top:top + cover] = 3
         labels[i, 2:-2, top + cover:top + cover + scalp] = 1
     affine = np.eye(4)
-    regions = [{'id': 1, 'material': 'soft_tissue', **params('scalp', **numbers), **({'outsideBone': outsideBone} if outsideBone else {})}, {'id': 2, 'material': 'bone', **params('bone')}]
+    regions = [{'id': 1, 'material': 'soft_tissue', **params('scalp', **numbers), **({'outsideBone': outsideBone} if outsideBone else {})}, {'id': 2, 'material': base, **(params('bone') if base == 'bone' else {})}]
     if cover:
         regions.append({'id': 3, 'material': 'soft_tissue', 'boneCover': 1., **params('scalp'), **(layer or {})})
     if thick < 99:
@@ -302,11 +302,11 @@ def test_a_blade_standing_across_the_line_asked_for_is_set_to_it_first(law):
     np.testing.assert_array_equal(*near)
 
 
-def layered(top=1, bed=4, *, bone=lambda i: 5, ask=None, **numbers):
+def layered(top=1, bed=4, *, bone=lambda i: 5, ask=None, base='bone', **numbers):
     """``top`` mm of one tissue over ``bed`` mm of another on bone, each layer paid for with ``ask`` (N/mm) or as skin over fat, and the firmly held blade of
     a scalp session. The world and the height of the upper face where the blade stands."""
     extra = dict(cuttingToughnessNPerMm=ask) if ask else {}
-    scene, labels = slab(bone, scalp=top, cover=bed, tools=[knife(stiffness=FIRM, **{'bladeRevision': 3, 'boneSurfaceRevision': 2, 'edgeBalanceRevision': 2, **numbers})],
+    scene, labels = slab(bone, scalp=top, cover=bed, base=base, tools=[knife(stiffness=FIRM, **{'bladeRevision': 3, 'boneSurfaceRevision': 2, 'edgeBalanceRevision': 2, **numbers})],
                          layer=dict(cuttingToughnessNPerMm=ask or .94, boneCover=0.), **extra)
     face = float(bone(6)) + bed + top
     return native.World(scene, hands(right=('scalpel', (6., 7., face + .4), UPRIGHT))), face, labels
@@ -372,6 +372,29 @@ def test_a_blade_pressed_onto_the_bone_follows_it_as_far_as_under_law_3(height):
         end = world.contact.hand('right')['position'][0]
         out[law] = end, [i for i in range(7, int(end) - 1) if reached(world, labels, i)]
     assert out[4.][0] > out[3.][0] - .5 and len(out[4.][1]) >= len(out[3.][1]) and len(out[4.][1]) > 14
+
+
+@pytest.mark.parametrize('base', ['bone', 'plate'])
+def test_any_stiff_support_is_followed_and_what_yields_is_none(base):
+    """The law knows no bone: it follows what stopped the hand, here a plate that is called something else and has no numbers. Skin that is only slow to
+    part stops the hand for a tick or two and is no support."""
+    world, _, _ = layered(top=1, bed=2, bone=lambda i: 6 if i < 16 else 5, base=base)
+    steer(world, [0., 0., -5.], 1.6, stroke=4.)
+    on = world.contact.hand('right')['position'][2]
+    steer(world, [5., 0., 0.], 3., stroke=4.)
+    x, _, z = world.contact.hand('right')['position']
+    assert x > 18. and .8 < on - z < 1.2 and world.contact.hand('right')['forceN'][2] < -1.
+    world, face, _ = layered(top=2, bed=3, base=base)
+    old, taken = drawn(world, face, 1., 4., 2.)
+    assert np.abs(old - old[0]).max() < .1 and not taken.get(3, 0)
+
+
+def test_the_contact_laws_name_no_material_and_no_instrument():
+    import re
+    from pathlib import Path
+    code = (Path(__file__).parents[1] / 'src/resectionlab/physics/contact.cpp').read_text()
+    code = re.sub(r'//.*', '', code)
+    assert not re.search(r'"[^"\n]*(bone|scalp|skin|dura|cortex|tumor|soft_tissue|scalpel|forceps|cusa|elevator|retractor)[^"\n]*"', code, re.I)
 
 
 def test_a_blade_that_slides_off_an_edge_of_bone_does_not_plunge():

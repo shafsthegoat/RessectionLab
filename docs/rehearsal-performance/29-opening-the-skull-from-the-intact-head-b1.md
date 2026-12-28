@@ -236,7 +236,11 @@ line. Stroke law 4 (`RESECTIONLAB_NATIVE_BLADE_STROKE=4`, opt-in) leaves the dep
 alone. A draw is straight, so on a curved head it runs shallower as the skin falls away. To reach bone the hand presses until it feels it, or presses while
 it draws. Session 13's own commands under law 4, with each first press held until bone, cut the same line with the same kerf (0.50 mm in skin and
 0.44 mm below, median) and reach bone at 90 % of the places law 3 reached; the rest is the end of the long line, where the skull falls away. With the recorded presses,
-let go halfway down, most of the line stays shallow. Check: `-k "membrane or shallow or pushes or pressed_onto or slides_off"`.
+let go halfway down, most of the line stays shallow. Check: `-k "membrane or shallow or pushes or pressed_onto or slides_off or any_stiff"`.
+
+How evenly a long line reaches bone depends on where the view stands, since the blade hangs along it. The 46 mm line of session 13, one press until the hand is stopped and
+then the arrow alone: to bone along all 46 mm in 12 s with the view square to the middle of the line, along 30 mm with the view square to its beginning.
+From there the arrow with W held reaches bone along 45 mm in 17 s, and a new press every 5 mm along 40.
 
 Run `.venv/bin/python -m pytest tests/test_physics_cutting.py -k 'blade_3 or fresh_cut' -q`
 with the native extension built. The original strip and a thin blade

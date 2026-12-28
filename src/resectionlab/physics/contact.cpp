@@ -1860,7 +1860,7 @@ void Contact::after_hands(World& world, double dt) {
         if (!c.tracking || placed[static_cast<std::size_t>(slot)] || !h.goal || h.goal->status != GoalStatus::Active) continue;
         const auto kind = h.goal->spec.kind;
         const double law = number(h.goal->spec.parameters, "stroke", 0.);
-        // Law 4: a hand sent elsewhere by any other goal no longer leans on the bone it left.
+        // Law 4: a hand sent elsewhere by any other goal no longer leans on what it left.
         if (law <= 0. && number(h.parameters, "strokeRests", 0.) > 0.)
             std::find_if(h.parameters.begin(), h.parameters.end(), [](const auto& row) { return row.first == "strokeRests"; })->second = 0.;
         const Coupling k = coupling_of(scene_->instrument(h.instrument));
@@ -1876,20 +1876,26 @@ void Contact::after_hands(World& world, double dt) {
         };
         const Vec3 across = asked - shaft * dot(asked, shaft);
         const bool byHand = law >= 4.;
+        const auto* cutting = world.find<Cutting>();
         if (byHand && k.stiffness > 0.) {
-            // How deep the tool goes is the hand's. It leans on nothing but the bone its tip was pressed on, with what it pressed with.
+            // How deep the tool goes is the hand's. It leans only on what stopped it: what is stiff to it and has borne STROKE_BORNE_N for STROKE_BORNE_S.
+            // What the edge pays for its cut is not borne by anything.
             const double leans = k.stiffness * dot(c.offset, shaft), along = dot(asked, shaft);
-            const double had = number(h.parameters, "strokeLeanMm", 0.);
-            const bool bone = c.stiff && (c.classes & grid->classes_mask({"bone"})), pushes = along > STROKE_AXIAL * norm(asked);
-            const double rests = number(h.parameters, "strokeRests", 0.);   // 1: on bone, 2: and drawn along it since
-            if (along < -STROKE_AXIAL * norm(asked)) keep("strokeRests", 0.);
-            else if (bone && leans > (pushes || rests < 2. ? STROKE_TOUCH_N : .5 * k.stiffness * had)) {
-                if (pushes || rests < 2.) keep("strokeLeanMm", std::min(leans, STROKE_FIRM_N) / k.stiffness);   // what the press ended with
-                keep("strokeRests", pushes ? 1. : 2.);
+            const double borne = c.stiff ? leans - (cutting ? std::max(0., dot(cutting->hand(slot).edgeForce, shaft)) : 0.) : 0.;
+            const bool pushes = along > STROKE_AXIAL * norm(asked);
+            const double rests = number(h.parameters, "strokeRests", 0.);   // 1: stopped, 2: and drawn along the support since
+            bool on = false;
+            if (along < -STROKE_AXIAL * norm(asked)) { keep("strokeRests", 0.); keep("strokeBorneS", 0.); }
+            else if (pushes || !(rests > 0.)) {
+                const double held = borne >= STROKE_BORNE_N ? number(h.parameters, "strokeBorneS", 0.) + dt : 0.;
+                keep("strokeBorneS", held);
+                if ((on = held > STROKE_BORNE_S - .5 * dt)) keep("strokeRests", 1.);
+            } else if ((on = borne > (rests < 2. ? STROKE_TOUCH_N : .5 * k.stiffness * number(h.parameters, "strokeLeanMm", 0.)))) keep("strokeRests", 2.);
+            if (on) {
+                if (rests < 2. || pushes) keep("strokeLeanMm", std::min(leans, STROKE_FIRM_N) / k.stiffness);   // what the press ended with
                 keep("strokeRestX", c.actual.position.x); keep("strokeRestY", c.actual.position.y); keep("strokeRestZ", c.actual.position.z);
             }
         }
-        const auto* cutting = world.find<Cutting>();
         if (c.contact || (cutting && cutting->hand(slot).frontValid)) keep("strokeSinkMm", STROKE_SINK_MM);
         else if (!(number(h.parameters, "strokeSinkMm", 0.) > 0.)) continue;
         // Pressing while drawing: the stroke goes on, drawn firmly.
@@ -1931,11 +1937,11 @@ void Contact::after_hands(World& world, double dt) {
             double down = kind == GoalKind::Steer ? dot(asked, shaft) : 0.;                             // as deep as the hand is sent
             if (firm) down = std::min(down, std::max(0., newtons(STROKE_FIRM_N) - ahead));
             else if (number(h.parameters, "strokeRests", 0.) > 0.) {
-                // The bone may fall away, or what is being cut lift the blade off it: the hand leans on, no deeper than STROKE_SINK_MM under the last rest.
+                // The support may fall away, or what is being cut lift the blade off it: the hand leans on, no deeper than STROKE_SINK_MM under the last rest.
                 const Vec3 rest{number(h.parameters, "strokeRestX", 0.), number(h.parameters, "strokeRestY", 0.), number(h.parameters, "strokeRestZ", 0.)};
                 const double sunk = dot(c.actual.position - rest, shaft);
                 down = std::min(std::min(number(h.parameters, "strokeLeanMm", 0.), STROKE_SINK_MM - sunk) - ahead, most);
-            } else if (c.stiff) down = std::min(down, newtons(STROKE_LIGHT_N) - ahead);                 // rising bone lifts a hand that did not press on it
+            } else if (c.stiff) down = std::min(down, newtons(STROKE_LIGHT_N) - ahead);                 // what is stiff and rises lifts a hand that did not press on it
             h.position = h.position + shaft * down;
             if (!c.contact && !(cutting && cutting->hand(slot).frontValid)) keep("strokeSinkMm", number(h.parameters, "strokeSinkMm", 0.) - norm(step));   // out in the open it is steered as any tool
             if (kind == GoalKind::Move && left < STROKE_ARRIVED_MM) h.goal->finish(GoalStatus::Done);
