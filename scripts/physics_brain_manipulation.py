@@ -23,7 +23,7 @@ LINEAR = 'linear-corotational'
 MODES = ('retract', 'twist', 'spread')
 
 
-def fixture(mode, law, scale, offset=0.):
+def fixture(mode, law, scale, offset=0., solver=1):
     """24 × 20 × 14 cortex, cavity 8 × 12 × 8 or incision 2 × 10 × 8.
     Twist uses a 4 × 4 × 12 tongue on a 4 mm thick base. All have 2 mm elements.
     """
@@ -62,7 +62,7 @@ def fixture(mode, law, scale, offset=0.):
     if law != LINEAR:
         region = pw.ogden_brain(region, entries, brain_law=law)
     region['youngPa'] = [e * scale for e in region['youngPa']]
-    scene = native.Scene(labels, affine, entries, [tool], ref.EMPTY_GRID, dict(regions=[region]))
+    scene = native.Scene(labels, affine, entries, [tool], ref.EMPTY_GRID, dict(regions=[region], solverRevision=solver))
     world = native.World(scene, hands(**{slot: (tool['id'], p) for slot, p in start.items()}), 40.)
     world.grasp.set_grip_revision(3)
     # Keep the fixed bed in the soft family after a split. The head-sized
@@ -74,8 +74,8 @@ def fixture(mode, law, scale, offset=0.):
     return world, start, np.array(marks)
 
 
-def probe(mode, law, scale=1., *, speed=5., offset=0., turn=45., travel=None, force_mn=None):
-    world, start, marks = fixture(mode, law, scale, offset)
+def probe(mode, law, scale=1., *, speed=5., offset=0., turn=45., travel=None, force_mn=None, solver=1):
+    world, start, marks = fixture(mode, law, scale, offset, solver)
     twist = mode == 'twist'
     distance = (2. if mode == 'spread' else 5.) if travel is None else travel
     if force_mn is not None:
@@ -168,7 +168,7 @@ def probe(mode, law, scale=1., *, speed=5., offset=0., turn=45., travel=None, fo
             world.set_goal(dict(kind='move', slot=slot, pose=pose(p), speedMmPerSecond=speed))
     for _ in range(round(40*duration)+8):
         tick('unload')
-    return dict(mode=mode, law=law, scale=scale, speed=speed, offset=offset, turn=turn, start=start,
+    return dict(mode=mode, law=law, solverRevision=solver, scale=scale, speed=speed, offset=offset, turn=turn, start=start,
                 detachments=world.attach.detachments(), targetMm=distance, forceMn=force_mn, marks=marks.tolist(), digest=world.digest(), rows=rows)
 
 
@@ -183,12 +183,15 @@ def main():
     p.add_argument('--scale', type=float, choices=(.5, 1., 2.))
     p.add_argument('--law', choices=(LINEAR, pw.OGDEN_ELASTIC))
     p.add_argument('--force-mn', type=int, choices=(50, 100, 200), help='close the loop on each hand reaction')
+    p.add_argument('--solver', type=int, choices=(1, 5), default=1)
     args = p.parse_args()
+    if args.solver == 5 and args.law != pw.OGDEN_ELASTIC:
+        p.error('solver 5 requires --law ogden-elastic-1')
     args.out.mkdir(parents=True, exist_ok=False)
     for mode in ([args.case] if args.case else MODES):
         for law in ([args.law] if args.law else [LINEAR, pw.OGDEN_ELASTIC]):
             for scale in ([args.scale] if args.scale else [.5, 1., 2.]):
-                record = probe(mode, law, scale, force_mn=args.force_mn)
+                record = probe(mode, law, scale, force_mn=args.force_mn, solver=args.solver)
                 path = args.out / f'{mode}-{law}-{scale:g}.json'
                 path.write_text(json.dumps(record, default=float))
                 print(path, record['digest'], flush=True)

@@ -555,6 +555,16 @@ family, preserving the recorded stepping and failure revisions. An override
 has no prior expected digest unless separately recorded. Do not rebaseline
 an original recording to its result.
 
+For an independent, opt-in solver experiment declare
+`RESECTIONLAB_NATIVE_SOFT_SOLVER=5` on a new Ogden scene, or add
+`--solver-revision 5` to the elastic reference run and `--solver 5 --law
+ogden-elastic-1` to the hand probes. The scene fixes this revision. It accepts
+a finite Newton imbalance at most 1e−15 N across the whole free vector
+(ASSUMED numerical floor), or the original relative tolerance. The report
+retains the relative value even when the denominator nearly vanishes.
+The 125-element homogeneous shear diagnostic then converges on all 7,200 ticks.
+The bonded scores above remain the original solver's results.
+
 #### Earlier diagnoses and options (Q1 and Q3)
 
 The A and B diagnoses below describe Q1, including its 44.9% and 18.3% indentation changes.

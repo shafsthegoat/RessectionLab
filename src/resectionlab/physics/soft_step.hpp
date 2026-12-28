@@ -380,7 +380,11 @@
         const auto accept = [&](double norm) {
             rep.newtonResiduals.push_back(norm);
             rep.residual = scale > 0. ? norm / scale : norm;
-            rep.converged = std::isfinite(norm) && rep.residual <= params.tolerance;
+            // Solver 5 only. At full unloading the force used for normalization
+            // can itself be roundoff. Keep reporting the true relative residual.
+            // 1 fN on the entire free vector is 1e-12 of a millinewton.
+            rep.converged = std::isfinite(norm) && (rep.residual <= params.tolerance ||
+                                                    (params.solverRevision == 5 && norm <= 1.e-15));
         };
         if (ogden) {
             S.tangent.resize(P);
@@ -717,7 +721,7 @@
                 // end the step here. Never retry an intentional pressure
                 // predictor (update would change the set), or change a
                 // successful step. Keep the same operator and tolerance.
-                if (!result.converged && params.failureRevision >= 3 && params.solverRevision == 1 &&
+                if (!result.converged && params.failureRevision >= 3 && (params.solverRevision == 1 || params.solverRevision == 5) &&
                     !ogden && !statics && (!trial || !R.seam.empty()) && !guarded && !sweep && !impact && !reactions && !update(false)) {
                     const auto failed = result;
                     ++R.tickColdRestarts;

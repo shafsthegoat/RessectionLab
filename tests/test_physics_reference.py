@@ -254,3 +254,53 @@ def test_elastic_ogden_no_motion_control():
     assert not trial['detachments']
     assert all(row['converged'] and not row['parted'] and row['openingMm'] == pytest.approx(0.)
                for row in trial['rows'])
+
+
+def _unload_ogden_cube(monkeypatch, revision):
+    import numpy as np
+    monkeypatch.setattr(Q, 'BRAIN_LAW', 'ogden-elastic-1')
+    monkeypatch.setattr(Q, 'SOLVER_REVISION', revision)
+    world, side = Q.cube_world(2, 2.5, 4261.4, .49, [], 40., -19.)
+    soft = world.soft
+    soft.sync(world)
+    rows = [(1000 + i, p) for i, p in enumerate(soft.nodes('brain')['rest'])
+            if np.any((p < 1e-9) | (p > side - 1e-9))]
+    for x in (1/6000, 2/6000, 1/6000, 0.):
+        for key, p in rows:
+            soft.set_dirichlet('brain', key, p, (1e-6,) * 3, (x * p[2], 0., 0.))
+        world.tick()
+    return world, rows
+
+
+def test_ogden_solver_five_absolute_imbalance_and_restore(monkeypatch):
+    old, _ = _unload_ogden_cube(monkeypatch, 1)
+    world, rows = _unload_ogden_cube(monkeypatch, 5)
+    assert old.soft.report('brain')['fallback']
+    report = world.soft.report('brain')
+    assert report['converged'] and not report['fallback']
+    assert len(report['dirichlet']) == len(rows)
+    assert report['residual'] > 1.e-8 and report['newtonResiduals'][-1] <= 1.e-15
+    state = world.snapshot()
+    world.restore(state)
+    assert world.snapshot() == state and world.soft.parameters['solverRevision'] == 5
+    with pytest.raises(ValueError):
+        old.restore(state)
+    with pytest.raises(ValueError, match='solver revision'):
+        world.soft.set_parameters(dict(solverRevision=1))
+    with pytest.raises(ValueError, match='solver revision'):
+        old.soft.set_parameters(dict(solverRevision=5))
+    with pytest.raises(ValueError, match='requires an Ogden'):
+        Q.cube_world(2, 2.5, 866., .495, [], 40.)
+
+
+def test_ogden_solver_five_rejects_infeasible_boundary(monkeypatch):
+    import numpy as np
+    world, rows = _unload_ogden_cube(monkeypatch, 5)
+    soft = world.soft
+    before = soft.nodes('brain')['u'].copy()
+    for key, p in rows:
+        soft.set_dirichlet('brain', key, p, (1e-6,) * 3, (0., 0., -2. * p[2]))
+    world.tick()
+    report = soft.report('brain')
+    assert report['invalidTrials'] == 2 and not report['converged'] and report['fallback']
+    assert np.array_equal(soft.nodes('brain')['u'], before) and not soft.nodes('brain')['v'].any()
