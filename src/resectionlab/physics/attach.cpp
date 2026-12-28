@@ -70,12 +70,18 @@ Attach::Attach(World& world) : scene_(world.scene_ptr()), grid_(world.find<Mater
 
 void Attach::set_parameters(const AttachParameters& p) {
     if (p.farSamples < 1 || !(p.farMm > 0.) || p.debrisSamples < 0 || !(p.friction >= 0.) || !std::isfinite(p.friction) ||
-        (p.supportRevision < 1 || p.supportRevision > 4) || p.separationRevision < 1 || p.separationRevision > 4 ||
-        (p.separationRevision > 1 && revision_ < 4))
+        (p.supportRevision < 1 || p.supportRevision > 5) || p.separationRevision < 1 || p.separationRevision > 4 ||
+        (revision_ < 4 && (p.separationRevision > 1 || p.supportRevision >= 5)))
         throw std::invalid_argument("PHYSICS_ATTACH_INVALID: parameters");
     if (p.separationRevision != params_.separationRevision &&
         (!crumbs_.empty() || !aspirated_.empty() || (grid_ && (grid_->parted_cells() || grid_->beds()))))
         throw std::invalid_argument("PHYSICS_ATTACH_INVALID: separationRevision cannot change while crumbs, parted faces or beds exist");
+    if ((p.supportRevision >= 5) != (params_.supportRevision >= 5) ||
+        (p.supportRevision >= 5 && (p.farSamples != params_.farSamples || p.farMm != params_.farMm))) {
+        islandsBuilt_ = false;
+        islands_.clear();
+        publishedIslands_.clear();
+    }
     params_ = p;
 }
 
@@ -408,6 +414,12 @@ const std::map<std::int64_t, Attach::Island>& Attach::islands(const MaterialGrid
     constexpr std::uint64_t LOW[] = {0xFFFFull, 0x000F000F000F000Full, 0x1111111111111111ull};
     constexpr int UP[] = {48, 12, 3};
     const auto start_mask = [&](std::int64_t c) -> std::uint64_t {
+        // Support 5 excludes an exposure body's bed just as ENTRY does. A loose
+        // body acquired during the run still belonged to the material at start.
+        if (params_.supportRevision >= 5) {
+            const auto owner = grid.owner(c);
+            if (owner && owner < LOOSE_BODY) return 0;
+        }
         if (startEmptied_.count(c)) return 0;
         const auto it = startMasks_.find(c);
         return it != startMasks_.end() ? it->second : grid.rest_mask(c);
@@ -1315,8 +1327,14 @@ void Attach::load(Reader& r, std::uint32_t version) {
         d.entered = version >= 2 ? r.boolean() : false;
     }
     // v4 (O1): the support revision; an archive before it keeps the distance and sample rules (support revision 1).
+    const auto previousSupport = params_.supportRevision;
     params_.supportRevision = version >= 4 ? r.u32() : 1u;
-    if (params_.supportRevision < 1 || params_.supportRevision > 4)
+    if (previousSupport >= 5 || params_.supportRevision >= 5) {
+        islandsBuilt_ = false;
+        islands_.clear();
+        publishedIslands_.clear();
+    }
+    if (params_.supportRevision < 1 || params_.supportRevision > 5)
         throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: attach support revision");
     params_.separationRevision = version >= 5 ? r.u32() : 1u;
     if (version >= 5 && (params_.separationRevision < 2 || params_.separationRevision > 4))

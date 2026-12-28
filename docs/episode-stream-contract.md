@@ -285,7 +285,7 @@ velocity mm/s, angular velocity rad/s), `detachedCells` (id 12, U32 × 1: source
 `temperatureV1` (id 13, F64 × 3: °C, degree-seconds above ambient, seconds at or above 47 °C). See [released instruments](#goal-kinds-and-the-order-of-input) for id 16. Id 7 stays reserved.
 Under separation revision 4 `crumbsV1` (id 18, U32 × 2: source cell → loose sub-samples lying there, the label with
 most), `looseLedgerV1` (id 19, U32 × 2: label → sub-samples lying as crumbs, sub-samples aspirated) and, under support
-revision 4, `startIslandsV1` (id 20, U32 × 3: source cell → island number, mask low and high word; in a FULL only) join
+revision 4 or later, `startIslandsV1` (id 20, U32 × 3: source cell → island number, mask low and high word; in a FULL only) join
 them. A sample is thus in one of: attached, `startIslandsV1`, `bodyCellsV1`, `crumbsV1`, aspirated, removed.
 No Python view carries these names, so a Python episode never writes them; `deformation` (id 4) and `fluid` (id 5)
 keep their ids. `bodyCellsV1` is the material grid's own row: written on the tick
@@ -835,6 +835,12 @@ goes. `separationRevision` cannot change while crumbs, aspirated amounts, parted
 `RESECTIONLAB_NATIVE_SUPPORT=4` checks support of soft groups through whole faces of samples, so tissue on a stem of one
 sample stays attached. An island held only by its tie to bone is free when the bone goes or the tie is released. Islands
 that nothing holds when the world is made are named once (`startIslandsV1`) and come free when they are first touched.
+
+`RESECTIONLAB_NATIVE_SUPPORT=5` excludes the original beds of moved exposure bodies when finding those islands.
+A retained cell with no other support now appears in the initial list even if it touches a folded flap's former
+bed. A cell tied to retained bone stays supported. Cells assigned to loose bodies during the take still count
+in the start inventory. The attach archive stores the support revision. The list is derived on demand and also
+affects detachment checks, so recordings through revision 4 retain their original rule.
 
 `RESECTIONLAB_NATIVE_GRIP=3` presses everything between the jaws, attached and loose, as layers in series. Each layer
 is held by its own friction, and the opening is that of their summed thickness. `World.grasp.hand()["layers"]` lists them.

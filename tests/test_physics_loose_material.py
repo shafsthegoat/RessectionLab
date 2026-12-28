@@ -315,6 +315,46 @@ def test_islands_of_the_start_are_named_and_free_once_they_are_touched():
     assert d['entered'] and d['samples'] == 64 * 31
 
 
+@pytest.mark.parametrize('tied', [False, True])
+def test_start_islands_exclude_the_bed_of_a_folded_flap(tied):
+    labels = np.zeros((14, 14, 14), np.uint16)
+    # The only two same-layer neighbours of the corner belong to a flap that has
+    # been reflected. At rest their strips run to the far field.
+    labels[:8, 7, 7] = labels[7, :8, 7] = SOFT
+    if tied:
+        labels[7, 7, :7] = BONE  # an independent, retained tie supports the corner
+    corner = name(labels, 7, 7, 7)
+    folded = [name(labels, i, 7, 7) for i in range(7)] + [name(labels, 7, i, 7) for i in range(7)]
+    w = world(labels, tied=True)
+    for c in folded:
+        w.grid.set_owner(c, 3)
+    old = w.snapshot()
+    assert not w.attach.start_islands(w)  # support 4 counted the folded cells at rest
+    w.attach.set_parameters({'supportRevision': 5})
+    expected = [] if tied else [(corner, 1, FULL)]
+    assert w.attach.start_islands(w) == expected
+    assert rows(w, 1, True).get('startIslandsV1', {}) == ({} if tied else {corner: [1, 0xffffffff, 0xffffffff]})
+    # Reset and restore on this same world must not reuse a cached list from another declaration.
+    new = w.snapshot()
+    w.restore(old)
+    assert w.snapshot() == old and not w.attach.start_islands(w)
+    attached = world(labels, support=5, tied=True)
+    w.restore(attached.snapshot())
+    assert not w.attach.start_islands(w)
+    w.restore(new)
+    assert w.snapshot() == new and w.attach.start_islands(w) == expected
+    w.soft.declare('block', (5.5, 5.5, 5.5), (4., 4., 4.))
+    w.tick()
+    assert bool(w.grid.owner(corner)) == (not tied)
+    if not tied:
+        assert w.attach.detachments()[0]['entered']
+        # A later loose body has a different owner range. Its samples belong in
+        # the inventory of the start even on a fresh restore after detachment.
+        replay = world(labels, tied=True)
+        replay.restore(w.snapshot())
+        assert replay.attach.start_islands(replay) == expected
+
+
 # --- crumbs -----------------------------------------------------------------------------------------------------------------
 
 
