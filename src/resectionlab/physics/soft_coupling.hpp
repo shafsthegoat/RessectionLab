@@ -465,6 +465,7 @@
         const auto sp = scene->spacing();
         const double s = std::min({sp.x, sp.y, sp.z}) / GRID_N;
         auto moving = moving_targets(R);
+        build_elsewhere(R);
         const double k = anatomy_stiffness(R);
         const bool yielding = keeps_state(R, params), facing = faces(R);
         if (!facing) R.pairs.clear();

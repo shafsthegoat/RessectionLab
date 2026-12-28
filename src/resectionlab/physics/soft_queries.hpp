@@ -358,7 +358,7 @@ std::vector<std::pair<std::int64_t, int>> Soft::tear_front(int region, const Mat
     return out;
 }
 
-std::vector<std::pair<std::int64_t, int>> Soft::necks(int region, const MaterialGrid& grid) const {
+std::vector<std::pair<std::int64_t, int>> Soft::necks(int region, const MaterialGrid& grid, bool slanting) const {
     auto& R = impl_->regions[static_cast<std::size_t>(region)];
     std::vector<std::pair<std::int64_t, int>> out;
     const double limit = R.in->tensileTearStrain;
@@ -383,9 +383,15 @@ std::vector<std::pair<std::int64_t, int>> Soft::necks(int region, const Material
             const auto q = grid.index(cell);
             const auto gid = Impl::gid_of(R, q[0] / R.s, q[1] / R.s, q[2] / R.s);
             if (!R.cutElements.count(gid)) R.cutElements.emplace(gid, rest_bits(gid));
+            for (int n = 0; n < 27 && !R.slantNecks.empty(); ++n) {   // the elements whose surroundings the cell is among
+                const std::int64_t e[3] = {q[0] / R.s + n / 9 - 1, q[1] / R.s + n / 3 % 3 - 1, q[2] / R.s + n % 3 - 1};
+                if (e[0] >= 0 && e[1] >= 0 && e[2] >= 0 && e[0] < R.E[0] && e[1] < R.E[1] && e[2] < R.E[2])
+                    R.slantNecks.erase(Impl::gid_of(R, e[0], e[1], e[2]));
+            }
         };
         if (R.cutRevision == ~std::uint64_t(0) || since.overflow) {
             R.cutElements.clear();
+            R.slantNecks.clear();
             for (const auto& row : grid.edited()) if (row.bits != grid.rest_mask(row.cell)) reach(row.cell);
         } else for (auto cell : since.cells) reach(cell);
         R.cutRevision = grid.revision();
@@ -420,11 +426,39 @@ std::vector<std::pair<std::int64_t, int>> Soft::necks(int region, const Material
         x[axis == 2 ? 1 : 2] = j;
         return x;
     };
+    // A cut runs at any slant to the lattice, and then every plane of samples still counts most of its own (Impl::slant_necks).
+    // Each element that a slanting neck touches bears its own pull on its whole section at that slant, and the neck bears it all.
+    const auto slant = [&](std::int64_t gid) {
+        auto it = R.slantNecks.find(gid);
+        if (it == R.slantNecks.end()) it = R.slantNecks.emplace(gid, impl_->slant_necks(R, grid, gid)).first;
+        for (const auto& neck : it->second) {
+            double borne = 0.;
+            for (auto e : neck.elements) {
+                double most = 0.;
+                const auto range = Impl::by_gid(R.pieces, e);
+                for (auto q = range.first; q != range.second; ++q) {
+                    double u[24], lam[3];
+                    impl_->gather(R, *q, R.u, u);
+                    hex8::M3 axes;
+                    hex8::sym_eigen(hex8::strain(R.ref, hex8::rotation(R.ref, u), u), lam, &axes);
+                    Vec3 drawn;
+                    for (int i = 0; i < 3; ++i) if (lam[i] > 0.) {
+                        const Vec3 v{axes[i], axes[3 + i], axes[6 + i]};
+                        drawn = drawn + lam[i] * dot(v, neck.across) * v;
+                    }
+                    most = std::max(most, norm(drawn) * q->stiffness);
+                }
+                borne += most * neck.section;
+            }
+            if (borne > limit * neck.faces) out.insert(out.end(), neck.samples.begin(), neck.samples.end());
+        }
+    };
     for (const auto& [gid, before] : R.cutElements) {
         const auto range = Impl::by_gid(R.pieces, gid);
         for (auto it = range.first; it != range.second; ++it) {
             const Piece& p = *it;
             const auto t = pull(p);
+            if (slanting && it == range.first) slant(gid);
             for (int axis = 0; axis < 3; ++axis) {
                 const double here = t[static_cast<std::size_t>(axis)];
                 if (here * whole > limit) for (int k = 0; k < R.m; ++k) {

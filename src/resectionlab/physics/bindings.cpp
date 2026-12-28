@@ -578,6 +578,7 @@ std::optional<SoftSceneInput> parse_soft(const py::object& value) {
         if (r.contains("cellsPerElement")) g.cellsPerElement = r["cellsPerElement"].cast<std::int32_t>();
         if (r.contains("contusionStrain")) g.contusionStrain = r["contusionStrain"].cast<double>();
         if (r.contains("contusionDoseStrainSeconds")) g.contusionDoseStrainSeconds = r["contusionDoseStrainSeconds"].cast<double>();
+        if (r.contains("viscositySeconds")) g.viscositySeconds = r["viscositySeconds"].cast<double>();
         if (r.contains("drawnElements")) g.drawnElements = r["drawnElements"].cast<bool>();
         if (r.contains("tensileTearStrain")) g.tensileTearStrain = r["tensileTearStrain"].cast<double>();
         if (r.contains("immersionDensityKgPerM3")) g.immersionDensityKgPerM3 = r["immersionDensityKgPerM3"].cast<double>();
@@ -1567,6 +1568,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 d["contusionStrain"] = g.contusionStrain;
                 d["contusionDoseStrainSeconds"] = g.contusionDoseStrainSeconds;
                 d["tensileTearStrain"] = g.tensileTearStrain;
+                if (g.viscositySeconds > 0.) d["viscositySeconds"] = g.viscositySeconds;
                 d["immersionDensityKgPerM3"] = g.immersionDensityKgPerM3;
                 d["tiedPenaltyRatio"] = g.tiedPenaltyRatio;
                 d["tiedLabels"] = g.tiedLabels;

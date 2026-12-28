@@ -303,6 +303,22 @@ def test_layer_regions_carry_their_materials_and_provenance():
             assert text, (name, key)
 
 
+def test_each_revision_of_the_scalp_law_declares_only_its_own_numbers(monkeypatch):
+    from types import SimpleNamespace
+    names = {1: 'Skin', 2: 'Subcutaneous tissue and galea', 3: 'Temporalis muscle', 18: 'Loose areolar tissue', 19: 'Pericranium', 4: 'Skull bone'}
+    regions = [dict(id=i, name=name, material='bone' if i == 4 else 'soft_tissue') for i, name in names.items()]
+    rows = {}
+    for law in (1, 2, 3):
+        monkeypatch.setenv('RESECTIONLAB_NATIVE_SCALP_LAW', str(law))
+        rows[law] = physics_world.layer_regions(SimpleNamespace(scene=SimpleNamespace(regions=regions)))[0]
+    assert set(rows[1]['youngPa']) == {22.5e6} and set(rows[2]['youngPa']) == {4.4e6}
+    assert dict(zip(rows[3]['labels'], rows[3]['youngPa'])) == {1: 4.4e6, 2: .56e6, 3: 4.4e6, 18: .25e6}
+    assert 'viscositySeconds' not in rows[1] | rows[2] and rows[3]['viscositySeconds'] == .1
+    told = json.loads(rows[3]['provenanceJson'])
+    assert {'youngPa.subcutaneous', 'youngPa.areolar', 'viscositySeconds'} <= set(told)
+    assert not {'youngPa.subcutaneous', 'viscositySeconds'} & set(json.loads(rows[2]['provenanceJson']))
+
+
 def tied_layer(tied=True, *, gravity=(0., 0., -G), size=(8, 8, 4)):
     """A soft layer (label 1, 4 cells thick, 22.5 MPa) on a bone slab (label 2) below it: tied, or resting on it with
     nothing attaching it."""

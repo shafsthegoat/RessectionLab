@@ -541,7 +541,7 @@ def _native_world_display(engine, scene):
                 for t in instruments if t['numbers'].get('apertureRevision') == 2}
     return {'schema': 'resectionlab.native-world-display.v1',
             **({'apertureParameters': aperture} if aperture else {}),
-            **({'scalpModulusMpa': physics_world.SCALP_LAW_2['youngPa'][0] / 1e6} if physics_world.revision_of('SCALP_LAW') == 2 else {}),
+            **({'scalpModulusMpa': physics_world.SCALP_LAW_2['youngPa'][0] / 1e6} if physics_world.revision_of('SCALP_LAW') >= 2 else {}),
             'assembliesV1': [scene.tool_shape(t['id']) for t in instruments],
             'labelDensitiesV1': [[row['label'], row['properties']['densityKgPerM3']] for row in scene.label_table
                                  if 'densityKgPerM3' in row['properties']],

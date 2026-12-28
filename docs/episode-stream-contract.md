@@ -920,7 +920,7 @@ It is present only in a scene that declares a stay (`RESECTIONLAB_NATIVE_STAY=1`
 that ends is reported in `holdEnds` with hold `stay`.
 
 Native FIELD 23 `softPiecesV1` and FIELD 22 `softNodesV1` are the soft solver's own field, of the regions that declare
-`drawnElements` (the scalp of `RESECTIONLAB_NATIVE_SCALP_LAW=2`). They are display only: not state and not in a digest.
+`drawnElements` (the scalp of `RESECTIONLAB_NATIVE_SCALP_LAW=2` and `3`). They are display only: not state and not in a digest.
 Keys are stable slots with the region's index above bit 24 (1 scalp, 2 dura). A piece is 25 u32: the place of its element
 (two cells an edge) in ten bits an axis, its eight node keys (corner order z, y, x fastest first) and its 512 retained
 quarter-millimetre samples (`(x * 8 + y) * 8 + z`). A node is the f32 bits of its RAS displacement in mm; a node without a

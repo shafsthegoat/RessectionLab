@@ -521,7 +521,8 @@ public:
     // welds the elements it joins as whole tissue would. A plane of samples in an element, or the faces two elements meet at, of
     // which cuts have left a quarter or less, bears the element's whole pull: it parts where the pull on what is left passes the
     // region's ``tensileTearStrain``. Thicker sections and tissue that no cut has touched are left to the other laws.
-    std::vector<std::pair<std::int64_t, int>> necks(int region, const MaterialGrid& grid) const;
+    // ``slanting`` (``necksTear`` 2) also finds a neck between the two sides of a cut that runs at a slant to the lattice.
+    std::vector<std::pair<std::int64_t, int>> necks(int region, const MaterialGrid& grid, bool slanting = false) const;
     // SEPARATION (attach.hpp): the cell faces where each connected over-threshold zone parts this tick. ``clamped``
     // (ascending cells) stand between closed jaws: a face between two of them does not open, and a zone whose peak lies
     // nearer to a cell of ``others`` (what other tools press on) is not theirs to part.

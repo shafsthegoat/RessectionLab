@@ -37,7 +37,7 @@ E_GREY = 866.
 
 def coupon(size=(8, 8, 8), *, spacing=1., cells_per_element=2, young=E_GREY, nu=.495, prony=(), margin=4,
            extra_labels=None, sliding=(), pial=None, gravity=None, alpha=None, region_name='brain',
-           tools=(), hands=None):
+           tools=(), hands=None, law=None):
     """A world whose label 1 fills a block of ``size`` cells (aligned to elements of 1, 2 and 4 cells) starting at
     ``margin``; RAS = (voxel + .5 - margin) * spacing, so the block spans [0, size * spacing] mm. Returns (world, soft)."""
     shape = tuple(int(n) + 2 * margin for n in size)
@@ -56,6 +56,7 @@ def coupon(size=(8, 8, 8), *, spacing=1., cells_per_element=2, young=E_GREY, nu=
     soft = {'regions': [{'name': region_name, 'labels': [1], 'youngPa': [float(young)], 'poissonRatio': nu,
                          'prony': [list(p) for p in prony], 'cellsPerElement': cells_per_element,
                          'slidingLabels': list(sliding)}]}
+    soft['regions'][0].update(law or {})
     if alpha is not None:
         soft['regions'][0].update(materialLaw='ogden-1', ogdenAlpha=[alpha])
     if pial is not None:
@@ -1231,6 +1232,31 @@ def test_tensile_tear_without_tool_is_a_single_plane_and_unloads_after_split():
     assert world.digest() == digest
 
 
+def test_an_elastic_layer_with_a_viscosity_comes_back_in_its_own_time():
+    """``viscositySeconds``: a strip that is let go keeps v / (v + dt) of its bend each tick, and it bends as far under a held pull."""
+    size, tip = (16, 4, 2), np.array([[15.5, 2., 1.]])
+    bend = {}
+    for viscosity in (0., .05, .1):
+        world, soft = coupon(size, young=4.4e6, nu=.45, law=dict(viscositySeconds=viscosity, tensileTearStrain=0.))
+        declare_all(soft, size)
+        soft.set_dirichlet('brain', 1, *face_box(size, 0, 0), (0., 0., 0.))
+        soft.set_hold('brain', 2, (15.5, 2., 1.), (15.5, 2., 21.), .0002)
+        rows = []
+        for step in range(130):
+            if step == 120:
+                soft.remove('brain', 2)
+            world.tick()
+            rows.append(soft.displacement_at('brain', tip)[0, 2])
+        bend[viscosity] = np.array(rows)
+    assert bend[0.][119] > .3
+    for viscosity in (.05, .1):
+        z = bend[viscosity]
+        assert z[0] < .5 * bend[0.][0]
+        assert z[119] == pytest.approx(bend[0.][119], rel=.01)
+        assert z[121:125] / z[120:124] == pytest.approx([viscosity / (viscosity + .025)] * 4, rel=.05)
+    assert abs(bend[0.][120]) < .05 * bend[0.][119]
+
+
 def test_reduced_gauge_necks_and_tears_at_the_local_material_limit():
     """A 2 mm gauge between 6 mm shoulders concentrates the tensile strain without any hand."""
     size = (12, 6, 2)
@@ -1693,7 +1719,7 @@ def test_anatomy_box_search_matches_full_rings_outside_the_image(monkeypatch, sh
         assert out[2][1] > 0 and out[4][1] > 0
         return out
 
-    assert run('') == run('soft-anatomy-boxes') == run('soft-anatomy-rings')
+    assert run('') == run('soft-anatomy-blind') == run('soft-anatomy-boxes') == run('soft-anatomy-rings')
 
 
 @pytest.mark.parametrize('sheet', [1, 2])

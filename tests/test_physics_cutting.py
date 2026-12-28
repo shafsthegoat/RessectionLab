@@ -727,6 +727,51 @@ def soft_block(numbers, young=1000., *, size=(16, 16, 10), tools=(), tear=.34):
     return coupon_scene(numbers, size=size, tools=list(tools), soft=soft)
 
 
+def pulled_bar(law, slant, thread, at=(8., 2., 2.)):
+    """A 16 x 4 x 4 mm bar cut across at ``slant`` degrees but for a square thread ``thread`` mm wide in its middle, one end held and the
+    other drawn off along the bar. The stretch (mm) at which nothing joins the ends any more, or None by 1.6 mm (a tenth)."""
+    from scipy import ndimage
+    size, margin = (16, 4, 4), 4
+    soft = {'regions': [{'name': 'scalp', 'labels': [1], 'youngPa': [4.4e6], 'poissonRatio': .45, 'prony': [], 'cellsPerElement': 2,
+                         'slidingLabels': [], 'tensileTearStrain': .26}]}
+    scene = coupon_scene(dict(cuttingToughnessNPerMm=2.79, wedgeResistanceMPa=0., necksTear=law), size=size, margin=margin, soft=soft)
+    w = native.World(scene, hands())
+    w.soft.declare('scalp', (8., 2., 2.), (9., 3., 3.))
+    shape = np.asarray(scene.labels).shape
+    along = np.array([np.cos(np.deg2rad(slant)), np.sin(np.deg2rad(slant)), 0.])
+    bits = {}
+    for cell in np.ndindex(size):
+        for sub in np.ndindex(4, 4, 4):
+            x = np.array(cell) + (np.array(sub) + .5) / 4 - at
+            across = abs(x[2]) < thread / 2 and abs(x[1] * along[0] - x[0] * along[1]) < thread / 2
+            if abs(x @ along) < .3 and not across:
+                index = int(np.ravel_multi_index(np.array(cell) + (margin, margin, margin + 2), shape))
+                bits[index] = bits.get(index, 0) | 1 << (16 * sub[0] + 4 * sub[1] + sub[2])
+    w.external_cut(list(bits), np.array(list(bits.values()), np.uint64))
+    w.soft.set_dirichlet('scalp', 1, (.5, 2., 2.), (.6, 3., 3.), (0., 0., 0.))
+    for step in range(1, 65):
+        w.soft.set_dirichlet('scalp', 2, (15.5, 2., 2.), (.6, 3., 3.), (.025 * step, 0., 0.))
+        w.tick()
+        left = ndimage.label(occupancy(w, shape, (margin, margin, margin + 2), tuple(np.array(size) + (margin, margin, margin + 2))))[0]
+        if not set(np.unique(left[0])) & set(np.unique(left[-1])) - {0}:
+            return .025 * step
+    return None
+
+
+@pytest.mark.parametrize('at', [(7., 1., 1.), (7., 2., 1.), (7.5, 1.5, 1.5), (7.25, 2.5, 1.75)])
+def test_the_thread_a_slanting_cut_leaves_parts_as_the_one_a_straight_cut_leaves(at):
+    """Scalp law 3 (necksTear 2): the stretch that parts a thread does not grow with the slant of the cut to the lattice."""
+    straight, *slanting = [pulled_bar(2., slant, .75, at) for slant in (0., 20., 30., 45., 60.)]
+    print(f'[necks] a .75 mm thread at {at} parts at {straight} mm of stretch, at a slant at {slanting}')
+    assert pulled_bar(1., 0., .75, at) == straight
+    assert pulled_bar(1., 45., .75, at) is None          # what law 2 leaves joined
+    assert None not in slanting and max(slanting) <= 1.25 * straight
+
+
+def test_more_than_a_quarter_of_the_section_is_no_thread():
+    assert [pulled_bar(2., slant, 3.) for slant in (0., 30., 45.)] == [None] * 3
+
+
 def test_an_edge_below_the_required_load_indents_soft_tissue_and_clears_nothing():
     numbers = {'cuttingToughnessNPerMm': 50., 'wedgeResistanceMPa': 0.}
     scene = soft_block(numbers, tools=[blade(cap=.02)], tear=0.)

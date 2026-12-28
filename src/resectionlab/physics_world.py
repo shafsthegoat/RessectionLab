@@ -178,6 +178,9 @@ def revision_of(name):
     if name == 'BLADE':
         if value not in ('1', '2', '3'):
             raise ValueError('RESECTIONLAB_NATIVE_BLADE must be 1, 2 or 3')
+    elif name == 'SCALP_LAW':
+        if value not in ('1', '2', '3'):
+            raise ValueError('RESECTIONLAB_NATIVE_SCALP_LAW must be 1, 2 or 3')
     elif value not in ('1', '2'):
         raise ValueError(f'RESECTIONLAB_NATIVE_{name} must be 1 or 2')
     return int(value)
@@ -406,6 +409,22 @@ SCALP_LAW_2_TOUGHNESS = {
     'areolar': (.67, ASSUMED + ': the fat value above'),
     'pericranium': (2.79, ASSUMED + ': the skin value; NOT MEASURED'),
 }
+# Scalp law revision 3 (opt-in, ``RESECTIONLAB_NATIVE_SCALP_LAW=3``) is revision 2 with a stiffness of their own for the soft layers
+# under the skin, with a viscosity, and with necks of a cut that part at any slant. Under 2 the whole thickness bends as one plate of skin.
+# The skin keeps the 4.4 MPa of revision 2, which was measured on whole scalp.
+SCALP_LAW_3_YOUNG_PA = {
+    'subcutaneous': (.56e6, 'derived, by thickness: .5 mm of galea in 4 mm, the split SCALP_LAW_2_TOUGHNESS uses, the rest fat. Fat is '
+                            '1.6 +/- .8 kPa at small and 11.7 +/- 6.4 kPa at large strain (human subcutaneous, uniaxial tension; Alkhouli '
+                            '2013, doi 10.1152/ajpendo.00111.2013, abstract) and adds nothing. Galea ' + ASSUMED + ' at the skin value 4.4 MPa: '
+                            'no measurement of it alone was found; range .28 to 1.1 MPa for a galea half to twice as stiff'),
+    'areolar': (.25e6, ASSUMED + ': loose tissue is far softer (rat subcutaneous 2.75 to 4.77 kPa in tension; Iatridis 2003, doi 10.1080/03008200390244069, abstract), but the '
+                                 'bond under this layer already carries its give, 1 mm at failure. Softer than .23 MPa the layer would pass the tear strain '
+                                 'before that bond bears its .06 MPa and come apart at less than AREOLAR_PEEL_N_PER_MM; range .23 to .5 MPa'),
+}
+SCALP_LAW_3_VISCOSITY_S = (
+    .1, ASSUMED + ' (range .03 to .3 s): shear viscosity over shear modulus, so a flap that is let go comes back in a few tenths of a second. '
+        'Skin has no one such time: its damping over its stiffness is 1 to 2 ms at 10 to 60 Hz and a few micrometres (human forearm in '
+        'vivo; Boyer 2007, abstract), while pulled skin relaxes over .31 to 1.9 s (mouse, abstract); no measurement of a released flap')
 # Opt-in, ``RESECTIONLAB_NATIVE_SCRAPE=2``: a pressed elevator strips the pericranium off the bone where it is moved.
 SCRAPE = {'scrapeNPerMm': (.3, ASSUMED + ' (range .1-1): N per mm of edge; no peel test of human calvarial periosteum was found'),
           'scrapePressN': (2., ASSUMED + ': under this press the elevator glides on the layer; NOT MEASURED')}
@@ -415,7 +434,7 @@ AREOLAR_PEEL_N_PER_MM = (.03, ASSUMED + ' (range .01-.1): loose areolar tissue p
 def scalp_layer(region):
     """The scalp layer a region's own name declares under scalp law 2, or None."""
     name = str(region.get('name', '')).lower()
-    if revision_of('SCALP_LAW') != 2:
+    if revision_of('SCALP_LAW') < 2:
         return None
     return next((layer for layer, word in SCALP_LAYERS if name.startswith(word)),
                 'subcutaneous' if name.startswith('subcutaneous') else None)
@@ -652,10 +671,10 @@ def cutting_properties(engine):
             numbers.pop('clipPurchase', None)
             if revision_of('SCRAPE') == 2:
                 numbers.update({key: value for key, (value, _) in SCRAPE.items()})
-        elif cls == 'scalp' and revision_of('SCALP_LAW') == 2:
+        elif cls == 'scalp' and revision_of('SCALP_LAW') >= 2:
             numbers[f'peelNPerMm{1 + len(INTERFACE_CLASSES)}'] = AREOLAR_PEEL_N_PER_MM[0]
-            numbers['necksTear'] = 1.   # the threads a cut leaves part when pulled (soft.hpp NECKS)
-        if cls == 'scalp' and revision_of('SCALP_LAW') == 2:
+            numbers['necksTear'] = revision_of('SCALP_LAW') - 1.   # the threads a cut leaves part when pulled (soft.hpp NECKS)
+        if cls == 'scalp' and revision_of('SCALP_LAW') >= 2:
             numbers['tipOverloads'] = 1.   # an elevator parts the layers at their interfaces; pressed on skin it bruises
         if profile is not None:
             kind = cusa._region_kind(profile, region)
@@ -818,7 +837,7 @@ def soft_input(engine):
         raise ValueError(f'{SOFT_SOLVER_ENV} must be 1, 2, 3 or 4')
     if solver != '1':   # absent for revision 1, so earlier scenes keep their digest
         out['solverRevision'] = int(solver)
-    if revision_of('SCALP_LAW') == 2:
+    if revision_of('SCALP_LAW') >= 2:
         out['failureRevision'] = 8   # each wall of a corner of the bone bears its own load, so a flap held over it comes to rest
     try:
         surface = pial._surface(scene)
@@ -877,7 +896,7 @@ def layer_regions(engine, brain=()):
     out = []
     for name, classes in (('scalp', ('scalp',)), ('dura', ('dura',))):
         labels = sorted(label for cls in classes for label in by_class.get(cls, []))
-        table, tied, law2 = LAYER_PARAMETERS[name], bone, name == 'scalp' and revision_of('SCALP_LAW') == 2
+        table, tied, law2 = LAYER_PARAMETERS[name], bone, name == 'scalp' and revision_of('SCALP_LAW') >= 2
         if law2:
             table = {**table, **SCALP_LAW_2}
             held = {int(region['id']) for region in scene.regions if scalp_layer(region) == 'pericranium'}
@@ -885,7 +904,13 @@ def layer_regions(engine, brain=()):
         if not labels:
             continue
         provenance = {key: text for key, (_, text) in {**table, **LAYER_COMMON}.items()}
-        out.append({'name': name, 'labels': labels, 'youngPa': [float(table['youngPa'][0])] * len(labels),
+        young = [float(table['youngPa'][0])] * len(labels)
+        if law2 and revision_of('SCALP_LAW') == 3:
+            layers = {int(region['id']): scalp_layer(region) for region in scene.regions}
+            young = [SCALP_LAW_3_YOUNG_PA[layers[label]][0] if layers.get(label) in SCALP_LAW_3_YOUNG_PA else value for label, value in zip(labels, young)]
+            provenance.update({f'youngPa.{layer}': text for layer, (_, text) in SCALP_LAW_3_YOUNG_PA.items()},
+                              viscositySeconds=SCALP_LAW_3_VISCOSITY_S[1])
+        out.append({'name': name, 'labels': labels, 'youngPa': young,
                     'poissonRatio': float(table['poissonRatio'][0]), 'prony': list(table['prony'][0]),
                     'robinCoefficient': LAYER_COMMON['robinCoefficient'][0],
                     'slidingPenaltyRatio': LAYER_COMMON['slidingPenaltyRatio'][0], 'slidingLabels': [],
@@ -894,6 +919,7 @@ def layer_regions(engine, brain=()):
                     'contusionStrain': LAYER_COMMON['contusionStrain'][0], 'contusionDoseStrainSeconds': 1.,
                     'tensileTearStrain': float(table['tensileTearStrain'][0]), 'immersionDensityKgPerM3': 0.,
                     **({'drawnElements': True} if law2 else {}),
+                    **({'viscositySeconds': SCALP_LAW_3_VISCOSITY_S[0]} if law2 and revision_of('SCALP_LAW') == 3 else {}),
                     'provenanceJson': json.dumps(provenance, sort_keys=True)})
         peel = os.environ.get('RESECTIONLAB_NATIVE_PEEL', '1')
         if peel not in ('1', '2'):

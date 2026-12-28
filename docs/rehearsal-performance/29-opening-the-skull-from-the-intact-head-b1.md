@@ -250,6 +250,25 @@ The same law declares `tipOverloads` on every layer of the scalp: an elevator or
 on skin beside a wound tore 722 samples of skin (11 mm³) in 3 s; now 47, threads at the lip that a cut had left.
 Check: `tests/test_physics_cutting.py -k dissecting`.
 
+`RESECTIONLAB_NATIVE_SCALP_LAW=3` is revision 2 with three things more, for a flap larger than a strip.
+
+- *Stiffness by layer.* Under 2 the whole thickness bends as one plate of skin. The skin keeps 4.4 MPa, which was measured on
+  whole human scalp. The layer under it gets 0.56 MPa: half a millimetre of galea in four, the rest fat. Fat is a few kPa
+  ([Alkhouli 2013](https://doi.org/10.1152/ajpendo.00111.2013), human) and adds nothing; the galea is ASSUMED as stiff as skin,
+  range 0.28 to 1.1 MPa. The loose areolar layer gets 0.25 MPa, ASSUMED, range 0.23 to 0.5: loose tissue is far softer
+  ([Iatridis 2003](https://doi.org/10.1080/03008200390244069), rat), but a softer layer would pass the tear strain before the bond under it has
+  borne its declared peel energy. Layers are recognised by the names the start gives them.
+- *Necks at any slant* (`necksTear` 2). The threads a cut leaves part when pulled, also where the cut runs at a slant to the
+  lattice, which revision 2 left joined for ever. A neck of more than a quarter of the section is no thread.
+- *Viscosity* (`viscositySeconds`, 0.1 s, ASSUMED, range 0.03 to 0.3): a flap that is let go comes back in a few tenths of a
+  second. Before, all its spring went into one tick, which tore tissue and took up to 2.7 s to compute.
+
+Natively, on a U cut of 48 mm, one hook 7 mm inside the free edge turns the flap back at 14 N, with the threads of a single pass
+of the blade or with none, and it stays with both hands free. At 12 N it stops at 4 to 7 mm of lift. The 2 mm elements bend
+1.2 to 1.7 times too stiffly there, which may be the difference. Lifting costs well over 25 ms a tick, so it is NOT real time yet.
+Checks: `tests/test_physics_cutting.py -k "thread or quarter"`, `tests/test_physics_soft.py -k viscosity_comes`,
+`tests/test_physics_gravity.py -k scalp_law`.
+
 `RESECTIONLAB_NATIVE_SCRAPE=2` lets a blunt elevator bare the bone. Where the start names the pericranium, an edge pressed on it
 with 2 N or more and moved along the bone strips it, over the edge's width and down to the bone, once the pull reaches 0.3 N per mm of
 front. Both numbers are ASSUMED: no peel test of human calvarial periosteum was found. A lighter press glides, a still one

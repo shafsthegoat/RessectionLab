@@ -57,6 +57,7 @@ installs every POSE on receipt over whatever geometry it holds.
 ``episode-dwell-ends-goal`` ends a held CUSA goal on the aspiration dwell partial (surgical_episode_loop).
 ``episode-copy-fields`` builds native record bodies and concatenates the pose and field before framing.
 ``episode-retain-mail`` retains the original input sequence history, goal metadata and static views.
+``soft-anatomy-blind`` looks for the bone a falling flap may meet in every cell within its travel, also where the scan has none.
 Native Sandbox kernel controls are read when the world is built. Use ``soft-cycle-passes``
 for separate smoother and reduction passes and the old sparse row partitions,
 ``pool-locked-dispatch`` for the worker mutex and unconditional wake, and

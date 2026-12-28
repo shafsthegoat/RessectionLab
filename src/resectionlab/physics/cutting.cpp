@@ -290,7 +290,9 @@ Cutting::Cutting(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) 
         const double blunt = number(p, "bluntRevision", 0.);
         if (blunt != 0. && blunt != 1. && blunt != 2.) invalid("bluntRevision of label " + std::to_string(entry.label));
         m.overloads = blunt != 0.;
-        m.necksTear = number(p, "necksTear", 0.) > 0.;
+        const double necks = number(p, "necksTear", 0.);
+        if (necks != 0. && necks != 1. && necks != 2.) invalid("necksTear of label " + std::to_string(entry.label));
+        m.necksTear = static_cast<int>(necks);
         m.tipOverloads = number(p, "tipOverloads", 0.) > 0.;
         m.sectionPressure = blunt == 2.;
         m.fragmentation = number(p, "fragmentationRelativeRate", 0.);
@@ -2025,7 +2027,7 @@ void Cutting::failure(World& world) {
         }
         const auto& in = soft->region_input(region);
         if (std::any_of(in.labels.begin(), in.labels.end(), [&](auto label) { return materials_[label].necksTear; }))
-            if (auto thin = soft->necks(region, grid); !thin.empty())
+            if (auto thin = soft->necks(region, grid, std::any_of(in.labels.begin(), in.labels.end(), [&](auto label) { return materials_[label].necksTear == 2; })); !thin.empty())
                 book(world, -1, edits_of(std::move(thin)), CAUSE_TEAR, static_cast<int>(ToolFlag::Blunt));
         // Tear: elements past the region's tensile tear strain split along their plane of maximum tension.
         if (!(in.tensileTearStrain > 0.) || !(report.maxDisplacementMm > 0.)) continue;

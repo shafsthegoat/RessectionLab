@@ -222,7 +222,17 @@ struct Soft::Impl {
         // (derived) The elements that edits have reached, and the sample bits they had before any: what ``necks`` looks at.
         std::map<std::int64_t, std::vector<std::uint64_t>> cutElements;
         std::uint64_t cutRevision = ~std::uint64_t(0);
+        // (derived) What slanting cuts have left joined at each of them; an element without an entry is looked at when needed.
+        struct SlantNeck {
+            int faces = 0;                                        // sample faces that still join the two sides
+            double section = 0.;                                  // of one element across the neck, in sample faces
+            Vec3 across;                                          // unit normal of the neck
+            std::vector<std::int64_t> elements;                   // that it touches
+            std::vector<std::pair<std::int64_t, int>> samples;    // (cell, sub-sample) of the side with fewer at it
+        };
+        std::map<std::int64_t, std::vector<SlantNeck>> slantNecks;
         std::unordered_map<std::int64_t, bool> emptyCache;
+        std::shared_ptr<const std::vector<std::int32_t>> elsewhere;   // see build_elsewhere (soft_anatomy.hpp)
         std::uint64_t emptyRevision = 0;
         // S5 (derived, from the immutable labels): one bit per element of the lattice that holds a cell of the region's
         // labels. An element without one is empty for ever (edits only clear), so the cover never needs to test it.
@@ -352,7 +362,7 @@ void check_soft_input(const SoftSceneInput& soft, const std::vector<std::uint16_
             if (!std::isfinite(ratio) || ratio < 0. || !std::isfinite(tau) || tau <= 0.) invalid("region " + g.name + ": prony");
         if (g.cellsPerElement != 1 && g.cellsPerElement != 2 && g.cellsPerElement != 4)
             invalid("region " + g.name + ": cellsPerElement must be 1, 2 or 4");
-        for (double v : {g.robinCoefficient, g.slidingPenaltyRatio, g.tiedPenaltyRatio, g.contusionStrain, g.contusionDoseStrainSeconds, g.tensileTearStrain,
+        for (double v : {g.robinCoefficient, g.slidingPenaltyRatio, g.tiedPenaltyRatio, g.contusionStrain, g.contusionDoseStrainSeconds, g.tensileTearStrain, g.viscositySeconds,
                          g.immersionDensityKgPerM3})
             if (!std::isfinite(v) || v < 0.) invalid("region " + g.name + ": law constants");
     }
@@ -419,6 +429,10 @@ void write_soft_input(Writer& w, const SoftSceneInput& soft) {
             std::memcpy(&bits, &soft.pial.ijk[3 * i + static_cast<std::size_t>(a)], 4);
             w.u32(bits);
         }
+    }
+    for (const auto& g : soft.regions) if (g.viscositySeconds > 0.) {
+        w.str("viscositySeconds " + g.name);
+        w.f64(g.viscositySeconds);
     }
     if (soft.contactRevision != 1) {
         w.str("contactRevision");

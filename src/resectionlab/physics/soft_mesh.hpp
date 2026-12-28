@@ -306,6 +306,139 @@
         });
     }
 
+    // The thin joints left by cuts in and round one element (its samples and four more on every side). The two sides of a cut are
+    // what is left one or two samples back from all that cuts have cleared; each keeps the samples nearest to it, and the faces
+    // where two of them meet are the neck. A side that ends within the box is a crumb and bears nothing. One bit a sample: a row
+    // runs along the third axis.
+    std::vector<Region::SlantNeck> slant_necks(const Region& R, const MaterialGrid& grid, std::int64_t gid) const {
+        constexpr int AROUND = 4;
+        const int W = R.m + 2 * AROUND;
+        using Rows = std::vector<std::uint32_t>;
+        const auto e = eijk(R, gid);
+        const auto& sh = scene->shape();
+        const std::int64_t origin[3] = {e[0] * R.s - 1, e[1] * R.s - 1, e[2] * R.s - 1};
+        const auto cell_at = [&](int i, int j, int k) -> std::int64_t {
+            const std::int64_t c[3] = {origin[0] + i, origin[1] + j, origin[2] + k};
+            for (int a = 0; a < 3; ++a) if (c[a] < 0 || c[a] >= sh[a]) return -1;
+            const auto cell = cell_of(c[0], c[1], c[2]);
+            return R.slot[scene->labels()[static_cast<std::size_t>(cell)]] >= 0 ? cell : -1;
+        };
+        Rows left(static_cast<std::size_t>(W * W), 0), cleared = left;
+        bool any = false;
+        for (int i = 0; i < W / 4; ++i) for (int j = 0; j < W / 4; ++j) for (int k = 0; k < W / 4; ++k) {
+            const auto cell = cell_at(i, j, k);
+            if (cell < 0) continue;
+            const auto rest = grid.rest_mask(cell), now = grid.owner(cell) ? 0 : grid.mask(cell);
+            any = any || now != rest;
+            for (int a = 0; a < 4; ++a) for (int b = 0; b < 4; ++b) {
+                const auto row = static_cast<std::size_t>((4 * i + a) * W + 4 * j + b);
+                left[row] |= static_cast<std::uint32_t>(now >> (16 * a + 4 * b) & 15u) << (4 * k);
+                cleared[row] |= static_cast<std::uint32_t>((rest & ~now) >> (16 * a + 4 * b) & 15u) << (4 * k);
+            }
+        }
+        std::vector<Region::SlantNeck> out;
+        if (!any) return out;
+        const auto grown = [&](const Rows& x) {
+            Rows y(x.size());
+            for (int i = 0; i < W; ++i) for (int j = 0; j < W; ++j) {
+                const auto n = static_cast<std::size_t>(i * W + j), w = static_cast<std::size_t>(W);
+                y[n] = x[n] | x[n] << 1 | x[n] >> 1 | (i ? x[n - w] : 0u) | (i + 1 < W ? x[n + w] : 0u) | (j ? x[n - 1] : 0u) |
+                       (j + 1 < W ? x[n + 1] : 0u);
+            }
+            return y;
+        };
+        Rows core = left, gone = cleared;
+        for (int back = 0; back < 2 && out.empty(); ++back) {
+            gone = grown(gone);
+            for (std::size_t n = 0; n < core.size(); ++n) core[n] &= ~gone[n];
+            std::vector<Rows> sides;
+            Rows open = core;
+            for (std::size_t n = 0; n < open.size(); ++n) while (open[n]) {
+                Rows side(open.size(), 0);
+                side[n] = open[n] & (~open[n] + 1u);
+                for (bool more = true; more;) {
+                    auto next = grown(side);
+                    more = false;
+                    for (std::size_t r = 0; r < next.size(); ++r) {
+                        next[r] &= core[r];
+                        more = more || next[r] != side[r];
+                    }
+                    side = std::move(next);
+                }
+                for (std::size_t r = 0; r < open.size(); ++r) open[r] &= ~side[r];
+                bool leaves = false;
+                for (int i = 0; i < W && !leaves; ++i) for (int j = 0; j < W; ++j) {
+                    const auto row = side[static_cast<std::size_t>(i * W + j)];
+                    leaves = leaves || (row && (i == 0 || j == 0 || i == W - 1 || j == W - 1)) || (row & (1u | 1u << (W - 1)));
+                }
+                if (leaves) sides.push_back(std::move(side));
+            }
+            if (sides.size() < 2) continue;
+            Rows taken(core.size(), 0);
+            for (const auto& side : sides) for (std::size_t r = 0; r < taken.size(); ++r) taken[r] |= side[r];
+            for (bool more = true; more;) {
+                more = false;
+                std::vector<Rows> next;
+                for (const auto& side : sides) next.push_back(grown(side));
+                for (std::size_t q = 0; q < sides.size(); ++q) for (std::size_t r = 0; r < taken.size(); ++r) {
+                    const auto fresh = next[q][r] & left[r] & ~taken[r];
+                    sides[q][r] |= fresh;
+                    taken[r] |= fresh;
+                    more = more || fresh;
+                }
+            }
+            for (std::size_t p = 0; p < sides.size(); ++p) for (std::size_t q = p + 1; q < sides.size(); ++q) {
+                const auto &A = sides[p], &B = sides[q];
+                Region::SlantNeck neck;
+                double n[3] = {};
+                bool here = false;
+                std::set<std::array<int, 3>> low, high;
+                const auto meet = [&](int i, int j, std::uint32_t bits, int axis, bool forward) {
+                    for (; bits; bits &= bits - 1) {
+                        int k = 0;
+                        while (!(bits >> k & 1u)) ++k;
+                        const std::array<int, 3> x{i, j, k};
+                        auto y = x;
+                        ++y[static_cast<std::size_t>(axis)];
+                        (forward ? low : high).insert(x);
+                        (forward ? high : low).insert(y);
+                        ++neck.faces;
+                        n[axis] += forward ? 1. : -1.;
+                        here = here || std::all_of(x.begin(), x.end(), [&](int v) { return v >= AROUND && v < AROUND + R.m; });
+                    }
+                };
+                for (int i = 0; i < W; ++i) for (int j = 0; j < W; ++j) {
+                    const auto r = static_cast<std::size_t>(i * W + j), w = static_cast<std::size_t>(W);
+                    meet(i, j, A[r] & B[r] >> 1, 2, true);
+                    meet(i, j, B[r] & A[r] >> 1, 2, false);
+                    if (j + 1 < W) { meet(i, j, A[r] & B[r + 1], 1, true); meet(i, j, B[r] & A[r + 1], 1, false); }
+                    if (i + 1 < W) { meet(i, j, A[r] & B[r + w], 0, true); meet(i, j, B[r] & A[r + w], 0, false); }
+                }
+                const Vec3 across = n[0] * R.normal[0] + n[1] * R.normal[1] + n[2] * R.normal[2];
+                const double size = norm(across);
+                if (!here || !(size > 0.)) continue;
+                neck.across = (1. / size) * across;
+                neck.section = R.m * R.m * (std::fabs(n[0]) + std::fabs(n[1]) + std::fabs(n[2])) / size;
+                std::set<std::int64_t> touched;
+                for (const auto* side : {&low, &high}) for (const auto& x : *side) {
+                    std::int64_t f[3];
+                    bool inside = true;
+                    for (int a = 0; a < 3; ++a) {
+                        f[a] = e[a] + (x[static_cast<std::size_t>(a)] < AROUND ? -1 : x[static_cast<std::size_t>(a)] >= AROUND + R.m ? 1 : 0);
+                        inside = inside && f[a] >= 0 && f[a] < R.E[a];
+                    }
+                    if (inside) touched.insert(gid_of(R, f[0], f[1], f[2]));
+                }
+                neck.elements.assign(touched.begin(), touched.end());
+                if (4 * neck.faces > neck.section * static_cast<double>(neck.elements.size())) continue;   // no thread
+                for (const auto& x : low.size() <= high.size() ? low : high)
+                    neck.samples.emplace_back(cell_at(x[0] / 4, x[1] / 4, x[2] / 4), 16 * (x[0] % 4) + 4 * (x[1] % 4) + x[2] % 4);
+                out.push_back(std::move(neck));
+            }
+        }
+        return out;
+    }
+
     // HELD TISSUE (soft.hpp ``follow_held``): what a grip or a stay has drawn off its place, as far as it is joined to the
     // hold, and HELD_RING elements beyond it, so that a layer comes away ahead of the pull and none of it is dropped. Beyond
     // them the far-field springs stand for the layer. Drawn off is a hundredth of the greatest displacement, from 0.005 mm (a
