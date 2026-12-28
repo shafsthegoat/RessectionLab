@@ -20,9 +20,9 @@ from test_physics_cutting import DOWN, drive, hands, native, params, scalpel_ent
 SHAPE = (40, 14, 22)
 
 
-def slab(height, *, scalp=4, cover=0, thick=99, tools=(), outsideBone=0., **numbers):
+def slab(height, *, scalp=4, cover=0, thick=99, tools=(), outsideBone=0., layer=None, **numbers):
     """Bone up to ``height(i)`` cells (its uppermost ``thick`` of them), ``cover`` cells of pericranium and ``scalp`` cells of scalp on it; 1 mm cells, x along i.
-    Under thinner bone lies tissue. ``outsideBone`` tells the scalp from it."""
+    Under thinner bone lies tissue. ``outsideBone`` tells the scalp from it, ``layer`` adds numbers to the pericranium."""
     labels = np.zeros(SHAPE, np.uint16)
     for i in range(2, SHAPE[0] - 2):
         top = int(height(i))
@@ -33,7 +33,7 @@ def slab(height, *, scalp=4, cover=0, thick=99, tools=(), outsideBone=0., **numb
     affine = np.eye(4)
     regions = [{'id': 1, 'material': 'soft_tissue', **params('scalp', **numbers), **({'outsideBone': outsideBone} if outsideBone else {})}, {'id': 2, 'material': 'bone', **params('bone')}]
     if cover:
-        regions.append({'id': 3, 'material': 'soft_tissue', 'boneCover': 1., **params('scalp')})
+        regions.append({'id': 3, 'material': 'soft_tissue', 'boneCover': 1., **params('scalp'), **(layer or {})})
     if thick < 99:
         regions.append({'id': 4, 'material': 'soft_tissue', **params('scalp')})
     material = {'subSamplesPerAxis': 4, 'bandMm': 2., 'pialDistanceQuantumMm': 0., 'law': 'none',
@@ -241,3 +241,60 @@ def test_a_blunt_tool_pressed_on_bone_is_probed_only_where_it_reaches(monkeypatc
         assert worlds[0].digest() == worlds[1].digest(), step
     assert abs(worlds[0].contact.hand('right')['position'][0] - start) > 2.
     assert worlds[0].contact.hand('right')['forceN'][2] < -3.
+
+
+PERICRANIUM = {key: value for key, (value, _) in physics_world.SCRAPE.items()}
+
+
+def scraped(lead, *, height=slope, layer=PERICRANIUM, to=24., world=None):
+    """The elevator borne down with ``lead`` mm of its 2 N/mm on bone under pericranium and drawn from x = 8 to ``to``."""
+    if world is None:
+        scene, _ = slab(height, cover=1, scalp=0, tools=[elevator()], layer=layer)
+        world = native.World(scene, hands(right=('elevator', (8., 7., float(height(8)) + 1.8), ACROSS)))
+    for step in range(260):
+        press(world, lead, 8. if step < 24 else to)
+        if step >= 24 and world.contact.hand('right')['position'][0] > to - .3:
+            break
+    return world
+
+
+def left(world, x, y, height=slope):
+    """The part of the layer left in the cells of columns ``x`` by ``y``."""
+    cells = np.array([np.ravel_multi_index((i, j, int(height(i))), SHAPE) for i in x for j in y], np.int64)
+    return sum(int(m).bit_count() for m in np.asarray(world.grid.mask(cells))) / (64. * len(cells))
+
+
+@pytest.mark.parametrize('height', [slope, lambda i: 5], ids=['slope', 'level'])
+def test_a_pressed_elevator_strips_the_pericranium_where_it_is_swept(height):
+    world = scraped(2., height=height)
+    assert world.contact.hand('right')['position'][0] > 20.
+    assert left(world, range(11, 19), (6, 7, 8), height) < .05          # bare bone in its lane ...
+    assert left(world, range(11, 19), (3, 4, 11), height) == 1.         # ... and beside it nothing is missing
+    assert left(world, range(28, 36), (6, 7, 8), height) == 1.          # nor where it has not been
+    assert set(world.cutting.ledger()['removedByLabel']) == {3}
+    # it comes off for the work declared: the resistance times the lane's area
+    hand = world.cutting.hand('right')
+    assert hand['workTotalNmm'] == pytest.approx(PERICRANIUM['scrapeNPerMm'] * hand['areaTotalMm2'], rel=1e-6)
+    assert hand['law'] == 'scrape' or hand['reason'] in ('BELOW_SCRAPING_LOAD', 'NO_INTERFACE_SWEPT', None)
+
+
+def test_a_light_or_a_still_elevator_strips_nothing():
+    glides = scraped(.6)                                                # 1.2 N, under the declared 2
+    assert glides.contact.hand('right')['position'][0] > 20. and not glides.grid.removed_sub_samples
+    assert glides.cutting.hand('right')['reason'] == 'BELOW_SCRAPING_PRESSURE'
+    still = scraped(3., height=lambda i: 5, to=8.)                      # pressed at one place
+    assert not still.grid.removed_sub_samples
+
+
+def test_undeclared_pericranium_stays_under_the_elevator():
+    world = scraped(2., layer={})
+    assert not world.grid.removed_sub_samples
+
+
+def test_scraping_goes_on_after_a_restore():
+    world = scraped(2., to=14.)
+    saved = world.snapshot()
+    end = scraped(2., world=world).digest()
+    world.restore(saved)
+    assert scraped(2., world=world).digest() == end
+

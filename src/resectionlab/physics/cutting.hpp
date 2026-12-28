@@ -104,6 +104,7 @@ constexpr const char* BLADE_FLAT_ACROSS_CUT = "BLADE_FLAT_ACROSS_CUT";
 struct CutMaterial {
     double toughness = 0., wedgeMPa = 0., punctureMPa = 0., fragmentation = 0.;
     double energy = 0., feedMPa = 0., exponent = 1., bendingMPa = 0., density = 0., pointMPa = 0.;
+    double scrape = 0., scrapePress = 0.;   // N per mm of front to strip it off the bone, and the press (N) under which a blunt edge glides on it
     std::int32_t kind = -1;
     bool edgeCuttable = false, punctures = false, vessel = false, overloads = false, necksTear = false, sectionPressure = false;
 };
@@ -199,6 +200,7 @@ private:
     std::map<std::int64_t, double> peeled_;
     std::map<std::pair<std::uint16_t, std::uint16_t>, double> interfaces_;
     std::vector<bool> parting_;   // by label: it comes off some other one
+    bool scrapes_ = false;            // the scene declares a layer that a pressed blunt edge strips off the bone
     bool globalPad_ = false;          // RESECTIONLAB_REFERENCE_PATHS=cutting-global-pad: the gather's former global pad
     bool allStrains_ = false;   // reference (S8): the failure test computes every piece's strain
     bool serialFront_ = false;
@@ -224,6 +226,7 @@ private:
     void rotary(World& world, int slot);
     void sharp_edges(World& world, int slot);
     void blunt_edges(World& world, int slot);
+    bool scrape(World& world, int slot);
     void closing_jaws(World& world, int slot);
     void fragmentation(World& world, int slot, double dt);
     void failure(World& world);

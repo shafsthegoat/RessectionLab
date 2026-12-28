@@ -236,16 +236,20 @@ straight, meets no tool except a sharp edge, and is refused on the arm when bone
 scene the soft solve also covers whatever a grip or a stay has drawn off its place, wherever the tools are. Tissue that a
 stay holds still is meant to cost no solve until a tool touches it.
 
-*State of 2026-12-27: development, not for a real-time session.* One hook on a pre-cut scalp flap of the patient, 28 x 54 mm,
-with peel revision 2 and scalp law 2: the flap stayed at 84 to 85 degrees for a simulated minute with the hand elsewhere, 4.98 N
-in the line, and lay flat within a second of being unhooked. It never came to rest: 75 ms a tick (p50, 5,227 elements, beside
-other jobs). The rules added since then to let it rest, the arm's 5 % and the catching of tissue that falls back into a slack
-line have not been measured on the patient. Two hooks, a dural flap and the app are NOT MEASURED.
+*State of 2026-12-28: development.* A U flap of 24 mm cut natively in the patient's intact scalp and hooked at 12 N comes to rest
+under failure revision 8, which scalp law 2 declares (each wall of a corner of the bone bears its own load). The app, the lift's
+cost (over 25 ms a tick), two hooks and a dural flap are NOT QUALIFIED.
 [Native checks](../../tests/test_physics_grasp.py): `-k "stay or strip or bite or arm_gives or line_peels or tissue_is_found or tool_nearby"`.
 
 `RESECTIONLAB_NATIVE_SCALP_LAW=2` gives the scalp the initial modulus of measured human scalp, 4.4 MPa, in place of
 22.5 MPa, the steep end of the same tension curve. A flap is bent, not stretched, so it works at the soft start of that
 curve. Scenes without either option keep their bytes.
+
+`RESECTIONLAB_NATIVE_SCRAPE=2` lets a blunt elevator bare the bone. Where the start names the pericranium, an edge pressed on it
+with 2 N or more and moved along the bone strips it, over the edge's width and down to the bone, once the pull reaches 0.3 N per mm of
+front. Both numbers are ASSUMED: no peel test of human calvarial periosteum was found. A lighter press glides, a still one
+strips nothing, and what the edge does not sweep stays. [Checks](../../tests/test_physics_bone_surface.py):
+`-k "elevator or scraping or pericranium"`.
 
 **What the opening shows about reach.** Nothing yet through the keys: no opening exists after these steps, so
 *At the working point · pointed surface (Scalp skin)* is the honest answer. The question becomes measurable once an

@@ -20,6 +20,7 @@ namespace resectionlab::physics {
 namespace {
 
 constexpr double INF = std::numeric_limits<double>::infinity();
+constexpr double SCRAPE_DEPTH_MM = 1.75;   // how far under a pressed edge a layer on the bone is looked for: its thickness and a step of the bone
 constexpr double DEFAULT_EDGE_RADIUS_MM = .01;        // B2's fixture wedge (not from the literature)
 constexpr double DEFAULT_INCLUDED_ANGLE_DEG = 15.;
 // ``bladeRevision`` 2: how many samples the swept volume may run ahead of what the rows have paid, once the edge has gone past them. The rows see the
@@ -263,6 +264,11 @@ Cutting::Cutting(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) 
             if (cost < 0.) invalid("negative interface toughness");
             if (cost > 0.) interfaces_[{entry.label, adjacent.label}] = cost, parting_[entry.label] = true;
         }
+        m.scrape = number(p, "scrapeNPerMm", 0.);
+        m.scrapePress = number(p, "scrapePressN", 0.);
+        if (!(m.scrape >= 0.) || !(m.scrapePress >= 0.) || !std::isfinite(m.scrape + m.scrapePress))
+            invalid("scrape resistance of label " + std::to_string(entry.label));
+        scrapes_ |= m.scrape > 0.;
         m.energy = number(p, "specificCuttingEnergyJPerMm3", 0.);
         m.feedMPa = number(p, "feedCoefficientMPa", 0.);
         m.exponent = number(p, "chipExponent", 1.);
@@ -1066,6 +1072,123 @@ void Cutting::blunt_edges(World& world, int slot) {
         h.law = "bluntSeparation";
         book(world, slot, edits_of(std::move(taken)), CAUSE_SEPARATION, static_cast<int>(ToolFlag::Blunt));
     }
+}
+
+// A thin layer grown onto the bone (pericranium) comes off under a blunt edge that is pressed on the bone and moved along it.
+// Pressed less than the layer's ``scrapePressN`` the edge glides on it. The hand strips it once its pull along the bone
+// reaches ``scrapeNPerMm`` times the width of the front, and only where the edge goes: the layer is taken through to the bone.
+// False: the edge lies on no such layer, or too lightly, and the interfaces between other layers are asked instead.
+bool Cutting::scrape(World& world, int slot) {
+    const auto& hand = world.hands().hand[slot];
+    auto* contact = world.find<Contact>();
+    const auto* entry = scene_->instrument(hand.instrument);
+    if (!scrapes_ || !hand.inserted || !contact || !entry || !number(entry->numbers, "bluntSeparation", 0.)) return false;
+    const auto& c = contact->hand(slot);
+    const auto& grid = *world.find<MaterialGrid>();
+    const auto* bone = contact->bone(grid);
+    if (!bone || !c.tracking || c.instrument != hand.instrument) return false;
+    auto& h = hands_[slot];
+    const auto sp = scene_->spacing();
+    const double pitch = std::min({sp.x, sp.y, sp.z}) / GRID_N, step = pitch + contact->parameters().stiffToleranceMm;
+    const auto& shape = world.tool_shape(slot);
+    const auto caps = posed(shape, c.actual, hand.aperture(shape));
+    std::vector<Capsule> edge;
+    double radius = 0.;
+    for (std::size_t i = 0; i < caps.size(); ++i) {
+        if (shape.parts[i].role != Role::Working || tool_flag(shape.parts[i].form) != ToolFlag::Blunt) continue;
+        edge.push_back(caps[i]);
+        radius = std::max(radius, caps[i].radius);
+    }
+    if (edge.empty()) return false;
+    const Vec3 delta = hand.pose().position - c.actual.position;
+    // The retained samples of the layer around the edge and the working part above it, where they are drawn and met.
+    const Vec3 origin = scene_->to_ras({});
+    const double width[] = {norm(scene_->to_ras({1, 0, 0}) - origin), norm(scene_->to_ras({0, 1, 0}) - origin), norm(scene_->to_ras({0, 0, 1}) - origin)};
+    double lo[3] = {INF, INF, INF}, hi[3] = {-INF, -INF, -INF};
+    for (const auto& s : edge) for (const auto& end : {s.a, s.b}) {
+        const Vec3 v = scene_->to_voxel(end);
+        const double at[] = {v.x, v.y, v.z};
+        for (int d = 0; d < 3; ++d) {
+            const double reach = (radius + SCRAPE_DEPTH_MM + step) / width[d] + .5;
+            lo[d] = std::min(lo[d], at[d] - reach), hi[d] = std::max(hi[d], at[d] + reach);
+        }
+    }
+    std::int64_t from[3], to[3];
+    for (int d = 0; d < 3; ++d) {
+        from[d] = std::max<std::int64_t>(0, static_cast<std::int64_t>(std::ceil(lo[d])));
+        to[d] = std::min<std::int64_t>(scene_->shape()[d] - 1, static_cast<std::int64_t>(std::floor(hi[d])));
+    }
+    std::vector<Point> layer;
+    for (auto i = from[0]; i <= to[0]; ++i) for (auto j = from[1]; j <= to[1]; ++j) for (auto k = from[2]; k <= to[2]; ++k) {
+        const auto cell = grid.cell_of(i, j, k);
+        const auto bits = grid.mask(cell);
+        if (!bits || grid.owner(cell) || !(materials_[grid.label(cell)].scrape > 0.)) continue;
+        for (int sub = 0; sub < GRID_SAMPLES; ++sub)
+            if (bits >> sub & 1u) layer.push_back({cell, sub, grid.sample_centre(cell, sub) + bone->shift(grid, cell, sub)});
+    }
+    if (layer.empty()) return false;
+    Vec3 out{}, n;
+    for (const auto& s : edge) if (bone->height(grid, s.b, &n)) out = out + n;
+    if (norm(out) < 1e-9) return false;
+    out = unit(out);
+    const auto k = coupling_of(entry);
+    const double press = std::min(k.forceCap, -k.stiffness * dot(delta, out));
+    const Vec3 along = delta + out * -dot(delta, out);
+    const double drive = norm(along);
+    double needed = 0.;
+    for (const auto& p : layer) needed = std::max(needed, materials_[grid.label(p.cell)].scrapePress);
+    if (press < needed || drive < 1e-9) {
+        if (press > 0.) h.reason = press < needed ? "BELOW_SCRAPING_PRESSURE" : "NO_SCRAPING_MOVEMENT";
+        return false;
+    }
+    const Vec3 dir = unit(along), across = cross(out, dir);
+    const double travel = std::min(drive, step);
+    struct Hit { std::int64_t cell; int sub; double begin; };
+    std::vector<Hit> hits;
+    std::map<std::int64_t, double> front;   // by strip of one sample's width across the stroke: its resistance
+    for (const auto& p : layer) {
+        double begin = INF, offset = 0.;
+        for (const auto& s : edge) {
+            // The working part above the edge meets what stands beside it as the edge does: at the sample's own height.
+            const double z = dot(p.p - s.b, out), rise = dot(s.a - s.b, out);
+            if (z > s.radius + std::max(0., rise) || z < -s.radius - SCRAPE_DEPTH_MM) continue;
+            const Vec3 d = p.p - (s.b + (s.a - s.b) * (rise > 1e-9 ? std::clamp(z / rise, 0., 1.) : 0.));
+            const double y = dot(d, across), r2 = s.radius * s.radius - y * y;
+            if (r2 <= 0.) continue;
+            const double at = dot(d, dir), half = std::sqrt(r2);
+            if (at < -half || at - half >= travel) continue;
+            if (at - half < begin) begin = std::max(0., at - half);
+            offset = dot(p.p - edge.front().b, across);
+        }
+        if (begin == INF) continue;
+        hits.push_back({p.cell, p.sub, begin});
+        auto& cost = front[std::llround(offset / pitch)];
+        cost = std::max(cost, materials_[grid.label(p.cell)].scrape * pitch);
+    }
+    if (hits.empty()) return false;
+    double load = 0.;
+    for (const auto& [strip, cost] : front) load += cost;
+    const double pull = std::min(k.forceCap, k.stiffness * drive);
+    const double advance = pull > load ? std::min(travel, drive - load / k.stiffness) : 0.;
+    h.edgeLengthMm = pitch * static_cast<double>(front.size());
+    h.edgeForce = dir * std::min(pull, load);
+    h.requiredNPerMm = load / h.edgeLengthMm;
+    h.lineLoadNPerMm = pull / h.edgeLengthMm;
+    h.advanceMm = advance;
+    // The edge goes no farther along the bone than it has stripped, and keeps the press of the hand.
+    h.front = hand.pose();
+    h.front.position = c.actual.position + out * dot(delta, out) + dir * advance;
+    contact->set_target(slot, h.front);
+    std::vector<std::pair<std::int64_t, int>> taken;
+    if (advance > 0.) for (const auto& s : hits) if (s.begin <= advance) taken.emplace_back(s.cell, s.sub);
+    if (taken.empty()) { h.reason = "BELOW_SCRAPING_LOAD"; return true; }
+    h.areaMm2 += h.edgeLengthMm * advance;
+    h.workNmm += load * advance;
+    h.areaTotalMm2 += h.areaMm2;
+    h.workTotalNmm += h.workNmm;
+    h.law = "scrape";
+    book(world, slot, edits_of(std::move(taken)), CAUSE_SEPARATION, static_cast<int>(ToolFlag::Blunt));
+    return true;
 }
 
 // Query the current sub-sample centres and then the retained mask in the reference frame.
@@ -2099,7 +2222,7 @@ void Cutting::edges(World& world) {
         // building contact solids. Unpaid closure cannot squeeze through
         // intact material or leave the shown jaws ahead of the cut.
         if (guarded_scissors(entry)) closing_jaws(world, slot);
-        if (revision_ >= 7) blunt_edges(world, slot);
+        if (!scrape(world, slot) && revision_ >= 7) blunt_edges(world, slot);
         rotary(world, slot);
         hand.position = requested.position;
         hand.quaternion = requested.quaternion;

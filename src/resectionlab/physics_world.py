@@ -406,6 +406,9 @@ SCALP_LAW_2_TOUGHNESS = {
     'areolar': (.67, ASSUMED + ': the fat value above'),
     'pericranium': (2.79, ASSUMED + ': the skin value; NOT MEASURED'),
 }
+# Opt-in, ``RESECTIONLAB_NATIVE_SCRAPE=2``: a pressed elevator strips the pericranium off the bone where it is moved.
+SCRAPE = {'scrapeNPerMm': (.3, ASSUMED + ' (range .1-1): N per mm of edge; no peel test of human calvarial periosteum was found'),
+          'scrapePressN': (2., ASSUMED + ': under this press the elevator glides on the layer; NOT MEASURED')}
 AREOLAR_PEEL_N_PER_MM = (.03, ASSUMED + ' (range .01-.1): loose areolar tissue parts under a finger; NOT MEASURED')
 
 
@@ -647,6 +650,8 @@ def cutting_properties(engine):
             # The support a flap comes away from, and thin cover of the bone for whatever slides on it.
             numbers.update(interfaceClass=float(1 + len(INTERFACE_CLASSES)), boneCover=1.)
             numbers.pop('clipPurchase', None)
+            if revision_of('SCRAPE') == 2:
+                numbers.update({key: value for key, (value, _) in SCRAPE.items()})
         elif cls == 'scalp' and revision_of('SCALP_LAW') == 2:
             numbers[f'peelNPerMm{1 + len(INTERFACE_CLASSES)}'] = AREOLAR_PEEL_N_PER_MM[0]
             numbers['necksTear'] = 1.   # the threads a cut leaves part when pulled (soft.hpp NECKS)
