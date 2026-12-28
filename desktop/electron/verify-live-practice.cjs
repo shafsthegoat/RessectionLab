@@ -185,7 +185,7 @@ assert(!sessionMode || (Number.isFinite(scenarioSeconds) && scenarioSeconds >= 3
 assert(!mixedSession || (sessionMode && !sessionSteps && !(Number(option('--reset-cycles') ?? 0) > 0)), '--mixed-session requires the full Sandbox session');
 assert(!sessionRecord || sessionMode, '--record is a --sandbox --session option');
 assert(['compositor', 'capture-page'].includes(recordSource) && [1, 2].includes(recordScale), 'Choose --record-source compositor or capture-page and --record-scale 1 or 2');
-assert(!handTrial || (!handStream && ['free','contact','loaded','stress'].includes(handTrial)), 'Choose one named hand trial or a file');
+assert(!handTrial || (!handStream && ['free','contact','loaded','stress','aperture'].includes(handTrial)), 'Choose one named hand trial or a file');
 assert(!(handStream || handTrial) || (sessionMode && sessionSteps?.join() === 'm'), '--hand-stream FILE requires --session --steps m');
 assert(!sessionSteps || sessionSteps.every(id => 'abcdefghijxmop'.includes(id)), 'Use --steps with letters a to j, x (grasp and extract), m (free moves, a development aid), o (the skull opening on the intact head, --opening SPEC.json) or p (a live operator, --operator DIR)');
 assert(!!operatorDir === (sessionSteps?.join() === 'p') && !(operatorDir && fs.existsSync(path.join(operatorDir, 'in'))), '--operator DIR (a fresh directory) goes with --steps p alone');

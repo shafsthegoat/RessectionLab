@@ -79,3 +79,12 @@ test('samples join by slot and acquisition, with the last completed picture at t
   assert.equal(summary.left.publishedMm.p50,1);
   assert.equal(summary.right.visibleLagMs.p50,null);
 });
+
+test('stationary jaw travel on the left is independent of drive on the right',()=>{
+  const rows=trial('aperture',1,initial);
+  const left=rows.filter(r=>r.slot==='left'&&r.kind==='sample');
+  const right=rows.filter(r=>r.slot==='right'&&r.kind==='sample');
+  assert.deepEqual([...new Set(left.map(r=>r.jawOpeningMm))],[1.5,.75,1.25]);
+  assert.ok(left.every(r=>!r.active && r.position.every((x,i)=>x===initial.left.position[i])));
+  assert.ok(right.some(r=>r.active) && !right.at(-1).active && right.every(r=>r.jawOpeningMm===null));
+});

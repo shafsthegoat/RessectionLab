@@ -88,10 +88,17 @@ async function runHands({js,bringAt,releaseAll,takeHand,holdKey,trayExchange,adv
   await releaseAll();
   await js('window.__sandboxSession.recordHands()');
   const preparation = {};
-  if(kind==='loaded') preparation.exchange=await trayExchange('left','tumor_forceps');
+  if(kind==='loaded' || kind==='aperture') preparation.exchange=await trayExchange('left','tumor_forceps');
   for (const slot of ['left','right']) if (!file || rows.some(r=>r.slot===slot)) {
     const drawn = await drawnHand(js,slot);
     if (!drawn?.inserted) preparation[slot] = await bringAt(slot);
+  }
+  if(kind==='aperture') {
+    for(const slot of ['left','right']) {
+      await takeHand(slot);
+      await holdKey('KeyS',1000);
+    }
+    await delay(450);
   }
   if(kind==='free' || kind==='contact' || kind==='loaded') {
     for(const slot of kind==='loaded'?['left']:['left','right']) {

@@ -18,7 +18,14 @@ function trial(kind,seed,initial) {
       .multiply(new Quaternion().setFromAxisAngle(new Vector3(0,1,0),tilt*Math.PI/180));
     return {position:a.toArray(),quaternion:turn.toArray()};
   };
-  if (kind==='free' || kind==='contact') {
+  if (kind==='aperture') {
+    both(0,'A','take',slot=>pose(slot));
+    for(let t=20;t<2400;t+=20) {
+      add('left',t,'A','sample',pose('left'),{jawOpeningMm:t < 800 ? 1.5 : t < 1600 ? .75 : 1.25});
+      add('right',t,'A','sample',pose('right'),{active:t>=500 && t<1200});
+    }
+    both(2400,'A','end');
+  } else if (kind==='free' || kind==='contact') {
     let t=0;
     for(const mapping of ['absolute','incremental','return']) for(const speedMmPerSecond of [5,15]) for(const duration of [100,200,600]) {
       const source=[kind,mapping,speedMmPerSecond,duration].join('-');

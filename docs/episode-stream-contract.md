@@ -1319,7 +1319,7 @@ effects and supersession, then POSE and completed frames for motion. See
 With the hand pose recorder installed, add `--session --steps m --hand-stream FILE` to the
 hidden Sandbox harness. Supply ordered JSON Lines in the format above, omitting inputAt.
 A fresh origin is shared by both hands. File playback runs in the renderer. Alternatively use
-`--hand-trial free|contact|stress|loaded --seed N`. Use at least 110 seconds of headroom for
+`--hand-trial free|contact|stress|loaded|aperture --seed N`. The aperture trial backs away with both tools, keeps the tips stationary, requests three forceps openings and separately cycles the right tool on and off. Use at least 110 seconds of headroom for
 preparation and the loaded run. The generator uses only the starting drawn poses. Read the hand
 cards and trace to confirm that contact or a hold actually occurred. A trial name does not prove it.
 The bridge calls `play(rows)` with a 1.5 s operator lease and stops both streams on the first
