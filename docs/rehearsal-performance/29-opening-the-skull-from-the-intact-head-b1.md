@@ -273,6 +273,12 @@ under failure revision 8, which scalp law 2 declares (each wall of a corner of t
 cost (over 25 ms a tick), two hooks and a dural flap are NOT QUALIFIED.
 [Native checks](../../tests/test_physics_grasp.py): `-k "stay or strip or bite or arm_gives or line_peels or tissue_is_found or tool_nearby"`.
 
+Set `RESECTIONLAB_NATIVE_FAILURE=10` for a flap that is let go. In a session on the intact scalp a released flap lay still on its
+bed but for eight nodes in the hinge, .011 mm there and back every tick, and those kept 2,470 elements in the solve at 19 to
+28 ms a tick to the end. Under revision 10 elastic tissue that nothing holds rests by the criteria revision 8 gives a held flap;
+the same session then rests within 2 s of the release at about 1 ms a tick. Revision 10 includes 9. The default is unchanged.
+[Native check](../../tests/test_physics_grasp.py): `-k let_go_on_a_rough`.
+
 Set `RESECTIONLAB_NATIVE_FAILURE=9` on a new world to keep revision 8's supporting faces under the unloaded
 elastic scalp after a tool leaves. The state records `failureRevision`. A point sliding between two adjacent samples
 on a flat bed can otherwise alternate between two radial contact normals after a cut. A common face removes

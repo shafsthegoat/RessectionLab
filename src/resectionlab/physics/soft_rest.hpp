@@ -115,7 +115,7 @@
     static bool bears(const Region& R) { return !R.submerged || R.immersed < 1.; }
 
     static constexpr double REST_MM = 1e-5;
-    // ASSUMED: the largest travel of a held layer's two-state contact flicker taken as rest. A few contact points of a folded
+    // ASSUMED: the largest travel of a held layer's (failure 10: any elastic layer's) two-state contact flicker taken as rest. A few contact points of a folded
     // hinge change their partner every tick, 0.03 mm each way, about a place that does not move.
     static constexpr double HELD_FLICKER_MM = .05;
     static constexpr double HELD_STILL_MM = .002;

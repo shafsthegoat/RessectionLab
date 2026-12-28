@@ -79,7 +79,10 @@
 // Failure 9 extends revision 8's scalp bed to the unloaded elastic scalp. A tangent to the closest sample
 // can turn back and forth across a seam between two samples of the same plane, even without a change of cover.
 // Use the box face on that plane and retain support on the other axes of a rigid corner.
-// A new world takes the scene's soft ``failureRevision`` (1 to 9; absent: 7) or RESECTIONLAB_NATIVE_FAILURE on creation.
+// Failure 10 is revision 9 in which elastic tissue that nothing holds comes to rest as held tissue does: on a two-state flicker of
+// its contacts (HELD_FLICKER_MM, soft_rest.hpp), or once it stands still as a whole (``held_still``). A flap that was let go
+// lay on its bed with a chip in its hinge that went on changing what it bears on, and was solved in every tick from then on.
+// A new world takes the scene's soft ``failureRevision`` (1 to 10; absent: 7) or RESECTIONLAB_NATIVE_FAILURE on creation.
 //
 // FREE SOFT 2 (Soft archive 16). RESECTIONLAB_NATIVE_FREE_SOFT=2 on a new linear solver-1/contact-1 world.
 // A resolved free component stays in this region with the same elements and Prony state. Its (gid,anchor)

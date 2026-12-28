@@ -2056,6 +2056,44 @@ def test_odd_samples_in_the_crease_do_not_keep_a_held_flap_awake():
     assert np.linalg.norm(tongue(w)[1] - there) > .2
 
 
+def test_a_soft_flap_let_go_on_a_rough_bed_comes_to_rest_and_still_answers():
+    """Let go, a soft flap lies down again on what the cut left of its bed. A few samples go on changing what they bear on,
+    by hundredths of a millimetre, and up to failure revision 9 kept the whole flap in the solve for ever. Under revision 10
+    it rests where revision 9 leaves it, and it moves again when it is pulled."""
+    places = np.array([[ROOT + x, y, TOP - z] for x in np.linspace(0., 13.4, 28) for y in (1.5, 3., 4.5) for z in (.1, .5, .9)])
+    left = {}
+    for revision in (9, 10):
+        w = tongues(bed=.1, failure=revision, young=.2e6, stayPullN=2.5, stayStrengthN=20.)
+        rng = np.random.default_rng(0)
+        for i in range(30, 56):
+            for j in range(4, 12):
+                for k in (5, 6):       # the bed's top row and the tongue's bottom row
+                    bits = sum(1 << s for s in range(64) if (s & 3 < 2) == (k == 6) and rng.random() > .3)
+                    w.grid.clear(int(np.ravel_multi_index((i, j, k), (62, 16, 24))), bits)
+        reflect(w)
+        for _ in range(60):
+            w.tick()
+        assert tongue(w)[0] > 150.
+        take_back(w)
+        goal(w, 'release')
+        assert not len(w.stays())
+        goal(w, 'exchange', instrument='other')
+        goal(w, 'place', pose=pose([5., 3., 30.]))
+        for _ in range(200):
+            w.tick()
+        awake = 0
+        for _ in range(60):
+            w.tick()
+            awake += w.soft.report('sheet')['rounds'] > 0
+        assert awake == (60 if revision == 9 else 0), (revision, awake)
+        left[revision] = np.asarray(w.soft.deformed('sheet', places))
+    assert np.abs(left[10] - left[9]).max() < .05
+    goal(w, 'exchange', instrument='line')
+    assert bite(w)['effect'] == 'stay'
+    reach(w, [ROOT + 13.4, 3., TOP + 4.])
+    assert off_place(w) > 1.
+
+
 @pytest.mark.parametrize('height', [0., 6.])
 def test_tissue_is_found_where_it_is_as_by_the_wide_search(monkeypatch, height):
     """The search of the displaced elements finds the samples the rest-space search finds, in the same order."""

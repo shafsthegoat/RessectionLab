@@ -843,7 +843,7 @@
 
     std::int64_t maxElements = 8000;
     bool followHeld = false;
-    // A held layer rests once its tissue as a whole stands still: the root mean square travel by mass is below HELD_STILL_MM in
+    // A held layer (failure revision 10: any elastic one) rests once its tissue as a whole stands still: the root mean square travel by mass is below HELD_STILL_MM in
     // this tick and over the last three. A chip of a few samples in a crease of a flap goes on changing the corner of the bed it
     // bears on for ever, and kept two thousand elements awake.
     static bool held_still(const Region& R) {

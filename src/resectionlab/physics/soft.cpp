@@ -327,7 +327,7 @@ void check_soft_input(const SoftSceneInput& soft, const std::vector<std::uint16_
     if (soft.couplingRevision && (*soft.couplingRevision < 1 || *soft.couplingRevision > 3)) invalid("coupling revision");
     for (const auto k : {soft.couplingNormalNPerMm3, soft.couplingTangentialNPerMm3})
         if (k && (soft.couplingRevision.value_or(1) == 1 || !(*k > 0.) || !std::isfinite(*k))) invalid("coupling stiffness");
-    if (soft.failureRevision > 9) invalid("failure revision");
+    if (soft.failureRevision > 10) invalid("failure revision");
     const bool nonlinear = std::any_of(soft.regions.begin(), soft.regions.end(), [](const auto& g) { return g.ogden(); });
     if (soft.solverRevision >= 5 && !nonlinear)
         invalid("solver " + std::to_string(soft.solverRevision) + " requires an Ogden region");
@@ -521,13 +521,13 @@ Soft::Soft(std::shared_ptr<const Scene> scene, const MaterialGrid* grid)
     }
     params_.solverRevision = input->solverRevision;
     params_.contactRevision = input->contactRevision;
-    // A new world's failure policy: the scene's declaration, then RESECTIONLAB_NATIVE_FAILURE (1 to 9). Revision 1
+    // A new world's failure policy: the scene's declaration, then RESECTIONLAB_NATIVE_FAILURE (1 to 10). Revision 1
     // writes the model archive unwrapped, so its archives load as revision 1 like those of earlier worlds.
     if (input->failureRevision) params_.failureRevision = input->failureRevision;
     if (const char* policy = std::getenv("RESECTIONLAB_NATIVE_FAILURE"); policy && *policy) {
         const std::string value(policy);
-        if (value != "1" && value != "2" && value != "3" && value != "4" && value != "5" && value != "6" && value != "7" && value != "8" && value != "9") invalid("failure revision");
-        params_.failureRevision = static_cast<std::uint32_t>(value[0] - '0');
+        if (value != "10" && (value.size() != 1 || value[0] < '1' || value[0] > '9')) invalid("failure revision");
+        params_.failureRevision = static_cast<std::uint32_t>(std::stoul(value));
     }
     if (const char* delay = std::getenv("RESECTIONLAB_SOFT_PREPARE_DELAY_MS"))
         impl_->delayMs = std::clamp(std::atoi(delay), 0, 10000);
@@ -658,7 +658,7 @@ void Soft::set_parameters(const SoftParameters& p) {
     if (!(p.tolerance > 0.) || !std::isfinite(p.tolerance)) invalid("tolerance");
     if (p.maxIterations < 1 || p.contactRounds < 1 || p.maxElements < 1) invalid("iteration limits");
     if (p.workers < 1 || p.workers > 64) invalid("workers (1 to 64)");
-    if ((p.failureRevision < 2 || p.failureRevision > 9) &&
+    if ((p.failureRevision < 2 || p.failureRevision > 10) &&
         (p.failureRevision != 1 || params_.failureRevision != 1))
         invalid("failure revision");
     if (p.sheetRevision != 1 && p.sheetRevision != 2) invalid("sheet revision");
@@ -1224,17 +1224,21 @@ void Soft::after_hands(World& world, double dt) {
                 // linearisations, a period-two cycle of the field) is rest as well: the step returned, within 1e-9 mm,
                 // to the solution of two ticks before (both kept in the state's history) and moved under FLICKER_MM.
                 bool cycle = false;
+                // Failure revision 10: elastic tissue that nothing holds any more rests as held tissue does. A flap let go lay still on its
+                // bed but for eight nodes, .01 mm there and back every tick or round a loop of twelve, and those kept two and a half
+                // thousand elements in the solve for ever.
                 const bool held = impl_->held_layer(R);
-                if (!impl_->wakeRows && travel <= (held ? Impl::HELD_FLICKER_MM : Impl::FLICKER_MM) && R.history.size() >= 3 && R.history[0].size() == R.history[2].size()) {
+                const bool elastic = held || (params_.failureRevision >= 10 && R.ratios.empty() && !R.in->ogden());
+                if (!impl_->wakeRows && travel <= (elastic ? Impl::HELD_FLICKER_MM : Impl::FLICKER_MM) && R.history.size() >= 3 && R.history[0].size() == R.history[2].size()) {
                     double back = 0.;
                     for (std::size_t i = 0; i < R.history[0].size(); ++i)
                         back = std::max(back, std::fabs(R.history[0][i] - R.history[2][i]));
-                    cycle = back <= (held ? Impl::REST_MM : 1e-9);
+                    cycle = back <= (elastic ? Impl::REST_MM : 1e-9);
                 }
                 // Failure revision 6: a sheet has no creep to follow, so what is left below FLICKER_MM is contact flicker.
                 const bool flicker = params_.failureRevision >= 6 && R.ratios.empty() && R.mobile.empty() &&
                                      travel <= Impl::FLICKER_MM;
-                if (travel <= Impl::REST_MM || cycle || flicker || (held && params_.failureRevision >= 8 && impl_->held_still(R))) {
+                if (travel <= Impl::REST_MM || cycle || flicker || (elastic && params_.failureRevision >= 8 && impl_->held_still(R))) {
                     for (auto& v : R.v) v = 0.;
                     R.atRest = true;
                     R.restHeld = impl_->rowsAct &&
