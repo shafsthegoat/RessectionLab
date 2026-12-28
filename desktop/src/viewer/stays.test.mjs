@@ -5,7 +5,7 @@ import {Stays} from './stays.ts';
 
 test('a stay is drawn between the ends the engine reports, follows them, and goes when the engine drops it', () => {
   const parent = new THREE.Group(), stays = new Stays(), disposed = [];
-  const view = (rows, keys = [7]) => ({nativeWorldV1: {assembliesV1: [{instrument: 'cusa'}, {instrument: 'scalp_hook'}]},
+  const view = (rows, keys = [7]) => ({nativeWorldV1: {assembliesV1: [{instrument: 'cusa'}, {instrument: 'stay_suture'}]},
     staysV1: {width: 9, keys: new Int32Array(keys), rows: new Float64Array(rows)}});
   const dispose = object => disposed.push(object);
   stays.update(parent, view([0, 0, 0, 0, 0, 10, 8, 1, 1]), dispose);
@@ -18,4 +18,21 @@ test('a stay is drawn between the ends the engine reports, follows them, and goe
   assert.ok(second.visible);
   stays.update(parent, view([], []), dispose);
   assert.deepEqual([parent.children.length, disposed], [0, [group]]);
+});
+
+test('a scalp hook is a curved wire that bears on the tissue at its bend, with its shank along the pull and its line from the shank', () => {
+  const parent = new THREE.Group(), stays = new Stays();
+  const view = (...end) => ({nativeWorldV1: {assembliesV1: [{instrument: 'scalp_hook'}]},
+    staysV1: {width: 9, keys: new Int32Array([1]), rows: new Float64Array([1, 2, 3, ...end, 12, 1, 0])}});
+  const points = mesh => { mesh.updateMatrixWorld(true); const p = mesh.geometry.getAttribute('position');
+    return Array.from({length: p.count}, (_, i) => new THREE.Vector3().fromBufferAttribute(p, i).applyMatrix4(mesh.matrixWorld)); };
+  for (const end of [[1, 2, 63], [41, 2, 33], [1, -58, 3]]) {
+    stays.update(parent, view(...end), () => {});
+    const [line, hook] = parent.children[0].children, bite = new THREE.Vector3(1, 2, 3), tip = new THREE.Vector3(...end);
+    const pull = tip.clone().sub(bite).normalize(), at = points(hook).map(p => p.sub(bite));
+    assert.ok(at.every(p => p.dot(pull) > -.5 && p.dot(pull) < 10.5), 'the bend is at the bite and the shank lies along the pull');
+    assert.ok(Math.max(...at.map(p => p.clone().addScaledVector(pull, -p.dot(pull)).length())) < 2.3, 'slender');
+    const ends = points(line).map(p => p.clone().sub(tip).length());
+    assert.ok(Math.min(...ends) < .7 && Math.max(...points(line).map(p => p.sub(bite).length() < 9.5 ? 1 : 0)) === 0, 'the line runs from the shank to the bar');
+  }
 });
