@@ -1214,12 +1214,12 @@ const registeredOnly = new Set(['NO_REGISTERED_PIA', 'CORTEX_NOT_EXPOSED', 'NO_S
 export function siteFailure(slot: string, message: string): {refused: string} {
   return {refused: `The engine could not be asked where the ${handWord(slot)} tool can work: ${message}. Try again; the tool has not moved.`};
 }
-export function siteOutcome(slot: string, reply: SiteReply | null | undefined, roll: readonly number[] | null | undefined, native = false): {plan: BringPlan} | {refused: string} | null {
+export function siteOutcome(slot: string, reply: SiteReply | null | undefined, roll: readonly number[] | null | undefined, native = false, labels = true): {plan: BringPlan} | {refused: string} | null {
   if (reply?.status === 'refused') {
     const advice = refusalAdvice(reply.code, slot);
     if (advice) return {refused: `There is no clear way to the working point: ${reply.reason}. ${advice}`};
     if (!native && registeredOnly.has(reply.code)) return null;
-    if (native && registeredOnly.has(reply.code)) return {refused: `The physics world is not ready to say where the ${handWord(slot)} tool can work (${reply.reason}). Try again in a moment; the tool has not moved.`};
+    if (native && registeredOnly.has(reply.code)) return {refused: `The physics world is not ready to say where the ${handWord(slot)} tool can work${labels ? ` (${reply.reason})` : ''}. Try again in a moment; the tool has not moved.`};
     return {refused: `The engine refused the working point (${reply.code}): ${reply.reason}. The ${handWord(slot)} tool has not moved.`};
   }
   if (native && !reply) return {refused: `The engine gave no answer to where the ${handWord(slot)} tool can work. Try again; the tool has not moved.`};
@@ -1233,15 +1233,19 @@ export function siteOutcome(slot: string, reply: SiteReply | null | undefined, r
   if (plan && reply?.status === 'site' && !reply.surface) plan.offsetMm = reply.distanceFromPointMm;
   return plan ? {plan} : null;
 }
-/** What the card says on arriving at the working point: where it is and how far clear, and (native world) that the engine estimates a vessel on the way to it. */
-export function arrivalText(source: WorkingSource, clearMm: number, vesselVoxels?: number, surface?: string, yielding?: readonly string[], touchBackMm?: number, offsetMm?: number): string {
+/** What the card says on arriving at the working point: where it is and how far clear, and (native world) that the engine estimates a vessel on the way to it.
+ * Without `labels` (the unassisted display) it says only what the user did and the distance: no tissue, no authored site, nothing that is not in view. */
+export function arrivalText(source: WorkingSource, clearMm: number, vesselVoxels?: number, surface?: string, yielding?: readonly string[], touchBackMm?: number, offsetMm?: number, labels = true): string {
+  const vessel = labels && vesselVoxels ? ` · vessel estimated on the way to it (${vesselVoxels} voxels)` : '';
   // `offsetMm`: how far the registered site taken lies from the place the user pointed at. Past about one grid cell the tool is not at that place.
-  if ((offsetMm ?? 0) > bringLimits.saidOffsetMm) return `Brought to the nearest registered site, ${offsetMm!.toFixed(1)} mm from the place pointed at · steer to it by hand${vesselVoxels ? ` · vessel estimated on the way to it (${vesselVoxels} voxels)` : ''}`;
+  if ((offsetMm ?? 0) > bringLimits.saidOffsetMm) return `Brought to ${labels ? 'the nearest registered site,' : 'a surface'} ${offsetMm!.toFixed(1)} mm from the place pointed at · steer to it by hand${vessel}`;
   // Said as what the last Bring did: the note outlives the arrival, and the tool may have moved on.
-  const where = `Last Bring: at the working point · ${workingSourceText[source]}${surface ? ` (${surface})` : ''}`;
+  const from = labels ? workingSourceText[source] : source === 'registered-site' ? offsetMm === undefined ? 'surface nearby' : 'surface near the pointer'
+    : source === 'pointer' || source === 'last-tip' || source === 'other-tip' ? workingSourceText[source] : '';
+  const where = `Last Bring: at the working point${from && ` · ${from}`}${surface ? ` (${surface})` : ''}`;
   // A way that meets soft tissue ends at the first touch (the way in is narrower than the tool): it says what it touched and how far short of the point it stopped.
-  if (yielding?.length) return `${where} · stopped at first contact with ${yielding.join(', ')}, ${Math.round(clearMm)} mm short of the point: the way in is narrower than the tool${vesselVoxels ? ` · vessel estimated on the way to it (${vesselVoxels} voxels)` : ''}`;
-  return `${where} · ${Math.round(clearMm)} mm clear${vesselVoxels ? ` · vessel estimated on the way to it (${vesselVoxels} voxels)` : ''}`;
+  if (yielding?.length) return `${where} · stopped at first contact with ${yielding.join(', ')}, ${Math.round(clearMm)} mm short of the point: the way in is narrower than the tool${vessel}`;
+  return `${where} · ${Math.round(clearMm)} mm clear${vessel}`;
 }
 /** What a hand's memory keeps of where it worked, and what a failed Bring leaves of it: nothing a later action (a tool change, F) could reuse. */
 export function forgetWorking(memory: {last: Record<string, unknown>; anchor: Record<string, unknown>}, slot: string): void {

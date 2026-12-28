@@ -1235,7 +1235,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       const layers=owner.source.compartments;
       reply={...reply,surface:unassistedWords(layers)(reply.surface),yielding:reply.yielding&&unassistedNames(reply.yielding,layers)};
     }
-    const outcome=siteOutcome(slot,reply,roll,owner.run.log.started?.engine==='native');
+    const outcome=siteOutcome(slot,reply,roll,owner.run.log.started?.engine==='native',!unassisted());
     return outcome&&'refused' in outcome?{refused:cardWords(owner.source.compartments)(outcome.refused)}:outcome;
   }
   /** Ask the engine what the hand is touching, and with `space` (the user's request) the working space about its axis at its tip; what it names is kept under the pose asked in. */
@@ -1351,7 +1351,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       const at=result.plan??planned.plan;
       const tip=handNow(owner,slot)?.position;
       const distance=Math.hypot(...(tip??at.standoff.position).map((v,i)=>v-at.point[i]));
-      if(result.ok&&handNotes.current.take(slot,result.note?{text:result.note,tone:'none'}:{text:arrivalText(at.source,distance,at.vesselVoxels,at.surface,at.yielding,at.touchBackMm,at.pointed?at.offsetMm:undefined),tone:'effect'},performance.now()))setNotesVersion(n=>n+1);
+      if(result.ok&&handNotes.current.take(slot,result.note?{text:result.note,tone:'none'}:{text:arrivalText(at.source,distance,at.vesselVoxels,at.surface,at.yielding,at.touchBackMm,at.pointed?at.offsetMm:undefined,!unassisted()),tone:'effect'},performance.now()))setNotesVersion(n=>n+1);
       return result.ok;
     }finally{job.finish();}
   }

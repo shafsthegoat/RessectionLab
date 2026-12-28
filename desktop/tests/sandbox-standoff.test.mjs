@@ -2,9 +2,11 @@
 // (src/sandbox.ts, src/live-manipulation.ts projectToPane): pure geometry and sequences against a fake engine port.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {readFileSync} from 'node:fs';
 import {Quaternion,Vector3} from 'three';
 import {approachFor,bringLimits,bringWithApproaches,markPointed,goalNote,bringToStandoff,changeTool,depthCue,latchContact,exteriorPlacement,heldWhat,handKeys,holdingText,orientAlong,placementHops,planBring,plainReason,
-  refusalSentence,sandboxHotkey,shaftAxis,siteBringPlan,arrivalText,siteOutcome,siteFailure,contactText,restContactNote,contactAskNeeded,toolMoved,forgetWorking,siteQuestion,standoffGap,standoffPose,strokeCard,workingPoint} from '../src/sandbox.ts';
+  refusalSentence,sandboxHotkey,shaftAxis,siteBringPlan,arrivalText,siteOutcome,siteFailure,contactText,restContactNote,contactAskNeeded,toolMoved,forgetWorking,siteQuestion,standoffGap,standoffPose,strokeCard,workingPoint,workingSourceText} from '../src/sandbox.ts';
+import {unassistedWords} from '../src/field-display.ts';
 import {microscopeBasis,projectToPane} from '../src/live-manipulation.ts';
 
 const dist=(a,b)=>Math.hypot(...a.map((v,i)=>v-b[i]));
@@ -575,4 +577,34 @@ test('a registered site beside the pointed place is not called the working point
   // Within a grid cell of the pointed place it is the working point, and a pointed surface is the place itself whatever it was snapped by.
   assert.equal(arrivalText('registered-site',4,undefined,undefined,undefined,undefined,1),'Last Bring: at the working point · registered cortex site · 4 mm clear');
   assert.equal(siteOutcome('right',{...reply,surface:'Cerebral cortex'},null,true).plan.offsetMm,undefined);
+});
+
+test('unassisted, no Bring sentence names a parenchymal label or a vessel that is only estimated; assisted, they stay',()=>{
+  // The label table the scene is built from: [name, material, display kind, , role].
+  const table=readFileSync(new URL('../../src/resectionlab/surgical_host_rehearsal.py',import.meta.url),'utf8');
+  const rows=[...table.matchAll(/^    \('([^']+)', '([^']+)', '([^']+)', '#[0-9a-f]{6}', '([^']+)', /gm)].map(([,name,kind,displayKind,role])=>({name,kind,displayKind,role}));
+  const hidden=rows.filter(row=>unassistedWords(rows)(row.name)!==row.name);
+  assert.ok(hidden.length>=7&&hidden.some(row=>row.kind==='tumor')&&hidden.some(row=>row.role==='cortex')&&hidden.every(row=>row.kind!=='vessel'),JSON.stringify(hidden));
+  const spaced=word=>word.replace(/_/g,' ').replace(/([a-z])([A-Z])/g,'$1 $2').toLowerCase();
+  const names=new Set(hidden.flatMap(row=>[row.name.toLowerCase(),spaced(row.role),spaced(row.displayKind)]));
+  const leaks=text=>[...names].filter(name=>text.toLowerCase().includes(name)).concat(/vessel|voxel|registered|prepared|planned/i.exec(text)?.[0]??[]);
+  const site={status:'site',siteRasMm:[1,2,3],outwardRasUnit:[0,0,1],approachRasUnit:[0,0,1],distanceFromPointMm:.4,veinEstimateVoxels:45};
+  const plan=siteOutcome('right',site,null,true,false).plan;
+  const say=(source,labels,offsetMm,yielding)=>arrivalText(source,4,45,undefined,yielding,undefined,offsetMm,labels);
+  for(const source of Object.keys(workingSourceText))for(const offsetMm of [undefined,.4,3.9])for(const yielding of [undefined,['brain']]){
+    const text=say(source,false,offsetMm,yielding);
+    assert.deepEqual(leaks(text),[],text);
+    assert.doesNotMatch(text,/undefined| ·  |· ·/);
+  }
+  assert.equal(say(plan.source,false,plan.offsetMm),'Last Bring: at the working point · surface near the pointer · 4 mm clear');
+  assert.equal(say(plan.source,false),'Last Bring: at the working point · surface nearby · 4 mm clear','without a pointer it claims none');
+  assert.equal(say(plan.source,false,3.9),'Brought to a surface 3.9 mm from the place pointed at · steer to it by hand');
+  assert.equal(arrivalText('pointer',4,45,'Scalp skin',undefined,undefined,undefined,false),'Last Bring: at the working point · pointed surface (Scalp skin) · 4 mm clear');
+  assert.equal(say('registered-site',true),'Last Bring: at the working point · registered cortex site · 4 mm clear · vessel estimated on the way to it (45 voxels)');
+  // A world that is not ready answers with the reason of the registered-site search, which names what lies under the dura.
+  for(const code of ['NO_REGISTERED_PIA','CORTEX_NOT_EXPOSED','NO_SITE_NEAR']){
+    const refusal=labels=>siteOutcome('right',{status:'refused',code,reason:'the dura is closed: the cortex is not exposed'},null,true,labels).refused;
+    assert.deepEqual(leaks(refusal(false)),[],refusal(false));
+    assert.match(refusal(true),/\(the dura is closed: the cortex is not exposed\)/);
+  }
 });
