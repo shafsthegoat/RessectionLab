@@ -731,6 +731,17 @@ def compare_identities(first, second, labels, issues, place):
                                "gridOnlyBits": a & ~b, "otherOnlyBits": b & ~a})
 
 
+def collateral_net_loss(first, last, volume, lesion):
+    """Non-lesion material no longer in place between two checkpoints, per label (mm3): carried out, aspirated, or
+    cleared from the grid with no observed exit (drill dust, punch bites, other cuts). The last part is also in the
+    unresolved row; it is returned by itself so a reader can separate confirmed exits from unobserved ones."""
+    unseen = (np.asarray(last["clearedUnresolvedByLabel"]) - np.asarray(first["clearedUnresolvedByLabel"])) * volume
+    exits = (last["rows"][EXTRACTED] + last["rows"][ASPIRATED]
+             - first["rows"][EXTRACTED] - first["rows"][ASPIRATED]) * volume
+    return tuple({i: n for i, n in enumerate(amounts) if i and i not in lesion}
+                 for amounts in (exits + unseen, unseen))
+
+
 def json_default(value):
     if isinstance(value, np.ndarray):
         return value.tolist()
@@ -944,10 +955,8 @@ def run(args):
                   scoringSeconds=scoring_time, nativeTickSeconds=sum(tick_times) / 1000)
     report["completeModelledLesionRemoval"] = bool(report["digestMatches"] and not issue_ticks and
                                                    report["checkpoints"][-1]["noResidualLesionSamplesAtTick"])
-    baseline_rows = report["checkpoints"][0]["rows"]
-    last = report["checkpoints"][-1]["rows"]
-    loss = (last[EXTRACTED] + last[ASPIRATED] - baseline_rows[EXTRACTED] - baseline_rows[ASPIRATED]) * volume
-    report["collateralNetLossMm3"] = {i: n for i, n in enumerate(loss) if i and i not in lesion}
+    report["collateralNetLossMm3"], report["collateralUnobservedExitMm3"] = collateral_net_loss(
+        report["checkpoints"][0], report["checkpoints"][-1], volume, lesion)
     report["phaseRemovalRates"] = []
     for left, right in zip(sorted(marks), sorted(marks)[1:]):
         active_minutes = (active_ticks[right] - active_ticks[left]) / (rate * 60)

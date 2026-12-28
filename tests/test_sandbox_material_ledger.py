@@ -7,7 +7,8 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from sandbox_material_ledger import (ASPIRATED, ATTACHED, EXTRACTED, LOOSE, TRANSIT, UNRESOLVED,
-                                       Geometry, Ledger, Volume, families, rigid_inventory, write_maps)
+                                       Geometry, Ledger, Volume, collateral_net_loss, families, rigid_inventory,
+                                       write_maps)
 from resectionlab import physics_world
 
 
@@ -214,3 +215,23 @@ def test_plan_files_declare_ras_geometry(tmp_path):
         region = Volume.load(path)
         np.testing.assert_array_equal(region.mask, mask)
         assert region.contains(np.array([[10.5, -2.25, 6.], [10., -2.25, 6.]])).tolist() == [True, False]
+
+
+def test_cut_material_with_no_observed_exit_is_collateral_loss(scene):
+    _, _, labels = scene
+    proxy, ledger, publication = setup(scene)
+    publish(proxy, ledger, publication, 1)
+    first = ledger.score(proxy, 1, hands())
+    proxy.world.grid.clear(cell(labels, (1, 2, 2)), (1 << 64) - 1)  # drilled bone: nothing carries it out
+    publish(proxy, ledger, publication, 2)
+    loss, unseen = collateral_net_loss(first, ledger.score(proxy, 2, hands()), 1 / 64, [2])
+    assert loss[3] == unseen[3] == 1.
+    assert loss[1] == 0.
+
+
+def test_recorded_drill_and_punch_take_no_longer_reads_zero():
+    # K3 148-flat, 17,261 ticks: 5,181 skull samples of 1/64 mm3 cleared, none carried out or aspirated.
+    first = {"rows": np.zeros((6, 5), np.int64), "clearedUnresolvedByLabel": np.zeros(5, np.int64)}
+    last = {"rows": np.zeros((6, 5), np.int64), "clearedUnresolvedByLabel": np.array([0, 0, 0, 0, 5181])}
+    loss, unseen = collateral_net_loss(first, last, 1 / 64, [2])
+    assert loss[4] == unseen[4] == 80.953125
