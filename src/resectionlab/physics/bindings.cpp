@@ -1216,7 +1216,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 return py::dict(py::arg("iterations")=k.iterations, py::arg("drifts")=k.drifts,
                                 py::arg("pairTests")=k.pairTests, py::arg("passMax")=k.passMax,
                                 py::arg("impulses")=k.impulses, py::arg("corrections")=k.corrections,
-                                py::arg("culled")=k.culled);
+                                py::arg("culled")=k.culled, py::arg("lookups")=k.lookups, py::arg("searches")=k.searches);
             })
             .def("remove", &Rigid::remove)
             .def("load", [vec](Rigid& r, std::uint32_t id, Triple f, Triple t) { r.load_body(id, vec(f), vec(t)); },
@@ -1302,6 +1302,11 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 for (const auto& [label, n] : a.crumbs_aspirated()) taken[py::int_(label)] = n;
                 return py::make_tuple(loose, taken);
             })
+            .def("start_islands", [](const Attach& a, World& w) {   // [(cell, island, samples as bits)]
+                py::list out;
+                for (const auto& [cell, i] : a.islands(*w.find<MaterialGrid>())) out.append(py::make_tuple(cell, i.id, i.bits));
+                return out;
+            }, py::arg("world"))
             .def("report", [](const Attach& a) {
                 const auto& r = a.report();
                 py::dict d;
@@ -1890,6 +1895,17 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 d["flatPunchNPerMm"] = g.punch;
                 d["flatPunchRatio"] = g.punch > 0. ? g.stiffness/g.punch : 0.;
                 d["tensileStrain"] = g.strain; d["tearStrain"] = g.tearLimit;
+                if (!g.layers.empty()) {
+                    py::list layers;
+                    for (const auto& l : g.layers) {
+                        py::dict x;
+                        x["body"] = l.body; x["material"] = l.material; x["clampN"] = l.share*g.clamp; x["friction"] = l.friction;
+                        x["stiffnessNPerMm"] = l.stiffness; x["tangentialN"] = l.tangential;
+                        x["reactionN"] = vec_tuple(l.reaction); x["demandN"] = vec_tuple(l.demand);
+                        layers.append(x);
+                    }
+                    d["layers"] = layers;
+                }
                 if (const auto* p = a.attached(parse_slot(slot))) {
                     d["holding"] = true; d["kind"] = "placed"; d["instrument"] = p->instrument;
                     d["reactionN"] = vec_tuple(p->reaction); d["placedId"] = p->id;
