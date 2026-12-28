@@ -1,0 +1,216 @@
+"""Post-take scoring with native material, synthetic poses and explicit loss events."""
+from pathlib import Path
+import sys
+
+import numpy as np
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from sandbox_material_ledger import (ASPIRATED, ATTACHED, EXTRACTED, LOOSE, TRANSIT, UNRESOLVED,
+                                       Geometry, Ledger, Volume, families, rigid_inventory, write_maps)
+from resectionlab import physics_world
+
+
+@pytest.fixture
+def scene():
+    native = physics_world.module()
+    if native is None:
+        pytest.skip(physics_world.unavailable_reason())
+    labels = np.zeros((8, 8, 8), dtype=np.uint16)
+    labels[1:6, 1:6, 1:6] = 1
+    labels[2, 2, 2:5] = 2
+    labels[1, 2, 2] = 3  # bone in the frozen head mask
+    labels[7, 7, 7] = 2  # disconnected island at the start
+    table = [{"id": i, "material": name, "densityKgPerM3": 1000.}
+             for i, name in enumerate(("soft_tissue", "tumor", "bone"), 1)]
+    material = {"subSamplesPerAxis": 4, "bandMm": 2., "pialDistanceQuantumMm": 0., "law": "none",
+                "declarationJson": "{}", "piaCells": np.zeros(0, np.int64),
+                "piaValues": np.zeros((0, 64), np.int8), "startEmptied": np.zeros(0, np.int64),
+                "startCells": np.zeros(0, np.int64), "startMasks": np.zeros(0, np.uint64), "startRemovedByLabel": {}}
+    world = native.World(native.Scene(labels, np.eye(4), table, [], material))
+    return native, world, labels
+
+
+class ScoringWorld:
+    """Keep grid data and the rigid archive native. Inject explicit effect/pose fixtures."""
+
+    def __init__(self, world):
+        self.world = world
+        self.grid = world.grid
+        self.grasp = self.fluid = self.soft = None
+        self.cutting = self.attach = self.rigid = self
+        self.pose = (2., 2., 2.)
+        self.asleep = False
+        self.tool_samples = 0
+        self.crumb = []
+        self.crumb_sucked = {}
+
+    def snapshot(self):
+        return self.world.snapshot()
+
+    @property
+    def ticks(self):
+        return self.world.ticks
+
+    def state(self, body):
+        return dict(self.world.rigid.state(body), position=self.pose, asleep=self.asleep)
+
+    def ledger(self):
+        return {"removedByLabel": {2: self.tool_samples}, "removedByFlag": {"suction": self.tool_samples},
+                "lacerated": {}, "vesselCut": []}
+
+    def hand(self, slot):
+        count = self.tool_samples if slot == "right" else 0
+        return {"law": "fragmentation" if count else None, "removedSubSamples": count}
+
+    def crumbs(self):
+        return self.crumb, self.crumb_sucked
+
+    def tool_shape(self, slot):
+        return {"suctionMouth": True} if slot == "right" else {}
+
+
+def cell(label, xyz):
+    return np.ravel_multi_index(xyz, label.shape)
+
+
+def hands(held=0):
+    return [{"slot": "left", "instrument": "forceps", "inserted": True, "heldBody": held},
+            {"slot": "right", "instrument": "CUSA", "inserted": True, "heldBody": 0}]
+
+
+def setup(scene, regions=None):
+    native, world, labels = scene
+    proxy = ScoringWorld(world)
+    geometry = Geometry(labels, np.eye(4), [3], Volume(labels != 0, np.eye(4)))
+    return proxy, Ledger(proxy, geometry, np.array([0., 1000., 1000., 1000.]), regions or {}), native.Publication()
+
+
+def publish(world, ledger, publication, tick, grasped=0, outcomes=()):
+    world.world.publish(publication, tick, True)
+    ledger.update(world, {"outcomes": outcomes}, publication.take(), hands(grasped))
+
+
+def test_shared_source_cell_held_outside_then_reentry(scene, monkeypatch):
+    import sandbox_material_ledger as scorer
+    native, world, labels = scene
+    proxy, ledger, publication = setup(scene)
+    body_id = 1 << 20
+    source = cell(labels, (2, 2, 2))
+    island = ledger.score(proxy, 0, hands(), full=True)
+    assert island["rows"][LOOSE, 2] == 64
+    assert island["startIslandSamplesStillInGrid"] == 64
+    assert island["issues"] == []
+    # The native shared-cell law has assigned the complete kept mask to one
+    # body. Scoring must never count a second copy as attached.
+    world.grid.clear(source, (1 << 11) - 1)
+    world.rigid.make_body_from_cells(body_id, [int(source)], {2: 1000.})
+    archived, poses = rigid_inventory(families(world.snapshot())["rigid"])
+    assert archived[body_id][source].bit_count() == 53
+    assert tuple(world.rigid.state(body_id)["position"]) == poses[body_id]["position"]
+
+    def fixture_pose(entry):
+        cells, poses = rigid_inventory(entry)
+        return cells, {body: dict(pose, position=proxy.pose, asleep=proxy.asleep) for body, pose in poses.items()}
+
+    monkeypatch.setattr(scorer, "rigid_inventory", fixture_pose)
+    proxy.pose = (20., 2., 2.)
+    publish(proxy, ledger, publication, 1, grasped=body_id)
+    held = ledger.score(proxy, 1, hands(body_id), full=True)
+    assert held["rows"][:, 2].tolist() == [128, 64, 53, 0, 0, 11]
+    assert held["bodies"][body_id]["insideSamples"] == 0
+    assert held["issues"] == []
+    proxy.asleep = True
+    released = ledger.score(proxy, 2, hands(), full=True)
+    assert released["rows"][:, 2].tolist() == [128, 64, 0, 53, 0, 11]
+    assert released["issues"] == []
+    proxy.pose = (1., 2., 2.)
+    reentered = ledger.score(proxy, 3, hands(), full=True)
+    assert reentered["rows"][:, 2].tolist() == [128, 117, 0, 0, 0, 11]
+    assert reentered["bodies"][body_id]["insideBoneCells"] == {"looseInside": {2: 53}}
+    assert reentered["issues"] == []
+    # Swap identities without changing their count.
+    ledger.rows[source] = (body_id, (ledger.rows[source][1] ^ 1) ^ (1 << 11))
+    broken = ledger.score(proxy, 4, hands(), full=True)
+    issues = [r for r in broken["issues"] if r["place"] == "published body cells"]
+    assert issues == [{"label": 2, "place": "published body cells", "body": body_id,
+                       "cell": source, "gridOnlyBits": 1 << 11, "otherOnlyBits": 1}]
+
+
+def test_crumb_and_physically_aspirated_cell_once_with_local_map(scene, tmp_path, monkeypatch):
+    import sandbox_material_ledger as scorer
+    _, world, labels = scene
+    clipped = np.zeros(labels.shape, bool)
+    clipped[2, 2, 2:4] = True
+    proxy, ledger, publication = setup(scene, {"target": Volume(clipped, np.eye(4))})
+    monkeypatch.setattr(scorer, "attachment_inventory", lambda _: ((), proxy.crumb.copy(), proxy.crumb_sucked.copy()))
+    aspirated = cell(labels, (2, 2, 2))
+    crumb_source = cell(labels, (2, 2, 3))
+    world.grid.clear(aspirated, (1 << 64) - 1)
+    proxy.tool_samples = 64
+    publish(proxy, ledger, publication, 1, outcomes=[
+        {"slot": "right", "effect": "fragmentation", "removedByLabel": {2: 64}},
+    ])
+    world.grid.clear(crumb_source, 1)
+    proxy.crumb = [(cell(labels, (2, 3, 3)), 2, 1)]
+    publish(proxy, ledger, publication, 2)
+    result = ledger.score(proxy, 2, hands(), full=True)
+    assert result["rows"][:, 2].tolist() == [127, 65, 0, 0, 64, 0]
+    assert result["issues"] == []
+    assert result["aspiratedByInstrument"] == {"CUSA": {2: 64}}
+    volumes = write_maps(tmp_path, ledger, 2, result["maps"])
+    assert volumes["target"]["original"][2] == 128
+    assert volumes["target"]["knownResidual"][2] == 63
+    assert volumes["target"]["uncertainSource"][2] == 1
+
+    proxy.crumb, proxy.crumb_sucked = [], {2: 1}
+    publish(proxy, ledger, publication, 3)
+    result = ledger.score(proxy, 3, hands(), full=True)
+    assert result["rows"][:, 2].tolist() == [127, 64, 0, 0, 65, 0]
+    assert result["aspiratedByInstrument"] == {"CUSA": {2: 65}}
+    assert result["issues"] == []
+
+    proxy.crumb = [(crumb_source, 2, 2)]  # duplicated or invented material
+    assert any(i["place"] == "cleared grid attribution" for i in ledger.score(proxy, 4, hands())["issues"])
+
+
+def test_fractional_roi_is_evaluated_at_sample_centres(scene, tmp_path):
+    _, _, labels = scene
+    affine = np.diag([.25, 1., 1., 1.])
+    affine[0, 3] = 1.625
+    mask = np.zeros((4, 8, 8), bool)
+    mask[0, 2, 2] = True
+    proxy, ledger, _ = setup(scene, {"target": Volume(mask, affine)})
+    result = ledger.score(proxy, 0, hands(), full=True)
+    volumes = write_maps(tmp_path, ledger, 0, result["maps"])
+    assert volumes["target"]["original"][2] == 16
+    assert volumes["target"]["knownResidual"][2] == 16
+
+
+def test_tally_keeps_both_labels_and_checks_archive_schema(scene):
+    _, world, _ = scene
+    archive = world.snapshot()
+    assert "materialGrid" in families(archive)
+    with pytest.raises(ValueError, match="unsupported native world archive"):
+        families(b"bad!" + archive[4:])
+    with pytest.raises(ValueError, match="truncated"):
+        families(archive[:-7])
+
+
+def test_plan_files_declare_ras_geometry(tmp_path):
+    import nibabel as nib
+
+    mask = np.zeros((2, 3, 4), np.uint8)
+    mask[1, 1, 2] = 1
+    affine = np.diag([.5, .75, 1., 1.])
+    affine[:3, 3] = [10., -3., 4.]
+    npz = tmp_path / "residual.npz"
+    np.savez(npz, mask=mask, affine=affine)
+    nii = tmp_path / "target.nii.gz"
+    image = nib.Nifti1Image(mask, affine)
+    image.header.set_xyzt_units("mm")
+    nib.save(image, nii)
+    for path in (npz, nii):
+        region = Volume.load(path)
+        np.testing.assert_array_equal(region.mask, mask)
+        assert region.contains(np.array([[10.5, -2.25, 6.], [10., -2.25, 6.]])).tolist() == [True, False]
