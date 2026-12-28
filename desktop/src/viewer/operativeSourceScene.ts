@@ -2231,7 +2231,7 @@ export class OperativeSourceScene {
           ...Array.from(this.freeBodies.drawn.values()).flatMap(body => body.meshes)];
         const others = covers.filter((m): m is THREE.Mesh => !!m?.visible);
         return {outward: this.outwardRas.toArray() as Point3, others: others.map(m => surface(m, false)),
-          walls: bone.map(w => surface(w.piece.mesh, true))};
+          boundedSearch:!useReference('bone-inspection-rays'), walls: bone.map(w => surface(w.piece.mesh, true))};
       }
     }
     if (!cortical || !mb || !wall?.geometry.index) return null;
