@@ -79,7 +79,7 @@ const keyName = name => {
   if (!Object.hasOwn(KEYS, n)) throw new Refused(`There is no such key. Keys: ${Object.keys(KEYS).join(' ')}`);
   return n;
 };
-const LIMITS = {actS: 5, hardS: 15, moveS: 4, maxPx: 250, hardPx: 600, feedMm: 15, hardMm: 40, keepMs: 3000, hardKeepMs: 10000, staleS: 30, hardStaleS: 120, pointerPxPerS: 1500, strokePxPerS: 25,
+const LIMITS = {actS: 5, hardS: 15, handsS: 60, moveS: 4, maxPx: 250, hardPx: 600, feedMm: 15, hardMm: 40, keepMs: 3000, hardKeepMs: 10000, staleS: 30, hardStaleS: 120, pointerPxPerS: 1500, strokePxPerS: 25,
   steerMmPerS: 5,   // the app's own steering speed (docs/desktop-workflow.md)
   sinceLook: .03};   // the part of the field that may look different from the picture a command was decided on: a tool that has moved, a view, blood
 
@@ -633,11 +633,50 @@ if (!isMainThread && workerData?.pictures) parentPort.on('message', ({id, bits, 
   } catch (error) { parentPort.postMessage({id, error: String(error.message ?? error)}); }
 });
 
+// ---- two hands from a file ---------------------------------------------------------------------------------------------------------
+const HAND_FIELDS = {end: ['v', 'source', 'slot', 'seq', 'tMs', 'kind']};
+HAND_FIELDS.sample = [...HAND_FIELDS.end, 'position', 'quaternion', 'jawOpeningMm', 'active', 'action'];
+HAND_FIELDS.take = [...HAND_FIELDS.end, 'position', 'quaternion', 'jawOpeningMm', 'active', 'mapping', 'speedMmPerSecond'];
+/** The rows of a two-hands file (v1, sandbox-hand-stream.cjs), or a refusal: whatever is not in that contract does not get to the page, so a file cannot
+ * place a hand, change a tool or press anything else. `used`: the last seq of each source and hand, which the page does not take twice. */
+function handRows(rows, used = new Map()) {
+  if (!Array.isArray(rows) || !rows.length || rows.length > 20000) throw new Refused('hands wants the rows of a two-hands file, 1 to 20000 of them');
+  const last = new Map(), wrong = (i, text) => { throw new Refused(`Row ${i + 1} of the hands file: ${text}`); }, list = (a, n) => Array.isArray(a) && a.length === n && a.every(Number.isFinite);
+  let before = 0;
+  rows.forEach((r, i) => {
+    if (!r || typeof r !== 'object' || !Object.hasOwn(HAND_FIELDS, r.kind ?? '')) wrong(i, 'kind is take, sample or end');
+    const other = Object.keys(r).find(key => !HAND_FIELDS[r.kind].includes(key));
+    if (other) wrong(i, `${r.kind} has no ${JSON.stringify(other).slice(0, 40)}; it has ${HAND_FIELDS[r.kind].join(', ')}`);
+    if (r.v !== 1 || !['left', 'right'].includes(r.slot) || typeof r.source !== 'string' || !r.source || r.source.length > 40) wrong(i, 'v is 1, slot is left or right, source is a name');
+    if (!Number.isFinite(r.tMs) || r.tMs < before) wrong(i, 'tMs is in ms and never goes back');
+    before = r.tMs;
+    const key = r.source + ' ' + r.slot, above = last.get(key) ?? used.get(key) ?? 0;
+    if (!Number.isSafeInteger(r.seq) || r.seq <= above) wrong(i, `seq of ${key} goes on from ${above}`);
+    if (!last.has(key) && r.kind !== 'take') wrong(i, `${key} begins with a take`);
+    last.set(key, r.seq);
+    if (r.kind === 'end') return;
+    if (r.kind === 'take' ? r.active !== false || r.jawOpeningMm !== null : typeof r.active !== 'boolean' || !(r.jawOpeningMm === null || r.jawOpeningMm >= 0)) wrong(i, r.kind === 'take' ? 'a take is neutral: active false, jawOpeningMm null' : 'active is true or false, jawOpeningMm a number or null');
+    if (!(r.kind === 'take' && r.position === undefined && r.quaternion === undefined) && !(list(r.position, 3) && list(r.quaternion, 4) && Math.abs(Math.hypot(...r.quaternion) - 1) < .001)) wrong(i, 'position is [x, y, z] in mm, quaternion a unit [x, y, z, w]');
+    if (r.action !== undefined && (r.active || !['take', 'release', 'extract'].includes(r.action))) wrong(i, 'action is take, release or extract, with active false');
+  });
+  return rows;
+}
+/** What the operator is told of a stream, with nothing left out: each hand's receipts in order, equal ones together as [first seq, last seq]; a pose only where a hand was taken. */
+function handReceipts(receipts) {
+  const out = [], open = {};
+  for (const {source, slot, seq, status, position, quaternion} of receipts) {
+    const run = open[slot];
+    if (run && run.source === source && run.status === status && status !== 'anchored') { run.seq[1] = seq; run.count++; continue; }
+    out.push(open[slot] = {source, slot, seq: [seq, seq], count: 1, status, ...(status === 'anchored' ? {position, quaternion} : {})});
+  }
+  return out;
+}
+
 // ---- the bridge ------------------------------------------------------------------------------------------------------------------
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 /** The commands and what each may be told; `ALWAYS` goes with any that acts. */
 const COMMANDS = {observe: ['pointer'], act: ['events', 'maxS'], tipTo: ['hand', 'x', 'y', 'tolPx', 'maxS', 'maxPx'], feed: ['hand', 'key', 'until', 'maxS', 'maxMm'],
-  stroke: ['hand', 'path', 'apply', 'feed', 'through', 'pxPerS', 'tolPx', 'maxS', 'maxPx'], hold: ['hand', 'keys', 'ms', 'through'], cancel: [], end: []};
+  stroke: ['hand', 'path', 'apply', 'feed', 'through', 'pxPerS', 'tolPx', 'maxS', 'maxPx'], hold: ['hand', 'keys', 'ms', 'through'], hands: ['rows', 'maxS'], cancel: [], end: []};
 const ALWAYS = ['keep', 'keepMs', 'staleS'];
 /** What an operator is told of a fault of this bridge. The fault itself is in the record. */
 const FAULTS = {json: 'That command is not JSON.', window: 'The window did not answer (code window). What was held has been let go; look again.', picture: 'No picture could be taken (code picture). Look again.'};
@@ -646,13 +685,17 @@ const REACHED = /^(done|reached|contact: |already )/;
 
 /** Serve one operator until `end`, the session's time or `idleS` without a command. `h`: {js, send, mouse, capture, size: [w, h], over: () => boolean}:
  * `send` a trusted key or wheel event, `mouse` one of Electron's own mouse events, which keep the field's pointer capture as a hand's do. */
-async function serve(h, {dir, record = dir + '-record', idleS = 900, display = null}) {
+async function serve(h, {dir, record = dir + '-record', idleS = 900, display = null, play = null}) {
   const {js, send, mouse, capture, size: [width, height], over} = h, q = JSON.stringify, now = () => performance.now();
   for (const name of ['in', 'out', 'obs']) fs.mkdirSync(path.join(dir, name), {recursive: true});
   fs.mkdirSync(record, {recursive: true});
-  const file = (...parts) => path.join(dir, ...parts), put = (target, value) => { fs.writeFileSync(target + '.part', JSON.stringify(value) + '\n'); fs.renameSync(target + '.part', target); };
-  const note = row => fs.appendFileSync(path.join(record, 'operator-log.jsonl'), JSON.stringify(row) + '\n');   // everything, for a reviewer
-  const tell = row => fs.appendFileSync(file('operator-log.jsonl'), JSON.stringify(row) + '\n');                // what the operator did and was shown
+  // This process also carries every pose and command of the app, and the drive can take hundreds of ms: files are written beside it, one after the other in the order asked.
+  let writing = Promise.resolve();
+  const later = job => { const done = writing.then(job); writing = done.catch(error => { report.faults.push({fault: 'write', error: String(error?.stack ?? error).slice(0, 1200)}); }); return done; };
+  const file = (...parts) => path.join(dir, ...parts), put = (target, value) => { const body = JSON.stringify(value) + '\n'; return later(async () => { await fs.promises.writeFile(target + '.part', body); await fs.promises.rename(target + '.part', target); }); };
+  const append = (target, row) => { const body = JSON.stringify(row) + '\n'; later(() => fs.promises.appendFile(target, body)).catch(() => {}); };
+  const note = row => append(path.join(record, 'operator-log.jsonl'), row);   // everything, for a reviewer
+  const tell = row => append(file('operator-log.jsonl'), row);                // what the operator did and was shown
   /** An answer, or an error when none comes: a window that hangs must not hold a command, and with it a key, for ever. */
   const answered = (promise, ms, what) => { let timer; return Promise.race([promise, new Promise((_, no) => { timer = setTimeout(() => no(Error(`no answer in ${ms} ms: ${what}`)), ms); })]).finally(() => clearTimeout(timer)); };
   const eyes = call => answered(js(`window.__operatorEyes.${call}`), 5000, call), picture = () => answered(capture(), 8000, 'capture'), clockNow = () => eyes('seconds()').catch(() => null);
@@ -661,7 +704,8 @@ async function serve(h, {dir, record = dir + '-record', idleS = 900, display = n
   const fault = (code, error, seq) => { const row = {fault: code, seq, at: new Date().toISOString(), error: String(error?.stack ?? error).slice(0, 1200)}; report.faults.push(row); note(row); return FAULTS[code]; };
 
   // --- the end of the command in hand: whatever ends it lets go at once, and nothing of it is sent after that ---
-  let halted = null, deadline = Infinity, inHand = false, letting = null;
+  let halted = null, deadline = Infinity, inHand = false, letting = null, streaming = false;
+  const handSeq = new Map();   // the last seq the page has had of each source and hand
   const halt = reason => { if (halted === null) { halted = reason; far = went?.(); letting = letGo(); } };
   const check = () => {
     if (halted === null && over()) halt('the session time is over');
@@ -768,6 +812,7 @@ async function serve(h, {dir, record = dir + '-record', idleS = 900, display = n
   const letGo = async (keep = []) => {
     const rank = name => POWER.includes(name) ? 0 : ['shift', 'alt'].includes(name) ? 2 : 1, list = [...down.keys()].filter(name => !keep.includes(name)).sort((a, b) => rank(a) - rank(b));
     release();
+    if (streaming) await js(`window.__sandboxHandPlayer?.stop(${q(halted ?? 'let go')})`).catch(error => fault('window', error));   // both hands of a stream end where they are
     for (const name of list) await keyUp(name);
     return list;
   };
@@ -1004,6 +1049,37 @@ async function serve(h, {dir, record = dir + '-record', idleS = 900, display = n
   };
   const px = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
   const moves = {
+    /** Two hands from a file, played in the page on the page's own clock. The operator does not look meanwhile; the bridge does, as during any other command. */
+    async hands({rows, maxS = LIMITS.hardS, keep}, row) {
+      handRows(rows, handSeq);
+      const seconds = rows.at(-1).tMs / 1000;
+      if (seconds > maxS) throw new Refused(`The file lasts ${seconds.toFixed(1)} s and maxS is ${maxS} (at most ${LIMITS.handsS})`);
+      if (down.size || keep.length) throw new Refused('No key is held or kept while a hands file plays');
+      for (const slot of new Set(rows.map(r => r.slot))) if (!/^inserted/i.test(words.hands[slot]?.state ?? '')) throw new Refused(`The ${slot} hand is not in the field: Bring it first`);
+      const player = (play ?? (() => { try { return require('./sandbox-hand-stream.cjs').play; } catch { throw new Refused('This build plays no hands files'); } })()).toString();
+      ready();
+      const from = now(), acted = rows.filter(r => r.action), powered = rows.filter(r => r.active), near = list => { const t = now() - from; return list.some(r => r.tMs < t + 200 && t - r.tMs < 3000); };
+      let record = null, lost = null;
+      events.push({ms: Math.round(from - began), stream: rows.length}); streaming = true;
+      const played = js(`(${player})(${q(rows)})`).then(value => { record = value; }, error => { lost = error; });
+      const beat = setInterval(() => { js('window.__sandboxHandPlayer?.beat()').catch(() => {}); }, 250);
+      try {
+        while (!record && !lost) { ours.hold = near(acted); ours.power = near(powered); await look(); await Promise.race([played, delay(45)]); }
+      } finally {
+        // However it ends, both hands have ended before anything else is done, and what was played is on record.
+        if (!record && !lost) { await letting; await answered(played, 3000, 'the end of a hands file').catch(error => fault('window', error)); }
+        clearInterval(beat); streaming = false;
+        const sent = record?.dispatched ?? [], looked = (now() - from) / 1000;
+        for (const d of sent) { const key = d.source + ' ' + d.slot; handSeq.set(key, Math.max(handSeq.get(key) ?? 0, d.seq)); report.inputs.push({command: seq, at: d.inputAt, type: 'hand sample', slot: d.slot, seq: d.seq}); }
+        if (!record) for (const r of rows) { const key = r.source + ' ' + r.slot; handSeq.set(key, Math.max(handSeq.get(key) ?? 0, r.seq + 1)); }   // not known how far it came
+        row.played = {rows: rows.length, sent: sent.filter(d => !d.automatic).length, seconds: +looked.toFixed(1), operatorLooked: false, note: 'played from a file: the operator saw nothing between the picture it was decided on and the one after it'};
+        row.receipts = handReceipts(record?.receipts ?? []);
+        note({hands: seq, record, ...(lost ? {error: String(lost?.stack ?? lost)} : {})});
+      }
+      if (lost) throw lost;
+      const {stopped} = record, r = stopped?.receipt;
+      return {ended: stopped ? `the page ended it: ${stopped.reason}${r ? ` (${r.slot} hand, seq ${r.seq})` : ''}` : 'done'};
+    },
     async tipTo({hand, x, y, tolPx = 4, maxS = LIMITS.moveS, maxPx = LIMITS.maxPx}) {
       const goal = pointOf([x, y], 'x, y'); within(goal); number(tolPx, 'tolPx', 2, 60); number(maxS, 'maxS', .2, LIMITS.hardS); number(maxPx, 'maxPx', 5, LIMITS.hardPx);
       free(['left', 'right', 'up', 'down']);
@@ -1182,7 +1258,7 @@ async function serve(h, {dir, record = dir + '-record', idleS = 900, display = n
 
   // --- the loop ---
   let seq = 0, lastAt = Date.now(), finishedAt = null;
-  put(file('ready.json'), {at: new Date().toISOString(), window: [width, height], idleS});
+  await put(file('ready.json'), {at: new Date().toISOString(), window: [width, height], idleS});
   try {
     while (!report.ended) {
       if (over()) { report.ended = 'the session time is over'; break; }
@@ -1221,10 +1297,10 @@ async function serve(h, {dir, record = dir + '-record', idleS = 900, display = n
           if (old) result = {status: 'STALE', ended: old};
           else {
             row.started = new Date().toISOString(); hidden.appStarted = await clockNow();
-            const most = number(args.maxS ?? (cmd === 'act' || cmd === 'stroke' ? LIMITS.actS : cmd === 'hold' ? number(args.ms, 'ms', 50, LIMITS.hardS * 1000) / 1000 + 1.5 : LIMITS.moveS), 'maxS', .1, LIMITS.hardS + 1.5);
+            const most = number(args.maxS ?? (cmd === 'hands' ? LIMITS.hardS : cmd === 'act' || cmd === 'stroke' ? LIMITS.actS : cmd === 'hold' ? number(args.ms, 'ms', 50, LIMITS.hardS * 1000) / 1000 + 1.5 : LIMITS.moveS), 'maxS', .1, cmd === 'hands' ? LIMITS.handsS : LIMITS.hardS + 1.5);
             deadline = now() + (most + 1) * 1000;   // the second is for bringing the card into sight and taking the hand
             for (const key of keep) lease(key, deadline, false);
-            const done = cmd === 'act' ? await run({events: args.events, maxS: most, keep}) : await moves[cmd]({...args, keep});
+            const done = cmd === 'act' ? await run({events: args.events, maxS: most, keep}) : await moves[cmd]({...args, keep}, row);
             check();
             result = {status: REACHED.test(done.ended) ? 'done' : 'stopped', ...done};
           }
@@ -1238,6 +1314,7 @@ async function serve(h, {dir, record = dir + '-record', idleS = 900, display = n
       // Let go before anything else: before the picture is taken, encoded or stored.
       if (result.status !== 'done') keep = [];
       if (letting) await letting;
+      if (row.played) Object.assign(result, {played: row.played, receipts: row.receipts});
       await letGo(keep);
       const keepMs = Math.min(LIMITS.hardKeepMs, args.keepMs ?? LIMITS.keepMs);
       if (cmd !== 'observe') for (const key of keep) lease(key, now() + keepMs, true);
@@ -1251,7 +1328,7 @@ async function serve(h, {dir, record = dir + '-record', idleS = 900, display = n
       const heard = await eyes('heard()').catch(() => null), tipsHeldBack = await eyes('why()').catch(() => null), drawnFrom = await eyes('drawnFrom()').catch(() => null);
       for (const e of heard ?? []) report.inputs.push({command: seq, ...e});
       note({...row, ...hidden, events, heard, tipsHeldBack, drawnFrom, appFinished: await clockNow(), ...looked.hidden});
-      put(file('out', name), {seq, cmd: cmd ?? null, ...result, observation: looked.shown});
+      await put(file('out', name), {seq, cmd: cmd ?? null, ...result, observation: looked.shown});
       finishedAt = Date.now();
       report.commands[cmd] = (report.commands[cmd] ?? 0) + 1;
     }
@@ -1266,9 +1343,9 @@ async function serve(h, {dir, record = dir + '-record', idleS = 900, display = n
     report.costs = costs;
     report.endedAt = new Date().toISOString();
     const last = {ended: report.ended ?? 'an error in the session', at: report.endedAt};
-    tell(last); note(last); put(file('ended.json'), last);
+    tell(last); note(last); await put(file('ended.json'), last);
   }
   return report;
 }
 
-module.exports = {png, serve, compile, forbidden, changesTool, trouble, interruption, contactOf, viewShift, changedSince, cells, unlike, expose, arrowLeg, along, installEyes, EXPOSED, LIMITS, KEYS, Refused};
+module.exports = {png, serve, handRows, handReceipts, compile, forbidden, changesTool, trouble, interruption, contactOf, viewShift, changedSince, cells, unlike, expose, arrowLeg, along, installEyes, EXPOSED, LIMITS, KEYS, Refused};

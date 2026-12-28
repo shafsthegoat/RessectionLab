@@ -7,7 +7,8 @@ const os = require('node:os');
 const path = require('node:path');
 const {execFile, spawn} = require('node:child_process');
 const zlib = require('node:zlib');
-const {png, serve, compile, forbidden, trouble, interruption, contactOf, viewShift, changedSince, cells, unlike, expose, arrowLeg, along, EXPOSED, Refused} = require('./sandbox-operator.cjs');
+const {play} = require('./sandbox-hand-stream.cjs');
+const {png, serve, handRows, handReceipts, compile, forbidden, trouble, interruption, contactOf, viewShift, changedSince, cells, unlike, expose, arrowLeg, along, EXPOSED, Refused} = require('./sandbox-operator.cjs');
 const wait = ms => new Promise(r => setTimeout(r, ms));
 
 test('a timeline runs in order, overlaps on request and leaves down only what it says', () => {
@@ -191,7 +192,11 @@ function fakeApp() {
     const bits = Buffer.alloc(2000 * 1200 * 4, s.grey);
     return {getSize: () => ({width: 2000, height: 1200}), toBitmap: () => bits};
   };
-  return {s, mouse, capture, js: async code => { step(); const call = /^window\.__operatorEyes\.(.*)$/s.exec(code); return call ? structuredClone(new Function('e', 'return e.' + call[1])(eyes)) : true; },
+  // The page of a hands file: the player itself, against a page that takes, steers and refuses as it is told to.
+  const page = s.page = Object.assign(new EventTarget(), {__sandboxSession: {recordHands: () => { s.recorded = true; }}}); s.rows = [];
+  page.addEventListener('sandbox-hand-sample', ({detail: r}) => { s.rows.push(r); const status = s.answer?.(r) ?? {take: 'anchored', sample: 'steered', end: 'ended'}[r.kind];
+    page.dispatchEvent(new CustomEvent('sandbox-hand-receipt', {detail: {source: r.source, slot: r.slot, seq: r.seq, inputAt: r.inputAt, status, target: 'SECRET', goal: 'SECRET', ...(status === 'anchored' ? {position: [1, 2, 3], quaternion: [0, 0, 0, 1]} : {})}})); });
+  return {s, mouse, capture, js: async code => { step(); if (/__sandboxHandPlayer/.test(code)) return new Function('window', 'return ' + code)(page); const call = /^window\.__operatorEyes\.(.*)$/s.exec(code); return call ? structuredClone(new Function('e', 'return e.' + call[1])(eyes)) : true; },
     send: async (method, p) => {
       step();
       if (method === 'dispatchMouseEvent' && p.type !== 'mouseWheel') return mouse({...p, type: {mouseMoved: 'mouseMove', mousePressed: 'mouseDown', mouseReleased: 'mouseUp'}[p.type]});
@@ -208,7 +213,7 @@ async function withBridge(options, work) {
   let n = 0, last = null;
   const ask = (cmd, args = {}, extra = {}) => { const seq = ++n, at = path.join(dir, 'in', seq + '.json'); fs.writeFileSync(at + '.part', JSON.stringify({cmd, args, on: last?.observation?.id ?? last?.seq ?? null, ...extra})); fs.renameSync(at + '.part', at); return seq; };
   const answer = async seq => { const file = path.join(dir, 'out', seq + '.json'); for (let i = 0; i < 1500; i++) { if (fs.existsSync(file)) return last = JSON.parse(fs.readFileSync(file, 'utf8')); await wait(10); } throw Error('no answer ' + seq); };
-  const served = serve({js: app.js, send: app.send, mouse: app.mouse, capture: app.capture, size: [1000, 600], over: () => false}, {dir, record: path.join(dir, 'record'), idleS: 60, ...options});
+  const served = serve({js: app.js, send: app.send, mouse: app.mouse, capture: app.capture, size: [1000, 600], over: () => false}, {dir, record: path.join(dir, 'record'), idleS: 60, play, ...options});
   try { await work({app: app.s, dir, ask, answer, tell: async (...a) => answer(ask(...a))}); if (!options?.idleS) await answer(ask('end')); return await served; }
   finally { await Promise.race([served.catch(() => {}), wait(options?.idleS ? 3000 : 10)]); fs.rmSync(dir, {recursive: true, force: true}); }
 }
@@ -395,6 +400,59 @@ test('escape by itself is a stop: sent on an old picture and with none, while an
     assert.equal(app.sent.filter(e => e.type === 'keyDown' && e.code === 'Escape').length, 2);
     assert.ok(!app.sent.some(e => e.code === 'KeyW'));
   });
+});
+
+const take = (slot, seq = 1, more = {}) => ({v: 1, source: 'A', slot, seq, tMs: 0, kind: 'take', jawOpeningMm: null, active: false, ...more});
+const sample = (slot, seq, more = {}) => ({v: 1, source: 'A', slot, seq, tMs: 20 * seq, kind: 'sample', position: [0, 0, seq / 100], quaternion: [0, 0, 0, 1], jawOpeningMm: null, active: false, ...more});
+const stream = (n, more) => [take('left'), take('right'), ...Array.from({length: n}, (_, i) => ['left', 'right'].map(slot => sample(slot, i + 2, more?.(slot, i + 2)))).flat()];
+test('hands: only what the two-hands contract has gets to the page', () => {
+  assert.equal(handRows(stream(5)).length, 12);
+  assert.equal(handRows([take('left', 1, {position: [0, 0, 0], quaternion: [0, 0, 0, 1], mapping: 'return', speedMmPerSecond: 5}), {v: 1, source: 'A', slot: 'left', seq: 2, tMs: 9, kind: 'end'}]).length, 2);
+  for (const [rows, words] of [[[], /1 to 20000/], [[{...take('left'), instrument: 'scalpel'}], /no "instrument"/], [[take('left'), sample('left', 2, {place: true})], /no "place"/], [[take('left'), {...sample('left', 2), kind: 'exchange'}], /kind is/], [[sample('left', 1)], /begins with a take/],
+    [[take('left'), sample('left', 1)], /goes on from 1/], [[take('left'), sample('left', 3), sample('left', 4, {tMs: 10})], /never goes back/], [[take('left', 1, {active: true})], /neutral/], [[take('left'), sample('left', 2, {action: 'take', active: true})], /active false/],
+    [[take('left'), sample('left', 2, {quaternion: [0, 0, 0, 2]})], /unit/], [[take('middle')], /slot is/]]) assert.throws(() => handRows(rows), words);
+  assert.throws(() => handRows([take('left', 7)], new Map([['A left', 7]])), /goes on from 7/, 'a second file goes on where the page is');
+  assert.deepEqual(handReceipts([{source: 'A', slot: 'left', seq: 1, status: 'anchored', position: [1], quaternion: [2], goal: 9}, {source: 'A', slot: 'right', seq: 1, status: 'steered', target: 9}, {source: 'A', slot: 'left', seq: 2, status: 'steered'}, {source: 'A', slot: 'left', seq: 3, status: 'steered'}]),
+    [{source: 'A', slot: 'left', seq: [1, 1], count: 1, status: 'anchored', position: [1], quaternion: [2]}, {source: 'A', slot: 'right', seq: [1, 1], count: 1, status: 'steered'}, {source: 'A', slot: 'left', seq: [2, 3], count: 2, status: 'steered'}]);
+});
+
+test('hands: a file is played on the page clock, and its end, a refusal, a halt and a cancel all end both hands', async () => {
+  await withBridge({}, async ({app, dir, tell, ask, answer}) => {
+    const ends = () => app.rows.filter(r => r.kind === 'end').map(r => r.slot).sort();
+    await tell('observe');
+    let o = await tell('hands', {rows: stream(20)});
+    assert.deepEqual([o.status, o.ended, o.played.rows, o.played.sent, o.played.operatorLooked], ['done', 'done', 42, 42, false]);
+    assert.deepEqual(o.receipts.filter(r => r.slot === 'left').map(r => [r.status, ...r.seq]), [['anchored', 1, 1], ['steered', 2, 21], ['ended', 22, 22]]);
+    assert.ok(!JSON.stringify(o).includes('SECRET')); assert.ok(app.recorded);
+    assert.deepEqual(ends(), ['left', 'right'], 'a hand the file leaves open is ended');
+    const steps = app.rows.filter(r => r.slot === 'left' && r.kind !== 'end').map(r => r.inputAt); assert.ok(steps.slice(1).every((t, i) => Math.abs(t - steps[i] - 20) < 21));
+    assert.equal((await tell('hands', {rows: stream(3)})).status, 'REFUSED', 'the page has had these seq');
+    const next = (n, more) => { const top = Math.max(...app.rows.map(r => r.seq)); return stream(n, more).map(r => ({...r, seq: r.seq + top})); };
+    app.rows.length = 1; app.rows[0] = {seq: 30};
+    app.answer = r => r.kind === 'sample' && r.slot === 'right' && r.tMs >= 200 ? 'jump' : null;
+    o = await tell('hands', {rows: next(100)});
+    assert.equal(o.status, 'stopped'); assert.match(o.ended, /jump \(right hand, seq/); assert.ok(ends().includes('left')); assert.ok(app.rows.length < 60);
+    app.answer = null; const count = app.rows.length;
+    setTimeout(() => { app.refusal = 'Simulation behind'; }, 300);
+    o = await tell('hands', {rows: next(150)});
+    assert.equal(o.status, 'stopped'); assert.match(o.ended, /^simulation behind: /); assert.ok(o.played.seconds < 1.5); const after = app.rows.length; assert.ok(after - count < 120); await wait(150); assert.equal(app.rows.length, after, 'nothing is sent after it ended');
+    assert.equal((await tell('hands', {rows: next(3)})).status, 'REFUSED', 'not into a simulation that is behind');
+    app.refusal = null; await tell('observe');
+    const asked = ask('hands', {rows: next(150)}); await wait(500); const stop = ask('cancel');
+    o = await answer(asked); assert.equal(o.status, 'cancelled'); assert.ok(o.played.sent > 5 && o.played.sent < 150); assert.equal(app.rows.at(-1).kind, 'end'); await answer(stop);
+    await tell('observe');
+    assert.match((await tell('hands', {rows: next(900)})).ended, /lasts 18.0 s and maxS is 15/);
+    assert.equal((await tell('hands', {rows: next(2), maxS: 90})).status, 'REFUSED');
+    const log = fs.readFileSync(path.join(dir, 'record', 'operator-log.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l)), full = log.filter(r => r.hands);
+    assert.ok(full.length >= 4 && full[0].record.dispatched.every(d => Number.isFinite(d.inputAt) && Number.isFinite(d.dispatchedAt)) && full[0].record.receipts[0].goal, 'the private record has every row');
+  });
+});
+
+test('hands: a page that loses its bridge ends both hands by itself', async () => {
+  const page = Object.assign(new EventTarget(), {__sandboxSession: {recordHands() {}}}), rows = [];
+  page.addEventListener('sandbox-hand-sample', ({detail: r}) => { rows.push(r); page.dispatchEvent(new CustomEvent('sandbox-hand-receipt', {detail: {...r, status: {take: 'anchored', sample: 'steered', end: 'ended'}[r.kind]}})); });
+  const record = await new Function('window', `return (${play})`)(page)(stream(200));
+  assert.equal(record.stopped.reason, 'lease'); assert.ok(rows.length < 180); assert.deepEqual(rows.slice(-2).map(r => r.kind), ['end', 'end']);
 });
 
 test('A1: a click does not hold up the release of a key', async () => {

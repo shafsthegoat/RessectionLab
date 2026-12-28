@@ -39,6 +39,10 @@ feed   '{"hand":"right","key":"W","until":"touch","maxS":4}'         W (in) or S
 stroke '{"hand":"right","path":[[630,390],[650,400]],"apply":true}'  carry the tip along a line you give (up to 8 points), "apply": powered, "feed": with W, "pxPerS" 25. Only while the tip
                                                                      is in sight; ends on touching or stopping unless "through":true. A tip in the tissue is carried with a drag of act.
 hold   '{"hand":"left","keys":["space"],"ms":1500}'                  hold keys, watching; with power only while the tip is in sight; "through":true as above
+hands  FILE.jsonl  or  '{"file":"FILE.jsonl","maxS":40}'
+                        play both hands from a file of two-hands rows (v1: take, sample, end; docs/episode-stream-contract.md), up to 15 s, or "maxS" up to 60. Both hands are in the field first.
+                        You see nothing while it plays. It ends at the first row the app refuses and at what ends any command; both hands then stop where they are and a hold stays.
+                        "receipts" tells what became of the rows, equal ones together: "seq":[first,last]; a take that was "anchored" gives the pose it began at.
 cancel                  let go of everything held by hand now, also while a command runs; what waits behind it is not sent. A hold taken with G stays, and a tool
                         on its way (Bring) goes on: stop that with act '{"events":[{"key":"escape"}]}'. Escape by itself is sent whatever the picture, also without --on.
 end                     finish the take.
@@ -68,8 +72,13 @@ if (cmd === 'history') {
 }
 
 let args = {};
-if (body) { try { args = JSON.parse(body.startsWith('@') ? fs.readFileSync(body.slice(1), 'utf8') : body); } catch (error) { say(2, `That is not JSON: ${error.message}`); } }
+if (cmd === 'hands' && body && !body.trim().startsWith('{')) args = {file: body};
+else if (body) { try { args = JSON.parse(body.startsWith('@') ? fs.readFileSync(body.slice(1), 'utf8') : body); } catch (error) { say(2, `That is not JSON: ${error.message}`); } }
 if (Array.isArray(args)) args = {events: args};
+if (cmd === 'hands' && args.file) {
+  const {file, ...more} = args;
+  try { args = {...more, rows: fs.readFileSync(file, 'utf8').split(/\r?\n/).filter(line => line.trim()).map((line, i) => { try { return JSON.parse(line); } catch { throw Error(`line ${i + 1} is not JSON`); } })}; } catch (error) { say(2, `${file}: ${error.message}`); }
+}
 const stop = cmd === 'act' && args.events?.length === 1 && Object.keys(args.events[0] ?? {}).join() === 'key' && /^escape$/i.test(args.events[0].key);
 if (!['observe', 'cancel', 'end'].includes(cmd) && !stop && on === undefined) say(2, 'Which picture did you decide this on? --on ID (the "id" of the last observation, once you have looked at it)');
 const {why, ...rest} = args;
@@ -83,7 +92,7 @@ const name = leave({cmd, args: rest, ...(why ? {why} : {}), on: on ?? null}), an
 // An asker that is stopped, or gives up, takes its command back.
 const back = (code, message) => { if (cmd !== 'cancel') leave({cmd: 'cancel', args: {}}); say(code, message); };
 for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, () => back(5, 'Stopped: the command is cancelled.'));
-for (const until = Date.now() + (waitS || (rest.maxS ?? 5) + 60) * 1000; !fs.existsSync(answer);) {
+for (const until = Date.now() + (waitS || (rest.maxS ?? (cmd === 'hands' ? 15 : 5)) + 60) * 1000; !fs.existsSync(answer);) {
   if (Date.now() > until) back(1, 'No result came: the command is cancelled. Look again (observe).');
   if (over()) { await sleep(300); if (!fs.existsSync(answer)) say(2, over()); }
   await sleep(30);
