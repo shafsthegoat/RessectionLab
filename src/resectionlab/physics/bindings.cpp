@@ -1084,6 +1084,18 @@ PYBIND11_MODULE(_physics_cpp, m) {
             return way_dict(way_query(w, way_request(slot, start, axis, quaternion, length, step, tool_margin, block, touch, soft_yields, deformed)));
         }, py::arg("slot"), py::arg("start"), py::arg("axis"), py::arg("quaternion"), py::arg("length"), py::arg("step") = .5, py::arg("tool_margin") = 1.,
            py::arg("block") = .7, py::arg("touch") = .1, py::arg("soft_yields") = false, py::arg("deformed") = true)
+        .def("way_query_snapshot", [](const World& w, const std::string& slot, std::array<double, 3> start, std::array<double, 3> axis, std::array<double, 4> quaternion,
+                             double length, double step, double tool_margin, double block, double touch, bool soft_yields, bool deformed) {
+            // The bridge holds view_lock on a private restored world throughout this read.
+            const auto request = way_request(slot, start, axis, quaternion, length, step, tool_margin, block, touch, soft_yields, deformed);
+            WayAnswer answer;
+            {
+                py::gil_scoped_release release;
+                answer = way_query(w, request);
+            }
+            return way_dict(answer);
+        }, py::arg("slot"), py::arg("start"), py::arg("axis"), py::arg("quaternion"), py::arg("length"), py::arg("step") = .5, py::arg("tool_margin") = 1.,
+           py::arg("block") = .7, py::arg("touch") = .1, py::arg("soft_yields") = false, py::arg("deformed") = true)
         .def("posed_tool", [](const World& w, const std::string& slot) {
             const auto i = parse_slot(slot);
             const auto pose = w.tool_pose(i);

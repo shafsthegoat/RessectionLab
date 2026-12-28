@@ -646,6 +646,7 @@ class NativeEpisodeRunner:
         self._refused_behind = 0
         self._allow_unloading = (os.environ.get('RESECTIONLAB_NATIVE_INPUT_ADMISSION') == '3'
                                  and not reference_paths.use_reference('native-input-block-all'))
+        self._hand_inputs = dict(left=0, right=0)
         self.tool_goals = 0   # goals and cancels posted: a working-space measure under way gives up when the hands are used
         self._stop = None
         self._stop_seq = None
@@ -670,6 +671,11 @@ class NativeEpisodeRunner:
         self._epoch_start = time.time()
 
     # --- mailbox: any thread -------------------------------------------------------------------------------------
+    def bring_interrupted(self, slot):
+        """Capture before the query thread starts. Only this hand, pause and shutdown interrupt it."""
+        seen = self._hand_inputs[slot]
+        return lambda: self._hand_inputs[slot] != seen or self._paused or self._stop is not None
+
     def working_site(self, found, point, outward, slot, roll, *, surface=False, touching=False, press=True):
         """The clearance answer of the running episode (``_Publication.working_site``), or None before the world exists."""
         publication = self._publication
@@ -746,6 +752,7 @@ class NativeEpisodeRunner:
             seq = self._seq
             if command in ('setGoal', 'cancelGoal'):
                 self.tool_goals += 1
+                self._hand_inputs[payload['goal']['slot'] if command == 'setGoal' else payload['slot']] += 1
             # Decide on the live clock, including time spent in an unfinished tick. A refusal
             # has an input sequence and an effect, but no command in the physics replay.
             if self.real_time and self._runner is not None and not self._paused:
@@ -792,6 +799,8 @@ class NativeEpisodeRunner:
                 else:
                     self._post_native(seq, native, arrived, input_epoch)
                 if command == 'pauseEpisode':
+                    for slot in self._hand_inputs:
+                        self._hand_inputs[slot] += 1
                     self._paused = True
                 elif command == 'resumeEpisode':
                     self._paused = False
@@ -1922,8 +1931,9 @@ class _Publication:
         computed on a copy of the world made at a tick boundary. Returns ``{'status': 'site', ...}`` or ``{'status': 'refused', ...}``."""
         from . import physics_clearance
         began = time.perf_counter()
-        with self.view_lock:
+        with physics_clearance.bring_view(self.view_lock):
             world = self._restored_view_world()
+            physics_clearance.check_bring()
             restored = time.perf_counter()
             # A registered site above or below the pointed place along the corridor is another surface (the pial site above a cavity floor, the cortex under a
             # bone or dura rim): the pointed place is asked instead.
@@ -2009,22 +2019,26 @@ class _Publication:
         asked of the same copy of the world. Read-only. Returns ``{'status': 'site', ...}`` or ``{'status': 'refused', 'code': 'NO_CLEAR_APPROACH', ...}``."""
         from . import physics_clearance
         began = time.perf_counter()
-        with self.view_lock:
+        with physics_clearance.bring_view(self.view_lock):
             world = self._restored_view_world()
+            physics_clearance.check_bring()
             restored = time.perf_counter()
             # Exposure bodies moved off rest (flaps) are posed by the engine's state, not held by the world: the query meets them where they are drawn.
             self.engine.scene._displaced_bodies = physics_clearance.displaced_bodies(self.engine)
-            # The tissue as it is now: the ladder proposes on the undeformed grid, the native sweep (way_query.cpp, one mailbox request a rung) decides.
+            # The whole ladder can read one deformed snapshot when the binding releases the GIL.
+            # Older builds use a runner mailbox read per sweep, as does the differential path.
             native_way = None
             if hasattr(self.runner, 'way_query') and not reference_paths.use_reference('bring-clearance-python'):
-                native_way = physics_clearance.NativeWay(lambda start, axis, quaternion, length, yields: self.runner.way_query(
+                sweep = (world.way_query_snapshot if hasattr(world, 'way_query_snapshot') and not reference_paths.use_reference('bring-live-sweeps')
+                         else self.runner.way_query)
+                native_way = physics_clearance.NativeWay(lambda start, axis, quaternion, length, yields: sweep(
                     slot, start, axis, quaternion, length, .5, physics_clearance.CLEARANCE_MARGIN_MM, physics_clearance.ROUTE_PENETRATION_MM,
                     physics_clearance.SOFT_TOUCH_MM, yields))
             chosen, tried, why = physics_clearance.choose_surface(self.scene, self.engine.scene, world, slot, np.asarray(point, float),
                                                                   None if outward is None else np.asarray(outward, float), roll, press=press, native_way=native_way)
-            self.way_stats = None if native_way is None else {'sweeps': native_way.sweeps, 'ms': round(native_way.ms, 1), 'rejected': native_way.rejected, 'opened': native_way.opened, 'confirmed': native_way.confirmed}
+            way_stats = None if native_way is None else {'sweeps': native_way.sweeps, 'ms': round(native_way.ms, 1), 'rejected': native_way.rejected, 'opened': native_way.opened, 'confirmed': native_way.confirmed}
         spent = {'restoreMs': round((restored - began) * 1e3, 1), 'queryMs': round((time.perf_counter() - restored) * 1e3, 1),
-                 'checked': len(tried), **({'tissueNow': self.way_stats} if getattr(self, 'way_stats', None) else {})}
+                 'checked': len(tried), **({'tissueNow': way_stats} if way_stats else {})}
         if chosen is None:
             return {'status': 'refused', 'code': getattr(why, 'code', 'NO_CLEAR_APPROACH'), 'reason': str(why), 'clearance': spent}
         return {'status': 'site', 'site': chosen['site'], 'axis': chosen['axis'], 'normal': chosen['normal'], 'surface': chosen['surface'],

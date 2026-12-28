@@ -75,3 +75,67 @@ def test_prefer_a_surface_approach_clear_of_stiff_tissue_then_the_smallest_tilt(
     assert choose((.49, .1))[0]['tiltDeg'] == 0.
     monkeypatch.setattr(pc.reference_paths, 'use_reference', lambda name: name == 'bring-lean-first')
     assert choose((.49, .04))[0]['tiltDeg'] == 0.
+
+
+def test_bring_deadline_refuses_even_a_late_clear_answer_and_never_issues_the_next_sweep(monkeypatch):
+    geometry = _flat()
+    scene, world = _world(geometry)
+    now = [0.]
+    monkeypatch.setattr(pc.time, 'monotonic', lambda: now[0])
+
+    def slow(*args):
+        now[0] += pc.BRING_BUDGET_S + .1
+        return answer(True)
+
+    native = pc.NativeWay(slow)
+    result = pc.bounded_bring(lambda: pc.choose_surface(scene, geometry, world, 'right', np.zeros(3), UP, Q0,
+                                                        native_way=native), lambda: False)
+    assert result['status'] == 'refused' and result['code'] == 'BRING_TIMEOUT'
+    assert native.sweeps == 1
+    assert pc.bounded_bring(lambda: answer(True), lambda: False)['clear']
+
+
+def test_own_hand_interrupts_an_unfinished_bring_but_the_other_hand_does_not():
+    from resectionlab.physics_episode import NativeEpisodeRunner
+
+    owner = NativeEpisodeRunner('two-hands')
+    interrupted = owner.bring_interrupted('right')
+
+    def search():
+        owner.post('cancelGoal', slot='left')
+        pc.check_bring()
+        owner.post('cancelGoal', slot='right')
+        pc.check_bring()
+        raise AssertionError('continued a cancelled search')
+
+    assert pc.bounded_bring(search, interrupted)['code'] == 'BRING_CANCELLED'
+    assert owner._hand_inputs == {'left': 1, 'right': 1}
+    assert pc.bounded_bring(lambda: answer(True), owner.bring_interrupted('right'))['clear']
+
+
+def test_approaches_without_a_facing_axis_return_a_named_refusal(monkeypatch):
+    geometry = _flat()
+    scene, world = _world(geometry)
+    monkeypatch.setattr(pc, 'surface_axes', lambda *args: iter(()))
+    chosen, tried, reason = pc.choose_surface(scene, geometry, world, 'right', np.zeros(3), UP, Q0)
+    assert chosen is None and tried == [] and reason.code == 'NO_FACING_WAY'
+
+
+def test_bring_never_restores_a_waiting_view_after_interrupt_or_pause_resume():
+    from resectionlab.physics_episode import NativeEpisodeRunner
+
+    owner = NativeEpisodeRunner('pause-resume')
+    interrupted = owner.bring_interrupted('left')
+
+    class BusyView:
+        def acquire(self, timeout):
+            owner.post('pauseEpisode')
+            owner.post('resumeEpisode')
+            return False
+
+    def waiting():
+        with pc.bring_view(BusyView()):
+            raise AssertionError('a stale search restored the world')
+
+    assert pc.bounded_bring(waiting, interrupted)['code'] == 'BRING_CANCELLED'
+    assert pc.bounded_bring(lambda: answer(True), owner.bring_interrupted('left'))['clear']

@@ -99,3 +99,18 @@ def test_a_sweep_costs_milliseconds_and_a_tube_too_large_is_refused_not_held(sce
     assert a['status'] in ('ok', 'refused') and a['ms'] < 2000.
     if a['status'] == 'refused':
         assert 'WAY_QUERY_TOO_LARGE' in a['reason']
+
+
+def test_snapshot_sweep_matches_deformed_query_without_writing_the_world(scene):
+    w = scene['w']
+    before = w.snapshot()
+    for d, h in ((1, -2), (2, -3), (3, 2)):
+        for margin in (OFF, 1.):
+            args = ('right', *_args_of(scene, d, h), .5, margin, .7)
+            live = w.way_query(*args)
+            snapshot = w.way_query_snapshot(*args)
+            for reading in (live, snapshot):
+                assert reading.pop('ms') >= 0.
+                assert all(t >= 0. for t in reading.pop('phaseMs'))
+            assert snapshot == live
+    assert before == w.snapshot()
