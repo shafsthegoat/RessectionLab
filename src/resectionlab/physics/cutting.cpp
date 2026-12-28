@@ -51,15 +51,12 @@ bool translating_edge(const ToolPart& part, const InstrumentEntry* entry) {
 // A sub-sample that held the guard can leave the spinning flute with no
 // chip to take. Name the solid from Contact's own tip/shaft probe. Neither
 // contact nor an empty cutting sweep establishes a bridge or a minimum load.
-const char* rotary_contact_note(const Scene& scene, const ToolShape& shape, const HandContact& hand) {
+const char* rotary_contact_note(const ToolShape& shape, const HandContact& hand) {
     if (!hand.stiff || hand.tool || !hand.stop.held) return nullptr;
     const bool cylinder = shape.flatTube && !shape.flatTube->openBore;
     const char* note = nullptr;
     for (const auto& met : hand.stop.tissue) {
         if (met.solid < 0) continue;
-        const auto& labels = scene.label_table();
-        const auto label = std::find_if(labels.begin(), labels.end(), [&](const auto& l) { return l.label == met.label; });
-        if (label == labels.end() || label->material != "bone") return nullptr;
         // tool_solids skips working capsules in favour of an exact tube
         // at the end. Map that last index back to its rotary working part.
         int index = met.solid;
@@ -71,11 +68,11 @@ const char* rotary_contact_note(const Scene& scene, const ToolShape& shape, cons
         if (cylinder && index == 0)
             for (const auto& part : shape.parts)
                 if (part.role == Role::Working) { form = part.form; break; }
-        if (form == Form::FlutedBurr) note = "BURR_ON_BONE";
+        if (form == Form::FlutedBurr) note = "HEAD_ON_STIFF";
         if (!cylinder) continue;
-        if (form == Form::GuardFoot) note = "ROUTER_FOOT_ON_BONE";
-        else if (!note && form == Form::GuardPost) note = "ROUTER_POST_ON_BONE";
-        else if (!note && form == Form::SideCutter) note = "ROUTER_FLUTE_ON_BONE";
+        if (form == Form::GuardFoot) note = "FOOT_ON_STIFF";
+        else if (!note && form == Form::GuardPost) note = "POST_ON_STIFF";
+        else if (!note && form == Form::SideCutter) note = "FLUTE_ON_STIFF";
     }
     return note;
 }
@@ -1871,7 +1868,7 @@ void Cutting::after_families(World& world, double dt) {
                     (number(entry->numbers, "routerShoeRevision", 1.) == 2. ||
                      number(entry->numbers, "burrFaceRevision", 1.) == 2. ||
                      (!entry->shape.flatTube && number(entry->numbers, "rotaryContactRevision", 1.) == 2.))) {
-                    if (const auto* note = rotary_contact_note(*scene_, world.tool_shape(slot), contact->hand(slot)))
+                    if (const auto* note = rotary_contact_note(world.tool_shape(slot), contact->hand(slot)))
                         it->effectReason = note;
                 }
                 double radius = number(entry->numbers, "readoutRadiusMm", 0.);

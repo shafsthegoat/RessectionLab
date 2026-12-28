@@ -1020,6 +1020,21 @@ def test_contact_keeps_the_winning_solid_for_this_tick_only(monkeypatch):
     assert w.contact.tissue_solids('right') == (2, -1)
 
 
+@pytest.mark.parametrize('part,named', [('FOOT', 'ROUTER_FOOT'), ('POST', 'ROUTER_POST'),
+                                       ('FLUTE', 'ROUTER_FLUTE'), ('HEAD', 'BURR')])
+def test_contact_reason_uses_the_stopped_hands_own_layer(part, named):
+    from resectionlab.physics_episode import _contact_reason
+    from resectionlab.surgical_state_stream import STOP_BODIES
+
+    reason = f'{part}_ON_STIFF'
+    bone, vein = (STOP_BODIES.index(name) for name in ('bone', 'vein'))
+    for bodies in ((bone, 0, 0, 0), (0, bone, 0, 0), (bone, bone, 0, 0)):
+        assert _contact_reason(reason, {'stopBodies': bodies}) == f'{named}_ON_BONE'
+    for bodies in ((), (0, 0, 0, 0), (vein, 0, 0, 0), (bone, vein, 0, 0)):
+        assert _contact_reason(reason, {'stopBodies': bodies}) == reason
+    assert _contact_reason('NO_CUTTER_FEED', {'stopBodies': (bone, 0, 0, 0)}) == 'NO_CUTTER_FEED'
+
+
 @pytest.mark.parametrize('x,shoe', [(15., 2), (6., 2), (15., 1)])
 def test_router_reports_a_bone_contact_only_where_the_shoe_meets_it(monkeypatch, x, shoe):
     from test_physics_grasp import goal
@@ -1028,9 +1043,10 @@ def test_router_reports_a_bone_contact_only_where_the_shoe_meets_it(monkeypatch,
     result, = goal(w, 'apply')['outcomes']
     assert result['removedSubSamples'] == 0
     if x == 15. and shoe == 2:
-        assert result['effectReason'] == 'ROUTER_FOOT_ON_BONE'
+        assert result['effectReason'] == 'FOOT_ON_STIFF'
     else:
         assert not result['effectReason'].startswith('ROUTER_')
+        assert not result['effectReason'].endswith('_ON_STIFF')
         if x == 6.:
             assert result['effectReason'] == 'NO_CUTTER_FEED'
 

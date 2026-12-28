@@ -538,6 +538,8 @@ const appliedWords: Record<string, string> = {remove: 'Removed tissue', coagulat
   incise: 'Cut tissue', transect: 'Cut tissue', sheet_cut: 'Cut membrane', dissect: 'Dissected', elevate: 'Elevated', retract: 'Retracted', grasp: 'Grasped',
   probe: 'Stimulated', kerf: 'Cut bone', burr: 'Drilled bone', apply_clip: 'Applied a clip', place_dressing: 'Placed a dressing'};
 const rotaryContact: Record<string,string> = {
+  FOOT_ON_STIFF: 'guard foot against stiff tissue', POST_ON_STIFF: 'guard post against stiff tissue',
+  FLUTE_ON_STIFF: 'flute against stiff tissue', HEAD_ON_STIFF: 'burr against stiff tissue',
   ROUTER_FOOT_ON_BONE: 'guard foot against bone', ROUTER_POST_ON_BONE: 'guard post against bone',
   ROUTER_FLUTE_ON_BONE: 'flute against bone', BURR_ON_BONE: 'burr against bone',
 };

@@ -460,6 +460,11 @@ test('a stalled rotary tool reports the part that met bone and never recommends 
     notes.takeEffect('right',effect,note,50,1/64);
     assert.match(notes.get('right',50).text,new RegExp('Removed .*'+part+'.*bone'));
   }
+  for(const [code,part] of [['FOOT','guard foot'],['POST','guard post'],['FLUTE','flute'],['HEAD','burr']]){
+    const note=effectNote({...row,noRemovalReason:code+'_ON_STIFF'},{effect:'kerf'});
+    assert.equal(note.text,'Stopped with the '+part+' against stiff tissue.');
+    assert.equal(note.stop,true);
+  }
   for(const tool of [{effect:'kerf'},{effect:'burr'},{effect:'remove',id:'cranial_drill'}])
     assert.equal(effectNote(row,tool).nothing,'no new chip at the cutting edge');
   assert.match(effectNote(row,{effect:'incise'}).text,/press hard enough/);

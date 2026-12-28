@@ -247,9 +247,11 @@ shaft from the last stiff tissue probe. An absent index is −1. The two indices
 and clear on restore. The `winning_solid` regression checks a blunt shoe on the table and an
 absent left instrument.
 
-On an apply with no chip, the declared shoe or burr can report which solid met bone
-when its sweep was held. The [hand card](../../desktop/src/sandbox.ts) names the guard foot,
-guard post, flute or burr when the contact probe identifies one. This is a local contact.
+On an apply with no chip, the cutting family reports which part met stiff tissue
+when its sweep was held. The [episode](../../src/resectionlab/physics_episode.py) names bone
+only if the same tick's stop bodies identify bone alone. With mixed or missing names,
+the [hand card](../../desktop/src/sandbox.ts) reports the guard foot, guard post, flute
+or burr against stiff tissue. This is a local contact.
 A residual bridge elsewhere cannot be inferred from it. A stroke with no new chip can
 also be an empty sweep. See `router_reports` and the
 [Sandbox tray tests](../../desktop/tests/sandbox-tray.test.mjs).

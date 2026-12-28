@@ -1256,6 +1256,21 @@ class NativeEpisodeRunner:
                 and stats['pythonEntries'] == 0}
 
 
+_ROTARY_BONE_NOTES = {
+    'FOOT_ON_STIFF': 'ROUTER_FOOT_ON_BONE', 'POST_ON_STIFF': 'ROUTER_POST_ON_BONE',
+    'FLUTE_ON_STIFF': 'ROUTER_FLUTE_ON_BONE', 'HEAD_ON_STIFF': 'BURR_ON_BONE',
+}
+
+
+def _contact_reason(reason, hand):
+    """Name the layer only when this tick names it unambiguously at the stopped hand."""
+    if reason in _ROTARY_BONE_NOTES:
+        bodies = {stream.STOP_BODIES[c] for c in hand.get('stopBodies', ()) if c}
+        if bodies == {'bone'}:
+            return _ROTARY_BONE_NOTES[reason]
+    return reason
+
+
 class _Publication:
     """The publisher thread's state: what it has sent, its acknowledgements and the terminal figures."""
 
@@ -1677,7 +1692,7 @@ class _Publication:
                     holding and outcome['operation'] in ('grasp', 'hold', 'activate'))
             if outcome['operation'] in ('exchange', 'letGo'):
                 row['toolStateChanged'] = status == 'accepted'
-            why = outcome.get('effectReason')
+            why = _contact_reason(outcome.get('effectReason'), hand)
             if outcome.get('electricalJ'):
                 row['electricalJ'] = outcome['electricalJ']
                 row['materialChanged'] = True
