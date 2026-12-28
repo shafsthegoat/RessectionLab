@@ -565,6 +565,14 @@ retains the relative value even when the denominator nearly vanishes.
 The 125-element homogeneous shear diagnostic then converges on all 7,200 ticks.
 The bonded scores above remain the original solver's results.
 
+A finite velocity predictor can overshoot recoil. Solver 5 retries a failed
+prediction once from the entering free field with unchanged constraints and
+loads. `coldRestarts` counts this attempt. The report retains both histories
+and includes the cost of both. An infeasible boundary still fails and policy
+7 still restores the entering field and stops velocity. On twist tick 47 the
+floor alone leaves a failed 3.46e7 N trial. The retry reaches 8.93e−14 N in
+four more corrections. This can exceed 25 ms even on the small coupon.
+
 #### Earlier diagnoses and options (Q1 and Q3)
 
 The A and B diagnoses below describe Q1, including its 44.9% and 18.3% indentation changes.

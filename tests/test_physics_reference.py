@@ -303,4 +303,17 @@ def test_ogden_solver_five_rejects_infeasible_boundary(monkeypatch):
     world.tick()
     report = soft.report('brain')
     assert report['invalidTrials'] == 2 and not report['converged'] and report['fallback']
+    assert report['coldRestarts'] == 1
     assert np.array_equal(soft.nodes('brain')['u'], before) and not soft.nodes('brain')['v'].any()
+
+
+def test_ogden_solver_five_retries_recoil_after_parting():
+    import physics_brain_manipulation as probes
+    trial = probes.probe('twist', 'ogden-elastic-1', solver=5)
+    assert all(row['converged'] and not row['fallback'] for row in trial['rows'])
+    split, after, recovery = trial['rows'][44:47]
+    assert split['parted'] == 16 and after['right']['body']
+    assert recovery['solver']['coldRestarts'] == 1
+    residuals = recovery['solver']['newtonResiduals']
+    assert max(residuals) > 1.e6 and residuals[-1] < 1.e-12
+    assert recovery['maxUMm'] < after['maxUMm'] < .01
