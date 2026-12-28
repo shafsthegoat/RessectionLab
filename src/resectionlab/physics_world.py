@@ -140,10 +140,12 @@ BLADE_2 = {
                                'general instrument has 10 N. No measured force of a scalp incision was found (2026-12-27)'),
 }
 # How firmly the hand holds a blade of revision 2 or 3 (opt-in, ``RESECTIONLAB_NATIVE_BLADE_HOLD=2``). With 4 N/mm the hand leads the blade by 2 to
-# 3 mm before scalp gives way, and the stretched grip draws the blade on, cutting, for a second after the hand has stopped.
+# 3 mm before scalp gives way, and the stretched grip draws the blade on, cutting, for a second after the hand has stopped. This is no claim that a
+# scalpel is held 28 times more firmly than a dissector: 2 N/mm for every other tool (P2a, 2026-12-14) and 4 for the blade (2026-12-27) were both
+# assumed, and at 2 N/mm a tool trails its hand by half a millimetre per newton. The number is the hand's in general, tried on the blade alone so far.
 FIRM_BLADE_HOLD = {
     'couplingStiffnessNPerMm': (56., ASSUMED_BLADE + ': the 8 to 15 N of the recorded scalp strokes over less than .35 mm. Stiffer than a '
-                                'relaxed grip: it stands for a surgeon who watches the blade and corrects the hand. NOT MEASURED'),
+                                'relaxed grip: it stands for a surgeon who watches the tool and corrects the hand. NOT MEASURED'),
 }
 # F6c: the closing force of a scissor's jaws (cutting.hpp, closing jaws: a step is taken while its cost is at most the
 # grip times the edges' travel). Declared on every instrument with scissor edges; without it the law takes 1 N.

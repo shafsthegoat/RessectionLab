@@ -216,6 +216,7 @@ def elevator(**numbers):
 
 def halted(how, *, seconds=1.6, after=80, **numbers):
     """The blade drawn through 2 mm of skin and 3 mm of fat on level bone, then the hand stops: the key is let go, or it has come to the pose it was given.
+    `how` may also be a stream, a function (step, start, z) that gives the pose [x, y, z] the hand is sent to on that tick, or None for nothing new.
     Returns the blade's place and the hand's lead along the stroke, tick by tick, and the tick the hand stopped at."""
     scalp = dict(necksTear=2., tipOverloads=1.)
     young = [physics_world.SCALP_LAW_2['youngPa'][0], .56e6]
@@ -238,11 +239,13 @@ def halted(how, *, seconds=1.6, after=80, **numbers):
     x0 = world.hands()[1]['commandPosition'][0]
     if how == 'key':
         world.set_goal(dict(slot='right', kind='steer', velocityMmPerSecond=[5., 0., 0.], angularDegPerSecond=30., parameters=dict(stroke=2.)))
-    else:
+    elif how == 'pose':
         world.set_goal(dict(slot='right', kind='move', pose=dict(position=[x0 + 5. * seconds, 7., z], quaternion=UPRIGHT), speedMmPerSecond=5.))
     for step in range(ticks + after):
         if how == 'key' and step == ticks:
             world.cancel_goal('right', 99)
+        if callable(how) and (point := how(step, x0, z)) is not None:
+            world.set_goal(dict(slot='right', kind='move', pose=dict(position=list(point), quaternion=UPRIGHT), speedMmPerSecond=5.))
         world.tick(); note()
     return np.array(x), np.array(lead), ticks, world
 
