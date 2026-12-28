@@ -267,6 +267,40 @@ def test_a_firmly_held_blade_starts_and_stops_with_the_hand(how):
     assert world.contact.hand('right')['forceN'][2] < -1.                # it still leans on the bone
 
 
+def square(law, degrees=81.):
+    """A blade pressed through skin and fat onto bone, `degrees` across the line it is then drawn along, for one second. Its path from there and what it cut."""
+    from scipy.spatial.transform import Rotation
+    sheet = dict(name='scalp', labels=[1, 3], tiedLabels=[2], poissonRatio=.45, cellsPerElement=2, viscositySeconds=.1,
+                 youngPa=[physics_world.SCALP_LAW_2['youngPa'][0], .56e6], tensileTearStrain=physics_world.SCALP_LAW_2['tensileTearStrain'][0])
+    scalp = dict(necksTear=2., tipOverloads=1.)
+    scene, _ = slab(lambda i: 5, scalp=2, cover=3, outsideBone=1., soft=dict(regions=[sheet], failureRevision=8), **scalp,
+                    tools=[knife(stiffness=FIRM, bladeRevision=3, boneSurfaceRevision=2, edgeBalanceRevision=2)],
+                    layer=dict(cuttingToughnessNPerMm=.94, outsideBone=1., boneCover=0., **scalp))
+    held = (Rotation.from_euler('z', degrees, degrees=True) * Rotation.from_quat(UPRIGHT)).as_quat()
+    world = native.World(scene, hands(right=('scalpel', (10., 7., 10.4), held)))
+    world.contact.set_parameters({'autoRegion': False, 'projectionRevision': 4})
+    world.soft.declare('scalp', (20., 7., 7.5), (18., 6., 3.))
+    steer(world, [0., 0., -5.], 1.6)
+    taken = lambda: sum(world.cutting.ledger()['removedByLabel'].values())
+    before, path = taken(), [world.hands()[1]['position']]
+    world.set_goal(dict(slot='right', kind='steer', velocityMmPerSecond=[5., 0., 0.], angularDegPerSecond=30., parameters=dict(stroke=law)))
+    for _ in range(40):
+        world.tick(); path.append(world.hands()[1]['position'])
+    return np.asarray(path) - path[0], taken() - before
+
+
+def test_a_blade_standing_across_the_line_asked_for_is_set_to_it_first():
+    """Under stroke law 2 a limb begun square to the edge stood still for .4 s and began with a bend. Law 3 rolls the blade to the line at once."""
+    old, _ = square(2.)
+    new, cut = square(3.)
+    assert np.argmax(old[:, 0] > .25) > 14 and np.ptp(old[:, 1]) > 1.5
+    assert np.argmax(new[:, 0] > .25) < 11 and np.ptp(new[:, 1]) < 1.
+    assert new[-1, 0] > old[-1, 0] + 1.5 and np.abs(np.diff(new, axis=0)).max() < .2    # no jump: the hand moves .125 mm a tick
+    assert cut > 0
+    near = [square(law, 15.)[0] for law in (2., 3.)]                                    # a small correction is steered as before
+    np.testing.assert_array_equal(*near)
+
+
 def test_a_firmly_held_blade_rests_on_bone_without_chatter():
     scene, _ = slab(slope, tools=[knife(stiffness=FIRM, boneSurfaceRevision=2, edgeBalanceRevision=2)])
     world = native.World(scene, hands(right=('scalpel', (6., 7., float(slope(6)) + 4.4), UPRIGHT)))

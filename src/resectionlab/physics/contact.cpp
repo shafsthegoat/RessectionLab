@@ -1892,8 +1892,10 @@ void Contact::after_hands(World& world, double dt) {
             double off = std::atan2(dot(across, flat), dot(across, edge));
             if (off > .5 * M_PI) off -= M_PI;
             if (off <= -.5 * M_PI) off += M_PI;
-            off *= std::min(1., norm(step) / STROKE_WHEELBASE_MM);
-            const double turn = std::clamp(off, -STEER_MAX_ANGULAR_DEG_PER_S * M_PI / 180. * dt, STEER_MAX_ANGULAR_DEG_PER_S * M_PI / 180. * dt);
+            const bool set = law >= 3. && std::fabs(off) > STROKE_SET_DEG * M_PI / 180.;
+            if (!set) off *= std::min(1., norm(step) / STROKE_WHEELBASE_MM);
+            const double most = (set ? STROKE_ROLL_DEG_PER_S : STEER_MAX_ANGULAR_DEG_PER_S) * M_PI / 180. * dt;
+            const double turn = std::clamp(off, -most, most);
             h.quaternion = unit(qmul({shaft.x * std::sin(.5 * turn), shaft.y * std::sin(.5 * turn), shaft.z * std::sin(.5 * turn), std::cos(.5 * turn)},
                                      unit(h.quaternion)));
             if (kind == GoalKind::Move) h.goal->spec.pose.quaternion = h.quaternion;   // the stroke turns the blade, not the goal

@@ -222,8 +222,13 @@ about 14 ms. The strokes of one recorded session, computed natively with each: 2
 4 N/mm the hand led the blade by 2 to 3.3 mm at 9 to 14 N in the strokes of one recorded session, so a stroke began 0.1 to 0.25 s late and
 the stretched grip drew the blade on 0.6 to 1.4 mm in the second after the key was let go, cutting. The first 100 s of the
 same keys with 56 N/mm: at most .35 mm of lead, .02 to .16 mm of run-on, no more time a tick (indicative). Dropping the
-hand's lead when it stops was tried instead: the stretched tissue then threw the blade back by up to 0.9 mm. Check:
-`tests/test_physics_bone_surface.py -k firm`.
+hand's lead when it stops was tried instead: the stretched tissue then threw the blade back by up to 0.9 mm. Every other
+instrument keeps the 2 N/mm assumed for all of them, half a millimetre behind the hand for each newton; that number has not been tried again for
+them. Check: `tests/test_physics_bone_surface.py -k firm`.
+
+A stroke asked for square to the last one began late under either hold: the blade stood 81 degrees across it, moved only
+in its own plane and turned at 60 degrees/s. Stroke law 3 ([stream contract](../episode-stream-contract.md)) rolls it to the line
+first. The same recorded stroke covers 0.25 mm after 8 ticks instead of 17, and 1.9 mm in its 0.6 s instead of 0.5. Check: `-k across`.
 
 Run `.venv/bin/python -m pytest tests/test_physics_cutting.py -k 'blade_3 or fresh_cut' -q`
 with the native extension built. The original strip and a thin blade

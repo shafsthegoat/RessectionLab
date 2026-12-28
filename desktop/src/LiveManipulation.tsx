@@ -243,8 +243,8 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
     // On the planned line the blade turns slowly (it turns to the line's tangent while shallow): sandbox-line.ts lineLimits.rollDegPerSecond.
     const here = accepted(s), onLine = !c.sandbox.native && !!c.sandbox.incisionLine && c.view?.slots[s.slot]?.instrument === 'scalpel' && !!here &&
       !!lineCaptured(c.sandbox.incisionLine, here.position, lineSteering.free);
-    // A native scalpel moved over the image is drawn: the hand keeps its lean, the blade its own plane (episode-stream-contract `stroke`).
-    const intent = steerIntent(s.slot, s.request, s.pivot, apply, s.drawn && kind === 'steer' ? {...parameters, stroke: 2} : parameters, s.gesture, kind, onLine ? lineLimits.rollDegPerSecond : undefined);
+    // A native scalpel moved over the image is drawn: the hand keeps its lean, the blade its own plane, set to the line asked for first (episode-stream-contract `stroke`).
+    const intent = steerIntent(s.slot, s.request, s.pivot, apply, s.drawn && kind === 'steer' ? {...parameters, stroke: 3} : parameters, s.gesture, kind, onLine ? lineLimits.rollDegPerSecond : undefined);
     if (s.velocity) {
       intent.velocityMmPerSecond = s.velocity;
       delete intent.target;

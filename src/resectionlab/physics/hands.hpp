@@ -48,11 +48,14 @@ constexpr const char* NOT_YET_NATIVE = "NOT_YET_NATIVE";
 // depth, and the hand keeps most of its force for the draw. The goal's own part along the shaft is left out, and a move ends when
 // it is there across the shaft. 2 (a blade): and the hand leads the edge. It moves the blade only along its own plane, and turns
 // it about its shaft into the direction asked for, as a scalpel is steered: over STROKE_WHEELBASE_MM of travel, never on the spot,
-// where its buried edge holds it, and no faster than the hand turns otherwise. A tool whose own cut left it nothing to rest on is still
+// where its buried edge holds it, and no faster than the hand turns otherwise. 3: the same, but a blade that stands more than
+// STROKE_SET_DEG across the line asked for is first set to it, rolled about its shaft between the fingers at STROKE_ROLL_DEG_PER_S
+// whatever its travel. Under 2 a stroke square to the last one stood still for .4 s and began with a bend of 2 to 3 mm. A tool whose own cut left it nothing to rest on is still
 // drawn, and sinks up to STROKE_SINK_MM to find it; a lift ends that. The numbers are ASSUMED. A goal without the
 // parameter is unchanged.
 constexpr double STROKE_WHEELBASE_MM = 1.5, STROKE_HEADING_MM = .5, STROKE_ARRIVED_MM = .02, STROKE_AXIAL = .3,
-                 STROKE_LIGHT_N = 4., STROKE_FIRM_N = 8., STROKE_SINK_MM = 1.;
+                 STROKE_LIGHT_N = 4., STROKE_FIRM_N = 8., STROKE_SINK_MM = 1.,
+                 STROKE_SET_DEG = 20., STROKE_ROLL_DEG_PER_S = 240.;
 
 constexpr int LEFT = 0, RIGHT = 1;
 const char* slot_name(int slot);
