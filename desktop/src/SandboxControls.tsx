@@ -6,7 +6,7 @@ import {incisionProgress,lineCaptured,lineCardText,lineSteering} from './sandbox
 import {adjacentTool,handCardModel,handKeys,heldWhat,holdingText,noteForBodyHold,placedHoldText,handForceText,depthTag,depthWords,depthCue,sandboxHotkey,toolChangeText,toolGroups} from './sandbox';
 import {DepthChip,useDepthCue,useDrawnHands} from './SandboxDepth';
 import {surfaceUnder} from './sandbox-probe';
-import {feltBy,stillDrawn,touchDepthText,touchingLine,touchTag} from './sandbox-touch';
+import {feltBy,jawHoldText,stillDrawn,touchDepthText,touchingLine,touchTag} from './sandbox-touch';
 import {pressCapture,pressStamp} from './press-stamp';
 import type {SurgicalController} from './use-surgical';
 import type {AcceptedPose} from './surgical-state-stream';
@@ -298,7 +298,7 @@ export function SandboxControls({c,blocked,params,onLeave,onRestartEngine,world=
       const placedOwn=!!live?.held&&!live.grip&&keys.take?.type!=='grasp'&&!keys.take?.momentary&&(!what||what==='tissue');
       // What this tool touches, as the engine's tick names it (the late query's answer only on a build without those fields).
       const own=feltBy(forces,sandbox.stoppedOn(slot),sandbox.layers),touched=own.on;
-      const holdingOwn=nativeId&&!forces?null:live?.grip&&keys.take?.type==='grasp'&&!what?'Jaws gripping':placedOwn&&placedN!==undefined?placedHoldText(tool?.name??'Instrument',placedN,false,touched):holdingText(tool?.name,keys,live?live:{grip:hand.grip.length>0||!!view.holds?.[slot],held:false},what,!!(forces?.active??hand.active));
+      const holdingOwn=nativeId&&!forces?null:live?.grip&&keys.take?.type==='grasp'&&!what?jawHoldText(forces):placedOwn&&placedN!==undefined?placedHoldText(tool?.name??'Instrument',placedN,false,touched):holdingText(tool?.name,keys,live?live:{grip:hand.grip.length>0||!!view.holds?.[slot],held:false},what,!!(forces?.active??hand.active));
       // An instrument this hand left in the field (native world): it stays a hold; choosing it in the tray takes it back.
       const leftName=c.sandbox.placedInstrument?.(slot),leftTool=view.catalog.find(t=>t.id===leftName)?.name??null;
       const holding=live?.placed?[holdingOwn,`${placedHoldText(leftTool??'A placed instrument',placedOwn?undefined:placedN,true)}${leftTool?' · choose it in the tray to take it back':''}`].filter(Boolean).join(' · '):holdingOwn;

@@ -70,6 +70,7 @@ struct HandView {
     std::uint64_t queued = 0;
     std::string holding, heldMaterial, gripReason;
     std::uint32_t heldBody = 0;
+    std::uint8_t gripContents = 0;  // jaws: bit 0 attached material, bit 1 free body, both for a layered pinch
     std::uint64_t placedId = 0;
     Vec3 reaction;
     double aperture = 0.;

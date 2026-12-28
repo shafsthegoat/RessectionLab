@@ -1162,6 +1162,19 @@ def test_a_hand_holding_with_a_placed_or_suction_grip_has_the_held_bit_and_a_lef
     slots = pose_bits([hand('left', 'placed', 'brain_retractor'), hand('right', 'jaw')])
     assert slots['left']['held'] and not slots['left']['grip'] and not slots['left']['placed']
     assert slots['right']['grip'] and slots['right']['held']
+    assert 'gripContents' not in slots['right']  # old publication, no evidence about what the jaws hold
+
+    def jaw(side, contents):
+        return dict(hand(side, 'jaw', 'tumor_forceps'), gripContents=contents, reactionN=[.003, .004, 0.],
+                    stopBodies=[0] * 4, stiffForceN=0., jawOpeningMm=1., softReactionN=0., stopForceN=0.)
+
+    slots = pose_bits([jaw('right', 2), jaw('left', 1)])
+    assert slots['left']['gripContents'] == 'attached' and slots['right']['gripContents'] == 'free'
+    assert slots['right']['gripReactionN'] == pytest.approx(.005, abs=1e-5)
+    assert slots['right']['softReactionN'] == 0.
+    slots = pose_bits([jaw('left', 3), dict(jaw('right', 2), holding=None)])
+    assert slots['left']['gripContents'] == 'mixed'
+    assert 'gripContents' not in slots['right'] and 'gripReactionN' not in slots['right']
     slots = pose_bits([hand('left', 'suction', 'frazier_suction'), hand('right')])
     assert slots['left']['held'] and not slots['right']['held']
     tool = {'id': 1, 'attached': False, 'owner': 'left', 'instrument': 'brain_retractor'}

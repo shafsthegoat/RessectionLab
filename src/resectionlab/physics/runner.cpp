@@ -110,6 +110,11 @@ HandView view_of(const World& world, int slot) {
         if (g.holding()) {
             v.heldMaterial = g.material;
             v.heldBody = g.body;
+            if (g.kind == "jaw") {
+                // g.body alone identifies only the largest contributor to a layered grip.
+                if (g.layers.empty()) v.gripContents = g.body ? 2 : 1;
+                for (const auto& layer : g.layers) v.gripContents |= layer.body ? 2 : 1;
+            }
             v.reaction = g.reaction;
         }
         if (const auto* p = grasp->attached(slot)) {

@@ -3,14 +3,19 @@
 // said while the tick names it. A stream without the fields is worded from the late contact query instead (sandbox.ts).
 import {cardDepthText,forceWords,namesStop,PLACED_LOAD_THRESHOLD_N} from './sandbox.ts';
 import type {DepthCue} from './sandbox';
-import type {StopBody} from './surgical-state-stream';
+import type {AcceptedSlotPose,StopBody} from './surgical-state-stream';
 import {surfaceKind} from './viewer/surfacePolicy.ts';
 
 const limitText = 'held at the contact limit';
 
 export interface TouchFields {stiffForceN?: number | null; stopTip?: StopBody | null; stopShaft?: StopBody | null; instrumentTip?: StopBody | null; instrumentShaft?: StopBody | null}
 /** The fields of a hand's accepted pose the words are made of. */
-export type TouchedHand = TouchFields & {softReactionN?: number; stopForceN?: number; held?: boolean; grip?: boolean; instrument?: string};
+export type TouchedHand = TouchFields & Pick<AcceptedSlotPose,'gripContents'|'gripReactionN'> & {softReactionN?: number; stopForceN?: number; held?: boolean; grip?: boolean; instrument?: string};
+export function jawHoldText(hand?: TouchedHand): string {
+  if (!hand?.gripContents) return 'Jaws gripping';
+  const what = {attached: 'Attached tissue', free: 'Free piece', mixed: 'Attached tissue and free piece'}[hand.gripContents];
+  return hand.gripReactionN === undefined ? what : `${what} · ${forceWords(hand.gripReactionN)}`;
+}
 /** A retractor holding where it was placed rests on what it touches: it is not a stopped hand. */
 const placedHere = (h: TouchedHand) => !!h.held && !h.grip && h.instrument === 'brain_retractor';
 export interface Touch {
@@ -99,7 +104,7 @@ function vesselText({vessels, forceN, together}: Touch, stop: boolean): string |
  * A force is told apart from zero however small it is, and by the thresholds the words turn on. */
 export function wordedKey(slots: Record<string, TouchedHand & {instrument?: string; inserted?: boolean; placed?: boolean; active?: boolean; contact?: boolean; contactLimited?: boolean; reactionN?: number; placedReactionN?: number}>): string {
   const force = (n: number | null | undefined) => n === undefined ? '' : n === null ? '?' : n === 0 ? '0' : `${forceWords(n)}${n >= PLACED_LOAD_THRESHOLD_N ? '!' : ''}`;
-  return Object.entries(slots).map(([name, h]) => [name, h.instrument, h.inserted, h.contact, h.contactLimited, h.held, h.grip, h.active, h.placed,
+  return Object.entries(slots).map(([name, h]) => [name, h.instrument, h.inserted, h.contact, h.contactLimited, h.held, h.grip, h.gripContents, force(h.gripReactionN), h.active, h.placed,
     force(h.reactionN), force(h.softReactionN), force(h.stopForceN), force(h.placedReactionN), force(h.stiffForceN), namesStop(h),
     String(h.stopTip), String(h.stopShaft), String(h.instrumentTip), String(h.instrumentShaft)].join(':')).join('|');
 }

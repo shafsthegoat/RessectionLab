@@ -122,6 +122,14 @@ rest of the payload divided by 36; without one the record has the size of revisi
 when it is longer than its slots, and has none of these fields; an instrument is then drawn at the opening of its
 parameters.
 
+**POSE layout revision 6 for the jaw grip.** Under `POSE_INSTRUMENT`, flags bits 12–13 for the first slot in
+wire order and 14–15 for the second record what the jaws hold. Zero leaves the answer unknown, as in older
+streams. One means attached tissue, two a free piece and three both. Only a nonzero code on a gripping hand
+uses slot bytes 6–7, after the slot name terminator, for `gripReactionN` as a little-endian half float. This is
+the magnitude of the grip reaction, independent of contact and the closing force. A piece may be held in
+free space. The hand card follows the drawn revision, omitting material labels and body identifiers. The slot
+size and all previous fields stay unchanged.
+
 | Code | Name | | Code | Name |
 | --- | --- | --- | --- | --- |
 | 0 | nothing | | 7 | `otherInstrument` |

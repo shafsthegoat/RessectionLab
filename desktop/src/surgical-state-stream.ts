@@ -29,6 +29,8 @@ export const POSE_STOP=1024;
 /** POSE layout revision 5 (December 26): under this flag a slot's bytes 14-15 are jawOpeningMm (half float), bit 128 of its flags says that the engine
  * drove the tool this tick, and a 36-byte row for each instrument left in the field follows the slots. */
 export const POSE_INSTRUMENT=2048;
+// POSE revision 6. Native jaw holds use two flag bits per slot and a separate reaction on the jaws.
+const GRIP_SHIFT=12,GRIP_CONTENTS=[undefined,'attached','free','mixed'] as const;
 const LEFT_BYTES=36;
 /** What stops a tool. 'vessel': whether a vein or an artery is UNKNOWN; 'tissue': stiff anatomy without a class of its own (brain outside the computed region,
  * falx); 'placedInstrument': one that holds tissue (a retractor under G or left in the field). 'contactLimit' and 'looseBody' come as the tip's and have no place. */
@@ -62,7 +64,22 @@ export interface AcceptedSlotPose {instrument:string;position:[number,number,num
    * shaft, and the other instrument there (null: nothing; absent: a code this page does not know). */
   stiffForceN?:number|null;stopTip?:StopBody|null;stopShaft?:StopBody|null;instrumentTip?:StopBody|null;instrumentShaft?:StopBody|null;
   /** POSE revision 5 (native episode): how far the jaws are open, mm, and whether the engine drove the tool this tick. */
-  jawOpeningMm?:number;driven?:boolean}
+  jawOpeningMm?:number;driven?:boolean;
+  gripContents?:'attached'|'free'|'mixed';gripReactionN?:number}
+
+type EventSlot=Omit<AcceptedSlotPose,'grip'|'held'|'position'|'quaternion'>&{
+  position:number[];quaternion:number[];grip?:boolean;held?:boolean};
+/** The same hand fields on the renderer event for a native POSE and an older JSON view. */
+export function acceptedEventSlots(slots:Record<string,EventSlot>){
+  return Object.fromEntries(Object.entries(slots).map(([name,slot])=>[name,{instrument:slot.instrument,position:slot.position,
+    quaternion:slot.quaternion,active:slot.active,inserted:slot.inserted,grip:!!slot.grip,held:!!slot.held,placed:!!slot.placed,contact:slot.contact,contactLimited:slot.contactLimited,
+    // The forces POSE revision 3 carries, and what stops the tool (revision 4): the card says what pushes back from these.
+    stiffForceN:slot.stiffForceN,stopTip:slot.stopTip,stopShaft:slot.stopShaft,instrumentTip:slot.instrumentTip,instrumentShaft:slot.instrumentShaft,
+    reactionN:slot.reactionN,softReactionN:slot.softReactionN,stopForceN:slot.stopForceN,placedReactionN:slot.placedReactionN,
+    gripContents:slot.gripContents,gripReactionN:slot.gripReactionN,
+    // What the drawing follows (revision 5): the jaws' opening and whether the engine drives the tool.
+    jawOpeningMm:slot.jawOpeningMm,driven:slot.driven}]));
+}
 /** An instrument left in the field: no hand holds it, it still collides and holds tissue. `index` is its place in `nativeWorld.assembliesV1`. */
 export interface LeftInstrument {id:number;index:number;jawOpeningMm:number;position:[number,number,number];quaternion:[number,number,number,number]}
 /** The engine's accepted pose of one committed quantum: authoritative, draw at once. */
@@ -136,6 +153,7 @@ export function decodePose(frame:StreamFrame,episode=false):AcceptedPose {
   const slots:Record<string,AcceptedSlotPose>={},flags=view.getUint32(80,true),contact=!!(flags&POSE_CONTACT),reaction=!!(flags&POSE_REACTION),split=!!(flags&POSE_SPLIT),stop=!!(flags&POSE_STOP);
   for(let i=0;i<count;i++){
     const o=POSE_BYTES+i*SLOT_BYTES,f=(k:number)=>view.getFloat64(o+48+8*k,true),bits=p[o+104];
+    const grip=carries&&i<2&&(bits&4)?GRIP_CONTENTS[(flags>>>(GRIP_SHIFT+2*i))&3]:undefined;
     slots[cstr(p.subarray(o,o+16))]={instrument:cstr(p.subarray(o+16,o+48)),position:[f(0),f(1),f(2)],quaternion:[f(3),f(4),f(5),f(6)],
       active:!!(bits&1),inserted:!!(bits&2),grip:!!(bits&4),held:!!(bits&8),
       contact:episode?!!(bits&16):contact,
@@ -145,6 +163,7 @@ export function decodePose(frame:StreamFrame,episode=false):AcceptedPose {
         return {reactionN:stop>0?stop:soft,softReactionN:soft,stopForceN:stop,placedReactionN:half(view.getUint16(o+110,true))};})():{}),
       ...(stop?{stiffForceN:known(half(view.getUint16(o+8,true))),stopTip:STOP_BODIES[p[o+10]],stopShaft:STOP_BODIES[p[o+11]],
         instrumentTip:STOP_BODIES[p[o+12]],instrumentShaft:STOP_BODIES[p[o+13]]}:{}),
+      ...(grip?{gripContents:grip,gripReactionN:half(view.getUint16(o+6,true))}:{}),
       ...(carries?{jawOpeningMm:half(view.getUint16(o+14,true)),driven:!!(bits&128)}:{})};
   }
   const left:LeftInstrument[]=[];

@@ -313,6 +313,7 @@ py::dict hand_dict(const HandView& v) {
         d["goal"] = py::none();
     }
     d["holding"] = v.holding.empty() ? py::object(py::none()) : py::object(py::str(v.holding));
+    if (v.gripContents) d["gripContents"] = v.gripContents;
     d["heldMaterial"] = v.heldMaterial; d["heldBody"] = v.heldBody; d["placedId"] = v.placedId;
     d["reactionN"] = std::vector<double>{v.reaction.x, v.reaction.y, v.reaction.z};
     d["gripReason"] = v.gripReason;

@@ -412,6 +412,22 @@ def between_jaws(*bodies):
     return w
 
 
+def test_hand_view_distinguishes_the_layers_in_a_jaw_grip():
+    def held(world):
+        return next(h for h in world.hands() if h['slot'] == 'right').get('gripContents')
+
+    attached = ridge(1., offset=0., opened=6.)
+    close(attached)
+    assert held(attached) == 1
+    goal(attached, 'release')
+    assert held(attached) is None
+    assert held(between_jaws((0, 4, 12.))) == 2
+    for width, loose in [(1, (3, 13.52)), (3, (1, 12.52))]:
+        mixed = beside(width, loose)
+        close(mixed)
+        assert held(mixed) == 3  # free piece larger or smaller than the attached layer
+
+
 def test_two_loose_pieces_are_held_together_and_as_thick_as_one():
     one, w = between_jaws((0, 4, 12.)), between_jaws((0, 2, 10.95), (2, 4, 13.05))
     assert [l['body'] for l in grasp(w)['layers']] == [7, 8]

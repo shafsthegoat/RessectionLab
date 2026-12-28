@@ -74,6 +74,9 @@ _STOP_KEYS = ('stopTip', 'stopShaft', 'instrumentTip', 'instrumentShaft')
 # ended with), its flag bit SLOT_DRIVEN says that the engine drove the tool this tick, and one _LEFT row per instrument left in the field follows
 # the slots: its id, its place in ``nativeWorld.assembliesV1``, its opening and its pose. No row, no byte: the record keeps its size.
 POSE_INSTRUMENT = 2048
+# POSE revision 6. Two bits per slot, in wire order. Only a known grip uses slot name bytes 6-7 for its reaction.
+_GRIP_SHIFT = 12
+_GRIP_CONTENTS = (None, 'attached', 'free', 'mixed')
 SLOT_DRIVEN = 128
 SLOT_CONTACT, SLOT_CONTACT_STOP, SLOT_PLACED = 16, 32, 64   # SLOT_PLACED: native episode, an instrument of this hand is left in the field
 
@@ -210,6 +213,10 @@ def pose_payload(engine, meta, flags=0):
         stop = (min(slot['stiffForceN'], 65504.), *slot['stopBodies']) if stops else ()
         label = (_text(name, 16) if not stops else _text(name, 8) + (_SLOT_JAW.pack(*stop, slot['jawOpeningMm']) if opening
                                                                     else _SLOT_STOP.pack(*stop)))
+        contents = slot.get('gripContents')
+        if opening and slot.get('grip') and contents in (1, 2, 3) and len(parts) < 2 and len(name.encode()) < 6:
+            flags |= contents << (_GRIP_SHIFT + 2 * len(parts))
+            label = label[:6] + struct.pack('<e', min(slot['gripReactionN'], 65504.)) + label[8:]
         head = (label, _text(slot.get('instrument') or '', 32), float(x), float(y), float(z),
                 float(qx), float(qy), float(qz), float(qw), bits, klass)
         parts.append(_SLOT_SPLIT.pack(*head, *(min(65504., float(slot.get(key) or 0.)) for key in _SPLIT_KEYS)) if split
@@ -246,6 +253,10 @@ def decode_pose(payload):
             name, stop = name[:8], {'stiffForceN': None if math.isnan(force) else force, **{k: STOP_BODIES[c] for k, c in zip(_STOP_KEYS, codes)}}
             if flags & POSE_INSTRUMENT:
                 stop.update(jawOpeningMm=jaw, driven=bool(bits & SLOT_DRIVEN))
+                contents = (flags >> (_GRIP_SHIFT + 2 * i)) & 3
+                if i < 2 and contents and bits & 4:
+                    stop.update(gripContents=_GRIP_CONTENTS[contents], gripReactionN=struct.unpack_from('<e', name, 6)[0])
+                    name = name[:6]
         slots[name.rstrip(b'\0').decode()] = {
             'instrument': instrument.rstrip(b'\0').decode(), 'position': [x, y, z], 'quaternion': [qx, qy, qz, qw],
             'active': bool(bits & 1), 'inserted': bool(bits & 2), 'grip': bool(bits & 4), 'held': bool(bits & 8),
