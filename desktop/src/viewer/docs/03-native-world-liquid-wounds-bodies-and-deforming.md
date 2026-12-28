@@ -113,20 +113,24 @@ false creases of a displacement averaged over whole cells are gone. In a cut wal
 underside a triangle whose corners have come apart is left out. [`scalpBed.ts`](../scalpBed.ts) adds, once the
 scalp is cut, what a raised flap shows: its underside, and the pericranium that stays on the bone until its cells are gone.
 A blade's slit is narrower than a cell: where it went through the pericranium the sheet ends at the edge of the recorded cut (`CutSamples`, the
-rows the walls are drawn from), so that the bone shows in an opened cut that is through, and only there.
+rows the walls are drawn from), so that the bone shows in an opened cut that is through, and only there. The underside is cut along the same edge
+a little higher, and each part of it goes whole with its own lip.
 Both are the drawn skull carried out to the border between the labels, so they need a skull registered to the world's bone.
 Their shape is worked out once, for the whole head, before the first cut; the tissue that comes under the solver and the membrane that is lost change
 only which triangles are drawn. A piece is known by its place and its samples, not by the world's number for it, so vertices are bound anew only where
 pieces changed. `native-soft-bind` restores the search that asked every piece for every sample.
 The piece is looked for half a millimetre behind the drawn point, along its normal: across a slit narrower than that the nearest samples can be
-the other lip's, and its wall then went with the flap as loose crumbs (`native-soft-nearest` restores the search from the point itself). The
+the other lip's, and its wall then went with the flap as loose crumbs (`native-soft-nearest` restores the search from the point itself). The drawn
+skin is smooth and stands up to two millimetres off its samples: its points go with the first tissue under them. The
 lowest edge of a scalp cut lies in the bone's own cells and stays with the membrane.
 After a pose no surface of the scalp is gone through where it did not move: its bounding sphere holds every rest point and the moved ones, and the
 depth ray boxes again only the triangles of the skin that moved or were hidden, with the same hits (`native-soft-bounds` goes through the whole
 surface each time).
 The registered skin sheet leaves out a triangle whose corners are on pieces that have parted (an edge longer than 1.6 times its rest length plus
 0.4 mm), as the cut's own pieces do, and draws it again when they meet; the triangles that a cut hides stay hidden. Without this a skin triangle
-that no cut had hidden was drawn as a strap from the turned flap to the head.
+that no cut had hidden was drawn as a strap from the turned flap to the head. What is left out between two lips is not missing tissue:
+[`softBreaks.ts`](../softBreaks.ts) draws it broken half-way, each corner's part with its own piece; left out, it was a row of notches of up to
+half a millimetre along both lips.
 `native-cell-pose` restores the drawing from `deformation`. Tests: [`softField`](../softField.test.mjs), [`scalpBed`](../scalpBed.test.mjs).
 
 The head sheets are posed on the CPU for every unit that changes `deformation`, including units where only displacement

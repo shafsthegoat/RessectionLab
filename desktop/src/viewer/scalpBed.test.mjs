@@ -76,11 +76,11 @@ test('the membrane is not drawn where it has been taken off the bone, and nothin
 });
 
 // A blade's slit half a cell wide (the two middle sub-samples), along y, down to `floor` sub-samples above the bottom of the membrane.
-const slit = (from, to, floor = 0, bottom = 8) => {
+const slit = (from, to, floor = 0, bottom = 8, columns = [1, 2]) => {
   const rows = [];
   for (let j = from; j < to; j++) for (let z = bottom; z < 12; z++) {
     const mask = [~0, ~0];
-    for (const x of [1, 2]) for (let y = 0; y < 4; y++) for (let k = z === bottom ? floor : 0; k < 4; k++) { const s = 16 * x + 4 * y + k; mask[s >> 5] &= ~(1 << (s & 31)); }
+    for (const x of columns) for (let y = 0; y < 4; y++) for (let k = z === bottom ? floor : 0; k < 4; k++) { const s = 16 * x + 4 * y + k; mask[s >> 5] &= ~(1 << (s & 31)); }
     rows.push([(11 * N + j) * N + z, 1, mask, null, null]);
   }
   return rows;
@@ -90,7 +90,7 @@ const drawn = (sheets, box) => {
   let area = 0, inside = 0;
   const add = (p, index) => { const a = index.map(i => [p[3 * i], p[3 * i + 1]]), s = Math.abs((a[1][0] - a[0][0]) * (a[2][1] - a[0][1]) - (a[2][0] - a[0][0]) * (a[1][1] - a[0][1])) / 2;
     const c = [0, 1].map(r => (a[0][r] + a[1][r] + a[2][r]) / 3); area += s; if (c[0] > box[0] && c[0] < box[1] && c[1] > box[2] && c[1] < box[3]) inside += s; };
-  const t = sheets.bed.geometry.index.array, p = sheets.bed.geometry.getAttribute('position').array, e = sheets.edge.geometry;
+  const t = sheets.bed.geometry.index.array, p = sheets.bed.geometry.getAttribute('position').array, e = sheets.edge.mesh.geometry;
   for (let i = 0; i < t.length; i += 3) add(p, [t[i], t[i + 1], t[i + 2]]);
   for (let i = 0; i < (e.getAttribute('position') ? e.drawRange.count : 0); i += 3) add(e.getAttribute('position').array, [i, i + 1, i + 2]);
   return {area, inside};
@@ -118,7 +118,7 @@ test('where a blade narrower than a cell went through the membrane the bone lies
   assert.ok(Math.abs(drawn(sheets, [0, 0, 0, 0]).area - drawn(fresh, [0, 0, 0, 0]).area) < 1e-3);
   assert.ok(Math.abs(whole - drawn(fresh, [0, 0, 0, 0]).area - 6.5) < .7);
   sheets.clear();
-  assert.ok(!sheets.edge.visible && !sheets.bed.visible);
+  assert.ok(!sheets.edge.mesh.visible && !sheets.bed.visible);
 });
 
 test('a cut that ends above the membrane leaves its surface whole', () => {
@@ -139,4 +139,17 @@ test('a cut in a thick membrane is followed as it is made, far above the bone it
   nativeBandEdits.set(next, {base: 'a', rows: set.length, set, drop: []});
   sheets.update({...source(new Set(), sheet), ...thick, cut: {samples, changed: samples.update(next, mine)}}, field, REGION);
   assert.ok(whole - drawn(sheets, [0, 0, 0, 0]).area > 4);
+});
+
+test('along a cut each lip keeps its own side of the underside and nothing of it hangs over', () => {
+  const sheet = skull(), field = new SoftField(), samples = new CutSamples(), sheets = new ScalpBed();
+  field.update(...world(null), IDENTITY);
+  const changed = samples.update({bandDigest: 'a', rows: slit(0, N, 0, 9, [2, 3])}, () => true);    // through the scalp and not the membrane
+  sheets.update({...source(new Set(), sheet), cut: {samples, changed}}, field, REGION);
+  assert.ok(Math.abs(drawn(sheets, [0, 0, 0, 0]).area - (N - 1) ** 2) < 1e-3, 'the membrane is whole');
+  const edge = sheets.underEdge.mesh.geometry, count = edge.drawRange.count, p = edge.getAttribute('position');
+  assert.ok(count > 0 && faces(sheets.under) === 2 * (N - 1) * (N - 3), `${faces(sheets.under)}`);
+  field.update(...world([0, 0, 6]), IDENTITY);
+  sheets.update({...source(new Set(), sheet), cut: {samples, changed: []}}, field, REGION);
+  for (let i = 0; i < count; i++) assert.ok(p.getX(i) < 11.2 ? p.getZ(i) > 14.4 : p.getX(i) > 11.3 && p.getZ(i) < 8.7, `${p.getX(i)}, ${p.getZ(i)}`);
 });

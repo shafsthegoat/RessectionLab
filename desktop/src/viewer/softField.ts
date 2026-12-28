@@ -16,6 +16,7 @@ const WORDS = 25, SPAN = 2, SAMPLES = 8;      // u32 words a piece; cells and qu
 const REACH = 8;                              // samples: a drawn surface is a smoothed one and can stand off the tissue
 const PLACES = 2 ** 30;
 const INSIDE = .5;                            // cells behind a drawn surface, where its own tissue is looked for
+const BELOW = 2.5;                            // cells below the drawn skin, which is smooth, down to its tissue, which is not
 const SLOT = (1 << 24) - 1;
 
 /** Sample steps, nearest first. */
@@ -239,6 +240,23 @@ export class SoftField {
     }
     return found - 1;
   }
+  /** The piece that holds the sample at a rest point (cells), or -1. */
+  private at(region: number, x: number, y: number, z: number) {
+    const i = Math.floor((x + .5) * 4), j = Math.floor((y + .5) * 4), k = Math.floor((z + .5) * 4);
+    if (i < 0 || j < 0 || k < 0) return -1;
+    const held = this.holdersOf(region * PLACES + (i >> 3) + 1024 * (j >> 3) + 1048576 * (k >> 3));
+    return held ? held.slots[((i & 7) * SAMPLES + (j & 7)) * SAMPLES + (k & 7)] - 1 : -1;
+  }
+  /** The piece of a point of the drawn skin: that of the first tissue under it. The skin stands up to 2 mm off the samples, and beside a slit the
+   * nearest of them can be the other lip's. */
+  bindUnder(region: number, x: ArrayLike<number>, n: ArrayLike<number>, i: number) {
+    const l = Math.hypot(n[i], n[i + 1], n[i + 2]) || Infinity;
+    for (let d = this.inside; d <= BELOW; d += .25) {
+      const found = this.at(region, x[i] - d * n[i] / l, x[i + 1] - d * n[i + 1] / l, x[i + 2] - d * n[i + 2] / l);
+      if (found >= 0) return found;
+    }
+    return -1;
+  }
   /** The same, asking every piece of an element for every sample (`native-soft-bind`). */
   private bindBySample(region: number, x: number, y: number, z: number) {
     const sx = (x + .5) * 4, sy = (y + .5) * 4, sz = (z + .5) * 4, bx = Math.floor(sx), by = Math.floor(sy), bz = Math.floor(sz);
@@ -306,12 +324,17 @@ interface Bindings {
   around?: Sphere;
   /** Triangles whose drawing changed since the last pose. */
   redrawn?: number[];
+  /** Those left out because their corners have come apart, and a number that changes whenever something was posed. */
+  open: Set<number>;
+  posed: number;
 }
 export interface SoftPoseOptions {
   /** A rest point (cells) that belongs to what the layer lies on: it stays. */
   held?: (x: number, y: number, z: number) => boolean;
   /** Leave out a triangle whose corners have come apart: tissue parts there, it does not stretch into a curtain. */
   parts?: boolean;
+  /** The body's outer sheet, or a piece of it: a point goes with the tissue under it (`bindUnder`). */
+  skin?: boolean;
   /** For a sheet whose index another owner writes: the whole one, the triangles a cut hides, and a number that changes with them. */
   sheet?: {whole: Uint32Array; hidden: ReadonlySet<number>; cut: number};
 }
@@ -345,7 +368,7 @@ function behind(x: ArrayLike<number>, n: ArrayLike<number>, i: number, depth: nu
 
 /** Pose a sheet, a clipped edge or a cut wall in place from its rest attributes, each vertex with its own piece. */
 export function poseSoftGeometry(geometry: BufferGeometry, field: SoftField, region: number, make: (array: Float32Array) => BufferAttribute,
-  {held: stays, parts = false, sheet}: SoftPoseOptions = {}) {
+  {held: stays, parts = false, skin = false, sheet}: SoftPoseOptions = {}) {
   const position = geometry.getAttribute('position') as BufferAttribute, normal = geometry.getAttribute('normal') as BufferAttribute;
   if (!position || !normal) return 0;
   let rest = geometry.getAttribute(REST_POSITION), restN = geometry.getAttribute(REST_NORMAL);
@@ -367,7 +390,7 @@ export function poseSoftGeometry(geometry: BufferGeometry, field: SoftField, reg
     }
     // A new patch inherits posed coordinates with its rest attributes: every vertex is looked at once.
     held = {field, rest: R, version: -1, stamp: -1, count: 0, live: new Set(home.keys()), home, slot: new Int32Array(R.length / 3).fill(-1), moved: new Uint8Array(R.length / 3).fill(1),
-      whole: sheet?.whole ?? (parts && geometry.index ? geometry.index.array.slice() as Uint32Array : undefined), between: new Set()};
+      whole: sheet?.whole ?? (parts && geometry.index ? geometry.index.array.slice() as Uint32Array : undefined), between: new Set(), open: new Set(), posed: 0};
     bindings.set(geometry, held);
     forgetNativePose(geometry);
   }
@@ -387,7 +410,8 @@ export function poseSoftGeometry(geometry: BufferGeometry, field: SoftField, reg
     if (!changed) slot.fill(-1);
     for (const place of places) for (const i of home.get(place)!) {
       behind(R, RN, i, field.inside, own);
-      slot[i / 3] = stays?.(R[i], R[i + 1], R[i + 2]) ? -1 : field.bind(region, own[0], own[1], own[2]);
+      const under = skin && field.inside ? field.bindUnder(region, R, RN, i) : -1;
+      slot[i / 3] = stays?.(R[i], R[i + 1], R[i + 2]) ? -1 : under >= 0 ? under : field.bind(region, own[0], own[1], own[2]);
     }
     held.version = field.version;
     if (held.whole && (places.size || !changed)) sortTriangles(geometry, held, changed ? [...places].flatMap(place => home.get(place)!) : undefined, sheet);
@@ -425,6 +449,7 @@ export function poseSoftGeometry(geometry: BufferGeometry, field: SoftField, reg
     if (c) (geometry.boundingSphere ??= new Sphere()).set(c, Math.sqrt(far) + 1e-3);
   }
   if (held.whole && (hi > lo || sheet && held.cut !== sheet.cut)) partTriangles(geometry, held, P, sheet);
+  held.posed++;
   if (local && hi > lo) {
     const {from, triangles} = held.beside ??= besides(held.whole!, slot.length);
     markProbeTriangles(geometry, was!, mark => {
@@ -434,13 +459,18 @@ export function poseSoftGeometry(geometry: BufferGeometry, field: SoftField, reg
   }
   return count;
 }
+/** The triangles of a posed geometry whose corners have come apart, with the piece (`SoftField.pose`) each vertex goes with. */
+export function openTriangles(geometry: BufferGeometry) {
+  const held = bindings.get(geometry);
+  return held?.whole ? {open: held.open, whole: held.whole, slot: held.slot, posed: held.posed} : undefined;
+}
 /** Give a posed geometry other triangles of the vertices it has. */
 export function replaceSoftTriangles(geometry: BufferGeometry, index: BufferAttribute) {
   const held = bindings.get(geometry), triangles = index.array as Uint32Array;
   geometry.setIndex(index);
   if (!held?.whole) return;
   held.whole = triangles.slice();
-  held.between.clear();
+  held.between.clear(); held.open.clear();
   held.beside = undefined;
   sortTriangles(geometry, held);
   if (held.count) partTriangles(geometry, held, geometry.getAttribute('position').array as Float32Array);
@@ -479,7 +509,7 @@ function sortTriangles(geometry: BufferGeometry, held: Bindings, offsets?: numbe
   const look = (t: number) => {
     const a = slot[whole[t]];
     if (a !== slot[whole[t + 1]] || a !== slot[whole[t + 2]]) between.add(t);
-    else if (between.delete(t)) drawTriangle(working(geometry, whole), whole, t, !sheet?.hidden.has(t / 3), touched);
+    else if (held.open.delete(t), between.delete(t)) drawTriangle(working(geometry, whole), whole, t, !sheet?.hidden.has(t / 3), touched);
   };
   if (offsets && whole.length > 3 * LARGE) {
     const {from, triangles} = held.beside ??= besides(whole, slot.length), seen = new Set<number>();
@@ -504,7 +534,8 @@ function partTriangles(geometry: BufferGeometry, held: Bindings, P: Float32Array
     // Tissue that is all at its place has not parted.
     const still = !held.moved[a] && !held.moved[b] && !held.moved[c];
     const open = !still && (parted(edge(P, a, b), edge(rest, a, b)) || parted(edge(P, b, c), edge(rest, b, c)) || parted(edge(P, c, a), edge(rest, c, a)));
-    const shown = !open && !sheet?.hidden.has(t / 3);
+    const hidden = !!sheet?.hidden.has(t / 3), shown = !open && !hidden;
+    if (open && !hidden) held.open.add(t); else held.open.delete(t);
     if (shown || geometry.index!.array !== whole) drawTriangle(geometry.index!, whole, t, shown, touched);
     else drawTriangle(working(geometry, whole), whole, t, shown, touched);
   }

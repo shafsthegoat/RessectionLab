@@ -44,6 +44,7 @@ import {type CoreResult, type FieldCoreInit} from './fieldWallCore.ts';
 import {nativeResetBands, nativeBandEdits, hasBandRows, materialBoundaryOf, type MaterialBoundaryRow, type MaterialBoundaryView} from './materialBoundarySurface.ts';
 import {SOFT_REGION, SoftField, poseSoftGeometry} from './softField.ts';
 import {CutSamples, ScalpBed} from './scalpBed.ts';
+import {SoftBreaks} from './softBreaks.ts';
 import {headKind, type HeadSheet, type HeadCut, type HeadSource} from './nativeHeadBand.ts';
 import {LateHeadCuts, mergeHeadDelta} from './lateHeadCuts.ts';
 import {NativeDisplacement,syncNativeTile} from './nativeDisplacement.ts';
@@ -1065,6 +1066,8 @@ export class OperativeSourceScene {
     return held;
   }
   private readonly sheetCuts = new WeakMap<THREE.BufferGeometry, {original: THREE.BufferAttribute; patches: THREE.Mesh[]; whole: Uint32Array; hidden: Set<number>; cut: number}>();
+  /** Triangles between pieces of the scalp that have parted, each corner's part with its own. */
+  private readonly softBreaks = new SoftBreaks();
   nativePoseStats = {posedVertices: 0, deformedCells: 0, poseMs: 0};
   private poseNativeHead(view?: SurgicalView) {
     view ??= this.nativePoseView;
@@ -1109,7 +1112,7 @@ export class OperativeSourceScene {
     const meshKind = new Map<THREE.Mesh, string | undefined>([...sheets.map(m => [m, sheetKind(m.name)] as const),
       ...this.headPatches.map(p => [p.patch, sheetKind(p.patch.name)] as const),
       ...[...this.headWalls.values()].map(w => [w.piece.mesh, w.kind] as const)]);
-    const rules = new Map<string | undefined, (cell: number) => boolean>();
+    const rules = new Map<string | undefined, (cell: number) => boolean>(), patches = new Set(this.headPatches.map(p => p.patch));
     const sheetStart = performance.now();
     let moved = 0;
     for (const mesh of meshes) {
@@ -1117,12 +1120,13 @@ export class OperativeSourceScene {
       if (!rules.has(kind)) rules.set(kind, tissue(kind));
       const make = (array: Float32Array) => new THREE.BufferAttribute(array, 3);
       const n = soft && kind === 'scalp' ? poseSoftGeometry(mesh.geometry, soft, SOFT_REGION.scalp, make,
-        sheets.includes(mesh) ? {parts: true, sheet: this.sheetCut(mesh.geometry)} : {parts: true, held: this.pericranium.near})
+        sheets.includes(mesh) ? {parts: true, skin: true, sheet: this.sheetCut(mesh.geometry)} : {parts: true, skin: patches.has(mesh), held: this.pericranium.near})
         : poseNativeGeometry(mesh.geometry, pose, make, rules.get(kind));
       moved += n;
       if (n) mesh.frustumCulled = false;
     }
     this.measureHeadGaps();
+    this.softBreaks.update(soft ? meshes.filter(mesh => meshKind.get(mesh) === 'scalp') : [], soft);
     this.updateScalpBed(view, soft, owner, absent);
     measureEpisodeField('native-sheets', sheetStart, {...trace,rows:moved});
     this.nativePoseStats = {posedVertices: moved, deformedCells: deformation.rowCount, poseMs: performance.now() - started};
@@ -4531,6 +4535,7 @@ export class OperativeSourceScene {
 
   dispose() {
     this.scalpBed?.dispose();
+    this.softBreaks.dispose();
     this.heat.set(null);
     this.vacancy.dispose();
     // Detach the wall before the general traversal. Its worker and

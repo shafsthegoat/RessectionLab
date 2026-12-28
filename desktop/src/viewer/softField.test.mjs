@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import {NativeDeformation, nativePose, poseNativeGeometry} from './nativeWorld.ts';
 import {nativeProbeHits, probeState, markProbeTriangles} from './sourcePickingBvh.ts';
 import {SOFT_REGION, SoftField, poseSoftGeometry} from './softField.ts';
+import {SoftBreaks} from './softBreaks.ts';
 
 const REGION = SOFT_REGION.scalp, KEY = REGION << 24, IDENTITY = [1, 0, 0, 0, 1, 0, 0, 0, 1];
 const make = array => new THREE.BufferAttribute(array, 3);
@@ -201,4 +202,32 @@ test('the search by element finds the piece that asking for every sample finds',
     }
   }
   assert.ok(found > 3000 && found < 8900, String(found));
+});
+
+test('the skin goes with the tissue under it, though it stands off that and nearer the other lip', () => {
+  // the right lip's top is a millimetre lower than the left one's; the drawn skin passes over both
+  const uneven = [piece(0, LEFT, i => i < 4), piece(1, RIGHT, (i, j, k) => i > 4 && k < 4)], at = [[.9, .5, 1.7]];
+  const pose = options => { const field = new SoftField(), g = sheet(at); field.update(pieces(uneven), nodes(every(LEFT, [-1, 0, .5])), IDENTITY); poseSoftGeometry(g, field, REGION, make, options); return vertex(g, 0); };
+  near(pose({}), [-.1, .5, 2.2]);
+  near(pose({skin: true}), at[0]);
+});
+
+test('a triangle over a slit is drawn broken, each corner\'s part with its own lip, for as long as they are apart', () => {
+  const points = [[.4, .5, 1.6], [.8, .5, 1.6], [.4, 1.2, 1.6]], g = sheet(points), field = new SoftField(), breaks = new SoftBreaks(), surface = new THREE.Mesh(g, new THREE.MeshBasicMaterial());
+  g.setIndex(new THREE.BufferAttribute(Uint32Array.from([0, 1, 2]), 1)); g.setAttribute('cutDepth', new THREE.BufferAttribute(Float32Array.from([0, 1, 2]), 1));
+  surface.name = 'skin';
+  const pose = move => { field.update(pieces(slit), nodes(every(LEFT, move)), IDENTITY); poseSoftGeometry(g, field, REGION, make, {parts: true}); breaks.update([surface], field); };
+  const area = mesh => { const p = mesh.geometry.getAttribute('position').array, x = mesh.geometry.index.array; let sum = 0; const at = i => new THREE.Vector3().fromArray(p, 3 * i);
+    for (let t = 0; t < mesh.geometry.drawRange.count; t += 3) sum += at(x[t + 1]).sub(at(x[t])).cross(at(x[t + 2]).sub(at(x[t]))).length() / 2; return sum; };
+  pose([0, 0, 0]);
+  assert.equal(breaks.meshes.length, 0, 'whole while it lies closed');
+  pose([-3, 0, .5]);
+  const [mesh] = breaks.meshes, p = mesh.geometry.getAttribute('position'), whole = .5 * .4 * .7;
+  assert.ok(mesh.parent === surface && Math.abs(area(mesh) - whole) < 1e-6, `as much skin as before: ${area(mesh)}`);
+  for (let i = 0; i < 12; i++) assert.ok(p.getX(i) < -2.3 || p.getX(i) > .4 - 1e-6, 'nothing of it stretches over the slit');
+  assert.ok(Math.abs(mesh.geometry.getAttribute('cutDepth').getX(1) - .5) < 1e-6);
+  pose([0, 0, 0]);
+  assert.equal(breaks.meshes.length, 0);
+  breaks.update([], field);
+  assert.equal(surface.children.length, 0);
 });
