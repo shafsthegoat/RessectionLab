@@ -1046,6 +1046,8 @@ def test_the_working_site_of_a_native_episode_is_chosen_by_clearance_from_the_wo
         # whether the straight way to the nearest site's stand-off (about 2 mm above the prepared one, among the bone samples of the opening's rim) is
         # clear is the world's answer, not the test's: it is a flag either way
         assert isinstance(answer['routeViaExterior'], bool)
+        # a hand lifted over tissue is lifted from where the engine has it, which the desktop may not have drawn yet
+        assert answer['routeFrom']['position'] == pytest.approx(right['position']) and answer['routeFrom']['quaternion'] == pytest.approx(right['quaternion'])
         # the tool comes down the corridor's own axis (toward the tissue), the stand-off is on it
         assert np.dot(-np.asarray(answer['approachRasUnit']), -np.asarray(answer['outwardRasUnit'])) > .999
         # the Python rule is untouched when no clearance is given

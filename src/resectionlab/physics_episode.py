@@ -1937,6 +1937,13 @@ class _Publication:
         world.restore(data)
         return world
 
+    @staticmethod
+    def _hand_at(world, slot):
+        """Where the hand stood when its way was asked for. What the desktop draws can be seconds behind, and a hand drawn back from there is put
+        back into the cut it has just left."""
+        hand = next((h for h in world.hands() if h['slot'] == slot and h.get('inserted')), None)
+        return None if hand is None else {'position': [float(v) for v in hand['position']], 'quaternion': [float(v) for v in hand['quaternion']]}
+
     def working_site(self, found, point, outward, slot, roll):
         """N3: where the ``slot`` hand's tool can work near ``point`` given every other tool in the field now (``physics_clearance``).
         ``found``: the registered pial sites near the point (the Python search, ``desktop_bridge.sandbox_working_site``). Read-only: the answer is
@@ -1961,7 +1968,7 @@ class _Publication:
         if chosen is None:
             return {'status': 'refused', 'code': 'NO_CLEAR_APPROACH', 'reason': why, 'clearance': spent}
         return {'status': 'site', 'site': chosen['site'], 'axis': chosen['axis'], 'normal': chosen['normal'] or [0., 0., 1.],
-                'veins': chosen['veins'], 'viaExterior': chosen['viaExterior'], 'liftMm': chosen.get('liftMm', 0.),
+                'veins': chosen['veins'], 'viaExterior': chosen['viaExterior'], 'liftMm': chosen.get('liftMm', 0.), 'from': self._hand_at(world, slot),
                 'clearance': {'minGapMm': chosen['minGapMm'], 'tiltDeg': chosen['tiltDeg'], **spent}}
 
     def working_touching(self, slot, point=None, asked=True, interrupted=lambda: False):
@@ -2054,7 +2061,7 @@ class _Publication:
         if chosen is None:
             return {'status': 'refused', 'code': getattr(why, 'code', 'NO_CLEAR_APPROACH'), 'reason': str(why), 'clearance': spent}
         return {'status': 'site', 'site': chosen['site'], 'axis': chosen['axis'], 'normal': chosen['normal'], 'surface': chosen['surface'],
-                'rule': chosen['rule'], 'viaExterior': chosen['viaExterior'], 'liftMm': chosen.get('liftMm', 0.), 'snappedMm': chosen['snappedMm'], 'wasInside': chosen['wasInside'], 'yields': chosen.get('yields', []), 'touchBackMm': chosen.get('touchBackMm', 0.),
+                'rule': chosen['rule'], 'viaExterior': chosen['viaExterior'], 'liftMm': chosen.get('liftMm', 0.), 'from': self._hand_at(world, slot), 'snappedMm': chosen['snappedMm'], 'wasInside': chosen['wasInside'], 'yields': chosen.get('yields', []), 'touchBackMm': chosen.get('touchBackMm', 0.),
                 'clearance': {'minGapMm': chosen['minGapMm'], 'tiltDeg': chosen['tiltDeg'], **spent}}
 
     def _native_view_locked(self):

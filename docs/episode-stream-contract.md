@@ -1090,6 +1090,9 @@ the working site, approach, offset from that point and the stand-off. An
 authored grip is never substituted for the pointer. A registered site can
 be offset, and the material surface can differ from the displayed mesh.
 An answer does not move the tool or reserve a way through tissue.
+`routeFrom` is where the hand stood in the world that was asked. When the hand
+must be lifted over tissue (`routeLiftMm`), the desktop lifts it from there:
+the pose it last drew can be seconds old and still in a cut the blade has left.
 
 The sidecar captures that hand's input count **before** starting the worker.
 Another goal or cancel on that hand, a pause (including a quick pause and

@@ -129,6 +129,10 @@ test('a hand whose straight way would touch tissue is lifted along its shaft, ta
   assert.deepEqual(e.calls.map(c=>c.kind),['move','move','move']);
   const [up,over,down]=e.calls.map(c=>c.pose),back=(from,to,pose)=>shaftAxis(pose).every((v,i)=>Math.abs(from.position[i]-8*v-to.position[i])<1e-9);
   assert.ok(back(before,up,before)&&back(plan0.standoff,over,plan0.standoff));assert.deepEqual(down,plan0.standoff);
+  // The desktop still draws the hand in the cut it has left (session 10, 2026-12-28): it is lifted from where the engine has it, not put back in.
+  const late=engine({start}),out={...before,position:[0,0,9]};
+  assert.equal((await bringToStandoff(late.port,'left',{...plan0,liftMm:8,liftFrom:out},()=>{})).ok,true);
+  assert.ok(back(out,late.calls[0].pose,out),'lifted from the engine\'s place');
   const stopped=engine({start,results:{move:()=>({ok:false,status:'refused',reason:'CONTACT_FORCE_LIMIT'})}});
   assert.equal((await bringToStandoff(stopped.port,'left',{...plan0,liftMm:8},()=>{})).cause,'refused');assert.equal(stopped.calls.length,1);
 });
@@ -558,6 +562,8 @@ test('the native answer says when a hand in the field has to come in from outsid
   assert.equal(siteOutcome('right',site,null,true).plan.viaExterior,true);
   assert.equal(siteOutcome('right',{...site,routeViaExterior:false,routeLiftMm:8},null,true).plan.liftMm,8);
   assert.equal(siteOutcome('right',{...site,routeLiftMm:8},null,false).plan.liftMm,undefined);
+  const from={position:[1,2,9],quaternion:[0,0,0,1]};
+  assert.deepEqual(siteOutcome('right',{...site,routeViaExterior:false,routeLiftMm:8,routeFrom:from},null,true).plan.liftFrom,from);
   assert.equal(siteOutcome('right',site,null,false).plan.viaExterior,undefined,'the Python engine never draws a hand out for it');
   assert.equal(siteOutcome('right',{...site,routeViaExterior:false},null,true).plan.viaExterior,undefined);
 });
