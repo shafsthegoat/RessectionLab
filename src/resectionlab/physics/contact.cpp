@@ -768,6 +768,22 @@ double Contact::gap(const ToolSolid& solid, const Sample& s, Vec3* normal) {
     return std::max(high(t), side(t));
 }
 
+// How far the solid must rise along a bone face to clear it by ``-allowed``. A tool that comes to a face from beside it is
+// inside by little (the way back across the rim) and yet may stand well below its height.
+double Contact::rise(const ToolSolid& solid, const Sample& s, double allowed) {
+    const Vec3 a = solid.a - s.p, d = solid.b - solid.a;
+    const double az = dot(a, s.face), dz = dot(d, s.face);
+    const Vec3 al = a - az * s.face, dl = d - dz * s.face;
+    const double A = dot(dl, dl), B = dot(al, dl), C = dot(al, al) - (FACE_MM - allowed) * (FACE_MM - allowed), D = B * B - A * C;
+    double t0 = 0., t1 = 1.;   // the part of the axis over the face
+    if (A > 1e-12) {
+        if (!(D > 0.)) return 0.;
+        t0 = std::max(t0, (-B - std::sqrt(D)) / A);
+        t1 = std::min(t1, (-B + std::sqrt(D)) / A);
+    } else if (C > 0.) return 0.;
+    return t0 > t1 ? 0. : solid.radius - allowed - (az + dz * (dz > 0. ? t0 : t1));
+}
+
 Contact::Probe Contact::probe(const std::vector<ToolSolid>& solids, const std::vector<Sample>& stiff,
                               const std::vector<ToolSolid>* other, const Pose* at) const {
     Probe p;
@@ -1047,7 +1063,9 @@ Pose Contact::sweep(const ToolShape& shape, double aperture, const Pose& from, c
                         if (i < 32 && !(s.solids >> i & 1u)) continue;
                         Vec3 n;
                         const double g = gap(placed[i], s, &n);
-                        if (g < -allowed) faces.emplace_back(-1. * n, -allowed - g + 1e-4 - dot(along.position - cand.position, n));
+                        if (!(g < -allowed)) continue;
+                        const double need = any_nonzero(s.face) && dot(n, s.face) < -.999 ? std::max(-allowed - g, rise(placed[i], s, allowed)) : -allowed - g;
+                        faces.emplace_back(-1. * n, need + 1e-4 - dot(along.position - cand.position, n));
                     }
                 if (faces.size() > 256) break;
                 std::vector<double> load(faces.size(), 0.);

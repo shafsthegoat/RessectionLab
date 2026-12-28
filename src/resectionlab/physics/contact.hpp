@@ -244,6 +244,7 @@ private:
         Vec3 face;                    // of a sample that makes the smooth bone surface: its outward normal, else zero
     };
     static double gap(const ToolSolid& solid, const Sample& s, Vec3* normal);
+    static double rise(const ToolSolid& solid, const Sample& s, double allowed);
     struct Probe {
         double depth = 0.;            // deepest stiff penetration (mm, >= 0)
         double nearest = std::numeric_limits<double>::infinity();   // smallest stiff clearance

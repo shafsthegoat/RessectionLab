@@ -204,8 +204,16 @@ Vec3 BoneSurface::place(const MaterialGrid& grid, std::int64_t cell, int sub, Ve
     const auto h = height(grid, at, &n);
     if (hard_[label]) {
         if (!h || !(*h > -half || exposed(grid, cell, sub))) return {};
+        // The height is a distance only near the surface: one step from a cube's place can miss it by an eighth of a
+        // millimetre, a stair for an edge that slides on the bone. A few more steps bring the face onto it.
+        Vec3 move = n * (-half - *h);
+        for (int k = 0; k < 4; ++k) {
+            const auto left = height(grid, at + move + half * n, &n);
+            if (!left || std::fabs(*left) < .002) break;
+            move = move - n * *left;
+        }
         if (face) *face = n;
-        return n * (-half - *h);
+        return move;
     }
     const Vec3 up = h && *h < half ? n * (half - *h) : Vec3{};
     if (!cover_) return up;
