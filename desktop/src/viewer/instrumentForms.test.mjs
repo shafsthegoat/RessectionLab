@@ -102,3 +102,25 @@ test('the drawn form of every instrument agrees with the solid the engine collid
     }
   }
 });
+
+test('a side cutter with a closed flat end stays inside its cylinder at rest and under power',()=>{
+  const shape=JSON.parse(execFileSync(cwd+'.venv/bin/python',['-c',`
+import json
+from types import SimpleNamespace
+from resectionlab.physics_world import _instrument_input
+from resectionlab.surgical_tools import OPERATIVE_TOOLS, operative_tool_parameters
+params = operative_tool_parameters('craniotome', {'jawOpeningMm':2.}, 3)
+engine = SimpleNamespace(_operative=True, parameters=lambda slot:params)
+print(json.dumps(_instrument_input(engine,'craniotome',OPERATIVE_TOOLS['craniotome'])['toolShape'],default=float))
+`],{cwd,encoding:'utf8',env:{...process.env,PYTHONPATH:cwd+'src',RESECTIONLAB_NATIVE_ROUTER_SHOE:'2'}}));
+  assert.equal(shape.flatTube.openBore,false);
+  const pieces=instrumentPieces(shape.parts,shape.profileId,shape.flatTube),solids=solidOf(shape,0);
+  for(const head of ['head','driven-head']){
+    const drawn=[...pieces.body,...pieces.handle,...pieces[head]],geometry=pieceGeometry(drawn,0);
+    const points=pieceGeometry(pieces[head],0).getAttribute('position');
+    assert(points.count>0);
+    for(let i=0;i<points.count;i++)assert(points.getZ(i)<=0&&points.getZ(i)>=shape.flatTube.start[2]);
+    assert(outside(geometry,solids)<=OUTSIDE_MM);
+    assert(Math.max(...Object.values(inside(geometry.clone(),solids,false)))<=INSIDE_MM);
+  }
+});

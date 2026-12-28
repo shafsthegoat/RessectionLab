@@ -103,7 +103,23 @@ void Cutting::rotary(World& world, int slot) {
     const double omega = 2. * M_PI * hz;
     const double power = std::min(value(entry->numbers, "motorPowerW"),
                                   .001 * omega * value(entry->numbers, "stallTorqueNmm"));
-    const Vec3 drive = hand.position - from.position;
+    const bool yielding = revision == 3. && value(entry->numbers, "rotaryContactRevision") == 2.;
+    const Vec3 command = hand.position - from.position;
+    Vec3 drive = command;
+    // A paid front replaces the ordinary contact target. Include the previous
+    // solve's reaction in that balance too. Along the reaction normal solve
+    // k (command - d) = push + K d, with K the contact secant. Tangential
+    // motion still pays cutting work. Bound recoil by the same recovery speed.
+    const auto& last = contact->hand(slot);
+    if (yielding && any_nonzero(last.softForce)) {
+        const double push = norm(last.softForce);
+        const Vec3 into = last.softForce * (-1. / push);
+        const double normal = dot(command, into);
+        const double step = norm(command - last.offset) + contact->parameters().recoveryMmPerS * dt;
+        const double balance = (std::min(k.forceCap, k.stiffness * normal) - push) /
+                               (k.stiffness + last.stiffnessEstimate);
+        drive = command + into * (std::max(-step, balance) - normal);
+    }
     const double gap = norm(drive);
     if (gap < 1e-10) return;
     const Vec3 dir = drive * (1. / gap);
@@ -117,7 +133,7 @@ void Cutting::rotary(World& world, int slot) {
     // command and the declared passive recovery can advance that front, even at breakthrough.
     const auto offset = contact->hand(slot).offset;
     if (revision == 3. && dot(drive, offset) > 0.)
-        travel = std::min(travel, norm(drive - offset) + contact->parameters().recoveryMmPerS * dt);
+        travel = std::min(travel, norm(command - offset) + contact->parameters().recoveryMmPerS * dt);
     for (std::size_t i = 0; i < caps.size(); ++i) {
         if (tool_flag(shape.parts[i].form) != ToolFlag::RotaryCutter) continue;
         const auto& cap = caps[i];
@@ -218,6 +234,11 @@ void Cutting::rotary(World& world, int slot) {
                 if (clearance(solid, pt.p - shift, nullptr) > 0.) continue;
                 const auto& m = materials_[grid.label(pt.cell)];
                 if (!(m.energy > 0.)) { wall = true; break; }
+                // Give a live compliant surface its contact solve before deciding
+                // whether it failed. Pre-clearing its predicted sweep would erase
+                // every row that could carry pressure. Cutting::failure still
+                // applies powered puncture and tear at the admitted pose.
+                if (yielding && pt.soft && m.sectionPressure && m.punctures) continue;
                 work += m.energy * volume;
                 taken.emplace_back(pt.cell, pt.sub);
                 cleared[n] = true;

@@ -206,8 +206,25 @@ def _instrument_input(engine, name, tool):
                     entry['rotaryRevision'] = 3
                 if os.environ.get('RESECTIONLAB_NATIVE_ROTARY_UNLOAD') == '2':
                     entry['rotaryUnloadRevision'] = 2
+                if os.environ.get('RESECTIONLAB_NATIVE_ROTARY_CONTACT') == '2':
+                    entry.update(rotaryRevision=3, rotaryUnloadRevision=2, rotaryContactRevision=2)
         if 'flatTube' in shape:
             entry.update(ultrasonic_numbers(engine))
+        if os.environ.get('RESECTIONLAB_NATIVE_ROUTER_SHOE') == '2':
+            flute = next((p for p in shape['parts'] if p['form'] == 'side-cutter'), None)
+            if flute:
+                # Assumed dimensions in mm. The closed cylinder replaces only the working
+                # capsule for contact. The blunt shoe is tangent to its distal face and
+                # its nose is flush with the leading edge. The post trails along +X.
+                entry.update(rotaryRevision=3, rotaryUnloadRevision=2, routerShoeRevision=2)
+                shape['flatTube'] = dict(start=flute['a0'], end=flute['b0'], outerRadius=flute['radius'],
+                                         innerRadius=.1, openBore=False)
+                r, x = .27, 1.15
+                for part in shape['parts']:
+                    if part['form'] == 'guard-post':
+                        part.update(a0=(x, 0., flute['a0'][2]), b0=(x, 0., r), radius=r)
+                    elif part['form'] == 'guard-foot':
+                        part.update(a0=(x, 0., r), b0=(r - flute['radius'], 0., r), radius=r)
         if any(part['form'] in SHARP_FORMS for part in shape['parts']):
             entry.update({key: value for key, (value, _) in BLADE_WEDGE.items()})
         if any(part['form'] == 'scissor-edge' for part in shape['parts']):

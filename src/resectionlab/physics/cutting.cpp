@@ -1428,6 +1428,7 @@ void Cutting::failure(World& world) {
     // (revision 2) a turning burr.
     std::array<bool, 2> sharp{}, dissects{}, turning{};
     std::array<std::vector<Capsule>, 2> drivenParts;
+    std::array<bool, 2> flatFlute{};
     for (int slot : {LEFT, RIGHT}) {
         const auto* entry = scene_->instrument(world.hands().hand[slot].instrument);
         for (const auto& part : world.tool_shape(slot).parts) {
@@ -1442,6 +1443,7 @@ void Cutting::failure(World& world) {
         if (turning[slot] && entry && number(entry->numbers, "rotaryRevision", 0.) == 3.) {
             const auto& tool = world.tool_shape(slot);
             drivenParts[slot] = posed(tool, world.tool_pose(slot), world.hands().hand[slot].aperture(tool));
+            flatFlute[slot] = tool.flatTube && number(entry->numbers, "routerShoeRevision", 1.) == 2.;
         }
     }
     // A guard or chuck is still blunt when the spindle turns. Use the same nearest
@@ -1453,10 +1455,11 @@ void Cutting::failure(World& world) {
         bool active = false;
         for (std::size_t i = 0; i < caps.size(); ++i) {
             const auto& c = caps[i];
-            const double gap = clearance({false, c.a, c.b, c.radius}, p, nullptr);
+            const auto form = world.tool_shape(slot).parts[i].form;
+            const bool flat = flatFlute[slot] && form == Form::SideCutter;
+            const double gap = clearance({flat, c.a, c.b, c.radius}, p, nullptr);
             if (gap >= best) continue;
             best = gap;
-            const auto form = world.tool_shape(slot).parts[i].form;
             active = tool_flag(form) == ToolFlag::RotaryCutter &&
                 (form != Form::SideCutter || (dot(p-c.a,c.b-c.a) >= 0. && dot(p-c.b,c.b-c.a) <= 0.));
         }

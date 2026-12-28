@@ -208,6 +208,33 @@ Thrust rises from 0.1 to 4.87 N while the 4 mm ball engages the table. It falls 
 lies under the bone (dura, tumour rim or a freed fragment) and loads to its 10 N cap. Trace:
 `testcases/outputs/sandbox-20261220/b1/explore/breakthrough.json`.
 
+**Powered contact and guarded cuts in Sandbox.** Two independent, opt-in instrument declarations select
+rotary revision 3 and its bounded unloading (revision 2). Set them before making the scene. Both enter the
+scene digest and runner cache key. Recordings without the declarations use their previous laws.
+
+- `RESECTIONLAB_NATIVE_ROTARY_CONTACT=2` records `rotaryContactRevision=2` on the drill and side cutter.
+  The feed solve includes the last soft reaction and estimated contact stiffness. A predicted sweep leaves
+  live, deforming samples with the section-pressure and puncture laws for the contact solve. The existing
+  pressure and tear rules can still injure them. Stiff labels have no added compliance. The drill can meet
+  an estimated vessel before motor thrust falls. A sudden gain in travel, falling resistance or new tissue
+  load is a reason to release power and inspect the hole. The hand card reports contact, not spindle thrust.
+- `RESECTIONLAB_NATIVE_ROUTER_SHOE=2` records `routerShoeRevision=2` on the craniotome. The side flute
+  ends at a solid, flat face. Its blunt shoe is tangent to that face with its leading edge flush, radius
+  0.27 mm and trailing post offset 1.15 mm along local +X. These are simulator assumptions. The closed
+  cylinder uses the native tube descriptor with no suction or ultrasonic drive. The viewer uses the same
+  assembly at rest and under power. Enter with power off, roll with Q/E so the post trails and draw in short
+  strokes. A shallow pass can leave a bridge. Back out along the slot if the foot stops.
+
+The `rotary_contact_loads` and `router_shoe` checks in [the bone tests](../../tests/test_physics_bone.py)
+use a 4 mm plate directly on a 1 mm layer. The supported layer can deflect under the shoe as the bone above it
+is cut. This test verifies intact tissue and through-cut columns, not irreversible peeling or a mobile vessel.
+The rigid backing must stop the shoe. [The form tests](../../desktop/src/viewer/instrumentForms.test.mjs)
+check the flat ends and both directions of geometry agreement. For a free plate, centre opposed cups through
+the thickness of an exposed edge. The `cups_straddle` test checks level and ±10° approaches. The guarded
+variant of `reopen_and_retry` cuts a plate above an existing gap, retries a missed hold without restoring,
+lifts and sets it down outside the opening. A hold and motion independent of the rim give more evidence
+than the visible groove alone.
+
 **Where the opening can be placed.** F and the tray's bring take any pointed surface. Burr holes go where the user
 points: two at the driver's chosen places on run o1440b, through the scalp, removed bone and heated it (peak
 98 °C tint). A craniotome kerf away from the planned line stalls in the native probe. Two causes, neither a placement
