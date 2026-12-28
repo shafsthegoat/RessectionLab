@@ -533,7 +533,7 @@ const behindRefusal: Note = {text: 'Simulation behind. Motion not started. Relea
 export function inputBehind(lagS: number, started: unknown) {
   const meta = started as {rateHz?: number; nativeWorld?: {inputAdmissionRevision?: number; inputAdmission?: {warnTicks?: number}}} | undefined;
   const world = meta?.nativeWorld, threshold = world?.inputAdmission?.warnTicks;
-  return world?.inputAdmissionRevision === 2 && !!threshold && !!meta?.rateHz && Math.round(lagS * meta.rateHz) >= threshold;
+  return (world?.inputAdmissionRevision === 2 || world?.inputAdmissionRevision === 3) && !!threshold && !!meta?.rateHz && Math.round(lagS * meta.rateHz) >= threshold;
 }
 const appliedWords: Record<string, string> = {remove: 'Removed tissue', coagulate: 'Coagulated tissue', suction: 'Aspirated', irrigate: 'Irrigated',
   incise: 'Cut tissue', transect: 'Cut tissue', sheet_cut: 'Cut membrane', dissect: 'Dissected', elevate: 'Elevated', retract: 'Retracted', grasp: 'Grasped',

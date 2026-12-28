@@ -159,3 +159,22 @@ test('the 3D view\'s time is the status line\'s running clock, not the time of t
     assert.match(b.c().sandbox.status.clock,new RegExp('^'+running.toFixed(1)));
   }finally{b.close();}
 });
+
+test('a refused push still allows the other hand to steer and the loaded hand to back out and withdraw',async()=>{
+  const b=await twoCusas();
+  try{
+    await b.settle();b.down('KeyW');b.tick();b.pose();await b.settle();
+    await b.refuse('right');b.up('KeyW');
+    const from=b.posted.length;
+    b.select('left');b.down('ArrowUp');b.tick();b.pose();await b.settle();
+    b.select('right');b.down('KeyS');b.tick();b.pose();await b.settle();
+    assert.ok(b.said('left',from).includes('steer+moving'));
+    assert.ok(b.said('right',from).includes('steer+moving'));
+    assert.ok(b.goals('right','steer').at(-1).velocityMmPerSecond[2]<0);
+    b.up('KeyS');b.c().runEpisodeControl({kind:'withdraw',slot:'right'},performance.now());
+    await b.settle();
+    assert.equal(b.said('right',from).at(-1),'withdraw');
+    assert.ok(!b.said('left',from).includes('cancel'));
+    b.up('ArrowUp');
+  }finally{b.close();}
+});

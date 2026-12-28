@@ -951,7 +951,7 @@ function memorySlopes(samples, start, {excludeMs = 30000, lowPointMs = 0, keys =
 function measureInputAdmission(session) {
   const episodes = (session.ends ?? []).map(({episodeId,summary}) => ({episodeId,
     revision: summary?.inputAdmissionRevision, ...summary?.inputAdmission}));
-  const measured = episodes.filter(e => e.revision === 2 && Number.isSafeInteger(e.acceptedBehind) && e.acceptedBehind >= 0 &&
+  const measured = episodes.filter(e => (e.revision === 2 || e.revision === 3) && Number.isSafeInteger(e.acceptedBehind) && e.acceptedBehind >= 0 &&
     Number.isSafeInteger(e.refusedBehind) && e.refusedBehind >= 0);
   if (!measured.length) return;
   const total = key => measured.reduce((sum,e) => sum + e[key], 0);
