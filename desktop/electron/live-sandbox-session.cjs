@@ -108,7 +108,7 @@ async function sandboxSession(ctx) {
   if (extraction && stepFilter?.join() !== 'x') throw Error('--extract-pixel X,Y requires --steps x');
   const pose = extraction || operation ? slot => js(`(()=>{const p=(window.__episodeHarness.lastDrawnFrame?.slots??(${extraction}?null:JSON.parse(document.querySelector('[data-accepted-tools]')?.dataset.acceptedTools??'null')))?.[${q(slot)}],
     said=document.querySelector('[aria-label="${cap(slot)} hand holding"]')?.textContent??'';
-    return p?{instrument:p.instrument,inserted:p.inserted,position:p.position,quaternion:p.quaternion,jaw:p.jawOpeningMm??null,held:!!said&&!/nothing gripped/.test(said)}:null})()`) : openingRun ? slot => require('./sandbox-opening.cjs').drawnHand(js, slot) : enginePose;
+    return p?{instrument:p.instrument,inserted:p.inserted,position:p.position,quaternion:p.quaternion,jaw:p.jawOpeningMm??null,held:!!said&&!/nothing gripped/.test(said)}:null})()`) : openingRun || ctx.handStream ? slot => require('./sandbox-opening.cjs').drawnHand(js, slot) : enginePose;
   // The engine may be behind. A pose is current once it has consumed the newest input this run sent.
   const lastSeq = () => js(`(()=>{const r=globalThis.__resectionlabEpisode;if(!r||r.finished)return null;let m=0;for(const x of r.log.sent)if(x.command==='setGoal'&&x.seq!==null&&x.seq>m)m=x.seq;return m})()`);
   const consumedSeq = () => js('globalThis.__resectionlabEpisode?.poses.newest?.inputSeq??null');
@@ -133,7 +133,7 @@ async function sandboxSession(ctx) {
     }
   };
   const freshPose = async (slot, maxMs = 8000) => {
-    if (operation || openingRun || extraction) {   // the tool as drawn, once it has stood still in the picture for 0.4 s
+    if (operation || openingRun || extraction || ctx.handStream) {   // the tool as drawn, once it has stood still in the picture for 0.4 s
       const began = Date.now();
       let p = await pose(slot), since = began;
       while (p && (!openingRun || p.inserted) && Date.now() - since < 400 && Date.now() - began < maxMs) {
@@ -319,11 +319,11 @@ async function sandboxSession(ctx) {
         guard();
         const text = await card(cap(slot), 'depth');
         // --operation: the card's words. Its `inside` state is set before the card says anything, and its "Touching" is the engine's contact flag as shown.
-        const state = !operation ? await depthStateOf(slot) : /past the drawn surface/.test(text ?? '') ? 'inside' : /touching|stopped on|[\d.]+ N/i.test(text ?? '') ? 'touching' : null;
+        const state = !operation && !ctx.handStream ? await depthStateOf(slot) : /past the drawn surface/.test(text ?? '') ? 'inside' : /touching|stopped on|[\d.]+ N/i.test(text ?? '') ? 'touching' : null;
         if (!seen.length || seen.at(-1).text !== text) seen.push({t: Date.now() - began, text, state});
         if (state === 'touching' || state === 'inside') return {ok: true, state, trace: seen, ms: Date.now() - began};
         // A wide blade can touch tissue while the displayed depth still reads above the surface.
-        const flagged = operation ? null : await pose(slot);
+        const flagged = operation || ctx.handStream ? null : await pose(slot);
         if (Date.now() - began > 300 && flagged?.inserted && flagged.contact) return {ok: true, state: 'contact', trace: seen, ms: Date.now() - began};
         // The engine's own stop at a contact limit is touching too (the cue reads the displayed surface and can still say "above" for a wide blade).
         if (Date.now() - began > 1500 && /Contact limit reached|Stopped at contact/.test(await effectText(slot) ?? '')) return {ok: true, state: 'contact-limit', trace: seen, ms: Date.now() - began};

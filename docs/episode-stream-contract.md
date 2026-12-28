@@ -1306,7 +1306,7 @@ A subsequent kind `sample` carries absolute tip `position` in RAS+ mm and a unit
 End with kind `end` and the same identifiers and timestamps. Use Bring, Withdraw and the tray outside a stream.
 
 A fresh neutral take transfers ownership. Escape, losing focus, manual steering of that hand, a 120 ms
-timeout or a step over 4 mm or 20 degrees interrupts steering. A mechanical hold requires explicit release.
+timeout or a step over 4 mm or 20 degrees interrupts steering. Cancellation preserves a mechanical hold. Release or an explicit increase in aperture under jawMotionRevision 1 can open it. Contact and load limits still apply.
 Reversals correct for travel that the tool did not make, reducing that correction along the return to the
 anchor. Motion remains leashed to the latest reported pose. Comparison takes can specify `mapping`
 (absolute, incremental, or the default return) and `speedMmPerSecond` (5 by default or 15 for trials).
