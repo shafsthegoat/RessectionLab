@@ -1020,6 +1020,10 @@ class BridgeSession:
             }
         else:
             result = thaw_json(entry.artifacts)
+        from .surgical_start_edits import summary as prepared_field
+        opened = prepared_field(toolbox)
+        if opened is not None:
+            result['startEdits'] = opened
         workspace = result.get("workspace", {})
         if workspace and workspace.get("case_hash") != entry.case.semantic_hash:
             result.pop("workspace", None)

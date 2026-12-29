@@ -133,6 +133,8 @@ export interface ViewerWorkspaceProps {
   engineInspection?:boolean;
   readCamera?: import('react').Ref<()=>import('./workspaceSettings').ViewerCameraState|null>;
   surgicalInteraction?: import("../surgical-types").SurgicalInteraction;
+  /** Covers the 3-D field with this line until a view of the native world is on screen (a prepared field: the scene before it is the closed head). */
+  worldNotice?: string;
   onSliceStroke?: (point: Point3 | null, phase: 'start' | 'move' | 'end') => void;
   workspaceSettings?: import('./workspaceSettings').ViewerWorkspaceSettings;
   onWorkspaceSettingsChange?: (settings: import('./workspaceSettings').ViewerWorkspaceSettings) => void;

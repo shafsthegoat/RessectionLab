@@ -1490,6 +1490,8 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
             {sourceMissing&&sourceSurfaces?.status==='unavailable'&&sourceSurfaces.canRebuild&&surfaceRebuild!==sourceCaseHash&&
               <button onClick={()=>setSurfaceRebuild(sourceCaseHash)}>Rebuild surfaces from study</button>}
           </div>}
+          {props.worldNotice&&!surgicalView?.nativeWorldV1&&<div role="status" data-world-notice=""
+            style={{position:'absolute',inset:0,zIndex:11,display:'grid',placeContent:'center',padding:24,background:'#111718',textAlign:'center'}}>{props.worldNotice}</div>}
           {sourceSectionActive&&<div className="rl-source-section-readout" role="status">
             <span>{props.generatedSignal?`Section of ${generatedSignalName}`:`Source ${signalName} section`} · {TITLES[activePlane]} · {'XYZ'[PLANE_AXES[activePlane][2]]} {currentCursor[PLANE_AXES[activePlane][2]].toFixed(1)} mm</span>
             <button aria-label="Exit source section" onClick={exitSourceSection}>Exit section</button>

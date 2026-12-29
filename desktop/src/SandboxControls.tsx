@@ -57,7 +57,7 @@ function WorldSwitch({world,working,asking,setAsking}:{world:SandboxWorldControl
     window.addEventListener('keydown',listener);
     return ()=>window.removeEventListener('keydown',listener);
   },[asking]);
-  const label=world.start?.kind==='intact'?<p className="surgical-note sandbox-start" aria-label="Start">{world.start.label}</p>:null;
+  const label=world.start?.kind==='intact'||world.start?.declared?<p className="surgical-note sandbox-start" aria-label="Start">{world.start.label}{world.start.declared&&<> · {world.start.planLine}</>}</p>:null;
   if(world.options.length<2)return label;
   const target=world.options.find(option=>option.id===asking);
   return <div className="sandbox-world">

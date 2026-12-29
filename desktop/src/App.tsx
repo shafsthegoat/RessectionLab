@@ -3,7 +3,7 @@ import {NativeApproachPanel} from './NativeApproachPanel';
 import {NativeRehearsalPlan,useNativeRehearsalPlan} from './NativeRehearsalPlan';
 import {NativeVesselFieldDialog, NativeWallSourceDialog} from './NativeWallSourceDialog';
 import {useSurgical} from "./use-surgical";
-import {isSandboxStart,retryAfterEngineExit,sandboxEntryWorld,sandboxStartInfo,sandboxWorld,sandboxWorldOptions} from "./sandbox";
+import {isSandboxStart,preparedFieldNotice,startEditsOf,retryAfterEngineExit,sandboxEntryWorld,sandboxStartInfo,sandboxWorld,sandboxWorldOptions} from "./sandbox";
 import type {SandboxWorldId} from "./sandbox";
 import {scalpOverviewSettings} from "./SurgeonViewControls";
 import {chosenFieldDisplay,scanCentre,useFieldDisplay} from "./field-display";
@@ -822,7 +822,8 @@ export default function App() {
   }:null,[api,surgicalBinding?.collectionId,surgicalBinding?.document.snapshot_id,surgicalBinding?native.series:null]);
   const fieldDisplay = useFieldDisplay();
   const showOpeningPlan = fieldDisplay === 'assisted' || (!sandbox && !sandboxLaunch.current && workbenchTab === 'rehearsal');
-  const startInfo = payload ? sandboxStartInfo(payload.metadata, showOpeningPlan) : null;
+  const startEdits = startEditsOf(payload?.artifacts);
+  const startInfo = payload ? sandboxStartInfo(payload.metadata, showOpeningPlan, startEdits) : null;
   const openingPlan = showOpeningPlan && startInfo?.kind === 'intact' ? (payload!.metadata.integrated_rehearsal as {openingPlan?: import('./sandbox-line').OpeningPlan}).openingPlan ?? null : null;
   const surgical = useSurgical(sandboxSource ?? displayedCase, surgicalApi,
     !!sandboxSource || (workbenchTab === "rehearsal" && rehearsalModel==='standard' && !native.binding && (!payload?.artifacts?.nativeStudyReplay||!imaging.selected)),
@@ -1712,7 +1713,8 @@ export default function App() {
     let live=true;
     api.sandboxWorlds({caseHash:hash}).then(info=>{if(live)setWorldInfo(info?{caseHash:hash,...info}:null);}).catch(()=>{if(live)setWorldInfo(null);});
     return()=>{live=false;};
-  },[payload?.caseHash,api]);
+    // An intact head and the prepared field declared on it are one case: the declaration tells them apart.
+  },[payload?.caseHash,startEdits?.digest,api]);
   // The first view of an intact head is from outside: the existing "External scalp overview" preset, once per world, on the planned
   // opening and both parked instruments; in the unassisted display on the whole head.
   useEffect(()=>{
@@ -2389,6 +2391,7 @@ export default function App() {
               engineInspection={showEngineRecording}
               approachOverview={linkedOperative}
               surgicalInteraction={!showOperative&&workbenchTab==="rehearsal"?surgical.interaction:undefined}
+              worldNotice={!showOperative&&workbenchTab==="rehearsal"?preparedFieldNotice(startEdits,sandbox):undefined}
               rehearsalState={showOperative||surgical.interaction.view?null:rehearsal.viewerState}
               workspaceSettings={displayedViewerSettings}
               readCamera={native.binding?native.readCamera:undefined}

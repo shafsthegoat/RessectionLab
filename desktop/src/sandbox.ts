@@ -12,7 +12,19 @@ export type SandboxInputMode = 'operate' | 'navigate';
 /** The starts the Sandbox can open: the prepared exposure (assumed before rehearsal) and the intact head (opening planned, not performed). */
 export const sandboxStages = ['prepared_exposure_assumed', 'intact_opening_planned'] as const;
 export type SandboxStage = typeof sandboxStages[number];
-export interface SandboxStartInfo {stage: SandboxStage; kind: 'intact' | 'prepared'; label: string; planLine: string | null}
+export interface SandboxStartInfo {stage: SandboxStage; kind: 'intact' | 'prepared'; label: string; planLine: string | null; /** A prepared field: the opening is declared on an intact start and exists only in the Sandbox's native world. */ declared?: true}
+/** A start's declared removal of scalp, bone and dura (surgical_start_edits.py), as the engine names it with the loaded case. */
+export interface StartEdits {revision: number; solids: number; digest: string}
+export const startEditsOf = (artifacts: unknown): StartEdits | null => {
+  const found = (artifacts as {startEdits?: StartEdits} | null | undefined)?.startEdits;
+  return found && typeof found.digest === 'string' ? found : null;
+};
+/** What the field says while the prepared field's own world is not up: the scene before it still holds the closed head. */
+export const PREPARED_FIELD_OPENING = 'Opening the prepared field…';
+export const PREPARED_FIELD_SANDBOX_ONLY = 'This start is a prepared field. Its opening exists only in the Sandbox; Rehearse would show an intact head. Open it in the Sandbox, or open the intact start here.';
+/** The cover of a prepared field's 3-D view: the viewer lifts it when a view of the native world is on screen, which never happens in Rehearse. */
+export const preparedFieldNotice = (edits: StartEdits | null, sandbox: boolean): string | undefined =>
+  edits ? sandbox ? PREPARED_FIELD_OPENING : PREPARED_FIELD_SANDBOX_ONLY : undefined;
 const stageOf = (metadata: unknown): Record<string, unknown> | undefined =>
   (metadata as {integrated_rehearsal?: Record<string, unknown>} | null | undefined)?.integrated_rehearsal;
 /** Whether an open case is a Sandbox-capable start (either stage). */
@@ -20,9 +32,11 @@ export function isSandboxStart(metadata: unknown): boolean {
   return sandboxStages.includes(stageOf(metadata)?.stage as SandboxStage);
 }
 /** The start's own words: the intact label from the case, one plain line on what is planned and not done, never "opened". */
-export function sandboxStartInfo(metadata: unknown, showPlan = true): SandboxStartInfo | null {
+export function sandboxStartInfo(metadata: unknown, showPlan = true, edits: StartEdits | null = null): SandboxStartInfo | null {
   const ir = stageOf(metadata), stage = ir?.stage as SandboxStage | undefined;
   if (!ir || !stage || !sandboxStages.includes(stage)) return null;
+  if (edits) return {stage, kind: 'prepared', declared: true, label: 'Prepared exposure · scalp, bone and dura removed by declaration',
+    planLine: 'Straight box edges, no scalp flap. Not an operated opening. Tracts, function and anything the scans do not show stay UNKNOWN.'};
   if (stage === 'prepared_exposure_assumed') return {stage, kind: 'prepared', label: 'Prepared exposure · assumed before rehearsal', planLine: null};
   if (!showPlan) return {stage, kind: 'intact', label: 'Intact head', planLine: null};
   const plan = ir.openingPlan as {performed?: boolean; boneRadiusMm?: number; duralMarginMm?: number} | undefined;

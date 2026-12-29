@@ -1592,6 +1592,11 @@ class SurgicalEngine:
                                                  or action['exposureGateRevision'] != 1
                                                  or type(action['exposureGateRevision']) is not int):
             raise ValueError('INVALID_EXPOSURE_GATE_REVISION')
+        if 'startEdits' in action and action.get('operation') != 'configure':
+            raise ValueError('START_EDITS_REQUIRE_CONFIGURE')
+        if 'startEditsV1' in self.state:   # the opening is the native world's: this state still holds the closed head
+            from .surgical_start_edits import SANDBOX_ONLY
+            raise ValueError(SANDBOX_ONLY)
         if action.get('slot') not in self.state['slots']: raise ValueError('Choose left or right instrument slot')
         if 'sheetAreaMm2' in action and 'fieldDressingRevision' not in action:
             raise ValueError('SHEET_AREA_REQUIRES_FIELD_COVER_REVISION')
@@ -1971,7 +1976,7 @@ class SurgicalEngine:
                                                      and 'cusaPassiveContactRevision' not in action
                                                      and 'embeddedVessels' not in action and 'membranes' not in action
                                                      and 'vesselWallLossRevision' not in action
-                                                     and 'exposureGateRevision' not in action):
+                                                     and 'exposureGateRevision' not in action and 'startEdits' not in action):
                     self.state['toolMechanicsRevision'] = action.get('mechanicsRevision', 2 if self._operative else 1)
                     from .surgical_cusa_v3 import initialize
                     initialize(self)
@@ -2005,6 +2010,9 @@ class SurgicalEngine:
                     # Opt-in: the operative exposure's procedural gates are lifted (surgical_operative_exposure).
                     self.state['exposureGateRevision'] = 1
                     events.append({'kind': 'exposure_gates_declared', 'revision': 1})
+                if 'startEdits' in action:
+                    from .surgical_start_edits import configure as configure_start_edits
+                    events.append(configure_start_edits(self, action['startEdits']))
             else:
                 from .surgical_position import apply_position
                 if not self.scene.properties.get('tissuePhysicsV2'): raise ValueError('POSITION_REQUIRES_V2_MECHANICS')
