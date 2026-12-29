@@ -87,10 +87,11 @@
             if (!bit(piece.bits,local(P,i,j,k))) continue;
             const auto cell=cell_of(e[0]*P.s+i/4,e[1]*P.s+j/4,e[2]*P.s+k/4);
             const int sub=(i%4)*16+(j%4)*4+k%4;
-            const double t[3]={(i+.5)/P.m,(j+.5)/P.m,(k+.5)/P.m};
+            double t[3]={(i+.5)/P.m,(j+.5)/P.m,(k+.5)/P.m};
+            if (const auto* section=scene->section(cell)) t[section->axis]+=section->clip(sub).shift/P.s;
             Embedding emb;
             emb.piece=static_cast<int>(pi);
-            hex8::corner_weights(t,emb.w);
+            weigh(P,piece.gid,t,emb.w);
             const auto x=grid.sample_centre(cell,sub)+displacement(P,emb);
             leaf.samples.push_back({cell,sub,x});
         }
@@ -238,6 +239,8 @@
         double best = std::numeric_limits<double>::infinity();
         std::array<std::int64_t, 4> bestKey{};
         const bool facing = faces(R) || corners;
+        const bool sections = !scene->sections().empty();   // sample centres then leave the lattice by up to half a sub-sample
+        const double rim = sections ? .5 : .375;
         const auto it = facing ? R.pairs.find(source) : R.pairs.end();
         bool incumbent = false;
         Vec3 q;
@@ -254,7 +257,7 @@
                     best = d; q = y2; bestKey = key; incumbent = previous;
                 }
             };
-            if (!anatomyRings && !fullAnatomySearch) {
+            if (!anatomyRings && !fullAnatomySearch && !scene->section(n)) {
                 // The closest centre in voxel space gives a lower bound in RAS. The next closest
                 // differs by at least one lattice step along one axis. Only skip a strict loser,
                 // even for a sheared affine, a clipped mask or a tie with the sheet's previous face.
@@ -281,7 +284,7 @@
         };
         if (localCube) {
             if (bits & Neighbours::centre) visit(at[0],at[1],at[2]);
-            const double bound = .125 * sigmaMin * (1. - 1.e-12);
+            const double bound = (.5 - rim) * sigmaMin * (1. - 1.e-12);
             if (!(best < bound || bound - s >= ANATOMY_MARGIN_MM + travel)) {
                 for (auto mask = bits & ~Neighbours::centre; mask; mask &= mask-1) {
                     const int b = __builtin_ctz(mask);
@@ -308,7 +311,7 @@
                 int axis = 0;
                 double d2 = 0.;
                 for (int i=0; i<3; ++i) {
-                    const auto delta = std::max({0.,a[i]-.375-x[i],x[i]-b[i]-.375});
+                    const auto delta = std::max({0.,a[i]-rim-x[i],x[i]-b[i]-rim});
                     d2 += delta*delta;
                     if (b[i]-a[i] > b[axis]-a[axis]) axis = i;
                 }
@@ -354,7 +357,7 @@
         } else {
             for (std::int64_t ring = 0; ring <= reach; ++ring) {
                 if (ring > 0) {
-                    const double bound = (static_cast<double>(ring) - .875) * sigmaMin * (1. - 1e-12);
+                    const double bound = (static_cast<double>(ring) - .5 - rim) * sigmaMin * (1. - 1e-12);
                     if (best < bound || bound - s >= ANATOMY_MARGIN_MM + travel) break;
                 }
                 for (std::int64_t di = -ring; di <= ring; ++di)
@@ -408,6 +411,12 @@
             // over one plane now leaves both its normal and its offset fixed.
             const auto target = GRID_SAMPLES * cell_of(at[0]+bestKey[0],at[1]+bestKey[1],at[2]+bestKey[2])+bestKey[3];
             const bool same = !moved && incumbent;
+            const auto near = target/GRID_SAMPLES, own = source/GRID_SAMPLES;
+            const bool clipped = scene->section(own) || (!moved && scene->section(near));
+            const auto reach2 = [&](const Vec3& n, double pitch) {
+                return clipped ? half_height(own,int(source%GRID_SAMPLES),n,pitch) +
+                                 (moved ? .5*pitch : half_height(near,int(target%GRID_SAMPLES),n,pitch)) : pitch;
+            };
             // If the centre has entered retained material use the face back
             // toward its origin, as in the original recovery rule.
             bool inside = true;
@@ -419,12 +428,13 @@
                 const double pitch = R.height[axis]/R.m;
                 // The two rest centres differ by an integer number of face
                 // spacings, even on an oblique scan. Preserve exact zero gaps.
-                const auto offset = moved ? physics::dot(n,a.X-q)/pitch : std::round(physics::dot(n,a.X-q)/pitch);
+                const auto offset = moved || clipped ? physics::dot(n,a.X-q)/pitch : std::round(physics::dot(n,a.X-q)/pitch);
                 const double shift = physics::dot(n,u);
                 const double distance = pitch*offset + (inside ? 0. : shift);
                 const bool negative = distance < 0. || (distance == 0. && offset < 0.);
-                const double gap = ((negative ? -offset : offset)-1.)*pitch;
-                const double separation = std::fabs(distance)-pitch;
+                const double apart = reach2(n,pitch);
+                const double gap = clipped ? (negative ? -offset : offset)*pitch-apart : ((negative ? -offset : offset)-1.)*pitch;
+                const double separation = std::fabs(distance)-apart;
                 const unsigned side = 2*axis + negative;
                 if (separation > bestFace || (same && separation == bestFace && side == it->second.side)) {
                     bestFace = separation;
@@ -457,7 +467,9 @@
                         const auto y = grid.sample_centre(cell, sub);
                         const auto normal = physics::dot(p - y, R.normal[axis]) < 0. ? -1. * R.normal[axis] : R.normal[axis];
                         const auto pitch = R.height[axis] / R.m;
-                        const auto gap = (std::round(physics::dot(a.X - y, normal) / pitch) - 1.) * pitch;
+                        const auto gap = scene->section(own) || scene->section(cell)
+                            ? physics::dot(a.X - y, normal) - half_height(own,int(source%GRID_SAMPLES),normal,pitch) - half_height(cell,sub,normal,pitch)
+                            : (std::round(physics::dot(a.X - y, normal) / pitch) - 1.) * pitch;
                         corners->push_back({a.X, normal, gap, k, gap + physics::dot(normal, u) < 0.});
                     }
                 }
@@ -485,7 +497,10 @@
             n = (1. / back) * (a.X - q);
         }
         // Each sub-sample stands for a cube of side s: the represented surfaces are s apart.
-        const double clearance = physics::dot(n, p - q) - s;
+        const double apart = sections && !moved
+            ? half_height(source/GRID_SAMPLES,int(source%GRID_SAMPLES),n,s) +
+              half_height(cell_of(at[0]+bestKey[0],at[1]+bestKey[1],at[2]+bestKey[2]),int(bestKey[3]),n,s) : s;
+        const double clearance = physics::dot(n, p - q) - apart;
         row = ContactRow();
         row.rest = a.X;
         row.normal = n;
@@ -493,6 +508,17 @@
         row.stiffness = yielding ? pair_stiffness() : k;
         row.active = clearance < 0.;
         return true;
+    }
+
+    // Half the height of a sub-sample's material along a unit direction: half a sub-sample, or less where a declared
+    // section ends inside it.
+    double half_height(std::int64_t cell, int sub, const Vec3& n, double pitch) const {
+        const auto* section = scene->section(cell);
+        if (!section) return .5*pitch;
+        const auto& a = scene->affine();
+        const int k = section->axis;
+        const Vec3 edge{a[k], a[4+k], a[8+k]};
+        return .5*pitch*(1. - (1. - section->clip(sub).fill) * std::fabs(physics::dot(n, edge)) / norm(edge));
     }
 
     double anatomy_stiffness(const Region& R) const {

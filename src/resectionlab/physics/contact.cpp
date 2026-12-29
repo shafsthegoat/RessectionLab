@@ -1525,11 +1525,17 @@ void Contact::soft_rows(World& world, int slot, int region, std::vector<ContactR
     std::vector<std::uint64_t> take(cells.size(), 0);
     pool.run(tasks(cells.size()), [&](std::size_t t) {
         const std::size_t b = t * CHUNK, e = std::min(cells.size(), b + CHUNK);
-        Vec3 moved[CHUNK];
-        deform(centres.data() + b, moved, e - b);
+        Vec3 moved[CHUNK], middle[CHUNK];
+        const bool thin = !scene_->sections().empty();
+        if (thin) for (std::size_t n = b; n < e; ++n) {
+            const auto* section = scene_->section(cells[n]);
+            middle[n - b] = section ? centres[n] + section->shift : centres[n];
+        }
+        deform(thin ? middle : centres.data() + b, moved, e - b);
         for (std::size_t n = b; n < e; ++n) {
             double best = INF;
             for (const auto& s : solids) best = std::min(best, clearance(s, moved[n - b], nullptr));
+            if (thin) best -= norm(middle[n - b] - centres[n]);   // its material reaches that much farther from there
             if (best > reach) continue;
             std::uint64_t bits;
             if (coherent) {
@@ -1605,16 +1611,33 @@ void Contact::soft_rows(World& world, int slot, int region, std::vector<ContactR
                     }
                     for (int f = 0; f < 6; ++f) {
                         if (!(scan.faces[n][f] >> sub & 1u)) continue;
-                        rest.push_back(grid.sample_centre(cells[n], sub) + edge[f / 2] * (f % 2 ? .5 : -.5));
+                        const auto* section = scene_->section(cells[n]);
+                        const double fill = section ? section->clip(sub).fill : 1.;
+                        const bool end = section && f/2 == section->axis;
+                        const double distance = (f % 2 ? .5 : -.5) * (end ? fill : 1.);
+                        rest.push_back(grid.sample_centre(cells[n], sub) + edge[f / 2] * distance);
                         owner.push_back(cells[n]);
                         subs.push_back(6 * sub + f);
-                        areas.push_back(area[f / 2]);
+                        areas.push_back(area[f / 2] * (end ? 1. : fill));
                         inward.push_back(faceNormal[f / 2] * (f % 2 ? -1. : 1.));
                         inner.push_back(false);
                     }
                     continue;
                 }
-                rest.push_back(grid.sample_centre(cells[n], sub));
+                auto restPoint = grid.sample_centre(cells[n], sub);
+                if (const auto* section = scene_->section(cells[n])) {
+                    // The section's two physical faces, including a fractional end layer.
+                    const auto q = section->clip(sub);
+                    const int a = section->axis;
+                    const double depth = ((sub >> (4-2*a) & 3)-1.5)*.25 + q.shift;
+                    const auto i = grid.index(cells[n]);
+                    const auto c = scene_->to_ras({double(i[0]),double(i[1]),double(i[2])});
+                    const double mid = section->offset - (dot(restPoint-c,section->normal) /
+                                       dot(edge[a]*4.,section->normal) - depth);
+                    if (std::abs(depth-mid) + .125*q.fill >= section->half - 1.e-10)
+                        restPoint = restPoint + edge[a] * (depth > mid ? .5*q.fill : -.5*q.fill);
+                }
+                rest.push_back(restPoint);
                 owner.push_back(cells[n]);
                 subs.push_back(sub);
                 inner.push_back(!(surface[n] >> sub & 1u));

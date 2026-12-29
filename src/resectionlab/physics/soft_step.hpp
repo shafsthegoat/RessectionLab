@@ -75,6 +75,9 @@
         const double viscous = ogden || statics ? 0. : B ? (keeps_state(R, params) ? VISCOUS_S / dt : 0.) : R.in->viscositySeconds / dt;
         // Rotations and element forces in parallel (each piece writes its own outputs), scattered in piece order.
         std::vector<double> force(24 * P);
+        std::vector<softsolve::Mat24> sectionK;
+        if (!scene->sections().empty() && std::any_of(R.pieces.begin(), R.pieces.end(),
+                [](const auto& p) { return bool(p.section); })) sectionK.resize(P);
         const auto linearize = [&](const std::vector<double>& at) {
             lane(R).run((P + PIECE_CHUNK - 1) / PIECE_CHUNK, [&](std::size_t t) {
                 double local[24];
@@ -82,9 +85,9 @@
                 for (std::size_t p = t * PIECE_CHUNK; p < std::min(P, (t + 1) * PIECE_CHUNK); ++p) {
                     const auto& piece = R.pieces[p];
                     gather(R, piece, at, local);
-                    R.rot[p] = hex8::rotation(R.ref, local);
+                    R.rot[p] = hex8::rotation(piece.reference(R.ref), local);
                     S.pmu[p] = piece.mu + gsum * piece.mu;
-                    S.pkappa[p] = piece.kappa;
+                    S.pkappa[p] = piece.section ? 0. : piece.kappa;
                     for (std::size_t b = 0; b < B; ++b) mu_b[b] = R.ratios[b] * piece.mu;
                     if (!softer.empty()) {
                         S.pmu[p] *= softer[p];
@@ -94,7 +97,9 @@
                     // b_e = -(internal force at u = 0): R K (X - R^T X) + sum_b gamma_b mu_b R Kdev z_b.
                     const double zero[24] = {};
                     double* f = &force[24 * p];
-                    hex8::internal_force(R.ref, R.rot[p], S.pmu[p], S.pkappa[p], zero, static_cast<int>(B), gamma.data(),
+                    const auto& ref = piece.reference(R.ref);
+                    if (!sectionK.empty()) hex8::rotated_stiffness(ref, R.rot[p], S.pmu[p], S.pkappa[p], sectionK[p]);
+                    hex8::internal_force(ref, R.rot[p], S.pmu[p], S.pkappa[p], zero, static_cast<int>(B), gamma.data(),
                                          mu_b.data(), piece.z.data(), f);
                     for (int k = 0; k < 24; ++k) f[k] = -f[k];
                     if (viscous > 0.) {   // its force at rest is zero: v K (x - R.u)
@@ -107,7 +112,7 @@
                         S.pmu[p] += v;
                     }
                     if (!S.spin.empty()) {
-                        S.spin[p].build(R.ref, R.rot[p], local, S.pmu[p], S.pkappa[p]);
+                        S.spin[p].build(ref, R.rot[p], local, S.pmu[p], S.pkappa[p]);
                         S.spin[p].add(local, f);   // G (x - at), so the fixed point has exactly the original force
                     }
                 }
@@ -526,6 +531,7 @@
                         std::fill(R.rot.begin(), R.rot.end(), M3{1.,0.,0.,0.,1.,0.,0.,0.,1.});
                     }
                 }
+                if (!sectionK.empty()) values.tangent = &sectionK;
                 values.spin = S.spin.empty() ? nullptr : &S.spin;
                 values.rot = &R.rot;
                 values.mu = &S.pmu;
@@ -710,6 +716,19 @@
                 if (ogden) {
                     delta.assign(x.size(), 0.);
                     tol = std::max(params.tolerance, std::min(rep.residual, .1));
+                }
+                if (std::getenv("C5NAN")) {
+                    const auto bad=[](double v){return !std::isfinite(v);};
+                    int nb=0,nx=0,nr=0,nk=0,nd=0,nm=0,nq=0;
+                    for (double v:b) nb+=bad(v); for (double v:x) nx+=bad(v); for (double v:rhs) nr+=bad(v);
+                    for (double v:S.diag) nd+=bad(v); for (auto&m:nodeMatrix) for(double v:m) nm+=bad(v);
+                    std::size_t first=P; for (std::size_t q=0;q<R.rot.size();++q) for(double v:R.rot[q]) if(bad(v)){++nk; first=std::min(first,q);}
+                    std::size_t fk=P; for (std::size_t q=0;q<sectionK.size();++q) for(double v:sectionK[q]) if(bad(v)){++nq; fk=std::min(fk,q);}
+                    int nh=0; for(auto&h:holds) nh+=bad(h.stiffness);
+                    int nc=0; for(auto&c:R.contacts) nc+=bad(c.gap)||bad(c.stiffness)||bad(c.normal.x);
+                    int nrk=0; for(auto&r:ranks){ nrk+=bad(r.k); for(double v:r.w) nrk+=bad(v);} int hist=0; for(auto*h:history) for(double v:*h) hist+=bad(v);
+                    if(nb+nx+nr+nk+nd+nm+nq+nh+nc+nrk+hist) std::fprintf(stderr,"NAN round %d b %d x %d rhs %d diag %d nodeM %d rot %d (piece %zu gid %lld) K %d (piece %zu) holds %d/%zu contacts %d ranks %d hist %d statics %d\n",round,nb,nx,nr,nd,nm,nk,first,first<P?(long long)R.pieces[first].gid:-1LL,nq,fk,nh,holds.size(),nc,nrk,hist,int(statics));
+                    else std::fprintf(stderr,"ok round %d holds %zu contacts %zu dt %g\n",round,holds.size(),R.contacts.size(),dt);
                 }
                 auto result = R.solver->solve(b, ogden ? delta : x, history, tol, params.maxIterations, lane(R), restart,
                     params.lawRevision >= 4 && !R.dirichlet.empty() && R.contacts.empty(), deciding ? &MILESTONES : nullptr,
@@ -900,7 +919,7 @@
                 double u[24], largest = 0.;
                 for (auto p = t * PIECE_CHUNK; p < std::min(P, (t + 1) * PIECE_CHUNK); ++p) {
                     gather(R, R.pieces[p], x, u);
-                    const auto next = hex8::rotation(R.ref, u);
+                    const auto next = hex8::rotation(R.pieces[p].reference(R.ref), u);
                     if (params.lawRevision >= 3) R.solvedRot[p] = next;
                     double d = 0.;
                     for (int k = 0; k < 9; ++k) {

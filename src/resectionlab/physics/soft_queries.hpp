@@ -152,9 +152,10 @@ double Soft::tool_penetration(const World& world) const {
             const auto cell = impl_->sample_cell(R, e, x, y, z);
             const int sub = (x%4)*16 + (y%4)*4 + z%4;
             if (grid.owner(cell) || !(grid.mask(cell) >> sub & 1u)) continue;
-            const double t[] = {(x+.5)/R.m, (y+.5)/R.m, (z+.5)/R.m};
+            double t[] = {(x+.5)/R.m, (y+.5)/R.m, (z+.5)/R.m};
+            if (const auto* section = scene_->section(cell)) t[section->axis] += section->clip(sub).shift/R.s;
             double w[8];
-            hex8::corner_weights(t, w);
+            impl_->weigh(R, piece.gid, t, w);
             Vec3 p;
             for (int a = 0; a < 8; ++a) p = p + w[a] * corners[a];
             for (const auto* tool : near) deepest = std::max(deepest, -clearance(*tool, p, nullptr));
@@ -191,6 +192,15 @@ std::vector<Vec3> Soft::velocity_at(int region, const std::vector<Vec3>& rest) c
     }
     return out;
 }
+
+void Soft::watch_reads(bool on) {
+    impl_->reads.on = on;
+    impl_->reads.count = impl_->reads.outside = 0;
+    impl_->reads.worst = 0.;
+    impl_->reads.cell = -1;
+}
+
+Soft::Reads Soft::reads() const { return {impl_->reads.count, impl_->reads.outside, impl_->reads.cell, impl_->reads.worst}; }
 
 void Soft::follow_held(bool on) { impl_->followHeld = on; }
 
@@ -301,8 +311,9 @@ std::vector<ElementStrain> Soft::strains(int region, const std::vector<std::int6
             continue;
         }
         impl_->gather(R, R.pieces[p], R.u, ul);
-        const auto rot = hex8::rotation(R.ref, ul);
-        s.strain = hex8::strain(R.ref, rot, ul);
+        const auto& ref = R.pieces[p].reference(R.ref);
+        const auto rot = hex8::rotation(ref, ul);
+        s.strain = hex8::strain(ref, rot, ul);
         double lam[3];
         hex8::sym_eigen(s.strain, lam);
         s.tensile = lam[2];
@@ -330,7 +341,7 @@ std::vector<std::pair<std::int64_t, int>> Soft::tear_front(int region, const Mat
         double u[24], lam[3];
         impl_->gather(R, R.pieces[p], R.u, u);
         hex8::M3 axes;
-        hex8::sym_eigen(hex8::strain(R.ref, R.solvedRot[p], u), lam, &axes);
+        hex8::sym_eigen(hex8::strain(R.pieces[p].reference(R.ref), R.solvedRot[p], u), lam, &axes);
         tensile[p] = lam[2];
         normal[p] = {axes[2], axes[5], axes[8]};
     }
@@ -426,7 +437,7 @@ std::vector<std::pair<std::int64_t, int>> Soft::necks(int region, const Material
         double u[24], lam[3];
         impl_->gather(R, p, R.u, u);
         hex8::M3 axes;
-        hex8::sym_eigen(hex8::strain(R.ref, hex8::rotation(R.ref, u), u), lam, &axes);
+        hex8::sym_eigen(hex8::strain(p.reference(R.ref), hex8::rotation(p.reference(R.ref), u), u), lam, &axes);
         std::array<double, 3> t{};
         if (!(lam[2] * R.m * R.m > limit)) return t;
         for (int a = 0; a < 3; ++a) {
@@ -486,7 +497,7 @@ std::vector<std::pair<std::int64_t, int>> Soft::necks(int region, const Material
                     double u[24], lam[3];
                     impl_->gather(R, *q, R.u, u);
                     hex8::M3 axes;
-                    hex8::sym_eigen(hex8::strain(R.ref, hex8::rotation(R.ref, u), u), lam, &axes);
+                    hex8::sym_eigen(hex8::strain(q->reference(R.ref), hex8::rotation(q->reference(R.ref), u), u), lam, &axes);
                     Vec3 drawn;
                     for (int i = 0; i < 3; ++i) if (lam[i] > 0.) {
                         const Vec3 v{axes[i], axes[3 + i], axes[6 + i]};
@@ -584,7 +595,7 @@ std::vector<CellFace> Soft::part_front(int region, const MaterialGrid& grid, con
         double u[24], lam[3];
         impl_->gather(R, R.pieces[p], R.u, u);
         hex8::M3 axes;
-        hex8::sym_eigen(hex8::strain(R.ref, hex8::rotation(R.ref, u), u), lam, &axes);
+        hex8::sym_eigen(hex8::strain(R.pieces[p].reference(R.ref), hex8::rotation(R.pieces[p].reference(R.ref), u), u), lam, &axes);
         tensile[p] = lam[2];
         normal[p] = {axes[2], axes[5], axes[8]};
         parent[p] = static_cast<int>(p);

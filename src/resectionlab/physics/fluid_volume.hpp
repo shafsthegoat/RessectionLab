@@ -68,8 +68,24 @@ std::int64_t Fluid::capacity(const World& world, std::int64_t cell) const {
     return cap(*grid, cell);
 }
 
+std::uint64_t Fluid::tissue(const MaterialGrid& grid, std::int64_t cell) const {
+    if (grid.owner(cell)) return 0;
+    const auto* section = scene_->section(cell);
+    if (!section) return grid.mask(cell);
+    if (section->bits) return section->shut(grid.mask(cell));
+    // The sheet passes beside this cell of its label, which holds none of it. It opens with a neighbour that is cut through.
+    const auto ijk = grid.index(cell);
+    for (int a = 0; a < 3; ++a) for (int side : {-1, 1}) {
+        if (ijk[a] + side < 0 || ijk[a] + side >= geo_->shape[a]) continue;
+        const auto next = cell + side * geo_->stride[a];
+        const auto* beside = scene_->section(next);
+        if (beside && beside->bits && (grid.owner(next) || ~beside->shut(grid.mask(next)))) return 0;
+    }
+    return GRID_FULL;
+}
+
 std::uint64_t Fluid::open_mask(const MaterialGrid& grid, std::int64_t cell) const {
-    const auto open = ~(grid.owner(cell) ? 0 : grid.mask(cell));
+    const auto open = ~tissue(grid, cell);
     if (!open || sys_->occupied.empty()) return open;
     const auto it = sys_->occupied.find(cell);
     return it == sys_->occupied.end() ? open : open & ~it->second;

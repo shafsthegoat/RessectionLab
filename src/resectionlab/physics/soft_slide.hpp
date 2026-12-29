@@ -91,6 +91,10 @@
             const double keep = 1e-9 * polar + 1e-300, a = uu + keep, c = vv + keep, det = a * c - uv * uv;
             const double pu = -physics::dot(tilt, v), pv = physics::dot(tilt, u);
             const double gu = (c * pu - uv * pv) / det, gv = (a * pv - uv * pu) / det;
+            if (std::getenv("C5SLIDE")) {
+                const auto i=g.holds.front(); const auto& e=S.holdEmb[i]; auto& p=R.pieces[e.piece];
+                std::fprintf(stderr,"SLIDE piece=%d gid=%lld bits=%llx rest=%.10g,%.10g,%.10g count=%zu opens=%d slides=%d polar=%.12g uu=%.12g uv=%.12g vv=%.12g keep=%.12g det=%.12g pu=%.12g pv=%.12g gu=%.12g gv=%.12g press=%.12g\n",e.piece,(long long)p.gid,(unsigned long long)p.bits.front(),holds[i].rest.x,holds[i].rest.y,holds[i].rest.z,g.holds.size(),int(opens),int(slides),polar,uu,uv,vv,keep,det,pu,pv,gu,gv,press);
+            }
             const double even = 1. / g.holds.size();
             for (std::size_t i = 0; i < g.holds.size(); ++i) {
                 auto& hold = holds[g.holds[i]];

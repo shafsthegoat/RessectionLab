@@ -102,7 +102,7 @@ void Fluid::solids(World& world, std::vector<std::int64_t>* displaced) {
         if (bits == before) continue;
         if (bits) s.occupied[cell] = bits;
         else s.occupied.erase(cell);
-        const auto vacant = ~(grid.owner(cell) ? 0 : grid.mask(cell));
+        const auto vacant = ~tissue(grid, cell);
         if (!((bits ^ before) & vacant) || liquid_.empty()) continue;
         const auto inserted = s.previous.emplace(cell, vacant & ~before).second;
         const bool wet = liquid_.count(cell);
@@ -167,8 +167,8 @@ void Fluid::deformation(World& world, std::vector<std::int64_t>* displaced) {
                         q3[ax] += sgn;
                         if (q3[ax] < 0 || q3[ax] >= geo.shape[ax]) continue;
                         const auto nb = cell + sgn * geo.stride[ax];
-                        const auto mask = grid->mask(nb);
-                        if (!mask || grid->owner(nb)) continue;
+                        const auto mask = tissue(*grid, nb);
+                        if (!mask) continue;
                         const auto found = region_of.find(grid->label(nb));
                         if (found == region_of.end()) continue;
                         const std::uint64_t mine = open & geo.layer[ax][sgn > 0 ? 3 : 0];
@@ -177,7 +177,9 @@ void Fluid::deformation(World& world, std::vector<std::int64_t>* displaced) {
                         const int pairs = popcount(mine & (sgn > 0 ? theirs << shift : theirs >> shift));
                         if (!pairs) continue;
                         by_region[found->second].push_back({cell, nb, ax, -sgn, double(pairs) / 16. * geo.faceArea[ax]});
-                        points[found->second].push_back(scene_->to_ras({double(q3[0]), double(q3[1]), double(q3[2])}));
+                        const auto* section = scene_->section(nb);
+                        points[found->second].push_back(scene_->to_ras({double(q3[0]), double(q3[1]), double(q3[2])}) +
+                                                        (section ? section->shift : Vec3{}));
                     }
             }
         }

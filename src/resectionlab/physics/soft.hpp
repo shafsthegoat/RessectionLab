@@ -541,6 +541,11 @@ public:
                     std::vector<std::int64_t>& out) const;
     const RegionReport& report(int region) const;
     void trace_contacts(bool enabled);
+    // A check of every reader of the field (soft_prepare.hpp ``weigh``): lookups in cells with a section, those outside the
+    // sheet's own material, and the farthest of these (voxels). Off by default, never state.
+    struct Reads { std::int64_t count, outside, cell; double worst; };
+    void watch_reads(bool on);
+    Reads reads() const;
     const ContactTrace& contact_trace(int region) const;
     // The region's nodal displacements in canonical order (S5: the contact family's row reuse compares them).
     const std::vector<double>& field(int region) const;
