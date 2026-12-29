@@ -208,6 +208,26 @@ def revision_of(name):
     return int(value)
 
 
+def _hand_hold(entry):
+    """Declare hand tracking at scene creation, after any tool-specific coupling."""
+    roll = os.environ.get('RESECTIONLAB_NATIVE_HAND_ROLL', '1')
+    if roll not in ('1', '2'):
+        raise ValueError('RESECTIONLAB_NATIVE_HAND_ROLL must be 1 or 2')
+    if roll == '2':
+        entry['handRollRevision'] = 2
+    revision = os.environ.get('RESECTIONLAB_NATIVE_HAND_HOLD', '1')
+    if revision not in ('1', '2'):
+        raise ValueError('RESECTIONLAB_NATIVE_HAND_HOLD must be 1 or 2')
+    if revision == '2':
+        # ASSUMED. The same tracking spring follows the hand on every tool. At
+        # 56 N/mm the 8–15 N in the scalp fixture cost .14–.27 mm of travel.
+        # Preserve each tool's axial limit and the old rigid interface law.
+        entry.setdefault('couplingForceCapN', 10.)
+        entry.update(handHoldRevision=2, interfaceStiffnessNPerMm=entry.get('couplingStiffnessNPerMm', 2.),
+                     couplingStiffnessNPerMm=56.)
+    return entry
+
+
 def _instrument_input(engine, name, tool):
     entry = {'id': str(name), **tool}
     if revision_of('BRING_PATH') == 2:
@@ -339,6 +359,7 @@ def _instrument_input(engine, name, tool):
                 raise ValueError('RESECTIONLAB_NATIVE_CLOSING_EDGE must be 1, 2 or 3')
             if closing != '1':
                 entry['closingEdgeRevision'] = int(closing)
+        return _hand_hold(entry)
     return entry
 
 
@@ -353,7 +374,7 @@ def bone_punch_input():
         entry.update(punchDimensionsRevision=2, fk948bCatalogueWidthMm=1., fk948bCatalogueOpeningMm=8.,
                      assumedFootThicknessMm=1., assumedFootReachMm=1.35, assumedPostRadiusMm=.35,
                      assumedRamAxisOffsetMm=.85, otherDimensionsAssumed=1)
-    return entry
+    return _hand_hold(entry)
 
 
 def scene_from_engine(engine, *, material=True, cache=None, soft=True):

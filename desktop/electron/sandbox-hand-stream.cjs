@@ -5,10 +5,15 @@ const path = require('node:path');
 // Runs in the page. Input clocks are acquisition times, independent of a late wakeup.
 // The live bridge also has a dead-man lease. In a fixture a refusal of one slot must
 // leave the other running so that the independence and interruption tests are possible.
-async function play(rows, operator = true) {
+async function play(rows, operator = true, generatedComparison = false) {
   if (window.__sandboxHandPlayer) throw Error('Another hand file is playing');
   if (!Array.isArray(rows) || !rows.length || rows.some((r,i)=>!r || !Number.isFinite(r.tMs) || r.tMs < (rows[i-1]?.tMs??0)))
     throw Error('Expected ordered hand samples');
+  // The private free/contact trial keeps its historical comparisons. A
+  // file, a device or an operator cannot opt in by naming a source or mode.
+  const comparisonTakes = !operator && generatedComparison ? new WeakSet() : null;
+  if (!comparisonTakes && rows.some(r=>r.mapping !== undefined && (r.kind !== 'take' || r.mapping !== 'return')))
+    throw Error('Hand file mapping must be return on a take or omitted');
   window.__sandboxSession.recordHands();
   const receipts = [], dispatched = [], open = new Map(), control = new AbortController();
   const origin = performance.now()+50;
@@ -17,7 +22,9 @@ async function play(rows, operator = true) {
   const dispatch = (row,inputAt,automatic=false) => {
     const {source,slot,seq} = row;
     dispatched.push({source,slot,seq,inputAt,dispatchedAt:performance.now(),automatic});
-    window.dispatchEvent(new CustomEvent('sandbox-hand-sample',{detail:{...row,inputAt}}));
+    const detail = {...row,inputAt};
+    if (row.kind==='take') comparisonTakes?.add(detail);
+    window.dispatchEvent(new CustomEvent('sandbox-hand-sample',{detail}));
   };
   function stop(reason=null, receipt) {
     if (done) return;
@@ -61,7 +68,7 @@ async function play(rows, operator = true) {
     if (cursor === rows.length) stop();
     else timer = setTimeout(wake,Math.max(0,origin+rows[cursor].tMs-performance.now()));
   }
-  window.__sandboxHandPlayer = {stop,beat};
+  window.__sandboxHandPlayer = {stop,beat,comparisonTakes};
   try {
     beat();
     wake();
@@ -85,6 +92,8 @@ async function runHands({js,bringAt,releaseAll,takeHand,holdKey,trayExchange,adv
   const input = file && fs.readFileSync(file,'utf8');
   let rows = input && input.trim().split(/\r?\n/).map(line=>JSON.parse(line));
   if (file && (!rows.length || rows.some((row,i)=>!Number.isFinite(row.tMs) || row.tMs < (rows[i-1]?.tMs??0)))) throw Error('Expected ordered hand samples');
+  if (file && rows.some(r=>r.mapping !== undefined && (r.kind !== 'take' || r.mapping !== 'return')))
+    throw Error('Hand file mapping must be return on a take or omitted');
   await releaseAll();
   await js('window.__sandboxSession.recordHands()');
   const preparation = {};
@@ -124,7 +133,8 @@ async function runHands({js,bringAt,releaseAll,takeHand,holdKey,trayExchange,adv
     rows = require('./hand-trials.cjs').trial(kind,seed,{left,right});
   }
   fs.writeFileSync(path.join(output,'hand-input.jsonl'),input || rows.map(r=>JSON.stringify(r)).join('\n')+'\n');
-  const playing = js('('+play.toString()+')('+JSON.stringify(rows)+',false)');
+  const comparison = !file && (kind==='free' || kind==='contact');
+  const playing = js('('+play.toString()+')('+JSON.stringify(rows)+',false,'+comparison+')');
   if(kind==='loaded') {
     // A trusted key from an independent source, while the opposite stream keeps moving.
     await delay(2550);

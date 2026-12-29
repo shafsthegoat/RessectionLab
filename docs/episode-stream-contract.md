@@ -1119,7 +1119,53 @@ The summary counts each accepted mailbox command in the warning band (`acceptedB
 `summarize-live-practice.mjs` add those counts across episodes. Either count fails a timed session's input latency
 gate, including when a refused goal has no matching frame. Recordings and untimed checks cannot qualify.
 
-**Native admission revision 3** is opt-in with `RESECTIONLAB_NATIVE_INPUT_ADMISSION=3`. The episode
+### Releasing a push toward a tracked pose
+
+`releasePush` drops the whole opposed lean in a goal's first tick. That is right for a held key, a withdrawal or
+any pose farther off than the lean: the tool leaves on the first tick instead of after the command has walked back
+over up to 5 mm. A tracked hand often asks for less. With a lean of .357 mm on bone and a pose .06 mm back, the
+full release put the command .3 mm past that pose, and the next pose of the same retreat was then forward of the tool.
+
+A `move` with `trackedReturnRevision: 2` drops the lean only as far as its own pose along the step. While the pose is
+still inside the obstacle the tool stands and its load falls with the pose. Once the pose has come out the tool
+follows it. A pose farther off than the lean gives the same result as the full release. The law of the turn, the speed
+limits, the single newest goal and cancellation are unchanged. The page sets it on every goal of a stream taken with
+`returnPathRevision: 2`. Omission or 1 keeps the full release, so earlier recordings replay to their digest
+(`physics/contact.cpp` RELEASE, [the hand tests](../tests/test_physics_hand_hold.py)).
+
+### Hand tracking under load
+
+Set `RESECTIONLAB_NATIVE_HAND_HOLD=2` before creating an operative
+scene to record `handHoldRevision=2` and the actual coupling on each instrument, including the
+navigation pointer and optional bone punch. Omission or 1 keeps the original scene. Replay uses
+the recorded scene. No environment setting rewrites an existing instrument.
+
+Set `RESECTIONLAB_NATIVE_HAND_ROLL=2` independently when building a new scene to declare
+`handRollRevision=2` on each instrument. At a stiff stop the hand measures angular
+deflection from the vector and scalar magnitudes of the relative quaternion using
+twice their atan2 angle. Equal orientations can otherwise produce a small apparent
+lean that limits the next steering step. The threshold stays at 1e-8 radians.
+Free motion, sweep angles, angular rate, spring stiffness and torque limits are
+unchanged. Omission or 1 keeps the original scene and the acos calculation.
+See [the hand tests](../tests/test_physics_hand_hold.py).
+
+| Tool class | Tracking stiffness N/mm | Force cap N | Maximum offset mm |
+| --- | --- | --- | --- |
+| Cutting blades with their own 20 N declaration | 56 | 20 | .3571 |
+| Other cutting, powered, grasping, retracting, sensing and placement tools | 56 | 10 by default | .1786 at 10 N |
+
+These are **ASSUMED** simulator settings. A common translational spring models hand tracking.
+In the loaded scalp fixture 8–15 N then needs .14–.27 mm of deflection. Tool-specific force
+caps, rotational coupling, motor power, jaw clamp and stay limits do not change. A rigid chip's
+grip or suction seal still uses the pre-change `interfaceStiffnessNPerMm` (normally 2).
+Spring travel is measured between command and achieved pose. A separately reported grip or line
+reaction need not enter that spring. This is no force or injury calibration.
+See [the loaded-hand checks](../tests/test_physics_hand_hold.py) and
+[admission and replay](../tests/test_physics_episode.py).
+
+### Native admission revision 3
+
+This rule is opt-in with `RESECTIONLAB_NATIVE_INPUT_ADMISSION=3`. The episode
 declares it at start, in its summary and on the recording. It keeps revision 2's native scheduling,
 warning threshold and hysteresis. `RESECTIONLAB_REFERENCE_PATHS=native-input-block-all` selects the
 revision 2 refusals and `native-input-immediate` still selects revision 1.
@@ -1429,18 +1475,63 @@ Set `jawMotionRevision` on take only (1 by default or 2 for swept targets). A ju
 does not interrupt tracking. Revision 2 admits it at the native rate, even for a step over 4 mm.
 Release or an explicit increase in aperture can open a hold. Contact and load limits still apply.
 Reversals correct for travel that the tool did not make, reducing that correction along the return to the
-anchor. Motion remains leashed to the latest reported pose. Comparison takes can specify `mapping`
-(absolute, incremental, or the default return) and `speedMmPerSecond` (5 by default or 15 for trials).
+anchor. Motion remains leashed to the latest reported pose. Omit `mapping` or give `return` on take.
+Only the generated hidden free and contact trials can compare absolute and incremental mappings.
+Device, operator and hand-file inputs reject those choices. Absolute steering can maintain full
+load while the controller is retreating. Incremental steering can travel past the calibrated origin
+after contact. Replay of native recordings uses the recorded goals. A take can still specify
+`speedMmPerSecond` (5 by default or 15 for trials).
+Select `returnPathRevision` only on a neutral take. Omit it or set 1 for the original Return path.
+That path discounts the reach blocked at reversal in proportion to the distance left to home.
+If spring release already moved the tool farther back, the next request can pull it towards the wall again.
+Revision 2 scales the remaining reach by the returning device fraction. Once commanded,
+a shorter reach is an upper bound even when an older outward pose is published late.
+Spring release can shorten the reach further. For example, with 2.875 mm
+remaining at the device and .2625 mm remaining at the tip, a device sample at 2.75 mm requests
+.2625 × 2.75 / 2.875 mm. Motion across the reach and roll keep their original mapping. This is
+a page calculation. Record the take to reproduce input. Native replay uses the recorded goals.
+Its goals also carry [`trackedReturnRevision=2`](#releasing-a-push-toward-a-tracked-pose).
+
+During a neutral retreat, a late outward pose can put the current target beyond the
+1.5 mm leash. If a new leashed target would extend the reach, the page retains the
+issued goal and reports `unchanged` with reason `pending-retreat`. Cancellation, power
+changes, finger control and explicit actions still take priority. The latest goal wins,
+including when several samples arrive in one tick. No extra increments are queued.
+The original pose lifetime follows that goal at the tool speed limit. An end or timeout
+can stop it short. The single-tick option below can stop short even with a continuing
+stream of identical samples.
+
 The `sandbox-hand-receipt` event reports page handling. Use the engine command record for admission,
 effects and supersession, then POSE and completed frames for motion. See
 [the page tests](../desktop/tests/sandbox-device.test.mjs).
+
+### Halting a tracked pose
+
+The original stream keeps its last target until arrival, replacement, end or the 120 ms watchdog.
+A repeated pose can renew that target while the actual hand is still catching up. A neutral take
+can opt in to `poseSampleRevision=2`. Omission or 1 keeps the original stream.
+
+In revision 2 the page compares consecutive calibrated device poses. It grants translation only
+when position changes and rotation only when orientation changes. A repeated neutral pose requests
+neither. A still hand can continue to apply power or move a finger by sampling those controls.
+No separate cancel is required to stop tracking. End and timeout still release ownership.
+
+Each accepted move or apply sample grants one native tick at most, including any swept jaw motion.
+The recorded goal carries `poseSampleRevision=2`, the source's `poseSampleSeq` and
+`poseSampleAxes` (bit 0 for translation, bit 1 for rotation). They do not become instrument
+settings. `SAMPLE_COMPLETE` ends an unrenewed increment even if the target is farther away.
+The last requested position is not an arrival guarantee. Input gaps can reduce travel, with no
+catch-up. Already admitted increments retain their scheduled ticks. The hand stops at its last
+commanded increment and contact, grip, spring relaxation and time continue. A held keyboard
+direction remains continuous until release, as do ordinary goals without a sample declaration.
+See [native sample tests](../tests/test_physics_pose_sample.py).
 
 ### Hidden hand trials
 
 With the hand pose recorder installed, add `--session --steps m --hand-stream FILE` to the
 hidden Sandbox harness. Supply ordered JSON Lines in the format above, omitting inputAt.
 The operator's `hands` command checks the entire file before starting playback. Only a take may
-select `jawMotionRevision`. Omit it or give the number 1 or 2. A wrong value or field location
+select `jawMotionRevision` or `poseSampleRevision`. Omit either or give the number 1 or 2. A wrong value or field location
 refuses the file and names the row.
 A fresh origin is shared by both hands. File playback runs in the renderer. Alternatively use
 `--hand-trial free|contact|stress|loaded|aperture --seed N`. The aperture trial backs away with both tools, keeps the tips stationary, requests three forceps openings and separately cycles the right tool on and off. Use at least 110 seconds of headroom for

@@ -23,7 +23,7 @@ const EXPOSED = [
   ['fieldScale', 'field image pixels per window pixel: how the two pictures belong together'],
   ['samePicture', 'the field picture is pixel for pixel the one given before it'],
   ['pictureAgeMs', 'how long the window had drawn no newer moment of the world when the picture was taken'],
-  ['withheld', 'why there is no picture: the window shows another display of tissue labels than this take'],
+  ['withheld', 'why there is no picture: the window shows another display of tissue labels than this take, or the start has no prepared brain surface to show without them'],
   ['fault', 'why there is no picture: a fixed sentence'],
   ['t.app', 'the clock as the 3D view prints it'],
   ['t.wall', 'the clock on the wall'],
@@ -56,7 +56,7 @@ const EXPOSED = [
   ['screen.scan.panes.*.slice', 'the slice printed at the head of that scan pane, and how many there are'],
   ['screen.scan.panes.*.at.[]', 'the edges of its image on the screen (left, top, right, bottom)'],
   ['screen.pane.[]', 'the edges of the operative field on the screen (left, top, right, bottom)'],
-  ['drawn.*.tip.[]', 'the window pixel of the tip of a tool, projected from the frame that is drawn; given only when the viewer finds no drawn surface, tool or label in front of it at that pixel, before and after the picture was taken, else the tool is null. The tip of a tool with jaws is the point between their ends: while one end of a grasping tool is in sight it is given though what they hold covers it, and with the other end buried it can lie under tissue'],
+  ['drawn.*.tip.[]', 'a visible pixel on the working end, preferring the projected tip. At a gap between jaws or an open bore it can be the visible end of a jaw or the rim. No pixel if tissue, another tool or a label hides the end, or the readings around capture disagree'],
 ];
 
 /** Nothing was sent. */
@@ -502,7 +502,7 @@ function installEyes() {
    * field. No distance is allowed for: a tip at or under the surface drawn there is not in sight, and nothing else is said of it. */
   const why = {};   // for the record only: what kept a tip back
   const ahead = (x, y, from, away) => { let hit = null; document.dispatchEvent(new CustomEvent('operative-surface-probe', {detail: {kind: 'under', x, y, reply: point => { hit = point; }}})); return hit ? away - Math.hypot(...sub(hit, from)) : -Infinity; };
-  /** The tip of a tool with jaws is the point between their ends, so what the jaws hold covers it while they are in plain sight. It is in sight with the
+  /** Older pages without a triangle probe use the capsule check. The tip of a tool with jaws is the point between their ends, so what the jaws hold covers it while they are in plain sight. It is in sight with the
    * end of a jaw: the side of it towards the eye is drawn and uncovered. A grasped piece bulges between the jaws as far as it likes; jaws that hold nothing (a
    * bipolar's, scissors') are in tissue when what covers the tip (`cover`, mm) is nearer to the eye than that end, and then the tip is not in sight. */
   const jawInSight = (slot, slots, view, away, cover) => {
@@ -521,6 +521,50 @@ function installEyes() {
     if (!p || p.hidden || mesh?.drawn === false || !p.inserted && !p.visible) return not('not drawn');
     const at = view.of(p.position);
     if (!at?.inside) return not('out of the pane');
+    // Compare the tissue with the first triangle at the actual integer pixel.
+    // A tracked point can be on the far side of a rounded end, or in thin air
+    // between two working parts. The catalogue locates candidates only.
+    const page = window.__episodeHarness?.lastView;
+    const assembly = page?.nativeWorldV1?.assembliesV1?.find(t => t.instrument === p.instrument)
+      ?? page?.catalog?.find(t => t.id === p.instrument)?.assembly;
+    if (assembly?.parts?.length) {
+      const open = p.jawOpeningMm ?? p.parameters?.jawOpeningMm ?? 2;
+      const ends = [];
+      for (const q of assembly.parts) if (q.role === 'working') {
+        const end = [[q.a0, q.a1], [q.b0, q.b1]].map(([a, b]) => a.map((v, i) => v + open * b[i])).sort((a, b) => b[2] - a[2])[0];
+        if (end[2] + q.radius >= -EPS_MM) ends.push([placed(p, end), q.radius]);
+      }
+      const tube = assembly.flatTube ?? assembly.suctionMouth, candidates = [at, ...ends.map(([end]) => view.of(end))];
+      if (tube) {
+        const r = (tube.innerRadius + tube.outerRadius) / 2;
+        for (const [x, y] of [[r, 0], [-r, 0], [0, r], [0, -r]]) {
+          const point = placed(p, [tube.end[0] + x, tube.end[1] + y, tube.end[2]]);
+          ends.push([point, tube.outerRadius]);
+          candidates.push(view.of(point));
+        }
+      }
+      const tried = new Set();
+      let reason = null;
+      for (const candidate of candidates) {
+        if (!candidate?.inside) continue;
+        const x = Math.round(candidate.x), y = Math.round(candidate.y), key = x + ',' + y;
+        if (tried.has(key)) continue;
+        tried.add(key);
+        let hit;
+        document.dispatchEvent(new CustomEvent('operative-instrument-probe', {detail: {x, y, reply: value => { hit = value; }}}));
+        if (hit === undefined) break;
+        if (!hit) { reason ??= 'not drawn'; continue; }
+        if (hit.slot !== slot || !ends.some(([centre, radius]) => Math.hypot(...sub(hit.point, centre)) <= radius + EPS_MM)) {
+          reason ??= hit.slot + ' tool in front';
+          continue;
+        }
+        const cover = ahead(x, y, view.from, hit.distance);
+        if (cover > EPS_MM) { reason ??= 'surface ' + cover.toFixed(2) + ' mm in front'; continue; }
+        if (!pane().contains(document.elementFromPoint(x, y)) || papered(x, y)) { reason ??= 'something printed over it'; continue; }
+        return [x, y];
+      }
+      if (reason) return not(reason);
+    }
     const cover = ahead(at.x, at.y, view.from, at.away);
     if (cover > EPS_MM && !jawInSight(slot, slots, view, at.away, cover)) return not(`surface ${cover.toFixed(2)} mm in front`);
     for (const [name, other] of Object.entries(slots))
@@ -685,7 +729,7 @@ if (!isMainThread && workerData?.pictures) parentPort.on('message', ({id, bits, 
 // ---- two hands from a file ---------------------------------------------------------------------------------------------------------
 const HAND_FIELDS = {end: ['v', 'source', 'slot', 'seq', 'tMs', 'kind']};
 HAND_FIELDS.sample = [...HAND_FIELDS.end, 'position', 'quaternion', 'jawOpeningMm', 'active', 'action'];
-HAND_FIELDS.take = [...HAND_FIELDS.end, 'position', 'quaternion', 'jawOpeningMm', 'active', 'mapping', 'speedMmPerSecond', 'jawMotionRevision'];
+HAND_FIELDS.take = [...HAND_FIELDS.end, 'position', 'quaternion', 'jawOpeningMm', 'active', 'mapping', 'speedMmPerSecond', 'jawMotionRevision', 'poseSampleRevision', 'returnPathRevision'];
 /** The rows of a two-hands file (v1, sandbox-hand-stream.cjs), or a refusal: whatever is not in that contract does not get to the page, so a file cannot
  * place a hand, change a tool or press anything else. `used`: the last seq of each source and hand, which the page does not take twice. */
 function handRows(rows, used = new Map()) {
@@ -704,7 +748,10 @@ function handRows(rows, used = new Map()) {
     if (!last.has(key) && r.kind !== 'take') wrong(i, `${key} begins with a take`);
     last.set(key, r.seq);
     if (r.kind === 'end') return;
+    if (r.mapping !== undefined && r.mapping !== 'return') wrong(i, 'mapping must be return or omitted');
     if (r.jawMotionRevision !== undefined && ![1, 2].includes(r.jawMotionRevision)) wrong(i, 'jawMotionRevision is 1 or 2');
+    if (r.poseSampleRevision !== undefined && ![1, 2].includes(r.poseSampleRevision)) wrong(i, 'poseSampleRevision is 1 or 2');
+    if (r.returnPathRevision !== undefined && ![1, 2].includes(r.returnPathRevision)) wrong(i, 'returnPathRevision is 1 or 2');
     if (r.kind === 'take' ? r.active !== false || r.jawOpeningMm !== null : typeof r.active !== 'boolean' || !(r.jawOpeningMm === null || r.jawOpeningMm >= 0)) wrong(i, r.kind === 'take' ? 'a take is neutral: active false, jawOpeningMm null' : 'active is true or false, jawOpeningMm a number or null');
     if (!(r.kind === 'take' && r.position === undefined && r.quaternion === undefined) && !(list(r.position, 3) && list(r.quaternion, 4) && Math.abs(Math.hypot(...r.quaternion) - 1) < .001)) wrong(i, 'position is [x, y, z] in mm, quaternion a unit [x, y, z, w]');
     if (r.action !== undefined && (r.active || !['take', 'release', 'extract'].includes(r.action))) wrong(i, 'action is take, release or extract, with active false');
@@ -1277,7 +1324,9 @@ async function serve(h, {dir, record = dir + '-record', idleS = 900, display = n
     const id = seq + Array.from({length: 2}, () => 'bcdfghjkmnpqrstvwxz'[randomInt(19)]).join(''), wall = Date.now(), t = {wall: new Date(wall).toISOString()}, t0 = now();
     const raw = await eyes('screen()'), before = await eyes('serial()'), ageBefore = await eyes('sinceNew()'), t1 = now();
     const mark = shown => { if (report.display.seen.at(-1)?.display !== shown) report.display.seen.push({display: shown ?? null, from: seq, at: t.wall}); };
-    const other = shown => display && shown !== display && {id, t, withheld: `This take is ${display}, and the window shows another display of tissue labels: no picture until it is back`};
+    const other = shown => display && shown !== display && {id, t, withheld: shown === 'withheld' ?
+      'This start has no prepared brain surface, so the window covers its field: no picture. It takes a start with a prepared brain surface' :
+      `This take is ${display}, and the window shows another display of tissue labels: no picture until it is back`};
     mark(raw.screen.display);
     if (other(raw.screen.display)) return {shown: other(raw.screen.display), hidden: {}};
     const image = await picture(), t2 = now(), ageAfter = await eyes('sinceNew()'), t2b = now(), after = await eyes('serial()'), tips = await eyes('tips()'), shownAfter = await eyes('display()');

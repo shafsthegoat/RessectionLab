@@ -256,6 +256,7 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
     if (!apply && s.stream?.jaw != null) {
       parameters = {...parameters, jawOpeningMm:s.stream.jaw, jawMotionRevision:s.stream.take.jawMotionRevision ?? 1};
     }
+    if (s.stream) parameters = {...parameters,...s.stream.sampleParameters,...s.stream.goalParameters};
     // On the planned line the blade turns slowly (it turns to the line's tangent while shallow): sandbox-line.ts lineLimits.rollDegPerSecond.
     const here = accepted(s), onLine = !c.sandbox.native && !!c.sandbox.incisionLine && c.view?.slots[s.slot]?.instrument === 'scalpel' && !!here &&
       !!lineCaptured(c.sandbox.incisionLine, here.position, lineSteering.free);
@@ -801,7 +802,8 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
       const {c,armed,blocked} = latest.current;
       if (armed === undefined || !row || row.source == null || row.slot == null || row.seq == null) return;
       if (!armed || !c.sandbox.native) return sampleReceipt(row,'not-armed');
-      if (!validSample(row)) return sampleReceipt(row,'invalid');
+      const player = (window as Window & {__sandboxHandPlayer?: {comparisonTakes?: WeakSet<HandSample>}}).__sandboxHandPlayer;
+      if (!validSample(row,player?.comparisonTakes?.has(row))) return sampleReceipt(row,'invalid');
       reconcile();
       const {slot,source,seq,inputAt} = row, now = performance.now(), s = hand(slot);
       const receipt = (status: string, extra = {}) => sampleReceipt(row,status,extra);
@@ -860,6 +862,13 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
         return receipt('control',{goal});
       }
       if (c.sandbox.strokePending(slot)) return receipt('stroke-pending');
+      if (stream.retainingTarget) return receipt('unchanged',{target,reason:'pending-retreat'});
+      if (stream.sampleParameters?.poseSampleAxes === 0 && !row.active && row.jawOpeningMm === null) {
+        // The last sample has one tick. A repeated neutral pose needs no
+        // follow-up goal or cancellation. Keep this stream's ownership.
+        s.request = null;
+        return receipt('unchanged');
+      }
       const still = steerGap(target,here);
       s.request = row.active && still.mm < 1e-6 && still.deg < 1e-5 ? null : target;
       const previous = s.sent;

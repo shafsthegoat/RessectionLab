@@ -84,6 +84,8 @@
                 if (created) {
                     block.L = r.impact->metric;
                     block.body = r.impact.get();
+                    const auto& pull = r.impact->pull;
+                    if (any_nonzero(pull)) block.rhs = {-pull.x,-pull.y,-pull.z,0.,0.,0.};
                 }
                 const auto n = r.normal, t = cross(r.arm,n);
                 const Six a{n.x,n.y,n.z,t.x,t.y,t.z};
@@ -153,6 +155,229 @@
             }
         }
     };
+
+    // HELD TOOLS (HeldTool, soft.hpp). The hand's spring with its cap and what stops the tool are convex and linear by parts:
+    // a semismooth Newton step beside the rows' own, in the same rounds.
+    static constexpr double HELD_BALANCE_N = 1e-7;   // the linearisation the solve used gives the hand's force to this
+    static constexpr double HELD_STOP_N_PER_MM = 1e6;
+    static constexpr double HELD_STOP_MM = 1e-4;     // the tool is solved this far off a surface that stopped it
+    static constexpr double HELD_REST_N = 1e-4;      // a tool's last step in a region that comes to rest, by the hand's spring
+    static constexpr int HELD_REFUSALS = 4;          // surfaces a tick may meet before the tool is held where it is admitted
+
+    static Vec3 times(const std::array<double,9>& K, const Vec3& x) {
+        return {K[0]*x.x+K[1]*x.y+K[2]*x.z,K[3]*x.x+K[4]*x.y+K[5]*x.z,K[6]*x.x+K[7]*x.y+K[8]*x.z};
+    }
+    static constexpr double HELD_SHARE_N = 5e-4;     // a tissue's force on the tool is as its share said
+    static constexpr int HELD_PASSES = 10;
+
+    // The share after another solve of that tissue (BFGS: symmetric and positive, as a tissue's stiffness is).
+    static void learn(HeldTool::Share& share, const Vec3& force, const Vec3& at) {
+        const Vec3 s = at-share.at, y = force-share.force, Ks = times(share.stiffness,s);
+        const double sy = physics::dot(s,y), sKs = physics::dot(s,Ks);
+        if (norm(s) > 1e-9 && sy > 1e-3*norm(s)*norm(y) && sKs > 0.) {
+            const double a[3] = {y.x,y.y,y.z}, b[3] = {Ks.x,Ks.y,Ks.z};
+            for (int i=0; i<3; ++i) for (int j=0; j<3; ++j) share.stiffness[3*i+j] += a[i]*a[j]/sy-b[i]*b[j]/sKs;
+        }
+        share.force = force;
+        share.at = at;
+    }
+
+    // Solve every region that a tool touches until the tool stands in the balance of all of them. Each pass starts from the
+    // tick's entering state: the tool with its first region's tissue and the others' shares, then the others around the tool.
+    template <class Free, class Plain>
+    void solve_shared(const std::vector<Region*>& group, const Free& free, const Plain& plain) {
+        std::vector<Checkpoint> entering;
+        std::vector<std::vector<ContactRow>> rows;
+        for (auto* R : group) {
+            entering.emplace_back(*R,true);
+            rows.push_back(R->contacts);
+        }
+        const auto index = [&](const Region* R) { return static_cast<int>(R-regions.data()); };
+        std::vector<std::size_t> order;
+        for (std::size_t i=0; i<group.size(); ++i) if (armed(*group[i])) order.push_back(i);
+        for (std::size_t i=0; i<group.size(); ++i) if (!armed(*group[i])) order.push_back(i);
+        std::vector<int> rounds(group.size());
+        for (auto& t : tools) {
+            t.shares.assign(t.others.size(),{});
+            if (!t.others.empty()) t.stops.clear();
+            t.moved = {};
+        }
+        for (int pass = 0; pass <= HELD_PASSES; ++pass) {
+            bool balanced = pass > 0, failed = false;
+            for (std::size_t i=0; i<group.size() && pass; ++i) {
+                Checkpoint(entering[i]).undo(*group[i],true);
+                group[i]->contacts = rows[i];
+            }
+            for (auto i : order) {
+                auto& R = *group[i];
+                if (!pass && std::none_of(tools.begin(),tools.end(),[&](const auto& t) {
+                        return std::any_of(t.others.begin(),t.others.end(),[&](const auto& o) { return o.region == index(&R); }); })) continue;
+                for (const auto& t : tools) for (const auto& o : t.others) if (o.region == index(&R))
+                    for (auto c=o.begin; c<o.end; ++c) R.contacts[c].gap -= physics::dot(R.contacts[c].normal,t.moved);
+                if (pass) free(R); else plain(R);
+                rounds[i] += R.report.rounds;
+                failed = failed || !R.report.converged;
+                for (auto& t : tools) for (std::size_t j=0; j<t.others.size(); ++j) if (const auto& o = t.others[j]; o.region == index(&R)) {
+                    Vec3 force;
+                    int acting = 0;
+                    for (auto c=o.begin; c<o.end && c<R.report.contactForces.size(); ++c) if (const double f = R.report.contactForces[c]; f > 0.) {
+                        force = force+f*R.contacts[c].normal;
+                        ++acting;
+                    }
+                    auto& share = t.shares[j];
+                    const Vec3 at = t.moved-t.offset;
+                    if (!pass) {
+                        // Of a first guess of its stiffness only the size matters: a flat punch as wide as the contact on this tissue.
+                        const auto sp = scene->spacing();
+                        const double ds = std::min({sp.x,sp.y,sp.z})/GRID_N, nu = R.in->poissonRatio;
+                        const double E = *std::max_element(R.in->youngPa.begin(),R.in->youngPa.end());
+                        const double k = 2e-6*E*std::sqrt(std::max(1,acting)*ds*ds/3.14159265358979)/(1.-nu*nu);
+                        share = {force,at,{k,0.,0.,0.,k,0.,0.,0.,k}};
+                        continue;
+                    }
+                    balanced = balanced && norm(force-share.force-times(share.stiffness,at-share.at)) <= HELD_SHARE_N;
+                    learn(share,force,at);
+                }
+            }
+            for (auto& t : tools) if (!t.others.empty()) { t.passes = pass; t.apart = !balanced; }
+            if (pass && (balanced || failed)) break;
+        }
+        for (std::size_t i=0; i<group.size(); ++i) group[i]->report.rounds = rounds[i];
+        for (auto& t : tools) t.shares.clear();
+    }
+
+    // The hand's force and that of the stops at the tool's offset from its command, and their derivative. True when the
+    // linearisation that gave ``d`` does not say so there.
+    static bool linearize(HeldTool& t, const Region& R, const std::vector<std::uint8_t>* active) {
+        auto& m = *t.body;
+        const Vec3 d{m.increment[0],m.increment[1],m.increment[2]};
+        const double size = norm(d), k = t.stiffness;
+        Vec3 pull;
+        M3 K{k,0.,0.,0.,k,0.,0.,0.,k};
+        const bool capped = k*size > t.forceCap;
+        if (capped) {
+            // Beyond the cap the pull is constant and only turns with the tool. With nothing in the way of it the full step
+            // has no end: then, and after many steps, the secant spring, which descends always.
+            const Vec3 way = d*(1./size);
+            const double s = t.forceCap/size;
+            double opposed = 0.;
+            if (active) for (auto c = t.rows.begin; c < t.rows.end; ++c) if ((*active)[c])
+                opposed += R.contacts[c].stiffness*std::pow(physics::dot(R.contacts[c].normal,way),2);
+            for (const auto& s : t.met) if (physics::dot(d,s.normal) > s.limit) opposed += s.stiffness*std::pow(physics::dot(s.normal,way),2);
+            for (const auto& s : t.shares) opposed += physics::dot(way,times(s.stiffness,way));
+            K = {s,0.,0.,0.,s,0.,0.,0.,s};
+            if (opposed > .01*k && t.linearized < 12) {
+                pull = t.forceCap*way;
+                const double w[3] = {way.x,way.y,way.z};
+                for (int i=0; i<3; ++i) for (int j=0; j<3; ++j) K[3*i+j] -= s*w[i]*w[j];
+            }
+        }
+        Vec3 force = capped ? d*(t.forceCap/size) : d*k;
+        for (const auto& s : t.met) {
+            const double in = physics::dot(d,s.normal)-s.limit;
+            if (in <= 0.) continue;
+            force = force+(s.stiffness*in)*s.normal;
+            pull = pull-(s.stiffness*s.limit)*s.normal;
+            const double w[3] = {s.normal.x,s.normal.y,s.normal.z};
+            for (int i=0; i<3; ++i) for (int j=0; j<3; ++j) K[3*i+j] += s.stiffness*w[i]*w[j];
+        }
+        for (const auto& s : t.shares) {
+            force = force+s.force+times(s.stiffness,d-s.at);
+            pull = pull+s.force-times(s.stiffness,s.at);
+            for (int i=0; i<9; ++i) K[i] += s.stiffness[i];
+        }
+        const auto model = [&](const auto& at) { return m.metric[at][0]*d.x+m.metric[at][1]*d.y+m.metric[at][2]*d.z; };
+        const Vec3 used = Vec3{model(0),model(1),model(2)}+m.pull;
+        if (t.linearized && norm(used-force) <= HELD_BALANCE_N) return false;
+        ++t.linearized;
+        m.pull = pull;
+        m.metric = {};
+        for (int i=0; i<3; ++i) {
+            for (int j=0; j<3; ++j) m.metric[i][j] = K[3*i+j];
+            m.metric[i+3][i+3] = 1.;   // no lever arm in the rows: the turn is the command's
+        }
+        return true;
+    }
+
+    static void stop_at(HeldTool& t, const std::vector<ToolPlane>& planes) {
+        for (const auto& p : planes)
+            t.met.push_back({p.normal,p.room-physics::dot(t.offset,p.normal)-HELD_STOP_MM,HELD_STOP_N_PER_MM});
+    }
+
+    // The rows of the tools solved in this region, about the tool's place on its command.
+    void arm(Region& R) {
+        for (auto& t : tools) if (&regions[static_cast<std::size_t>(t.rows.region)] == &R) {
+            t.gaps.clear();
+            t.met = t.stops;
+            stop_at(t,t.near);
+            t.linearized = t.refused = 0;
+            t.pinned = t.solved = false;
+            t.body = std::make_shared<ImpactMetric>();
+            t.body->id = 0xF0000000u+static_cast<std::uint32_t>(t.slot);
+            t.body->increment = {-t.offset.x,-t.offset.y,-t.offset.z,0.,0.,0.};
+            for (auto c = t.rows.begin; c < t.rows.end; ++c) {
+                auto& row = R.contacts[c];
+                t.gaps.push_back(row.gap);
+                row.gap -= physics::dot(row.normal,t.offset);
+                row.impact = t.body;
+            }
+            std::vector<std::uint8_t> active(R.contacts.size());
+            for (auto c = t.rows.begin; c < t.rows.end; ++c) active[c] = R.contacts[c].active;
+            linearize(t,R,&active);
+        }
+    }
+    // Plain rows again, of the tool where it is.
+    static void place(HeldTool& t, Region& R, const Vec3& moved) {
+        t.moved = moved;
+        for (auto c = t.rows.begin; c < t.rows.end; ++c) {
+            auto& row = R.contacts[c];
+            row.gap = t.gaps[c-t.rows.begin]-physics::dot(row.normal,moved);
+            row.impact = nullptr;
+            row.pressure = 0.;
+            row.drag = {};
+        }
+    }
+    void disarm(Region& R, bool solved) {
+        for (auto& t : tools) if (t.body && &regions[static_cast<std::size_t>(t.rows.region)] == &R) {
+            const auto& d = t.body->increment;
+            t.solved = solved;
+            t.failed = !solved;
+            if (!solved || !t.pinned) place(t,R,solved ? t.offset+Vec3{d[0],d[1],d[2]} : Vec3{});
+            t.pinned = t.pinned && solved;
+            t.body = nullptr;
+        }
+    }
+    bool armed(const Region& R) const {
+        for (const auto& t : tools) if (&regions[static_cast<std::size_t>(t.rows.region)] == &R) return true;
+        return false;
+    }
+    // After each round: whether a tool's linearisation has to be renewed.
+    bool relinearize(Region& R, const std::vector<std::uint8_t>& active) {
+        bool renewed = false;
+        for (auto& t : tools) if (t.body && !t.pinned && &regions[static_cast<std::size_t>(t.rows.region)] == &R)
+            renewed = linearize(t,R,&active) || renewed;
+        return renewed;
+    }
+    // At a balance: may each tool stand there? A surface in the way joins the solve. True when it has to go on.
+    bool admit_tools(Region& R, const std::vector<std::uint8_t>& active, std::vector<double>& shift) {
+        bool refused = false;
+        for (auto& t : tools) if (t.body && !t.pinned && &regions[static_cast<std::size_t>(t.rows.region)] == &R) {
+            const auto& d = t.body->increment;
+            const auto seen = t.admit(t.offset+Vec3{d[0],d[1],d[2]});
+            if (seen.whole) continue;
+            refused = true;
+            if (seen.pinned || ++t.refused > HELD_REFUSALS) {
+                place(t,R,seen.place);
+                t.pinned = true;
+                for (auto c = t.rows.begin; c < t.rows.end && c < shift.size(); ++c) shift[c] = 0.;
+                continue;
+            }
+            stop_at(t,seen.planes);
+            t.met.push_back({seen.into,physics::dot(seen.place-t.offset,seen.into)-HELD_STOP_MM,HELD_STOP_N_PER_MM});
+            linearize(t,R,&active);
+        }
+        return refused;
+    }
 
     void gather(const Region& R, const Piece& p, const std::vector<double>& x, double out[24]) const {
         for (int c = 0; c < 8; ++c) {

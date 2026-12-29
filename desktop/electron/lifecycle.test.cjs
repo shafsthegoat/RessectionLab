@@ -122,6 +122,16 @@ test('the engine restarts on the next request after it exits; the request in fli
   assert.equal((await sidecar.request('ping')).pid, second, 'one new process, not one per request');
 });
 
+test('an engine stopped on purpose says so; one that crashed does not', async t => {
+  const said = [];
+  for (const end of [sidecar => sidecar.stop(), sidecar => sidecar.request('loadCase', { path: '/x' }).catch(() => {})]) {
+    const { sidecar } = await engineFixture(t); await sidecar.request('ping');
+    sidecar.on('event', event => { if (event.event === 'engineStopped') said.push(event.requested); });
+    await end(sidecar);
+  }
+  assert.deepEqual(said, [true, false]);
+});
+
 test('a crash loop is bounded: after the restarts allowed in the window the error says to restart the app', async t => {
   const { sidecar } = await engineFixture(t, { restartLimit: 2, restartWindowMs: 60000 });
   await sidecar.request('ping');

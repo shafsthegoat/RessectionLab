@@ -56,6 +56,8 @@ namespace resectionlab::physics {
 
 class Soft;
 struct ContactRow;
+struct ToolAdmission;
+struct ToolPlane;
 
 constexpr const char* CONTACT_FORCE_LIMIT = "CONTACT_FORCE_LIMIT";
 
@@ -92,7 +94,11 @@ struct ContactParameters {
     // How the hand answers the last solve's reaction. 1: the spring's balance, unbounded. 2: its motion in a tick is bounded.
     // 3: also a first touch has a tangent, the lean a goal drops is no travel the tool may catch up,
     // and a tool slides along the other hand's (no friction) instead of standing against it. 4 (a new world): a tool turns,
-    // rolls and draws away from all stiff anatomy as from a flap (movedBodyRevision 3).
+    // rolls and draws away from all stiff anatomy as from a flap (movedBodyRevision 3). 5: a tool on soft tissue stands where the
+    // hand's spring, up to its cap, and the tissue cancel in all three directions, solved with the tissue in the same tick
+    // (HeldTool, soft.hpp). Before, it was placed along the last reaction only and jumped from tick to tick across it. Its
+    // turn still follows the command. Revision 4's rule stays for a hand that holds, closes on or has just placed something,
+    // that an edge law leads, or that works at a loose body.
     std::uint32_t projectionRevision = 1;
 };
 
@@ -161,11 +167,11 @@ struct HandContact {
 class Contact : public Family {
     friend class Rigid;
 public:
-    static constexpr std::uint32_t VERSION = 15;  // 15: a turn or draw away from any stiff contact, 14: a turn away from a moved body, 13: moved exposure bodies, 12: first-touch tangent, 11: bounded overload, 10: admitted working aperture, 9: explicit recovery speed, 8: unloading only, 7: rigid reaction, 6: speed-limited recovery  // 5: solver revision 3  // 4: mesh pressure, 3: surface quadrature, 2: the still tools' contact planes (S5)
+    static constexpr std::uint32_t VERSION = 16;  // 16: the hand and the tissue solved together, 15: a turn or draw away from any stiff contact, 14: a turn away from a moved body, 13: moved exposure bodies, 12: first-touch tangent, 11: bounded overload, 10: admitted working aperture, 9: explicit recovery speed, 8: unloading only, 7: rigid reaction, 6: speed-limited recovery  // 5: solver revision 3  // 4: mesh pressure, 3: surface quadrature, 2: the still tools' contact planes (S5)
     explicit Contact(std::shared_ptr<const Scene> scene);
 
     std::string name() const override { return "contact"; }
-    std::uint32_t version() const override { return params_.projectionRevision == 4 ? 15 : !moved_.empty() ? 11 + movedRevision_ : params_.projectionRevision == 3 ? 12 : params_.projectionRevision == 2 ? 11 : apertureLaw_ ? 10 : declaredRecovery_ ? 9 : unloadOnly_ ? 8 : bodyReaction_ ? 7 : recover_ ? 6 : factorSolver_ ? 5 : params_.lawRevision == 1 ? 2 : params_.lawRevision == 4 ? 4 : 3; }
+    std::uint32_t version() const override { return params_.projectionRevision == 5 ? 16 : params_.projectionRevision == 4 ? 15 : !moved_.empty() ? 11 + movedRevision_ : params_.projectionRevision == 3 ? 12 : params_.projectionRevision == 2 ? 11 : apertureLaw_ ? 10 : declaredRecovery_ ? 9 : unloadOnly_ ? 8 : bodyReaction_ ? 7 : recover_ ? 6 : factorSolver_ ? 5 : params_.lawRevision == 1 ? 2 : params_.lawRevision == 4 ? 4 : 3; }
     void save(Writer& w) const override;
     void load(Reader& r, std::uint32_t version) override;
     void after_hands(World& world, double dt) override;
@@ -173,6 +179,8 @@ public:
     // around them, as the first tick would.
     void prime(World& world) override;
     void after_families(World& world, double dt) override;
+    // projectionRevision 5: the tools where the soft solve of this tick left them (called by the soft family after it).
+    void place_tools(World& world);
     void restored(World& world) override;
     void factor_solver(bool enabled) { factorSolver_ = enabled; }
 
@@ -195,6 +203,8 @@ public:
         double followMs = 0., syncMs = 0.;   // S5: the soft regions' box decision and their sync with the grid
         std::int64_t reusedRows = 0;         // S5: rows reused unchanged from the last tick (no gather)
         std::int64_t stiffSamples = 0, substeps = 0, softCandidates = 0, regionDeclares = 0;
+        std::int64_t heldStops = 0, heldAside = 0;   // projection 5: surfaces met in the balance; tools without one that converged
+        std::int64_t heldPasses = 0, heldApart = 0;  // solves of all the regions a tool presses on; tools not in balance with all of them
     };
     const Timing& timing() const { return timing_; }
     // The rows this family set on a region at the last tick, with the hand of each (diagnostics, not state).
@@ -246,7 +256,7 @@ private:
         double post = 0.;             // and how far behind its face it is solid
     };
     // ``enough``: a clearance no less than this need not be exact; a lower bound that reaches it is returned, without a normal.
-    static double gap(const ToolSolid& solid, const Sample& s, Vec3* normal, double enough = INFINITY);
+    static double gap(const ToolSolid& solid, const Sample& s, Vec3* normal, double enough = INFINITY, Vec3* slope = nullptr);
     static double rise(const ToolSolid& solid, const Sample& s, double allowed);
     struct Probe {
         double depth = 0.;            // deepest stiff penetration (mm, >= 0)
@@ -292,6 +302,15 @@ private:
                const std::vector<Sample>& stiff, const std::vector<ToolSolid>* other, HandContact& c,
                std::int64_t* substeps, bool* stopped, bool unloading) const;
     void follow(World& world);
+    // The rest of a hand's stage once its tool's place is known: what it touches there, and the hand's spring to its command.
+    void finish_hand(World& world, int slot, double aperture, const std::vector<Sample>& stiff, bool final);
+    void meet_tools(World& world, int slot);
+    // projectionRevision 5: how far a tool may go from its provisional place, by the bound on its travel and today's sweep.
+    ToolAdmission admit_tool(World& world, int slot, const Vec3& moved);
+    void gather_stiff(World& world, int slot, double way);
+    std::vector<ToolPlane> stiff_planes(World& world, int slot, const Vec3& place, double within) const;
+    void hold_tools(World& world, const std::vector<std::vector<ContactRow>>& rows);
+    bool at_loose_body(const World& world, int slot) const;
     void soft_rows(World& world, int slot, int region, std::vector<ContactRow>& rows, std::vector<RowSource>& sources,
                    HandContact& c, const std::vector<ToolSolid>& solids, PlaneSet* planes, std::uint64_t ownerKey) const;
     PlaneSet* planes_for(std::uint64_t owner, int region);
@@ -305,6 +324,21 @@ private:
     bool declaredRecovery_ = true;
     bool factorSolver_ = false, recover_ = true, bodyReaction_ = true, unloadOnly_ = true;
     std::array<bool,2> unloading_{};  // current tick only
+    // Of this tick: a hand on its way from the sweep to its tool's final place.
+    struct Balance {
+        bool eligible = false, held = false;    // the revision applies; the tool is solved with the tissue
+        bool pushed = false, still = false, deflected = false, overloaded = false, clipped = false;
+        Pose from, command, start;              // the last tick's place, the command, the provisional place
+        Vec3 lean;                              // the entering offset
+        double travel = 0., most = 0.;          // the command's step, the most the tool may move from ``from``, mm
+        double unload = 0.;                     // the same while a stiff stop lets go of a deflected tool
+        bool gathered = false;
+        std::vector<Sample> stiff;
+        double reach = 0.;
+    };
+    std::array<Balance,2> balance_;
+    std::vector<ToolSolid> parked_;
+    std::array<std::vector<ToolSolid>,2> posed_;
     ContactParameters params_;
     std::array<HandContact, 2> hands_;
     bool boxDeclared_ = false;        // state: the box this family declared

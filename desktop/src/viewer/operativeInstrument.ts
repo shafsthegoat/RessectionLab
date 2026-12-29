@@ -5,6 +5,25 @@ import type {SurgicalTool, SurgicalSlot} from '../surgical-types';
 type Shade = THREE.MeshStandardMaterial;
 type Point = [number,number,number];
 
+/** Nearest drawn triangle of a hand instrument. Use the installed mesh, including
+ * the actual jaw aperture. A hidden parent or a hidden alternate head contributes
+ * no surface. Raycaster by itself includes invisible children. */
+export function instrumentHit(ray: THREE.Raycaster, slots: ReadonlyMap<string,{group:THREE.Group}>, planes: readonly THREE.Plane[]) {
+  let first: {slot:string; point:Point; distance:number}|null=null;
+  for(const [slot,{group}] of slots){
+    let visible=true;
+    group.traverseAncestors(parent=>{if(!parent.visible)visible=false;});
+    if(!visible)continue;
+    const shown:THREE.Mesh[]=[];
+    group.traverseVisible(child=>{
+      if(child instanceof THREE.Mesh && child.material.visible)shown.push(child);
+    });
+    const hit=ray.intersectObjects(shown,false).find(h=>planes.every(p=>p.distanceToPoint(h.point)>=0));
+    if(hit&&(!first||hit.distance<first.distance))first={slot,point:hit.point.toArray(),distance:hit.distance};
+  }
+  return first;
+}
+
 /** Two broad strip reflections in the microscope housing. Evaluate on the
  * drawn normal so the highlights follow the metal through roll and pitch.
  * Share the same program with the warm-up meshes on the microscope pass.

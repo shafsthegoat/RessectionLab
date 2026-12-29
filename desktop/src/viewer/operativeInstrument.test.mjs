@@ -4,9 +4,34 @@ import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import * as THREE from 'three';
 import {OUTSIDE_MM} from './instrumentForms.ts';
+import {instrumentHit,operativeInstrument} from './operativeInstrument.ts';
 import {surgicalToolGeometryKey,surgicalToolMesh,updateSurgicalToolMesh} from './surgicalGeometry.ts';
 
 const cwd=fileURLToPath(new URL('../../../',import.meta.url));
+test('the ray through the tracked pole sees the front of the installed ball and only visible triangles',()=>{
+  const zero=[0,0,0],centre=[0,0,-1.25];
+  const tool={id:'navigation_pointer',assembly:{parts:[{form:'probe-tip',role:'working',a0:centre,b0:centre,a1:zero,b1:zero,radius:1.25}]}};
+  const slots=new Map(), scene=new THREE.Group();
+  const axis=.872505, direction=new THREE.Vector3(Math.sqrt(1-axis*axis),0,axis);
+  const ray=new THREE.Raycaster(direction.clone().multiplyScalar(-300),direction);
+  const put=(slot,distance)=>{
+    const group=operativeInstrument(tool,{parameters:{}},false);
+    group.position.copy(direction).multiplyScalar(-distance);
+    scene.add(group);slots.set(slot,{group});scene.updateMatrixWorld(true);
+    return group;
+  };
+  put('right',0);
+  const hit=instrumentHit(ray,slots,[]);
+  assert.equal(hit.slot,'right');
+  assert.ok(300-hit.distance>2 && 300-hit.distance<2.19, 'front face lies well in front of tissue 0.62 mm from pole');
+  const other=put('left',5);
+  assert.equal(instrumentHit(ray,slots,[]).slot,'left');
+  assert.equal(instrumentHit(ray,slots,[new THREE.Plane(direction,3)]).slot,'right');
+  other.visible=false;
+  assert.deepEqual(instrumentHit(ray,slots,[]),hit);
+  scene.visible=false;
+  assert.equal(instrumentHit(ray,slots,[]),null);
+});
 const probe=`
 import json
 from resectionlab.surgical_tools import catalog,operative_tool_parameters

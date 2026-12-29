@@ -328,7 +328,15 @@ points. A low fit under the limit cannot certify a pass if the raw fit or
 the endpoint rate exceeds it, or the retained points span under 120 s. For
 `--reset-cycles 10`, warm once, then require ten identical baselines
 visible within 2 s each and at most 100 MiB growth between the warm and
-last resting totals. No forced collection.
+last resting totals. No forced collection. A longer warm-up is a fixed number declared
+in the command (`--reset-warm-ups N`) and written into the record (`resetWarmUps`); the gate then
+counts the ten after it. The fitted growth and `resetStillRising` are diagnostics beside the gate.
+The 60 s are `--memory-warm-up-s` (`warmUpMs`), and a case is what lies between two Resets (`caseSpans`).
+
+A process may begin or end during the run. `processesSeen` holds when each was first and last seen, the first
+row without it (`goneAt`), and its lifetime peak as last read. A row is complete when it holds every process alive then. The peak bound sums the
+peaks of all of them, read at the end. The kernel answers for no process that has ended, and its last reading is up to one round (10 s) old and no bound,
+so a run in which one ended has its peak NOT MEASURED; `activeWindows.footprint.ended` names it, with its last reading and that reading's age.
 
 The session reads that count from the kernel for all processes at once (`desktop/electron/session-footprint.cjs`, 2 s at most) and never calls
 `/usr/bin/footprint`, whose task inspection can hang on the whole machine. A process that is gone or unreadable is `null`, and so is the sum;

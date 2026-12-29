@@ -8,7 +8,7 @@ const {summarizeEpisode, installSessionRecorder} = require('./live-session-page.
 const {delay: delay_, keyCodes, SESSION_TOOLS, arrowFor, sub3, dot3, norm3, lateralOf, SessionOver, arrowSolve, solve3} = require('./live-session-tools.cjs');
 const {alignRendererClock} = require('./practice-performance-evidence.cjs');
 const {cardStop, stopsAt} = require('./live-card-stop.cjs');
-const {footprintRow, footprintRounds} = require('./session-footprint.cjs');
+const {footprintRow, footprintRounds, processLedger} = require('./session-footprint.cjs');
 
 async function sandboxSession(ctx) {
   // R2: the contact steps of the mixed programme (held steers, loaded cutting), only with the harness's --contact-steps.
@@ -2998,16 +2998,11 @@ async function sandboxSession(ctx) {
     return result;
   };
 
-  // ---- warmed resets (--reset-cycles N, 20 for the memory gate): the same short scripted cut (step b) before each Reset, every process measured after each one ----
-  // Warm: the footprint has stopped rising, the median of the last five Resets no higher than that of the five before. 17 at most fit in a
-  // session with the twenty; a run still rising then says so. Fewer than ten Resets are a diagnostic and take one to warm up.
-  const MOST_WARM_UPS = 17;
+  // ---- warmed resets (--reset-cycles N, 10 for the memory gate): the same short scripted cut (step b) before each Reset, every process measured after each one ----
+  // The warm-up is a number of cycles declared before the run (--reset-warm-ups, one if not said). One that lasted until the footprint stopped rising would hide the
+  // growth the gate asks about. The gate reads the last resting total less the one of the last warm-up (live-render-metrics.cjs, `resetGrowth`).
   const median = v => { v.sort((a, b) => a - b); return (v[(v.length - 1) >> 1] + v[v.length >> 1]) / 2; };
-  const warmedUp = (rows, count) => {
-    const all = rows.slice(-10).map(r => r.lowest.all);
-    return count < 10 || (all.length === 10 && median(all.slice(5)) <= median(all.slice(0, 5)));
-  };
-  // Growth over ten Resets, from all the counted ones: least squares through each one's lowest at rest, and its standard error. Beside it the
+  // Beside the gate, as a diagnostic: growth over ten Resets, from all the counted ones: least squares through each one's lowest at rest, and its standard error. Beside it the
   // largest rise over ten consecutive ones, the last less the last warm-up, and the median of the second half less that of the first. On a level
   // footprint a line through only ten Resets reads -55 to +134.
   const growthOf = (warm, rows) => Object.fromEntries(Object.keys(warm).map(key => {
@@ -3018,23 +3013,22 @@ async function sandboxSession(ctx) {
       worstTen: n > 10 ? Math.max(...v.slice(10).map((y, i) => y - v[i])) : NaN, endLessStart: v.at(-1) - warm[key],
       halves: median(v.slice(n >> 1)) - median(v.slice(0, n >> 1))}).map(([name, value]) => [name, Math.round(value * 10) / 10]))];
   }));
-  // The gate: at most 100 MiB over ten warmed Resets. The counted ones show whether the footprint still rises; the warm-up's flag is printed beside it.
-  const resetVerdict = ({perTen, error, worstTen}) => perTen + 2 * error <= 100 && worstTen <= 100 ? 'PASS' : perTen - 2 * error > 100 ? 'FAIL' : 'NOT DECIDED';
   // Every process at the start, every 10 s and at the end, beside this process: a synchronous sample stopped the Electron relay (including install credits).
-  const processFootprints = () => footprintRow(ctx.processes?.() ?? {});
+  const ledger = processLedger(), processFootprints = async (at = Date.now()) => ledger.note(at, await footprintRow(ctx.processes?.() ?? {}));
+  Object.assign(out, {processesSeen: ledger.seen, warmUpMs: 1000 * (ctx.memoryWarmUpS ?? 60)});
   const footprints = footprintRounds(processFootprints), sampleFootprint = footprints.sample;
   out.footprints = footprints.rows;
   const resetCycles = async count => {
     const spec = programme[0];
     out.resetCycles = [];
+    const warmUps = out.resetWarmUps = ctx.resetWarmUps ?? 1;
     await takeHand('right');
     siteState.A0 = await pose('right');
     const still = async name => (await shot?.(name).catch(() => null))?.field ?? null;
     out.resetStills = {baseline: await still('reset-baseline')};
-    let warm = null;          // the last warm-up: growth counts from it
-    for (let i = 0; !warm || i <= warm.cycle + count; i++) {
+    for (let i = 0; i < warmUps + count; i++) {
       guard();
-      const row = {cycle: i, warmUp: !warm};
+      const row = {cycle: i, warmUp: i < warmUps, restSamples: []};
       try {
         await stepB(spec);
         row.holdN = (await stepC(spec))?.holdN ?? null;
@@ -3052,8 +3046,9 @@ async function sandboxSession(ctx) {
       // Each process at its lowest over 30 s at rest, so a heap that collects on its own is not read at the top of its climb.
       for (let k = 0; k < 6; k++) {
         await delay_(5000);
-        const rest = await processFootprints();
-        // A kind that was missed once has no lowest: the verdict is then NOT DECIDED.
+        const at = Date.now(), rest = await processFootprints(at);
+        row.restSamples.push({at, processes: rest.processes});
+        // A kind that was missed once has no lowest.
         row.lowest = Object.fromEntries(Object.entries(rest).filter(([key]) => !['sumMiB', 'processes'].includes(key)).map(([key, v]) => [key, Math.min(v ?? NaN, row.lowest?.[key] ?? Infinity)]));
       }
       row.lowest.all = Object.values(row.lowest).reduce((a, v) => a + v, 0);
@@ -3061,11 +3056,7 @@ async function sandboxSession(ctx) {
       row.workingSet = appMetrics();
       row.retained = await retained();
       out.resetCycles.push(row);
-      let ends = !!warm && i === warm.cycle + count;          // of the warm-up, or of the count
-      if (!warm) {
-        const rising = !warmedUp(out.resetCycles, count);
-        if (!rising || i + 1 === MOST_WARM_UPS) { ends = true; warm = row; out.resetWarmUps = i + 1; out.resetStillRising = rising; }
-      }
+      const ends = i === warmUps - 1 || i === warmUps + count - 1;          // of the warm-up, or of the count
       // Snapshotting forces collection. Only a separate diagnostic run may do this.
       if (ctx.heapSnapshot && ends) {
         out.heapDiagnostics = true;
@@ -3076,10 +3067,12 @@ async function sandboxSession(ctx) {
       note('reset-cycle', i, row.error ?? `visible ${Math.round(row.resetToVisibleMs)} ms, footprint ${row.footprint.sumMiB} MiB`);
       persist(out);
     }
-    out.resetGrowthMiB = growthOf(warm.lowest, out.resetCycles.slice(-count));
+    out.resetGrowthMiB = growthOf(out.resetCycles[warmUps - 1].lowest, out.resetCycles.slice(-count));
+    // Also a diagnostic: whether the last five Resets rest higher than the five before them.
+    const last = out.resetCycles.slice(warmUps).slice(-10).map(r => r.lowest.all);
+    out.resetStillRising = last.length === 10 ? median(last.slice(5)) > median(last.slice(0, 5)) : null;
     const {perTen, error, worstTen, endLessStart, halves} = out.resetGrowthMiB.all;
-    out.resetVerdict = resetVerdict(out.resetGrowthMiB.all);
-    note(`${out.resetVerdict} reset memory: ${perTen} ± ${error} MiB over ten Resets, worst ten ${worstTen} (gate 100, the first at two errors), from ${count} after ${out.resetWarmUps} to warm up${out.resetStillRising ? ' (STILL RISING)' : ''}; last less warm-up ${endLessStart}, medians of the halves ${halves}`);
+    note(`reset memory, diagnostic: ${perTen} ± ${error} MiB over ten Resets, worst ten ${worstTen}, from ${count} after ${warmUps} declared to warm up${out.resetStillRising ? ' (STILL RISING)' : ''}; last less warm-up ${endLessStart}, medians of the halves ${halves}`);
     for (const [key, growth] of Object.entries(out.resetGrowthMiB)) note('reset memory', key, growth);
   };
 
@@ -3127,6 +3120,7 @@ async function sandboxSession(ctx) {
     await film?.begin();
     start.wall = Date.now(); start.t = await now();
     out.startedAt = start.t;
+    out.startEpochMs = start.wall;   // the same moment on the wall clock, which the memory rows carry
     await sampleMemory();
     await handsNow('session start');
     sampleFootprint();
@@ -3258,7 +3252,7 @@ async function sandboxSession(ctx) {
         out.stop.clean = await js(`(()=>{const e=window.__episodeHarness.ends.find(e=>e.episodeId===${q(lastRun.id)});return !!e&&!e.failure&&e.summary?.status==='stopped'})()`);
       } catch (error) { out.stop.error = String(error.message ?? error).split('\n')[0]; }
     }
-    await filmed;
+    await filmed;   // bounded by the film itself (compositor-film.cjs); an unfinished one says so in `recording.unfinished`
     await Promise.race([measured, delay_(5000)]);
     out.footprintsSkipped = footprints.skipped;
     out.environmentEnd = environment();
@@ -3279,6 +3273,8 @@ async function sandboxSession(ctx) {
     const rates = sessionEpisodes.flatMap(e => e.rates);
     const data = {poses, fences: trace.fences, longTasks: trace.longTasks, stale: trace.stale, reduced: trace.reduced, rates, inputs: rows};
     const t0 = out.startedAt ?? 0, t1 = out.end.at, excluded = out.excluded;
+    // A case is what lies between two Resets.
+    out.caseSpans = metricsLib.subtractRanges([[t0, t1]], out.phases.filter(p => p.phase === 'reset').map(p => [p.start, p.end])).map(([start, end]) => ({start, end}));
     const phaseOf = range => { const names = [...new Set(out.phases.map(p => p.phase))]; let best = null, bestMs = 0;
       for (const name of names) { const ms = out.phases.filter(p => p.phase === name).reduce((a, p) => a + Math.max(0, Math.min(p.end, range[1]) - Math.max(p.start, range[0])), 0); if (ms > bestMs) { best = name; bestMs = ms; } } return best; };
     out.windows = metricsLib.sessionWindows(data, t0, t1, excluded, phaseOf);
@@ -3355,7 +3351,7 @@ async function sandboxSession(ctx) {
     for (const row of out.opening?.steps ?? []) row.evidence = archivedRemoval(sessionEpisodes, {from: row.start, to: row.end});
     out.programme = {steps: out.steps, holdKind: out.holdKind ?? null, resets: out.resets.length, resetsRequired: wanted('j') ? scenarioLib.resetPlan(durationS).length : 0,
       leftAndReturned: !!out.leftAndReturned, revisit: !!out.steps.g?.okCount, requestedSteps: stepFilter, ...(operation ? {sequence: target ? OPERATION_STEPS.filter(step => cross || resting ? 'abcr'.includes(step.id) : step.id !== 'k') : OPERATION_STEPS} : {})};
-    out.completed = !out.error && (ctx.resetCycles > 0 ? out.resetCycles?.length > ctx.resetCycles : out.operator ? out.operator.finished : out.compared || out.end.wallS >= durationS - 2);
+    out.completed = !out.error && (ctx.resetCycles > 0 ? out.resetCycles?.length === out.resetWarmUps + ctx.resetCycles : out.operator ? out.operator.finished : out.compared || out.end.wallS >= durationS - 2);
     out.gates = scenarioLib.evaluateSessionGates({requestedS: durationS, runKind: out.runKind, completed: out.completed, error: out.error, programme: out.programme, total: out.total, windows: out.windows,
       backlog: out.backlog, memory: out.memory, accounting: out.accounting, firstVisibleAccounting: out.firstVisibleAccounting, fieldOrCardAccounting: out.fieldOrCardAccounting, responseAccounting: out.responseAccounting, persistence: out.persistence});
     const totalNoProbe = metricsLib.sessionRangeMetrics(data, [[t0, t1]], excluded.concat(probeRanges));

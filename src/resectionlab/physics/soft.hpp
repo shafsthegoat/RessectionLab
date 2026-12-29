@@ -207,6 +207,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <set>
@@ -294,6 +295,7 @@ struct ImpactMetric {
     std::uint32_t id;
     double friction = 0.;
     std::array<std::array<double,6>,6> metric{};
+    Vec3 pull{};                         // N, a force beside the metric's (a held tool's linearised spring and stops)
     std::array<double,6> increment{};    // rigid unknown in this solve
     bool projected = false;
     // Surface samples of each cell represented by this projected patch.
@@ -318,6 +320,49 @@ struct ContactRow {
 struct Reaction {
     std::int64_t id = 0;
     Vec3 force;                    // N, exerted on the tissue
+};
+
+// Where a hand may take a tool: ``place`` (mm from its provisional one) as asked, or as far as the way there goes. What stopped
+// it is named by the direction into it, or is no surface (``pinned``: the bound on a tool's travel).
+struct ToolPlane { Vec3 normal; double room = 0.; };   // the tool may go ``room`` mm from its provisional place along ``normal``
+struct ToolAdmission {
+    Vec3 place, into;
+    std::vector<ToolPlane> planes;     // the bone and other stiff samples near ``place``, each by its own tangent plane
+    bool whole = true, pinned = false;
+};
+
+// A tool whose translation is solved with the tissue it presses on (contact ``projectionRevision`` 5), for one tick. The
+// hand's spring pulls it to the command with ``stiffness`` up to ``forceCap`` and with the cap beyond. Its rows were made with
+// the tool at a provisional place; ``moved`` is where the solve put it, from there. Never archived: made by contact each tick.
+struct HeldTool {
+    struct Rows { int region = 0; std::size_t begin = 0, end = 0; };
+    // What pushes the tool back beside this region's tissue: against ``normal`` by ``stiffness`` for each mm that the tool's
+    // offset from its command goes beyond ``limit`` along it.
+    struct Stop { Vec3 normal; double limit = 0., stiffness = 0.; };
+    // Another tissue the tool presses on, as its own solve found it: ``force`` it takes from the tool with the tool ``at`` mm
+    // from its command, and how that grows from there.
+    struct Share { Vec3 force, at; std::array<double,9> stiffness{}; };
+    int slot = 0;
+    Rows rows;                     // the region it is solved with
+    std::vector<Rows> others;      // regions solved after it, with the tool where it ended
+    Vec3 offset;                   // mm, command less the provisional place
+    double stiffness = 0., forceCap = 0.;   // N/mm, N
+    bool still = false;            // the hand asks nothing new: the regions may rest under it
+    bool fresh = false;            // the tool moved in the last tick: its contact planes are new, and the next rows may differ from these by rounding
+    std::vector<Stop> stops;
+    std::vector<ToolPlane> near;   // the stiff samples within this tick's reach of the provisional place
+    std::function<ToolAdmission(const Vec3&)> admit;
+    // the solve
+    std::shared_ptr<ImpactMetric> body;
+    std::vector<double> gaps;      // the rows' gaps at the provisional place
+    std::vector<Share> shares;     // of ``others``, while the regions are solved together
+    int passes = 0;                // how often they were
+    bool apart = false;            // not in balance with all of them
+    std::vector<Stop> met;         // ``stops`` and the surfaces that ``admit`` named
+    int linearized = 0, refused = 0;
+    bool pinned = false;           // held where it was admitted: the tissue is solved around it
+    bool solved = false, failed = false;   // failed: no solve with the tool free converged, it stays at the provisional place
+    Vec3 moved;
 };
 
 // Opt-in diagnostics for the last tick, including all trial and settle
@@ -495,6 +540,9 @@ public:
     void set_dirichlet(int region, const DirichletRow& row);
     bool remove(int region, std::int64_t id);   // a load, hold or Dirichlet row
     void set_contacts(int region, const std::vector<ContactRow>& rows);
+    // The tools solved with the tissue in this tick, after the rows of every region are set (HeldTool). Contact reads them back.
+    void hold_tools(std::vector<HeldTool> tools);
+    const std::vector<HeldTool>& held_tools() const;
 
     // --- queries (rest frame in, RAS mm out; bring the topology up to date with the grid first) ---
     void sync(World& world);
@@ -571,6 +619,8 @@ public:
     struct Impl;
 
 private:
+    void solve_tick(World& world, double dt);
+
     std::shared_ptr<const Scene> scene_;
     const MaterialGrid* grid_;   // of the same world
     bool nonlinear_ = false;

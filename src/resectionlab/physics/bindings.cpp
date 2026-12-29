@@ -2083,6 +2083,10 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 d["followMs"] = t.followMs; d["syncMs"] = t.syncMs; d["reusedRows"] = t.reusedRows;
                 d["stiffSamples"] = t.stiffSamples; d["substeps"] = t.substeps; d["softCandidates"] = t.softCandidates;
                 d["regionDeclares"] = t.regionDeclares;
+                d["heldStops"] = t.heldStops;
+                d["heldAside"] = t.heldAside;
+                d["heldPasses"] = t.heldPasses;
+                d["heldApart"] = t.heldApart;
                 d["planes"] = c.plane_count();
                 return d;
             })

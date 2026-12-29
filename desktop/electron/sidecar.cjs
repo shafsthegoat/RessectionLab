@@ -460,7 +460,8 @@ class Sidecar extends EventEmitter {
     this.streamReader?.clearUnitBuffer();
     for (const pending of this.pending.values()) { clearTimeout(pending.timeout); pending.reject(error); }
     this.pending.clear();
-    this.emit('event', { event: 'engineStopped', error: { code: 'ENGINE_STOPPED', message: error.message } });
+    // `requested`: stopped on purpose, so nobody should ask for a new one.
+    this.emit('event', { event: 'engineStopped', requested: this.stopping, error: { code: 'ENGINE_STOPPED', message: error.message } });
   }
 
   async stop() {

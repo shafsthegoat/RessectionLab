@@ -310,6 +310,8 @@
         constexpr double rotationTolerance = 1e-3;
         bool frictionApplied = false;
         const bool impact = std::any_of(R.contacts.begin(),R.contacts.end(),[](const auto& c){return bool(c.impact);});
+        const bool toolHeld = impact && armed(R);
+        const bool bodies = impact && (!toolHeld || std::any_of(R.contacts.begin(),R.contacts.end(),[](const auto& c){return c.impact && c.impact->id < 0xF0000000u;}));
         std::vector<double> bodyShift;
         int maxCorrections = ogden ? std::max(12, params.contactRounds) : 12;
         // A slider can change the local RHS after an apparent convergence.
@@ -475,10 +477,10 @@
             // Failure 7: an elastic sheet (the dura) pressed on static anatomy flips hundreds of its thousand rows in
             // each of up to thirty rounds. Its first rounds are cheap: each asks whether its set still holds whenever its
             // residual has fallen thirtyfold. They come on top of the rounds that are solved to the tolerance.
-            const bool sheet = keeps_state(R, params) && R.ratios.empty() && !ogden && !impact && !useDual;
+            const bool sheet = keeps_state(R, params) && R.ratios.empty() && !ogden && !bodies && !useDual;
             constexpr int CHEAP_ROUNDS = 24;
             constexpr double FALLING = .03;
-            const int rounds = std::max(1, params.contactRounds) + (sheet ? CHEAP_ROUNDS : 0);
+            int rounds = std::max(1, params.contactRounds) + (sheet ? CHEAP_ROUNDS : 0);
             for (int round = 0; round < rounds; ++round) {
                 ContactRound* trace = nullptr;
                 if (traceContacts) {
@@ -766,7 +768,7 @@
                 // predictor (update would change the set), or change a
                 // successful step. Keep the same operator and tolerance.
                 if (!result.converged && params.failureRevision >= 3 && (params.solverRevision == 1 || params.solverRevision >= 5) &&
-                    !ogden && !statics && (!trial || !R.seam.empty()) && !guarded && !sweep && !impact && !reactions && !update(false)) {
+                    !ogden && !statics && (!trial || !R.seam.empty()) && !guarded && !sweep && !bodies && !reactions && !update(false)) {
                     const auto failed = result;
                     ++R.tickColdRestarts;
                     result = R.solver->solve(b, x, {}, tol, params.maxIterations, lane(R), {}, true, nullptr, false,
@@ -806,7 +808,8 @@
                     if (damped) for (std::size_t i=0; i<bodyShift.size(); ++i)
                         bodyShift[i] = alpha*bodyShift[i] + (1.-alpha)*oldShift[i];
                 }
-                const bool changedSet = update(true);
+                bool changedSet = update(true);
+                if (toolHeld) changedSet = relinearize(R,S.contactActive) || changedSet;
                 if (trace) {
                     trace->alpha = alpha;
                     trace->violation = rep.factor.violation;
@@ -864,7 +867,7 @@
                         continue;
                     }
                 }
-                if (guarded && impact) {
+                if (guarded && bodies) {
                     // A changed normal set invalidates its old Coulomb disk.
                     // Re-evaluate the tangential loads to the solve tolerance
                     // and never keep a load on a released row.
@@ -884,7 +887,7 @@
                         rep.converged = false;
                         continue;
                     }
-                } else if (impact && !frictionApplied && !changedSet && round+1 < params.contactRounds) {
+                } else if (bodies && !frictionApplied && !changedSet && round+1 < params.contactRounds) {
                     frictionApplied = true;
                     std::map<std::uint32_t,double> sums;
                     for (const auto& r : R.contacts) if (r.impact) sums[r.impact->id] += r.pressure;
@@ -894,6 +897,12 @@
                         if (force > 0.) { r.drag = force*r.tangent; sliding = true; }
                     }
                     if (sliding) continue;
+                }
+                if (toolHeld && result.converged && !changedSet && !damped && admit_tools(R,S.contactActive,bodyShift)) {
+                    // The tool is stopped short of the balance: solve on with what stopped it.
+                    rounds += params.contactRounds;
+                    rep.converged = false;
+                    continue;
                 }
                 if (!changedSet && !damped) break;
                 // A converged linear solve for a stale active set is not a converged contact step.

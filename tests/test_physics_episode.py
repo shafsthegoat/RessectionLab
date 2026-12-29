@@ -688,14 +688,16 @@ def test_native_admission_counts_warns_blocks_and_rearms_on_the_runner_clock():
 
 @pytest.mark.parametrize('cut', [False, True], ids=['sideways-on-bone', 'in-scalp-cut'])
 @pytest.mark.parametrize('revision', [2, 3])
-def test_loaded_hand_admission_and_replay(monkeypatch, cut, revision):
+@pytest.mark.parametrize('hold', ['1', '2'])
+def test_loaded_hand_admission_and_replay(monkeypatch, cut, revision, hold):
     """T01: load the spring with ordinary steering, then try both hands at 80 ticks of debt."""
     from resectionlab import reference_paths
     from test_physics_cutting import blade, coupon_scene, hands, params
 
     monkeypatch.setenv('RESECTIONLAB_NATIVE_INPUT_ADMISSION', '3')
     monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', frozenset(['native-input-block-all'] if revision == 2 else []))
-    scene = coupon_scene(params('scalp'), tools=[blade(cap=20.)])
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_HAND_HOLD', hold)
+    scene = coupon_scene(params('scalp'), tools=[physics_world._hand_hold(blade(cap=20.))])
     start = hands(right=('blade', (10., 5., 2.6) if cut else (10., -2., -1.)), left=('blade', (10., 30., 3.)))
     runner = physics_world.module().Runner(scene, start, 40., real_time=False)
     into = [0., 0., -15.] if cut else [0., 15., 0.]
@@ -705,11 +707,18 @@ def test_loaded_hand_admission_and_replay(monkeypatch, cut, revision):
     for _ in range(60):
         runner.step()
         removed += runner.frame()['hands'][1]['removedSubSamples']
+    loaded = runner.frame()['hands'][1]
     runner.post(dict(command='cancelGoal', slot='right'))
     runner.step(10)
     frame = runner.frame()
     held = frame['hands'][1]
-    assert held['contact'] and np.linalg.norm(held['contactForceN']) == pytest.approx(20.)
+    if hold == '2' and cut:
+        # The firm spring reaches the same cap, then relaxes with the scalp.
+        assert np.linalg.norm(loaded['contactForceN']) == pytest.approx(20.)
+        assert held['contact'] and 19.5 < np.linalg.norm(held['contactForceN']) <= 20. + 1e-9
+        assert np.linalg.norm(np.subtract(held['position'], loaded['position'])) < .01
+    else:
+        assert held['contact'] and np.linalg.norm(held['contactForceN']) == pytest.approx(20.)
     if cut:
         assert removed > 0
     else:

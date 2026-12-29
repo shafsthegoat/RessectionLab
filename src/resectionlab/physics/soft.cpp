@@ -292,6 +292,7 @@ struct Soft::Impl {
 
     std::shared_ptr<const Scene> scene;
     std::vector<Region> regions;
+    std::vector<HeldTool> tools;   // of this tick (contact ``projectionRevision`` 5)
     bool traceContacts = false;
     bool publicationMap = false;
     static constexpr std::size_t HISTORY = 4;
@@ -998,6 +999,20 @@ void Soft::set_contacts(int region, const std::vector<ContactRow>& given) {
     R.contacts = rows;
 }
 
+void Soft::hold_tools(std::vector<HeldTool> tools) {
+    impl_->tools = std::move(tools);
+    // A region that came to rest in the tick its tool took its last step takes the tool's rows once more (``restAdopt``).
+    const auto again = [&](const HeldTool::Rows& rows) {
+        auto& R = impl_->regions[static_cast<std::size_t>(rows.region)];
+        if (R.mobile.empty() && R.atRest && R.restHeld && !R.rowsReplaced) R.restAdopt = true;
+    };
+    for (const auto& t : impl_->tools) if (t.still && t.fresh) {
+        again(t.rows);
+        for (const auto& o : t.others) again(o);
+    }
+}
+const std::vector<HeldTool>& Soft::held_tools() const { return impl_->tools; }
+
 void Soft::sync(World& world) {
     const auto* grid = world.find<MaterialGrid>();
     if (!grid) invalid("the world has no material grid");
@@ -1008,6 +1023,12 @@ void Soft::sync(World& world) {
 }
 
 void Soft::after_hands(World& world, double dt) {
+    solve_tick(world,dt);
+    if (auto* contact = world.find<Contact>()) contact->place_tools(world);
+    impl_->tools.clear();
+}
+
+void Soft::solve_tick(World& world, double dt) {
     const auto* grid = world.find<MaterialGrid>();
     if (!grid) return;
     impl_->maxElements = params_.maxElements;
@@ -1083,11 +1104,47 @@ void Soft::after_hands(World& world, double dt) {
     const auto unforced = [&](const Impl::Region& R) {
         return ((R.loads.empty() && R.holds.empty()) || impl_->followHeld) && R.dirichlet.empty();
     };
+    // A tool solved with the tissue leaves it at rest while its hand asks nothing new and what else it touches rests too.
+    const auto unasked = [&](const Impl::Region& R) {
+        return std::all_of(impl_->tools.begin(), impl_->tools.end(), [&](const HeldTool& t) {
+            return &impl_->regions[static_cast<std::size_t>(t.rows.region)] != &R ||
+                   (t.still && std::all_of(t.others.begin(), t.others.end(), [&](const auto& o) {
+                       const auto& other = impl_->regions[static_cast<std::size_t>(o.region)];
+                       return other.atRest && (other.restHeld ? !other.rowsReplaced : impl_->rows_quiet(other));
+                   }));
+        });
+    };
     const auto undisturbed = [&](const Impl::Region& R) {
-        return unforced(R) &&
+        return unforced(R) && unasked(R) &&
                (R.atRest && R.restHeld ? !R.rowsReplaced : impl_->rows_quiet(R));
     };
     const auto stays = [](const Impl::Region& R, std::pair<bool, bool> f) { return R.atRest && Impl::all_left(R) && (f.second || !f.first || R.restKept); };
+    // The regions still to come meet a tool where the one it was solved with left it.
+    const auto pass_on = [&](const Impl::Region& R) {
+        for (const auto& t : impl_->tools) if (&impl_->regions[static_cast<std::size_t>(t.rows.region)] == &R && any_nonzero(t.moved))
+            for (const auto& o : t.others) {
+                if (o.region < t.rows.region) continue;   // solved before it
+                auto& other = impl_->regions[static_cast<std::size_t>(o.region)];
+                for (auto c = o.begin; c < o.end; ++c)
+                    other.contacts[c].gap -= physics::dot(other.contacts[c].normal,t.moved);
+                other.rowsReplaced = true;
+            }
+    };
+    // Tools held by their hands' springs are solved with the region's tissue. Where that fails, the tissue is solved around
+    // the tool at its provisional place, and the report says so.
+    const auto hold = [&](Impl::Region& R, const auto& solve, bool pass = true) {
+        if (!impl_->armed(R)) return solve();
+        impl_->arm(R);
+        solve();
+        const bool solved = R.report.converged || (params_.failureRevision < 2 && R.report.solved);
+        impl_->disarm(R,solved);
+        if (!solved) {
+            const auto rounds = R.report.rounds;
+            solve();
+            R.report.rounds += rounds;
+        }
+        if (pass) pass_on(R);
+    };
     // The step of a region without fragments or bodies pressing on it reads and writes that region alone.
     const auto solve = [&](Impl::Region& R) {
         R.atRest = R.restHeld = R.restAdopt = false;
@@ -1100,7 +1157,7 @@ void Soft::after_hands(World& world, double dt) {
     // the first may have been edited: fragments that a later one frees could be what an earlier one rests against.
     std::vector<std::uint8_t> solvedHere(impl_->regions.size(), 0);
     bool together = !paired && !coupled && params_.couplingRevision == 1 && impl_->rowsAct && !impl_->serialRegions &&
-                    impl_->launch->workers() > 1;
+                    impl_->launch->workers() > 1 && impl_->tools.size() < 2 && (impl_->tools.empty() || impl_->tools[0].others.empty());
     for (std::size_t i = 0; together && i < impl_->regions.size(); ++i) {
         auto& R = impl_->regions[i];
         if (i && impl_->sync_region(R, *grid)) R.pendingTopologyChange = true;
@@ -1121,8 +1178,8 @@ void Soft::after_hands(World& world, double dt) {
             for (auto* R : busy) R->lane = (R == busy[0] ? impl_->large : impl_->small).get();
             impl_->launch->run(2, [&](std::size_t t) {
                 try {
-                    if (!t) solve(*busy[0]);
-                    else for (std::size_t i = 1; i < busy.size(); ++i) solve(*busy[i]);
+                    if (!t) hold(*busy[0], [&] { solve(*busy[0]); });
+                    else for (std::size_t i = 1; i < busy.size(); ++i) hold(*busy[i], [&] { solve(*busy[i]); });
                 } catch (...) { failed[t] = std::current_exception(); }
             });
             for (auto* R : busy) {
@@ -1131,6 +1188,29 @@ void Soft::after_hands(World& world, double dt) {
             }
             for (auto& f : failed) if (f) std::rethrow_exception(f);
         }
+    }
+    // The regions one tool presses on are solved as one, unless fragments, bodies or another coupling are at work in them:
+    // then in turn, the first with the others as this tick finds them, and the tool is out of balance while it moves.
+    if (const bool several = std::any_of(impl_->tools.begin(), impl_->tools.end(), [](const auto& t) { return !t.others.empty(); });
+        several && !paired && !coupled && params_.couplingRevision == 1 && impl_->rowsAct) {
+        while (flags.size() < impl_->regions.size()) flags.push_back(prepare(impl_->regions[flags.size()]));
+        std::vector<std::uint8_t> in(impl_->regions.size(), 0);
+        for (const auto& t : impl_->tools) {
+            in[static_cast<std::size_t>(t.rows.region)] = 1;
+            for (const auto& o : t.others) in[static_cast<std::size_t>(o.region)] = 1;
+        }
+        std::vector<Impl::Region*> group;
+        bool plain = true, asleep = true;
+        for (std::size_t i = 0; i < in.size(); ++i) if (auto& R = impl_->regions[i]; in[i]) {
+            plain = plain && !solvedHere[i] && R.mobile.empty() && R.contacts.size() == priorRows[i] && !R.pieces.empty() && R.couplePartner < 0;
+            asleep = asleep && stays(R, flags[i]) && undisturbed(R);
+            group.push_back(&R);
+        }
+        if (plain && !asleep) {
+            impl_->solve_shared(group, [&](Impl::Region& R) { hold(R, [&] { solve(R); }, false); }, solve);
+            for (auto* R : group) solvedHere[static_cast<std::size_t>(R - impl_->regions.data())] = 1;
+        }
+        if (!plain) for (auto& t : impl_->tools) t.apart = !t.others.empty();
     }
     for (auto& R : impl_->regions) {
         const auto at = static_cast<std::size_t>(&R - impl_->regions.data());
@@ -1193,31 +1273,47 @@ void Soft::after_hands(World& world, double dt) {
             } else if (!R.mobile.empty()) {
                 R.friction = world.find<Attach>()->parameters().friction;
                 const double begin = now_ms();
-                std::unique_ptr<Impl::Checkpoint> starting;
-                if (params_.failureRevision >= 2) starting = std::make_unique<Impl::Checkpoint>(R,true);
-                impl_->advance_free(R,*grid,dt,g,params_);
-                if (starting && !R.report.converged) starting->undo(R,true);
+                hold(R, [&] {
+                    std::unique_ptr<Impl::Checkpoint> starting;
+                    if (params_.failureRevision >= 2) starting = std::make_unique<Impl::Checkpoint>(R,true);
+                    impl_->advance_free(R,*grid,dt,g,params_);
+                    if (starting && !R.report.converged) starting->undo(R,true);
+                });
                 R.report.stepMs = now_ms()-begin;
-            } else if (const auto prior = priorRows[at]; !(rigid && rigid->guarded() && prior < external)) solve(R);
+            } else if (const auto prior = priorRows[at]; !(rigid && rigid->guarded() && prior < external)) hold(R, [&] { solve(R); });
             else {
                 if (weighty && impl_->bears(R)) impl_->anatomy_rows(R, *grid, dt, params_);
                 std::vector<ContactRow> original;
                 original.assign(R.contacts.begin(),R.contacts.begin()+prior);
+                impl_->arm(R);
                 impl_->step(R,dt,params_,g,false,0.,nullptr,nullptr,true);
+                impl_->disarm(R,R.report.converged);
                 if (!R.report.converged) {
                     rigid->reject_impact();
                     R.contacts = std::move(original);
-                    if (weighty && impl_->bears(R)) impl_->anatomy_rows(R, *grid, dt, params_);
-                    impl_->step(R,dt,params_,g);
-                    impl_->finish_anatomy(R,prior);
-                } else impl_->finish_anatomy(R,external);
+                    hold(R, [&] {
+                        if (weighty && impl_->bears(R)) impl_->anatomy_rows(R, *grid, dt, params_);
+                        impl_->step(R,dt,params_,g);
+                        impl_->finish_anatomy(R,prior);
+                    });
+                } else {
+                    impl_->finish_anatomy(R,external);
+                    pass_on(R);
+                }
             }
             if (params_.failureRevision >= 2 && !R.report.converged) impl_->fallback(R,dt,params_.failureRevision >= 4);
             if (coupledRegion) R.coupleSeen = seen;
             // Back at rest: a converged step with nothing external acting that moved no node by more than REST_MM; S5:
             // or with contact rows acting, which then hold it as long as they come back unchanged (``restHeld``).
             const bool rowsAct = impl_->rowsAct ? unloaded : quiet;
-            if (rowsAct && !changed && R.report.converged && weighty) {
+            // The rest is the tool's as well: not while the hand still takes it anywhere.
+            const bool settled = std::all_of(impl_->tools.begin(), impl_->tools.end(), [&](const HeldTool& t) {
+                const auto here = static_cast<int>(at);
+                if (t.rows.region != here && std::none_of(t.others.begin(), t.others.end(), [&](const auto& o) { return o.region == here; })) return true;
+                if (t.passes && t.apart) return false;
+                return (t.solved && !t.pinned && norm(t.moved) <= std::min(Impl::HELD_STILL_MM,Impl::HELD_REST_N/t.stiffness));
+            });
+            if (rowsAct && !changed && R.report.converged && weighty && settled) {
                 double travel = 0.;
                 for (double v : R.v) travel = std::max(travel, std::fabs(v) * dt);
                 // S4: a two-state flicker of the contact active set (rows at zero clearance alternating between two

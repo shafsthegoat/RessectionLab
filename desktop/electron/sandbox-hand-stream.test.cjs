@@ -40,6 +40,25 @@ async function run(rows,verb,refuse=false) {
     return result;
   } finally {delete global.window;}
 }
+test('only the generated comparison trial can submit a comparison take',async()=>{
+  global.window=Object.assign(new EventTarget(),{__sandboxSession:{recordHands(){}}});
+  const seen=[];
+  window.addEventListener('sandbox-hand-sample',({detail})=>{
+    if(detail.kind==='take'){
+      const takes=window.__sandboxHandPlayer.comparisonTakes;
+      seen.push([takes.has(detail),takes.has({...detail})]);
+    }
+    window.dispatchEvent(new CustomEvent('sandbox-hand-receipt',{detail:{...detail,status:detail.kind==='take'?'anchored':'ended'}}));
+  });
+  try {
+    const rows=trial('contact',41,initial).slice(0,2);
+    await assert.rejects(play(rows,true,true),/mapping.*return/);
+    await assert.rejects(play(rows,false),/mapping.*return/);
+    await play(rows,false,true);
+    assert.deepEqual(seen,[[true,false],[true,false]]);
+  } finally {delete global.window;}
+});
+
 test('open hands end on normal completion',async()=>assert.equal((await run(file(125))).stopped,null));
 test('operator stops on the first refusing receipt',async()=>{
   const result=await run(file(),null,true);
