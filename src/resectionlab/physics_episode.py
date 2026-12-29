@@ -1175,6 +1175,11 @@ class NativeEpisodeRunner:
             started_event['nativeWorld']['stopOnContact'] = reference_paths.use_reference('bring-first-contact-stop')
             started_event['nativeWorld']['contactParameters'] = runner.contact_parameters
             started_event['nativeWorld']['sheetRevision'] = runner.sheet_revision
+            sections = {str(r['id']): dict(r['section']) for r in engine.scene.regions if 'section' in r}
+            if sections:
+                for label, fit in scene.section_fits.items():
+                    sections[str(label)]['fit'] = fit
+                started_event['nativeWorld']['sections'] = sections
             started_event['nativeWorld']['failureRevision'] = runner.failure_revision
             started_event['nativeWorld']['softRejectedSettles'] = runner.stats()['softRejectedSettles']
             timings['runnerMs'] = (self.clock() - started_wall) * 1e3

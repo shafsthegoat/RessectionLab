@@ -1,0 +1,69 @@
+{
+  "binaryName": "_geometry_cpp.cpython-312-darwin.so",
+  "binarySha256": "04826c77112ad9e5541287b0feec41c799a2f7a788049343cf09260dfeefed2f",
+  "buildIdentity": {
+    "compiler": {
+      "path": "/usr/bin/clang++",
+      "version": "Apple clang version 21.0.0 (clang-2100.1.1.101)"
+    },
+    "cppStandard": 17,
+    "flags": [
+      "-fvisibility=hidden",
+      "-g0",
+      "-std=c++17",
+      "-mmacosx-version-min=10.14",
+      "-O3",
+      "-fno-fast-math",
+      "-ffp-contract=off"
+    ],
+    "jsonBudgetVersion": 1,
+    "lumenAnnulusVersion": 1,
+    "platform": {
+      "machine": "arm64",
+      "system": "Darwin"
+    },
+    "pybind11": "3.1.0",
+    "python": {
+      "abi": "cpython-312-darwin",
+      "version": "3.12.12"
+    },
+    "recipeSha256": "3c6f05c44f43e6ac964958ae07b578033b80e7595dd8de0f7bc40eb58154e407",
+    "schema": "resectionlab-geometry-cpp-v1",
+    "sources": {
+      "executor_native.hpp": "1420f50e39a8dbd034c60944c8f09cde566936e870125e514c87c57df110df94",
+      "file_identity_native.hpp": "de107a656f7f3933080d624c15f3af3ceb61fa9a7b9752514dac0971cc7f71a5",
+      "geometry_native.cpp": "707ea957519a020a7730c1123454c5e1fb17072b59baae21c1fcfee6c4d554d3",
+      "json_native.hpp": "ac94651edc35e799384d31e9937f94d5ed33b5638840dddd39466107d90169c0",
+      "motion_native.hpp": "02920c7ee6512a05a9ab10f99703e9fb840019d20df83d4c4af82efb39b2b59d",
+      "simulation_admission_native.hpp": "8193b58921a8c580ceaf9db29b56be3087ddc55402a21b3dd393afb923864fbb",
+      "simulation_bindings_native.hpp": "5fab430527dae2bfd2c268d0c5e45530dd2df13e11f997ef143fa08fe3392b64",
+      "simulation_control_native.hpp": "af9ac9ee80f3c183b1e4a7a03d965ee71e1325afab44bcb5ba7cf395518024d3",
+      "simulation_cranial_native.hpp": "b81391b4fc53cfefa4411a6ed6f872b9e87047a56f5867de4e2e073350f26d18",
+      "simulation_cusa_native.hpp": "c4e989716e6abdccb2a8aba2dfe1e864325088f4417474b3d5ded5fb5fc1e542",
+      "simulation_deformation_native.hpp": "7b34d9dcb900de740d7f8bec87f03965e783a41975122fb1fac52fbb70b4bcd2",
+      "simulation_domain_native.hpp": "8026adb049cadc0a9236d5e19ef41ac73eb64250e45685da73117e5b7e187c0e",
+      "simulation_dyadic_native.hpp": "519a2748b339f35c8c2efc2c9a2252885a495fb1b18882a6ab7411a0b3b289e7",
+      "simulation_effects_native.hpp": "095a3818873b0ef63e7c01fccb583b6972b8d335b16e77f5b18f2537ca99c171",
+      "simulation_engine_native.hpp": "b1cd4a4f518b7c8e96c1edb8658002fac63ba3310f7291562122eed8f49b9a9f",
+      "simulation_geometry_native.hpp": "d1c50c35b55d02076da100b5b023208f3eed82919cd52afb7556908f98de8890",
+      "simulation_guards_native.hpp": "c22395150e8cdeae05381da22cd460646a5b7eb39707bdd3e0b31c85a33f8a4d",
+      "simulation_hash_native.hpp": "b0cd300079b58e810d479be7f71d5fd426866a10954560a9917722f3b11abd15",
+      "simulation_intset_native.hpp": "8a2e7d3abce7fb6a46036b08d00c6de7f219c985cb20f0cf76ae776376e70a20",
+      "simulation_motion_native.hpp": "b0ac6ecab221c5038f4e412bb4786509ccb18e91067e098c2d28589273716028",
+      "simulation_physical_native.hpp": "9caf11c5511143a587aec129850eef2e9374d35b61fa1af5a72e91761744f96a",
+      "simulation_protection_native.hpp": "588e917a008899fec7689c191ac53704b261ab9478bc7742237bf0e946bba37b",
+      "simulation_queries_native.hpp": "8d43e6a9e3f2e5160f28c56379e81396c6cdc3b25e65b9e2da6c13a3d2cff075",
+      "simulation_snapshot_native.hpp": "a143d7a4657be4ac2239fe2657cfd0392cf7101142a8e9bd0a56a779ea76c49c",
+      "simulation_state_native.hpp": "e4c2b445701952176286a1c3c3f86d8b451b9b3a85066f58d4bed5450aea37f6",
+      "simulation_stats_native.hpp": "a67120c075c685ac3e2c7b42876e746c9eadbdab3bc118b6a3a51676277cfb01",
+      "simulation_tools_native.hpp": "b0f163e2375e581c0d053b6ff1c42b50ae6b15cc710fde282af65dae3c3c5a0e",
+      "simulation_transport_native.hpp": "cf73136298d4703a57611aa4d5fd5262335f88fc4e72406d9f907c8f21dd6dc1",
+      "simulation_value_native.hpp": "14e722eff3d816ed09072eb3413468342fb3834c6fab1e787e0aa02ce5a01a4a",
+      "state_native.hpp": "90877501a659920b1af0543a317e4b9fb9d6a55b23a8750d7910b243e037b8d3",
+      "validation_native.hpp": "99795e42912fe703c8c5661106436aca0b5c829db6b19685c25d439bbe30e613",
+      "wall_sweep_native.hpp": "125333ef67a3f5b435d184fc25f8ff1ce92356554dc7fe8e9ef0910429b32c42"
+    },
+    "wallSweepVersion": 2
+  },
+  "schema": "resectionlab-geometry-cpp-build-v1"
+}

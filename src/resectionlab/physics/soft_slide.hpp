@@ -90,7 +90,12 @@
             // The gradient of the pressure over the patch that tilts it: its second moments, kept regular on a line of samples.
             const double keep = 1e-9 * polar + 1e-300, a = uu + keep, c = vv + keep, det = a * c - uv * uv;
             const double pu = -physics::dot(tilt, v), pv = physics::dot(tilt, u);
-            const double gu = (c * pu - uv * pv) / det, gv = (a * pv - uv * pu) / det;
+            // A point grip has no lever arm. Its clamped load acts at the point, with no pressure gradient.
+            // The line regularizer alone squares 1e-300 to zero here. Preserve replay of pre-section grips.
+            const bool point = det == 0. && std::any_of(g.holds.begin(), g.holds.end(), [&](auto h) {
+                return bool(R.pieces[S.holdEmb[h].piece].section);
+            });
+            const double gu = point ? 0. : (c * pu - uv * pv) / det, gv = point ? 0. : (a * pv - uv * pu) / det;
             const double even = 1. / g.holds.size();
             for (std::size_t i = 0; i < g.holds.size(); ++i) {
                 auto& hold = holds[g.holds[i]];

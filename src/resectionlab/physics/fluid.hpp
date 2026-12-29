@@ -357,6 +357,7 @@ private:
     void coagulation(World& world, double dt);
     void deformation(World& world, std::vector<std::int64_t>* displaced);
     void solids(World& world, std::vector<std::int64_t>* displaced);
+    std::uint64_t tissue(const MaterialGrid& grid, std::int64_t cell) const;   // what is shut to liquid (section.hpp ``shut``)
     std::uint64_t open_mask(const MaterialGrid& grid, std::int64_t cell) const;
     void annotate(World& world);
 

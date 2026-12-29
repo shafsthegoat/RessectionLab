@@ -772,6 +772,15 @@ std::shared_ptr<Scene> make_scene(py::array_t<std::uint16_t, py::array::c_style 
         entry.label = static_cast<std::uint16_t>(value);
         entry.material = d["material"].cast<std::string>();
         entry.properties = sorted_numbers(d, {"id"});
+        if (d.contains("section")) {
+            const auto s = d["section"].cast<py::dict>();
+            if (!s.contains("revision") || Py_TYPE(s["revision"].ptr()) != &PyLong_Type ||
+                !s.contains("thicknessMm") || PyBool_Check(s["thicknessMm"].ptr()) ||
+                !s.contains("midSurface") || !s.contains("evidence") || !s.contains("source"))
+                throw py::value_error("PHYSICS_SCENE_INVALID: section fields");
+            entry.section = SectionInput{s["revision"].cast<std::uint32_t>(), s["thicknessMm"].cast<double>(),
+                s["midSurface"].cast<std::string>(), s["evidence"].cast<std::string>(), s["source"].cast<std::string>()};
+        }
         in.labelTable.push_back(std::move(entry));
     }
     std::sort(in.labelTable.begin(), in.labelTable.end(),
@@ -964,6 +973,27 @@ PYBIND11_MODULE(_physics_cpp, m) {
         .def(py::init(&make_scene), py::arg("labels"), py::arg("affine"), py::arg("regions"), py::arg("instruments"),
              py::arg("material") = py::none(), py::arg("soft") = py::none(), py::arg("gravityRasMPerS2") = py::none(),
              py::arg("fluid") = py::none())
+        .def_property_readonly("section_fits", [](const Scene& s) {
+            py::dict out;
+            for (const auto& [label, f] : s.section_fits())
+                out[py::int_(label)] = py::dict("planes"_a = f.planes, "partedPieces"_a = f.parted, "movedPlanes"_a = f.moved,
+                    "piecesLeft"_a = f.left, "largestShiftMm"_a = f.largestShiftMm, "volumeMm3"_a = f.volumeMm3,
+                    "volumeChangeMm3"_a = f.movedVolumeMm3);
+            return out;
+        })
+        .def("section_surface", [](const Scene& s, std::uint16_t label) {
+            std::vector<std::int64_t> cells;
+            for (const auto& [cell, fit] : s.sections())
+                if (s.labels()[cell] == label && fit.bits) cells.push_back(cell);
+            std::sort(cells.begin(), cells.end());
+            py::array_t<double> xyz({py::ssize_t(cells.size()), py::ssize_t(6)});
+            for (std::size_t i = 0; i < cells.size(); ++i) {
+                const auto& f = *s.section(cells[i]);
+                const double row[] = {f.point.x,f.point.y,f.point.z,f.normal.x,f.normal.y,f.normal.z};
+                std::copy(row, row+6, xyz.mutable_data()+6*i);
+            }
+            return py::make_tuple(as_array(cells), xyz);
+        }, py::arg("label"))
         .def_property_readonly("gravityKnown", &Scene::gravityKnown)
         .def_property_readonly("gravityRasMPerS2", [](const Scene& s) { return xyz(s.gravity()); })
         .def_property_readonly("has_material", [](const Scene& s) { return s.material() != nullptr; })
@@ -1448,6 +1478,12 @@ PYBIND11_MODULE(_physics_cpp, m) {
         }, py::arg("faces"))
         .def("parted", [](const MaterialGrid& g, std::int64_t cell) { return g.parted(checked_cell(g, cell)); }, py::arg("cell"))
         .def("removed_cells", [](const MaterialGrid& g) { return as_array(g.emptied()); })
+        .def("section_volumes", [](const MaterialGrid& g) {
+            py::dict d;
+            for (const auto& [l, v] : g.section_volumes())
+                d[py::int_(l)] = py::dict("restMm3"_a=v[0], "retainedMm3"_a=v[1], "removedMm3"_a=v[2]);
+            return d;
+        })
         .def("removed_by_label", [](const MaterialGrid& g) {
             py::dict d;
             const auto& v = g.removed_by_label();
@@ -1739,6 +1775,11 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 return d;
             }, py::arg("region"))
             .def("trace_contacts", &Soft::trace_contacts)
+            .def("watch_reads", &Soft::watch_reads, py::arg("on"))
+            .def_property_readonly("reads", [](const Soft& s) {
+                const auto r = s.reads();
+                return py::dict("count"_a = r.count, "outsideMaterial"_a = r.outside, "worstVoxels"_a = r.worst, "worstCell"_a = r.cell);
+            })
             .def("contact_trace", [region_of, vec_tuple](const Soft& s, py::handle region) {
                 const auto& t = s.contact_trace(region_of(s,region));
                 py::list rounds;

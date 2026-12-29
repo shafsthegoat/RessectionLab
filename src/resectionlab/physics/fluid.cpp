@@ -1152,7 +1152,7 @@ double Fluid::submerged_fraction(World& world, int soft_region) const {
         for (auto j = box[2]; j <= box[3]; ++j)
             for (auto k = box[4]; k <= box[5]; ++k) {
                 const auto cell = grid->cell_of(i, j, k);
-                const auto mask = grid->owner(cell) ? 0 : grid->mask(cell);
+                const auto mask = tissue(*grid, cell);
                 if (!mask || !std::binary_search(labels.begin(), labels.end(), grid->label(cell))) continue;
                 const std::array<std::int64_t, 3> ijk{i, j, k};
                 for (int ax = 0; ax < 3; ++ax)

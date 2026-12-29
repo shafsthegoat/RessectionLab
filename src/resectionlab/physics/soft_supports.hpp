@@ -2,6 +2,31 @@
 // Part of soft.cpp, not a standalone header: soft.cpp includes it once, inside struct Soft::Impl, so the family still compiles as one
 // unit with the same code and inlining.
 
+    // Map a declared bond at the source face to the facing surface of the *rest*
+    // section. Removal of that footprint releases it. Never chase a cut inward.
+    static bool section_face(const Section* s, int axis, int side, int r[3]) {
+        if (!s || axis != s->axis) return true;
+        for (int depth=0; depth<4; ++depth) {
+            r[axis] = side ? 3-depth : depth;
+            if (s->bits >> (16*r[0]+4*r[1]+r[2]) & 1u) return true;
+        }
+        return false;
+    }
+
+    // The area of a piece's face that its material covers. A whole face counts whole for a cell without a section, as it always has.
+    double face_area(const Region& R, const Piece& p, int axis, int side) const {
+        const auto* section = p.section ? scene->section(p.gid) : nullptr;
+        if (!section) return R.area[axis];
+        double cover = 0.;
+        for (int u = 0; u < 4; ++u) for (int v = 0; v < 4; ++v) {
+            int r[3];
+            r[axis] = side ? 3 : 0; r[(axis+1)%3] = u; r[(axis+2)%3] = v;
+            if (!section_face(section, axis, side, r) || !bit(p.bits, local(R, r[0], r[1], r[2]))) continue;
+            cover += section->axis == axis ? 1. : section->clip(16*r[0]+4*r[1]+r[2]).fill;
+        }
+        return cover / 16. * R.area[axis];
+    }
+
     // Only the two material tests depend on the grid. Keep their results per face and re-sum the incident
     // terms in canonical piece, axis and side order (subtracting the old terms would round differently).
     void support_faces(const Region& R, const MaterialGrid& grid, Piece& p, const Region* partner=nullptr) const {
@@ -37,6 +62,7 @@
                         int x[3];
                         const int o1 = axis == 0 ? 1 : 0, o2 = axis == 2 ? 1 : 2;
                         x[axis] = layer; x[o1] = i; x[o2] = j;
+                        if (p.section && !section_face(scene->section(p.gid), axis, side, x)) continue;
                         if (!bit(p.bits, local(R, x[0], x[1], x[2]))) continue;
                         std::int64_t cell[3] = {e[0] * R.s + x[0] / 4, e[1] * R.s + x[1] / 4, e[2] * R.s + x[2] / 4};
                         const auto own = cell_of(cell[0], cell[1], cell[2]);
@@ -96,6 +122,8 @@
                     r[a] = side ? 0 : 3; r[b] = u; r[d] = v;
                     if (!((mask >> (16*r[0]+4*r[1]+r[2])) & 1u)) continue;
                     r[a] = side ? 3 : 0;
+                    const auto* section = p.section ? scene->section(cell) : nullptr;
+                    if (!section_face(section, a, side, r)) continue;
                     for (int l = 0; l < 3; ++l) r[l] += 4*offset[l];
                     if (!bit(p.bits,local(R,r[0],r[1],r[2]))) continue;
                     active = true;
@@ -103,8 +131,18 @@
                     t[a] = double(offset[a]+side)/R.s;
                     t[b] = (r[b]+.5)/R.m;
                     t[d] = (r[d]+.5)/R.m;
+                    double cover = 1.;
+                    if (section) {
+                        const auto q = section->clip(16*r[0]+4*r[1]+r[2]);
+                        if (section->axis == a)
+                            t[a] = (r[a]+.5+(side-.5)*q.fill)/R.m + q.shift;
+                        else {
+                            t[section->axis] += q.shift;
+                            cover = q.fill;
+                        }
+                    }
                     for (int c = 0; c < 8; ++c) {
-                        double w = R.area[a]/(R.m*R.m);
+                        double w = R.area[a]/(R.m*R.m)*cover;
                         for (int l = 0; l < 3; ++l) w *= hex8::CORNER[c][l] ? t[l] : 1.-t[l];
                         bond.area[c] += w;
                     }
@@ -410,16 +448,17 @@
             }
             for (int a = 0; a < 3; ++a) {
                 const unsigned face = 1u << (2 * a + hex8::CORNER[c][a]);
-                if (p.farFaces & face) muArea += p.mu * R.area[a] / 4.;
+                const double area = (p.farFaces | p.slidingFaces | p.tiedFaces) & face ? face_area(R, p, a, hex8::CORNER[c][a]) : 0.;
+                if (p.farFaces & face) muArea += p.mu * area / 4.;
                 if (p.slidingFaces & face) {
-                    const double k = R.in->slidingPenaltyRatio * p.mu * R.area[a] / R.height[a] / 4.;
+                    const double k = R.in->slidingPenaltyRatio * p.mu * area / R.height[a] / 4.;
                     const Vec3 nn = R.normal[a];
                     const double nv[3] = {nn.x, nn.y, nn.z};
                     for (int i = 0; i < 3; ++i)
                         for (int j = 0; j < 3; ++j) s[3 * i + j] += k * nv[i] * nv[j];
                 }
                 if ((p.tiedFaces & face) && R.in->peelRevision == 1) {
-                    const double k = R.in->tiedPenaltyRatio * p.mu * R.area[a] / R.height[a] / 4.;
+                    const double k = R.in->tiedPenaltyRatio * p.mu * area / R.height[a] / 4.;
                     for (int i = 0; i < 3; ++i) s[4 * i] += k;
                 }
                 // S16: K = kt w I + (kn - kt) w n n^T, w the corner's share of the coupled area (mm^2).

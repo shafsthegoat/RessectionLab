@@ -138,7 +138,7 @@ std::string Stay::take_bite(World& world, int slot, StayLine& line) const {
     std::vector<Key> queue{key(*first)};
     cells[first->cell].push_back(&*first);
     open.erase(queue.front());
-    double gathered = 1.;
+    double gathered = grid.fill(first->cell, first->sub);
     while (!queue.empty()) {
         const auto at = queue.back();
         queue.pop_back();
@@ -149,8 +149,8 @@ std::string Stay::take_bite(World& world, int slot, StayLine& line) const {
             if (it == open.end()) continue;
             cells[it->second->cell].push_back(it->second);
             queue.push_back(to);
+            gathered += grid.fill(it->second->cell, it->second->sub);
             open.erase(it);
-            ++gathered;
         }
     }
     const auto spacing = scene.spacing();
@@ -160,20 +160,29 @@ std::string Stay::take_bite(World& world, int slot, StayLine& line) const {
         std::vector<std::pair<double, const NearSample*>> all;
         for (const auto& [cell, samples] : cells) for (const auto* s : samples) all.push_back({norm(s->position - tip), s});
         std::stable_sort(all.begin(), all.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-        all.resize(static_cast<std::size_t>(half));
+        std::size_t take = 0;
+        gathered = 0.;
+        for (const auto& [distance, s] : all) {
+            const double n = grid.fill(s->cell, s->sub);
+            if (gathered+n > half) break;
+            gathered += n;
+            ++take;
+        }
+        all.resize(take);
         cells.clear();
         for (const auto& [distance, s] : all) cells[s->cell].push_back(s);
-        gathered = static_cast<double>(all.size());
     }
     const double whole = std::max(gathered, half);
     line.points.clear();
     line.holds.clear();
     for (auto& [cell, samples] : cells) {
         const auto* label = properties(scene, grid.label(cell));
-        const double holds = (label ? number(*label, "stayPurchaseN") : 0.) * static_cast<double>(samples.size()) / whole;
+        double volume = 0.;
+        for (const auto* s : samples) volume += grid.fill(cell, s->sub);
+        const double holds = (label ? number(*label, "stayPurchaseN") : 0.) * volume / whole;
         if (!(holds > 0.) || line.points.size() == POINTS) continue;
         Vec3 middle;
-        for (const auto* s : samples) middle = middle + (1. / static_cast<double>(samples.size())) * s->position;
+        for (const auto* s : samples) middle = middle + (grid.fill(cell, s->sub) / volume) * s->position;
         const auto* best = *std::min_element(samples.begin(), samples.end(), [&](const auto* a, const auto* b) {
             const double x = norm(a->position - middle), y = norm(b->position - middle);
             return x < y || (x == y && a->sub < b->sub);

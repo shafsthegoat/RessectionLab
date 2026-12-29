@@ -139,6 +139,12 @@ public:
     // A bit per material class; ``classes_mask({"tumor"})``; ~0u is every class.
     std::uint32_t classes_mask(const std::vector<std::string>& names) const;
     Vec3 sample_centre(std::int64_t cell, int sub) const;
+    double fill(std::int64_t cell, int sub) const {
+        const auto* sec = scene_->section(cell);
+        return sec ? sec->clip(sub).fill : 1.;
+    }
+    // Rest, retained and removed mm³ from the immutable sections and live edit masks.
+    std::map<std::uint16_t, std::array<double,3>> section_volumes() const;
     // The same sample of a cell whose centre stands at ``centre`` (a moved body's cell; its own turn is not followed).
     Vec3 posed_sample(std::int64_t cell, int sub, Vec3 centre) const {
         const auto at = index(cell);

@@ -188,6 +188,7 @@ std::shared_ptr<const Scene> Scene::build(SceneInput in) {
     scene->material_ = std::move(in.material);
     scene->soft_ = std::move(in.soft);
     scene->fluid_ = std::move(in.fluid);
+    scene->fit_sections();
 
     Writer w;
     const auto mark = w.begin("scene", SCENE_ARCHIVE_VERSION);
@@ -203,6 +204,16 @@ std::shared_ptr<const Scene> Scene::build(SceneInput in) {
         w.u32(entry.label);
         w.str(entry.material);
         write_numbers(w, entry.properties);
+    }
+    for (const auto& entry : scene->label_table_) if (entry.section) {
+        const auto& s = *entry.section;
+        const auto section = w.begin("section", s.revision);
+        w.u32(entry.label);
+        w.str(s.midSurface);
+        w.f64(s.thicknessMm);
+        w.str(s.evidence);
+        w.str(s.source);
+        w.end(section);
     }
     w.u64(scene->instruments_.size());
     for (const auto& tool : scene->instruments_) {

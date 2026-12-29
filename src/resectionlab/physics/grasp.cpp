@@ -312,7 +312,7 @@ std::function<double(double)> Grasp::closing_load(World& world, int slot, double
     struct Slice {
         Vec3 base, slope;
         double lo = 0., hi = 0., width = 0., area = 0.;
-        int samples = 0;
+        double samples = 0.;
     };
     std::vector<Slice> patch(count+1);
     for (int i=0; i<=count; ++i) {
@@ -332,9 +332,12 @@ std::function<double(double)> Grasp::closing_load(World& world, int slot, double
         const auto offset = x-t*span;
         const double d = dot(offset,axis);
         if (std::abs(d) > .5*w || norm(offset-d*axis) > radius) continue;
-        s.lo = s.samples ? std::min(s.lo,d) : d;
-        s.hi = s.samples ? std::max(s.hi,d) : d;
-        ++s.samples;
+        const auto* section = scene_.section(sample.cell);
+        const double fill = section ? section->clip(sample.sub).fill : 1.;
+        const double trim = .5*ds*(1.-fill);
+        s.lo = s.samples ? std::min(s.lo,d+trim) : d+trim;
+        s.hi = s.samples ? std::max(s.hi,d-trim) : d-trim;
+        s.samples += fill;
     }
     double area = 0.;
     for (auto& s : patch) if (s.samples) {
@@ -413,8 +416,10 @@ std::string Grasp::close(World& world, int slot, double previous, bool bodiesOnl
     auto add = [&](const Sample& s) {
         const Vec3 x = local(pose, s.position);
         const Vec3 line = whole ? root+along.station(x)*run : mid;
-        lo = std::min(lo, dot(x-line, axis));
-        hi = std::max(hi, dot(x-line, axis));
+        const auto sp = scene_.spacing();
+        const double trim = .5*std::min({sp.x,sp.y,sp.z})/GRID_N * (1.-grid.fill(s.cell,s.sub));
+        lo = std::min(lo, dot(x-line, axis)+trim);
+        hi = std::max(hi, dot(x-line, axis)-trim);
         g.points.push_back({s.cell, s.sub, s.region, x});
     };
     bool loose = false;                      // revision 3: free pieces are among what lies between them
@@ -685,8 +690,14 @@ void Grasp::press(World& world, int slot, Grip& g, double next) {
         }
         if (s.soft > 0.) s.shear /= s.soft;
         s.soft /= s.points.size();
-        s.solid = s.stacked.back()+.5*ds;
-        s.face = s.points.size()*volume/s.solid;
+        double filled = 0.;
+        for (const auto& point : s.points) filled += grid.fill(all[point.second].cell, all[point.second].sub);
+        const auto& start = all[s.points.front().second];
+        const auto& lastPoint = all[s.points.back().second];
+        const double trim = .5*ds*(1.-grid.fill(start.cell,start.sub));
+        for (double& z : s.stacked) z -= trim;
+        s.solid = s.stacked.back()+.5*ds*grid.fill(lastPoint.cell,lastPoint.sub);
+        s.face = filled*volume/s.solid;
     }
     const auto block = [](const Station& s, double thin) {
         constexpr double alpha = -19.;
@@ -850,8 +861,14 @@ void Grasp::press_layers(World& world, int slot, Grip& g, double next) {
             if (slab.soft > 0.) slab.shear /= slab.soft;
             slab.soft /= count;
             slab.middle /= count;
-            slab.solid = slab.stacked.back()+.5*ds;
-            slab.face = count*volume/slab.solid;
+            double filled = 0.;
+            for (const auto& point : slab.points) filled += grid.fill(all[point.second].cell, all[point.second].sub);
+            const auto& start = all[slab.points.front().second];
+            const auto& lastPoint = all[slab.points.back().second];
+            const double trim = .5*ds*(1.-grid.fill(start.cell,start.sub));
+            for (double& z : slab.stacked) z -= trim;
+            slab.solid = slab.stacked.back()+.5*ds*grid.fill(lastPoint.cell,lastPoint.sub);
+            slab.face = filled*volume/slab.solid;
             slab.weight = slab.soft > 0. ? 1e-6*slab.face*slab.shear*(-2./ALPHA) : 0.;
             s.solid += slab.solid;
         }
