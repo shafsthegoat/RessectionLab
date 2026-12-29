@@ -476,6 +476,55 @@ attachments, because neither is supported by evidence; those tools have no effec
 `accessFootprintRevision: 1`, so the closed-access depth footprint is centred on the planned craniotomy axis rather than
 the dura's rest centre ([shared guards](shared-surgical-guards.md#closed-intracranial-access-and-its-footprint)).
 
+Two optional inputs make a different start; without them the start is unchanged. `plan_opening_by_rule.py …
+--intact-from-rule … --vein-estimate FILE` adds cortical veins one reader traced on the contrast scan
+(`resectionlab.vein-estimate.v1`: stations with diameters, resolution, uncertainty, what was not traced). Each branch
+is its own vessel region with provenance *estimated venous anatomy*. It lies directly under the modelled dura, crosses
+it only where it meets the sinus, and never replaces bone, scalp or a vessel already there. The trace, the inward
+shift at every station and the count of every displaced tissue are recorded in `corticalVeinEstimateV1`, and the
+surface builder draws each branch bound to its own cells
+([module](../src/resectionlab/surgical_vein_estimate.py), [test](../tests/test_vein_estimate.py)).
+
+`--scalp-layers` (opt-in, with `--intact-from-rule`) leaves the scalp on the bone instead of emptying a one-cell plane
+under the planned flap, and labels its two inner cells over the vault as assumed loose areolar tissue and pericranium.
+One cell each is the grid's smallest thickness, not a measured one; the record is `scalpLayersV1`
+([module](../src/resectionlab/surgical_scalp_layers.py), [test](../tests/test_scalp_layers.py)).
+
+`--surface-revision 2 [--brain-surface FILE]` (opt-in, includes the scalp layers) corrects the other surfaces: the
+assumed dura lies against the bone over the whole head and is drawn only where the engine holds it, no epidural plane is
+stripped in advance, gaps in the skull estimate are repaired over the whole vault, the venous sinus gets a one-cell dural roof with its own
+region where its label touched the bone (taken from the label, or from the bone where the lumen would not survive it), and with a `resectionlab.brain-surface-estimate.v1` file the brain rises to the edge one reader read
+on the scan (gaps wider than its `maximumRaiseMm` stay open as sulci; brain is never lowered). The change is recorded as
+`surfaceEstimateV1`. The guarded kerf course then has no plane to run in and is recorded as refused; freeing the dura
+from the bone is part of the operation, and the native bone tools have not been checked against such a dura yet
+([module](../src/resectionlab/surgical_brain_surface.py), [test](../tests/test_brain_surface.py)).
+
+`--surface-revision 3` is revision 2 with three additions. The world holds brain only inside the registered pia, so the
+pia now lies on the top face of the raised cells; under revision 2 about half of them held no tissue. It also goes over
+labelled tumour that stands above the head model's pia, which ran underneath it. A sulcus of the source's own pia (over
+1.5 mm under its cells before the raise, no tumour there) stays open. Stray
+flecks of up to 30 cells of bone, scalp, dura or brain join the tissue round them. `surfaceEstimateV1.vesselTies`
+declares which tissues a vessel is assumed to be attached to; the engine does not use it yet. Contact differs from
+revision 2, so actions recorded on one start do not replay on the other. In both revisions the sheet builder takes
+inside and outside of the skull from the tissue's declared role and refuses a role it does not know
+([test](../tests/test_surgical_source_surfaces.py)).
+
+`--surface-revision 4` replaces how revision 3 lifts the pia, which copied the 1 mm cell steps into it and left loose
+slivers of cortex. The brain may now be raised by at most three cells more than its neighbour, sulci apart, and the pia
+is extracted as one closed surface round the head model's brain, the raised cells and the tumour. Free cells under that
+pia become cortex, a model estimate recorded as `surfaceEstimateV1.cortexUnderPia` and not a reading of the scan. This
+needs the sheets twice: build them, run `python -m resectionlab.surgical_brain_surface CASE SHEETS OUT --landmarks FILE`,
+then build them again for the filled case before binding the pia. The pia is kept out of the dura over it. Where a loose
+vessel or tumour label lies on the bone of the vault, the innermost bone cell becomes assumed dura (`duraClosed` in the
+declaration); whether a vein really passes the dura there is unknown. For drawing only, a hole in the drawn dura is closed
+where dura cells lie beneath all of it, and the skin, both skull tables and the
+dura are held to 0.1 mm of a smooth face through their cells, not 0.5; the dura is fitted to the whole space inside the
+skull, so that it covers the sinus; and a declared vein is drawn along a smoothed line. A smooth sheet still leaves the
+steps of the 1 mm cells, about half a millimetre either way
+([sheet tests](../tests/test_surgical_source_surfaces.py), [brain tests](../tests/test_brain_surface.py)).
+`rehearse_host_glioma.py intact-start … --position-declaration FILE` records a declared patient position instead of
+turning the planned craniotomy uppermost.
+
 `openingPlan` also publishes what a free hand aims each opening tool at, in RAS millimetres, read from the authored
 cells (`targetsSchema: resectionlab.opening-targets.v1`). The receipt carries the same plan with `patientId` and
 `startFile`. The keys are:
