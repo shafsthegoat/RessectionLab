@@ -99,6 +99,14 @@ double angle_between(Quat a, Quat b) {
     return 2. * std::acos(std::min(1., d));
 }
 
+// The sine of the half turn is the magnitude of the vector part of
+// a * conjugate(b). Group antisymmetric pairs so equal rotations give
+// zero even when dot(unit(q),unit(q)) rounds below one.
+double lean_angle(Quat a, Quat b) {
+    const Vec3 u{a.x, a.y, a.z}, v{b.x, b.y, b.z};
+    return 2. * std::atan2(norm((u * b.w - v * a.w) - cross(u, v)), std::abs(dot(a, b)));
+}
+
 bool same(const Pose& a, const Pose& b) {
     return a.position.x == b.position.x && a.position.y == b.position.y && a.position.z == b.position.z &&
            a.quaternion.x == b.quaternion.x && a.quaternion.y == b.quaternion.y && a.quaternion.z == b.quaternion.z &&
@@ -1852,7 +1860,13 @@ void Contact::after_hands(World& world, double dt) {
         const Vec3 motion = h.position - (c.actual.position + c.offset);
         if (!any_nonzero(motion)) continue;
         const Vec3 way = unit(motion);
-        const Vec3 lean = way * std::min(0., dot(c.offset, way));
+        double drop = std::min(0., dot(c.offset, way));
+        // A tracked hand names where it wants the tool. Dropping more of the lean than the way left to that pose carries the
+        // command past it, and the next pose of the same retreat then drives the tool forward again (``trackedReturnRevision``
+        // 2, declared on the goal). A pose farther off than the lean, and every goal without the declaration, drops all of it.
+        if (h.goal->spec.hasPose && number(h.goal->spec.parameters, "trackedReturnRevision", 1.) == 2.)
+            drop = std::max(drop, std::min(0., dot(h.position - h.goal->spec.pose.position, way)));
+        const Vec3 lean = way * drop;
         h.position = h.position - lean;
         if (params_.projectionRevision >= 3) c.offset = c.offset - lean;   // dropped, not travelled: the rest of the lean unloads slowly
     }
@@ -2055,10 +2069,14 @@ void Contact::after_hands(World& world, double dt) {
             h.position = c.actual.position + offset;
             c.limited = true;
         }
-        double angle = angle_between(command.quaternion, c.actual.quaternion);
+        // Only the angular spring at stiff contact changes. Keep the sweep,
+        // free motion and the archived hand's coupling law identical.
+        const auto spring_angle = c.stiff && number(scene_->instrument(h.instrument)->numbers, "handRollRevision", 1.) == 2.
+            ? lean_angle : angle_between;
+        double angle = spring_angle(command.quaternion, c.actual.quaternion);
         if (k.rotStiffness * angle > k.torqueCap) {
             h.quaternion = turn_toward(c.actual.quaternion, command.quaternion, k.torqueCap / k.rotStiffness).q;
-            angle = angle_between(h.quaternion, c.actual.quaternion);
+            angle = spring_angle(h.quaternion, c.actual.quaternion);
             c.limited = true;
         }
         c.offset = offset;

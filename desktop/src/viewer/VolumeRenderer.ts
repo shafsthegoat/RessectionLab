@@ -43,7 +43,7 @@ import type {EnginePartitionRequest,EngineSurfaceReference} from './engineImplic
 import {HOST_BRAIN_KINDS,HOST_HEAD_KINDS} from './hostSurfaceFairing';
 import {installCropSection,presentParkedTool} from './hostSceneDisplay';
 import {fillsView} from '../sandbox.ts';
-import {isLesionLayer,unassisted} from '../field-display.ts';
+import {unassisted} from '../field-display.ts';
 import {LABEL_ONLY_KINDS} from './scanTissue.ts';
 import {SectionCap} from './sectionCap';
 import {modeledAnatomy,modeledCandidates} from './modeledAnatomy';
@@ -2119,9 +2119,6 @@ export class VolumeRenderer {
       const kind=this.volume.compartments.find(layer=>layer.name===name)?.kind;
       visible=kind!=='bone'&&kind!=='skull';
     }
-    // Unassisted, the brain is its pia and its cut walls, which carry every parenchymal cell whatever its label. A lesion layer without a sheet of
-    // its own would show through the pia where the label reaches it, so it is not drawn (field-display.ts).
-    if(visible&&unassisted()&&this.sourceScene?.drawsBrain&&isLesionLayer(this.volume.compartments.find(layer=>layer.name===name)))visible=false;
     const rest=this.planarRemainder?.get(name);
     if(rest)rest.visible=visible;
     return visible&&!this.planarBladeSurfaceLayers?.has(name)&&!this.sourceScene?.replaced.has(name);

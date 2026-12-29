@@ -83,8 +83,8 @@ next cycle if the first did not reach the drive step. Check the evidence
 for a force stop, rotary removal and both liquid operations. A ray
 through a bone surface identifies the approach. The removal counts
 do not label the removed material. Irrigation alone cannot establish
-bleeding. Use `--reset-cycles 10 --duration 2700` in place of `--mixed-session` for the
-warm-up and ten counted cycles of cut, hold and Reset ([how the gate is read](15-native-real-time-defects-s4.md)). Record motion separately
+bleeding. Use `--reset-cycles 20 --duration 2700` in place of `--mixed-session` for the
+warm-up and twenty counted cycles of cut, hold and Reset ([how the gate is read](33-contact-round-trip-on-the-default-renderer-r2.md)). Record motion separately
 with `--record` and exclude those runs from timing.
 
 Add `--contact-steps` to the mixed run for the contact clocks (R2,

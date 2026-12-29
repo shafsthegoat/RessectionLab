@@ -23,7 +23,7 @@ const EXPOSED = [
   ['fieldScale', 'field image pixels per window pixel: how the two pictures belong together'],
   ['samePicture', 'the field picture is pixel for pixel the one given before it'],
   ['pictureAgeMs', 'how long the window had drawn no newer moment of the world when the picture was taken'],
-  ['withheld', 'why there is no picture: the window shows another display of tissue labels than this take, or the start has no prepared brain surface to show without them'],
+  ['withheld', 'why there is no picture: the window shows another display of tissue labels than this take'],
   ['fault', 'why there is no picture: a fixed sentence'],
   ['t.app', 'the clock as the 3D view prints it'],
   ['t.wall', 'the clock on the wall'],
@@ -729,7 +729,7 @@ if (!isMainThread && workerData?.pictures) parentPort.on('message', ({id, bits, 
 // ---- two hands from a file ---------------------------------------------------------------------------------------------------------
 const HAND_FIELDS = {end: ['v', 'source', 'slot', 'seq', 'tMs', 'kind']};
 HAND_FIELDS.sample = [...HAND_FIELDS.end, 'position', 'quaternion', 'jawOpeningMm', 'active', 'action'];
-HAND_FIELDS.take = [...HAND_FIELDS.end, 'position', 'quaternion', 'jawOpeningMm', 'active', 'mapping', 'speedMmPerSecond', 'jawMotionRevision', 'poseSampleRevision'];
+HAND_FIELDS.take = [...HAND_FIELDS.end, 'position', 'quaternion', 'jawOpeningMm', 'active', 'mapping', 'speedMmPerSecond', 'jawMotionRevision', 'poseSampleRevision', 'returnPathRevision'];
 /** The rows of a two-hands file (v1, sandbox-hand-stream.cjs), or a refusal: whatever is not in that contract does not get to the page, so a file cannot
  * place a hand, change a tool or press anything else. `used`: the last seq of each source and hand, which the page does not take twice. */
 function handRows(rows, used = new Map()) {
@@ -751,6 +751,7 @@ function handRows(rows, used = new Map()) {
     if (r.mapping !== undefined && r.mapping !== 'return') wrong(i, 'mapping must be return or omitted');
     if (r.jawMotionRevision !== undefined && ![1, 2].includes(r.jawMotionRevision)) wrong(i, 'jawMotionRevision is 1 or 2');
     if (r.poseSampleRevision !== undefined && ![1, 2].includes(r.poseSampleRevision)) wrong(i, 'poseSampleRevision is 1 or 2');
+    if (r.returnPathRevision !== undefined && ![1, 2].includes(r.returnPathRevision)) wrong(i, 'returnPathRevision is 1 or 2');
     if (r.kind === 'take' ? r.active !== false || r.jawOpeningMm !== null : typeof r.active !== 'boolean' || !(r.jawOpeningMm === null || r.jawOpeningMm >= 0)) wrong(i, r.kind === 'take' ? 'a take is neutral: active false, jawOpeningMm null' : 'active is true or false, jawOpeningMm a number or null');
     if (!(r.kind === 'take' && r.position === undefined && r.quaternion === undefined) && !(list(r.position, 3) && list(r.quaternion, 4) && Math.abs(Math.hypot(...r.quaternion) - 1) < .001)) wrong(i, 'position is [x, y, z] in mm, quaternion a unit [x, y, z, w]');
     if (r.action !== undefined && (r.active || !['take', 'release', 'extract'].includes(r.action))) wrong(i, 'action is take, release or extract, with active false');
@@ -1323,9 +1324,7 @@ async function serve(h, {dir, record = dir + '-record', idleS = 900, display = n
     const id = seq + Array.from({length: 2}, () => 'bcdfghjkmnpqrstvwxz'[randomInt(19)]).join(''), wall = Date.now(), t = {wall: new Date(wall).toISOString()}, t0 = now();
     const raw = await eyes('screen()'), before = await eyes('serial()'), ageBefore = await eyes('sinceNew()'), t1 = now();
     const mark = shown => { if (report.display.seen.at(-1)?.display !== shown) report.display.seen.push({display: shown ?? null, from: seq, at: t.wall}); };
-    const other = shown => display && shown !== display && {id, t, withheld: shown === 'withheld' ?
-      'This start has no prepared brain surface, so the window covers its field: no picture. It takes a start with a prepared brain surface' :
-      `This take is ${display}, and the window shows another display of tissue labels: no picture until it is back`};
+    const other = shown => display && shown !== display && {id, t, withheld: `This take is ${display}, and the window shows another display of tissue labels: no picture until it is back`};
     mark(raw.screen.display);
     if (other(raw.screen.display)) return {shown: other(raw.screen.display), hidden: {}};
     const image = await picture(), t2 = now(), ageAfter = await eyes('sinceNew()'), t2b = now(), after = await eyes('serial()'), tips = await eyes('tips()'), shownAfter = await eyes('display()');

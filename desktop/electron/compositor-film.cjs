@@ -2,26 +2,8 @@
 // The film of a hidden session: the whole window as its compositor presented it, each frame with the compositor's own time.
 // A second hidden window (compositor-film.html) takes the frames as video and hands them to the hardware encoder; nothing is compressed to a
 // picture on the way, and only the encoded film passes through the main process, which carries the app's own traffic.
-const {spawn} = require('node:child_process'), fs = require('node:fs'), path = require('node:path');
+const {spawn} = require('node:child_process'), path = require('node:path');
 const wall = () => performance.timeOrigin + performance.now();
-/** What `promise` gives, or an error that names `what` once `ms` have passed. The end of a film never holds the end of its session. */
-const within = (promise, ms, what) => {
-  let timer;
-  return Promise.race([promise, new Promise((_, reject) => { timer = setTimeout(reject, ms, Error(`${what} after ${Math.round(ms / 100) / 10} s`)); })]).finally(() => clearTimeout(timer));
-};
-/** End a film that will not be whole. Its ffmpeg is stopped (TERM, KILL 2 s later), because the drive belongs to the next job once the session is over. What is on
- * the drive stays under a name that says partial. Answers what `recording.unfinished` keeps; `ended` is null when ffmpeg outlived even KILL. */
-async function endPartialFilm(ffmpeg, written, filename, reason, given = {}) {
-  let ended = ffmpeg.exitCode !== null ? 'by itself' : null;
-  for (const [signal, ms] of [['SIGTERM', 2000], ['SIGKILL', 1000]]) {
-    if (ended) break;
-    ffmpeg.kill(signal);
-    if (await within(written.then(() => true), ms, signal).catch(() => false)) ended = signal;
-  }
-  const {dir, name, ext} = path.parse(filename), partial = path.join(dir, `${name}.partial${ext}`);
-  const kept = await within(fs.promises.rename(filename, partial).then(() => fs.promises.stat(partial)), 2000, 'The drive had not answered').catch(error => ({error: String(error.message ?? error)}));
-  return {reason, ...given, file: kept.error ? null : path.basename(partial), bytesOnDisk: kept.size ?? null, ...(kept.error && {fileError: kept.error}), ffmpeg: {pid: ffmpeg.pid ?? null, ended}};
-}
 
 // Matroska with the frames' own timestamps. A raw stream would be given times when ffmpeg receives bytes, so a stalled pipe would change film time.
 function filmMux(width, height) {
@@ -56,7 +38,7 @@ function filmMux(width, height) {
 
 /** The film file: encoded frames in, each written once the next one says how long it lasted. `at` is the compositor's time of a frame in ms of the
  * machine's monotonic clock, `offset` takes that to the wall clock of this process, and `pageOffsetMs` takes the wall time of a frame to `performance.now()` of the filmed page. */
-function filmFile(filename, width, height, offset, note = null, closeLimitMs = 30000) {
+function filmFile(filename, width, height, offset, note = null) {
   const mux = filmMux(width, height);
   const ffmpeg = spawn('ffmpeg', ['-nostdin', '-hide_banner', '-loglevel', 'error', '-xerror', '-n', '-f', 'matroska', '-i', 'pipe:0', '-c', 'copy', ...(note ? ['-metadata', 'comment=' + note] : []), '-movflags', '+faststart', filename], {stdio: ['pipe', 'ignore', 'inherit']});
   const written = new Promise(resolve => {
@@ -64,13 +46,12 @@ function filmFile(filename, width, height, offset, note = null, closeLimitMs = 3
     ffmpeg.once('close', code => resolve(code ?? 1));
   });
   const video = {frames: [], deliveriesMs: [], missed: 0, repeated: 0, failures: 0, messages: 0, received: 0, intervalMs: null, size: [width, height],
-    source: 'compositor tab capture', unfinished: null, timestampBasis: 'capture time of the compositor frame (monotonic), taken to this process\'s wall clock', highWaterBytes: 0};
-  let previous = null, closed = false, origin = null, open = false, bytes = 0;
+    source: 'compositor tab capture', timestampBasis: 'capture time of the compositor frame (monotonic), taken to this process\'s wall clock', highWaterBytes: 0};
+  let previous = null, closed = false, origin = null, open = false;
   const fail = error => { video.failures++; video.error ??= String(error); };
   ffmpeg.stdin.on('error', error => { fail(error); closed = true; });
   const write = (frame, duration) => {
-    const packet = mux.packet(frame, duration);
-    ffmpeg.stdin.write(packet); bytes += packet.length;
+    ffmpeg.stdin.write(mux.packet(frame, duration));
     video.frames.push(frame.epochMs);
     video.deliveriesMs.push(frame.deliveryMs);
     video.highWaterBytes = Math.max(video.highWaterBytes, ffmpeg.stdin.writableLength);
@@ -89,16 +70,11 @@ function filmFile(filename, width, height, offset, note = null, closeLimitMs = 3
     if (previous) write(previous, pts - previous.pts);
     previous = {data: Buffer.from(data), key, pts, epochMs, deliveryMs: got - epochMs};
   };
-  /** `reason`: why the film is already known to lack its end. */
-  video.close = async (stopRequestedAtMs, reason = null) => {
+  video.close = async stopRequestedAtMs => {
     if (previous && !closed) write(previous, Math.max(1, Math.round(stopRequestedAtMs - previous.epochMs)));   // the window looked like this to the end
     closed = true;
     ffmpeg.stdin.end();
-    // To close the file ffmpeg reads and writes all of it once more (faststart), so a long film gets a second more for every 20 MiB. An ffmpeg that takes
-    // longer is ended.
-    const code = await within(written, closeLimitMs + bytes / (20 * 2 ** 20) * 1000, 'ffmpeg had not closed the file').catch(error => { reason = reason ? `${reason}; ${error.message}` : error.message; fail(error); return null; });
-    if (code !== null && (code !== 0 || !video.frames.length)) video.failures++;
-    if (reason) video.unfinished = await endPartialFilm(ffmpeg, written, filename, reason, {frames: video.frames.length, bytesGiven: bytes});
+    if (await written !== 0 || !video.frames.length) video.failures++;
     video.stopRequestedAtMs = stopRequestedAtMs;
   };
   return video;
@@ -158,17 +134,16 @@ async function startCompositorFilm(contents, filename, width, height, {frameEven
   let finished = null;
   video.finish = () => finished ??= (async () => {
     const stopRequestedAtMs = wall();
-    let reason = null;
     try {
-      const said = await within(page.executeJavaScript('stop()'), 10000, 'The filming window had not ended its film');
+      const said = await page.executeJavaScript('stop()');
       Object.assign(video, {messages: said.messages, missed: said.missed, track: said.track});
       for (let i = 0; i < 500 && video.received < said.sent; i++) await new Promise(resolve => setTimeout(resolve, 10));
-      if (video.received !== said.sent) video.add({error: reason = `${said.sent - video.received} encoded frames did not arrive`});
-    } catch (error) { reason = String(error.message ?? error); video.add({error}); }
+      if (video.received !== said.sent) video.add({error: `${said.sent - video.received} encoded frames did not arrive`});
+    } catch (error) { video.add({error}); }
     ipcMain.off('film', onFrame);
-    await video.close(stopRequestedAtMs, reason);
+    await video.close(stopRequestedAtMs);
     if (!recorder.isDestroyed()) recorder.destroy();
-    await within(contents.executeJavaScript('window.__endFilmPacing?.()'), 2000, 'The page had not answered').catch(() => {});
+    await contents.executeJavaScript('window.__endFilmPacing?.()').catch(() => {});
   })();
   // The app refuses every permission, and Electron asks the filmed window whether it may be filmed: a "media" request without a camera or a microphone. The
   // first such request of this very window is granted, once, while the capture opens; then everything is refused again, as main.cjs has it.
@@ -190,4 +165,4 @@ async function startCompositorFilm(contents, filename, width, height, {frameEven
   return video;
 }
 
-module.exports = {startCompositorFilm, filmFile, within, endPartialFilm, paceCapture, PACING};
+module.exports = {startCompositorFilm, filmFile, paceCapture, PACING};

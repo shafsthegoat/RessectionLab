@@ -249,9 +249,6 @@ test('the loop: look, move, feed, refuse, keep and time out', async () => {
     app.display = 'assisted';
     const other = await tell('observe');
     assert.match(other.observation.withheld, /unassisted/); assert.ok(!other.observation.app && !other.observation.screen, 'no picture and no word of another display');
-    app.display = 'withheld';
-    const covered = await tell('observe');
-    assert.match(covered.observation.withheld, /no prepared brain surface/); assert.ok(!covered.observation.app && !covered.observation.screen, 'a covered field is said, not shown as an empty picture');
     app.display = 'unassisted';
     assert.equal(app.sent.length, before, 'a refused command sends nothing');
     await tell('observe');
@@ -267,7 +264,7 @@ test('the loop: look, move, feed, refuse, keep and time out', async () => {
     assert.ok(rows.some(r => r.auto === 'keep timeout' && r.released.includes('space')));
   });
   assert.equal(report.ended, 'the operator ended it'); assert.equal(report.finished, true);
-  assert.deepEqual(report.display.seen.map(d => d.display), ['unassisted', 'assisted', 'withheld', 'unassisted']);
+  assert.deepEqual(report.display.seen.map(d => d.display), ['unassisted', 'assisted', 'unassisted']);
 });
 
 // ---- the independent review of December 27 (RV2), part A: each of these failed on the bridge it read -------------------------------------
@@ -999,4 +996,12 @@ test('hands: only Return can be requested in an operator file', () => {
     assert.throws(() => handRows([take('left', 1, {mapping})]), /Row 1.*mapping.*return/);
   for (const mapping of [undefined,'return'])
     assert.equal(handRows([take('left', 1, {mapping})]).length,1);
+});
+
+test('hands: choose the return path only at take', () => {
+  for (const returnPathRevision of [1, 2])
+    assert.equal(handRows([take('left', 1, {returnPathRevision})])[0].returnPathRevision, returnPathRevision);
+  for (const returnPathRevision of [null, true, '2', 0, 1.5, 3])
+    assert.throws(() => handRows([take('left', 1, {returnPathRevision})]), /Row 1.*returnPathRevision/);
+  assert.throws(() => handRows([take('right'), sample('right', 2, {returnPathRevision: 2})]), /Row 2.*no "returnPathRevision"/);
 });

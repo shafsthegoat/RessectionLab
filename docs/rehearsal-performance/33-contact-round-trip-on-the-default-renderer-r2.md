@@ -116,11 +116,10 @@ No single stage closes the gate. The two remedies were tried and did not hold: a
 | least-squares slope × 10 | −12 | 52 | 88 | 97 | 134 | 129 | 95 | 12 | −55 |
 | last less first | −62 | 101 | 19 | 63 | 141 | 6 | 105 | 11 | −34 |
 
-- **How the gate was read until December 28** (`--reset-cycles 20 --duration 2700`; since then as [in part 15](15-native-real-time-defects-s4.md), with a declared
-  warm-up and the last total less the warm one): the growth over ten warmed Resets, estimated from twenty. The
-  harness warmed up until the median of five Resets is no higher than that of the five before, 17 at most, and printed STILL RISING when that
-  never came. It then fitted a line through the total at rest of the next twenty. PASS needed slope × 10 plus two standard errors at 100 or
-  below, and no rise above 100 over any ten consecutive ones of the twenty. FAIL needed slope × 10 less two errors above 100. Anything else was NOT DECIDED.
+- **How the gate is read since then** (`--reset-cycles 20 --duration 2700`): the growth over ten warmed Resets, estimated from twenty. The
+  harness warms up until the median of five Resets is no higher than that of the five before, 17 at most, and prints STILL RISING when that
+  never came. It then fits a line through the total at rest of the next twenty. PASS needs slope × 10 plus two standard errors at 100 or
+  below, and no rise above 100 over any ten consecutive ones of the twenty. FAIL needs slope × 10 less two errors above 100. Anything else is NOT DECIDED.
 - **PASS on the levelled footprint, one run, December 26** (`9e512346`, native `eb493522`, 1050 × 720, load 1.3 to 5.1, about 5 GB of swap in
   use): 20 Resets after 17 to warm up, STILL RISING by the warm-up rule. Slope × 10 is −7.2 ± 10.1 MiB (renderer +7.6 ± 10.5, GPU +0.8 ± 2.6,
   sidecar −14.2 ± 8.1, main −1.5 ± 0.6) and the worst ten rise by 79. The rule was settled in this form after the run; the harness had printed NOT DECIDED,

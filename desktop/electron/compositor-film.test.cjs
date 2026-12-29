@@ -82,27 +82,3 @@ if (!process.versions.electron) test('a hidden window is filmed whole: every fra
     assert.equal(film.marks, 0, 'nothing of the film stays in the window');
   } finally { fs.rmSync(dir, {recursive: true, force: true}); }
 });
-
-// Not in Electron, which runs this file to film: they put another ffmpeg in the way.
-if (!process.versions.electron) for (const [ended, trap] of [['SIGTERM', ''], ['SIGKILL', "trap '' TERM; "]]) test(`an ffmpeg that does not close the file is ended by ${ended} at the limit, and the partial film says so`, async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'film-held-')), held = process.env.PATH, pidFile = path.join(dir, 'pid');
-  // It writes 5 bytes to its last argument, the film, and then stays.
-  fs.writeFileSync(path.join(dir, 'ffmpeg'), `#!/bin/sh\n${trap}for file; do :; done\nprintf 12345 > "$file"\necho $$ > '${pidFile}'\nexec sleep 60\n`, {mode: 0o755});
-  try {
-    process.env.PATH = dir + path.delimiter + held;
-    const film = require('./compositor-film.cjs').filmFile(path.join(dir, 'film.mp4'), 64, 48, 0, null, 1000);
-    film.add({data: Buffer.from([1, 2, 3]), key: true, at: 1000, got: 1001, config: Buffer.from([1])});
-    const asked = performance.now();
-    await film.close(1040);
-    const took = performance.now() - asked, pid = Number(fs.readFileSync(pidFile, 'utf8')), {bytesGiven, ...said} = film.unfinished;
-    assert.ok(took >= 990 && took < 6000, `answered after ${took} ms`);
-    assert.deepEqual(said, {reason: 'ffmpeg had not closed the file after 1 s', frames: 1, file: 'film.partial.mp4', bytesOnDisk: 5, ffmpeg: {pid, ended}});
-    assert.ok(bytesGiven > 0); assert.equal(film.failures, 1); assert.equal(film.stopRequestedAtMs, 1040);
-    assert.throws(() => process.kill(pid, 0), {code: 'ESRCH'}, 'nothing goes on writing');
-    assert.deepEqual(fs.readdirSync(dir).filter(name => name.endsWith('.mp4')), ['film.partial.mp4']);
-  } finally {
-    process.env.PATH = held;
-    if (fs.existsSync(pidFile)) try { process.kill(Number(fs.readFileSync(pidFile, 'utf8')), 'SIGKILL'); } catch {}
-    fs.rmSync(dir, {recursive: true, force: true});
-  }
-});

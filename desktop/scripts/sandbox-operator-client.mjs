@@ -46,7 +46,7 @@ stroke '{"hand":"right","path":[[630,390],[650,400]],"apply":true}'  carry the t
 hold   '{"hand":"left","keys":["space"],"ms":1500}'                  hold keys, watching; with power only while the tip is in sight; "through":true as above
 hands  FILE.jsonl  or  '{"file":"FILE.jsonl","maxS":40}'
                         play both hands from a file of two-hands rows (v1: take, sample, end; docs/episode-stream-contract.md), up to 15 s, or "maxS" up to 60. Both hands are in the field first.
-                        Omit mapping or use "return" on take. On take only, poseSampleRevision 2 limits each changed pose to one tick. It defaults to 1.
+                        Omit mapping or use "return" on take. On take only, returnPathRevision 2 bounds the retreat while poses arrive late. poseSampleRevision 2 limits each changed pose to one tick. Both default to 1.
                         You see nothing while it plays. It ends at the first row the app refuses and at what ends any command; both hands then stop where they are and a hold stays.
                         A file or a timeline that takes a hold answers when the jaws have stopped, 4 s at most.
                         "receipts" tells what became of the rows, equal ones together: "seq":[first,last]; a take that was "anchored" gives the pose it began at.

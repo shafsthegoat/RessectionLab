@@ -6,7 +6,7 @@ import {PracticeHud} from './PracticeHud';
 import {ScenarioReadout} from './ScenarioReadout';
 import {latestNavigation,latestOperatorReading,observedSeconds,observedSlots,scenarioReadout} from '../operative-scenarios';
 import {CUT_TISSUE_APPEARANCE_NOTE,UNASSISTED_TISSUE_NOTE} from './cavityWallFinish';
-import {UNASSISTED_WITHHELD,keepAssistedChoices,unassistedReadings,unassistedSettings,unassistedWithheld,useUnassisted,withholdUnassisted} from '../field-display.ts';
+import {keepAssistedChoices,unassistedReadings,unassistedSettings,useUnassisted} from '../field-display.ts';
 import {sourceTipProximity,tipProximity,type ProximityLayer} from './tipProximity';
 import {analyticShift,sampleRatios,TaperInterpolator,shiftAt} from './brainShiftField';
 import {membraneTransport} from './membraneTransport';
@@ -693,10 +693,6 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
     settings.operativeView,sourceSurfaces,sourceCaseHash,slabContextActive,inspectLesionOverlap]);
   const sourceLoading=!!sourceCaseHash&&(sourceSurfaces?.caseHash!==sourceCaseHash||sourceSurfaces.status==='loading');
   const sourceMissing=!!sourceCaseHash&&!sourceLoading&&(sourceSurfaces?.status==='unavailable'||!!sourceRefusal);
-  // Unassisted, a lesion may show only as the scan shows it. Without the prepared pia the label surfaces would stand in for the brain: cover the field and say so.
-  const withheld=unassisted&&!sourceLoading&&unassistedWithheld(caseData?.compartments??[],
-    sourceSurfaces?.status==='available'&&sourceSurfaces.caseHash===sourceCaseHash&&!sourceRefusal&&sourceSurfaces.asset.surfaces.has('pial'));
-  useLayoutEffect(()=>{withholdUnassisted(withheld);return()=>withholdUnassisted(false);},[withheld]);
   const sourceNote=!sourceMissing&&sourceSurfaces?.status==='available'?
     `Source surfaces${sourceSurfaces.asset.vessels?' · UNKNOWN-kind vessels violet':''}${sourceSurfaces.asset.surfaces.has('arachnoid')?' · assumed arachnoid over sulci':''}`:null;
   const cutAppearanceNote=sourceSurfaces?.status==='available'&&!sourceRefusal&&settings.operativeView==='surgeon'&&
@@ -1119,7 +1115,7 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
       data-teaching-audit={surgicalView?teachingAudit:undefined}
       data-source-display-identity={caseData?.displayIdentity}
       data-source-modality={props.sourceLabel}
-      data-field-display={withheld?'withheld':unassisted?'unassisted':'assisted'}
+      data-field-display={unassisted?'unassisted':'assisted'}
       data-selected-structure={selectedStructure??''}
       data-visible-layer-ids={unassisted?undefined:JSON.stringify(Object.keys(visibleLayers).filter(id=>visibleLayers[id]))}
       data-approach-view-mode={approachViewMode??''}
@@ -1481,12 +1477,11 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
               </span>
             )}
           </div>
-          {(sourceLoading||sourceMissing||withheld)&&<div role="status" data-source-surfaces={sourceLoading?'loading':sourceMissing?'unavailable':'no-brain-surface'}
+          {(sourceLoading||sourceMissing)&&<div role="status" data-source-surfaces={sourceLoading?'loading':'unavailable'}
             style={{position:'absolute',inset:0,zIndex:10,display:'grid',placeContent:'center',gap:12,padding:24,background:'#111718',textAlign:'center'}}>
             {sourceLoading?(surfaceRebuild===sourceCaseHash?'Rebuilding the patient’s operative surfaces…':'Loading the patient’s operative surfaces…'):
-              sourceMissing&&<span>{surfaceRebuild===sourceCaseHash?'The saved surfaces could not be rebuilt from the available study files.':
+              <span>{surfaceRebuild===sourceCaseHash?'The saved surfaces could not be rebuilt from the available study files.':
                 'The patient’s saved operative surfaces are unavailable.'}</span>}
-            {withheld&&<span>{UNASSISTED_WITHHELD}</span>}
             {sourceMissing&&sourceSurfaces?.status==='unavailable'&&sourceSurfaces.canRebuild&&surfaceRebuild!==sourceCaseHash&&
               <button onClick={()=>setSurfaceRebuild(sourceCaseHash)}>Rebuild surfaces from study</button>}
           </div>}

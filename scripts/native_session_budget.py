@@ -304,9 +304,7 @@ def summarize(root, active=None, trace=None):
     content = content_staleness(trace)
     resets = session.get('resets') or []
     visible = [r.get('visibleMs') for r in resets]
-    # The one rule for growth over ten Resets is in live-render-metrics.cjs.
-    reset_memory = (active.get('footprint') or {}).get('resets') or {}
-    reset_growth = reset_memory.get('growthMiB')
+    reset_growth = ((session.get('resetGrowthMiB') or {}).get('all') or {}).get('endLessStart')
     response = session.get('responseAccounting') or {}
     unexplained_commands = max(accounting.get('unexplainedCommands') or 0, response.get('unexplainedCommands') or 0)
     lost_commands = max(accounting.get('lostCommands') or 0, response.get('lostCommands') or 0)
@@ -346,7 +344,7 @@ def summarize(root, active=None, trace=None):
         'wallRevision': gate(content['olderWall'] or content['eligible'] and not content['unknown'],
                              not content['olderWall'] and not content['wallAheadOfPose']),
         'resetVisible': gate(bool(visible) and all(map(nonnegative, visible)), all(v <= 2000 for v in visible if finite(v))),
-        'resetGrowth': gate(reset_memory.get('ready') is True and finite(reset_growth), finite(reset_growth) and reset_growth <= 100),
+        'resetGrowth': gate(finite(reset_growth), finite(reset_growth) and reset_growth <= 100 and not session.get('resetStillRising')),
         'hiddenRecordingOff': evidence_gate(valid_mode or invalid_mode, valid_mode, True),
         'tickP95': gate(tick_p95 is not None, tick_p95 is not None and tick_p95 <= 25),
         'tickRate': gate(worst_tick_hz is not None, worst_tick_hz is not None and

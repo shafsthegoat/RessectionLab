@@ -16,9 +16,8 @@ import type {ScenarioLine} from './operative-scenarios.ts';
 
 export type FieldDisplay = 'unassisted' | 'assisted';
 export const FIELD_DISPLAYS: readonly FieldDisplay[] = ['unassisted', 'assisted'];
-/** `display`: what the window showed from `at` (ISO time) on; `outside-sandbox` while another workspace, with its labels, was up; `withheld` while the unassisted
- * display was chosen and could not be given (`unassistedWithheld`), so the field was covered. */
-export interface FieldDisplayChange {display: FieldDisplay | 'outside-sandbox' | 'withheld'; at: string}
+/** `display`: what the window showed from `at` (ISO time) on; `outside-sandbox` while another workspace, with its labels, was up. */
+export interface FieldDisplayChange {display: FieldDisplay | 'outside-sandbox'; at: string}
 
 /** A hidden run chooses the display it opens in before the page loads; without it a Sandbox opens unassisted. */
 export const FIELD_DISPLAY_LAUNCH_KEY = 'rl.sandboxFieldDisplay';
@@ -27,14 +26,14 @@ function launchDisplay(): FieldDisplay {
   catch { return 'unassisted'; }
 }
 
-let chosen: FieldDisplay = launchDisplay(), inSandbox = false, withheld = false, history: readonly FieldDisplayChange[] = [];
+let chosen: FieldDisplay = launchDisplay(), inSandbox = false, history: readonly FieldDisplayChange[] = [];
 const listeners = new Set<() => void>();
 /** Read by every tissue shader of the window: true while the unassisted display applies. */
 export const unassistedUniform = {value: false};
 
 function changed() {
   unassistedUniform.value = inSandbox && chosen === 'unassisted';
-  const display = !inSandbox ? 'outside-sandbox' : withheld && chosen === 'unassisted' ? 'withheld' : chosen;
+  const display = inSandbox ? chosen : 'outside-sandbox';
   if (history.at(-1)?.display !== display && (history.length || inSandbox)) history = [...history, {display, at: new Date().toISOString()}];
   // For a take's receipt: which display was up, and when it changed.
   (globalThis as {__rlFieldDisplay?: object}).__rlFieldDisplay = {display, history};
@@ -46,8 +45,6 @@ export const unassisted = () => unassistedUniform.value;
 export function chooseFieldDisplay(display: FieldDisplay) { if (display !== chosen) { chosen = display; changed(); } }
 /** The Sandbox panel is up (`true`) or has gone (`false`). */
 export function showSandboxField(up: boolean) { if (up !== inSandbox) { inSandbox = up; changed(); } }
-/** The viewer says whether it has to withhold the unassisted field of the case it shows. */
-export function withholdUnassisted(on: boolean) { if (on !== withheld) { withheld = on; changed(); } }
 /** The current value, read again whenever the choice or the workspace changes. */
 function useCurrent<T>(read: () => T, effect = useLayoutEffect): T {
   const [, again] = useState(0), value = read();
@@ -78,12 +75,6 @@ export const UNASSISTED_BRAIN = '#b38b8b';
 export const UNASSISTED_VEIN = '#5a4058';
 const named = new Set(['bone', 'skull', 'dura', 'membrane', 'scalp', 'galea', 'outer-head-tissue', 'extracranial']);
 
-/** A layer that exists only because of the lesion label. Its surface is not drawn in the unassisted display: even in the brain's own colour, where it stands is the label's. */
-export const isLesionLayer = (layer?: {kind?: string; displayKind?: string}) => /^tumou?r/i.test(layer?.displayKind ?? '') || /^tumou?r/i.test(layer?.kind ?? '');
-/** Whether an unassisted field cannot be given: the case labels a lesion and no prepared surface of the whole brain is there to draw. The label surfaces would
- * then be the brain, and the lesion's own would show its shape, drawn or left out. */
-export const unassistedWithheld = (layers: readonly {kind?: string; displayKind?: string}[], brainSurface: boolean) => !brainSurface && layers.some(isLesionLayer);
-export const UNASSISTED_WITHHELD = 'This start has no prepared brain surface, so its tissue labels would show where the lesion is. Use a start with a prepared brain surface, or the Assisted display.';
 /** The settings the viewer draws from in the unassisted display: the user's own, without the choices that show labels or look through tissue. */
 export function unassistedSettings(settings: ViewerWorkspaceSettings, layers: readonly Layer[]): ViewerWorkspaceSettings {
   const {clipping: _c, clipBox: _b, obliqueClip: _o, resultInspection: _r, sourcedVesselContext: _v, ...rest} = settings;
