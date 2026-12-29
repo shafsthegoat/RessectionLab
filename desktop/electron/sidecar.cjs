@@ -20,7 +20,7 @@ const {validateDiagnosticResult,diagnosticRequest}=require('./diagnostic-contrac
 const MAX_RESPONSE_LINE_BYTES=32*1024*1024;
 // Binary live state stream (resectionlab.state-stream.v1; src/resectionlab/surgical_state_stream.py): frames on the
 // child's fd 3, never on the JSON stdout protocol. Header: 'RLS1', u16 kind, u16 header bytes, u32 payload bytes,
-// u32 seq, u32 quantum, u16 loop id bytes, u16 reserved, u64 input seq, loop id (UTF-8, padded to 8).
+// u32 seq, u32 quantum, u16 loop id bytes, u16 pose generation (zero on legacy frames), u64 input seq, loop id (UTF-8, padded to 8).
 const STREAM_MAGIC=Buffer.from('RLS1');
 const STREAM_HEADER_BYTES=32;
 const MAX_STREAM_PAYLOAD_BYTES=64*1024*1024;

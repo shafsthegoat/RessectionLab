@@ -39,7 +39,10 @@ Otherwise the POSE is held, with every later POSE of the loop behind it. At the 
 draws both. Until then the tools stay at the older tick with the older geometry. The frame reports
 `episodePoseHold` (the held and drawn revisions, and the wait of each released POSE). The session
 counts those frames and the waits, and the input meter counts the hold in the latency of the held
-tick's inputs. A Python-engine episode sends `geometryRevision` 0 and is never held.
+tick's inputs. Negotiated native poses can arrive between units. Temperature and coagulation alone
+leave the dependency at the preceding geometry change. A pending cut therefore holds a later heat-only
+pose too. Receiving the pose cannot acknowledge a field or prove that a dose is visible.
+A Python-engine episode sends `geometryRevision` 0 and is never held.
 
 ### Ordered native presentation (A6, December 15)
 

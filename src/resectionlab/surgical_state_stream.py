@@ -150,7 +150,7 @@ def _pad(n):
     return (-n) % 8
 
 
-def frame(kind, loop_id, seq, quantum, input_seq, payload, *, published_epoch_ms=None, tail=b''):
+def frame(kind, loop_id, seq, quantum, input_seq, payload, *, published_epoch_ms=None, tail=b'', pose_generation=0):
     loop = str(loop_id).encode('utf-8')
     if len(loop) > 128:
         raise ValueError('STATE_STREAM_INVALID: loop id')
@@ -159,7 +159,7 @@ def frame(kind, loop_id, seq, quantum, input_seq, payload, *, published_epoch_ms
     size = len(payload) + len(tail)
     if size > MAX_PAYLOAD:
         raise ValueError('STATE_STREAM_LIMIT: frame payload exceeds 64 MiB')
-    head = _HEADER.pack(MAGIC, kind, header_bytes, size, seq & 0xffffffff, quantum & 0xffffffff, len(loop), 0,
+    head = _HEADER.pack(MAGIC, kind, header_bytes, size, seq & 0xffffffff, quantum & 0xffffffff, len(loop), pose_generation,
                         int(input_seq) & 0xffffffffffffffff)
     return b''.join((head, loop, b'\0' * _pad(_HEADER.size + len(loop)), timing, payload, tail))
 
@@ -921,6 +921,9 @@ class StreamWriter:
         pending = {}
         lock = threading.Lock()
         coalesced = {'pose': 0, 'field': 0}
+        # Ordered hands have their own bounded tickets, independent of
+        # field credits. Losing a ticket forces a paired UNIT to resync.
+        pose_slots = threading.BoundedSemaphore(64)
 
         def take():
             with lock:
@@ -929,6 +932,13 @@ class StreamWriter:
         def offer(kind, data):
             # Only a traced native episode exports pipe rows at END. Ordinary
             # live-loop writers still need their per-kind timing reports.
+            if (kind == POSE and len(data) >= _HEADER.size and data[:4] == MAGIC and
+                    struct.unpack_from('<H', data, 22)[0]):
+                if not pose_slots.acquire(blocking=False):
+                    return False
+                sample = (self.clock(), self._queue.qsize()) if self._trace else _NATIVE_UNTRACED
+                self._queue.put((kind, data, lambda _: pose_slots.release(), sample))
+                return True
             if kind not in (POSE, FIELD):
                 sample = (self.clock(), self._queue.qsize()) if self._trace else _NATIVE_UNTRACED
                 self._queue.put((kind, data, None, sample))

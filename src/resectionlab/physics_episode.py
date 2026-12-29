@@ -655,6 +655,7 @@ class NativeEpisodeRunner:
         self.episode_id = episode_id
         self.real_time = bool(real_time)
         self.unit_window = 0
+        self.pose_lane = False
         self.max_wall_seconds = _number(max_wall_seconds, 'maxWallSeconds', 0., EPISODE_MAX_WALL_S)
         self.clock = clock
         self._measure_latency = os.environ.get('RESSECTIONLAB_EPISODE_LATENCY') == '1'
@@ -1129,6 +1130,11 @@ class NativeEpisodeRunner:
                 raise ValueError('EPISODE_INVALID: native unit window')
             started_event.pop('fenceCutFields', None)
             started_event['unitWindow'] = self.unit_window
+            if (args.get('poseLaneVersion') == 1
+                    and not reference_paths.use_reference('episode-ordered-unit')
+                    and not reference_paths.use_reference('episode-pose-geometry-hold')):
+                self.pose_lane = True
+                started_event['poseLaneVersion'] = 1
         timings['startedEventMs'] = (self.clock() - mark) * 1e3
         self.wall = None
         if 'materialBoundary' in started_event:
@@ -1163,7 +1169,8 @@ class NativeEpisodeRunner:
         started_wall = self.clock()
         with self._lock:
             try:
-                runner = native.Runner(scene, hands, rate, self.real_time, baseline, self._measure_latency)
+                runner = native.Runner(scene, hands, rate, self.real_time, baseline, self._measure_latency,
+                                       pose_lane=self.pose_lane)
             except ValueError:
                 if snapshot is None and kept is None:
                     raise
@@ -1173,7 +1180,8 @@ class NativeEpisodeRunner:
                 kept = None
                 baseline, start_edits = _edited_start(native, scene, hands, rate, physics_world.moved_body_cells(engine),
                                                         _moved_bodies(engine), vessel_ties)
-                runner = native.Runner(scene, hands, rate, self.real_time, baseline, self._measure_latency)
+                runner = native.Runner(scene, hands, rate, self.real_time, baseline, self._measure_latency,
+                                       pose_lane=self.pose_lane)
             started_event['nativeWorld']['bodySoftRevision'] = runner.body_soft_revision
             # A steer goal may carry a light press (pressN, contact.cpp PRESS): a Bring that ends on soft tissue rests the tool on it at a declared touch force (sandbox.ts pressOffer).
             started_event['nativeWorld']['steerPress'] = True
@@ -1341,8 +1349,15 @@ class _Publication:
         self.input_seq = 0
         self.last_tick_wall = 0.
         self.timings = []
+        self.pose_timings = []
         self.credits = []
         self.unit_window = getattr(owner, 'unit_window', 0)
+        self.pose_lane = getattr(owner, 'pose_lane', False)
+        self.pose_revision = 0
+        self.pose_resync = False
+        self.pose_row = None
+        self.pose_rows = self.pose_overflows = self.pose_restarts = 0
+        self.units_sent = 0
         self.outstanding = set()
         self.occupancy = [0] * (self.unit_window + 1)
         self.envelope_bytes = 0
@@ -1364,6 +1379,7 @@ class _Publication:
         if not self.owner._measure_latency:
             return {}
         frames, self.timings = self.timings, []
+        poses, self.pose_timings = self.pose_timings, []
         credits, self.credits = self.credits, []
         ticks = self.runner.take_timings()
         # Keep each published tick additive. Only the part past the deadline
@@ -1376,7 +1392,8 @@ class _Publication:
                 reads.append({'revision': tick['revision'], 'workMs': work, 'readMs': cost,
                               'readLateMs': tick['readLateMs']})
         return {'nativeLatency': {'epochMs': self.owner._epoch_start * 1000., 'ticks': ticks, 'reads': reads,
-                                  'frames': frames, 'credits': credits, 'retained': self._retained_fields()}}
+                                  'frames': frames, 'credits': credits, 'retained': self._retained_fields(),
+                                  **({'poseLane': poses} if self.pose_lane else {})}}
 
     # -- loop -------------------------------------------------------------------------------------------------------
     def serve(self, started_wall):
@@ -1484,6 +1501,32 @@ class _Publication:
                    'setSeq': seq, **_goal_outcome('refused', reason)})
 
     # -- a frame ----------------------------------------------------------------------------------------------------
+    def _drain_poses(self, frame):
+        # A slow field consumer cannot retire any pose. A gap in the
+        # native ring or a full writer stops this lane until the next
+        # joint UNIT. Its exact hands and cumulative field restart it.
+        self.pose_row = None
+        for pose in self.runner.take_poses(frame['serial']):
+            if self.pose_resync:
+                continue
+            revision = pose['revision']
+            if revision == self.pose_revision + 1:
+                applied = self.owner.applied_sequence(pose['lastAppliedInputSeq'])
+                data = self._pose(pose, applied, 0, independent=True)
+                if self.emit_binary(stream.POSE, data) is not False:
+                    self.pose_rows += 1
+                    self.stats['poseBytes'] += len(data)
+                    self.window['bytes'] += len(data)
+                    self.stats['poses'] += 1
+                    self.pose_revision = revision
+                    if pose['serial'] == frame['serial']:
+                        self.pose_row = data
+                    continue
+            self.pose_resync = True
+            self.pose_overflows += 1
+            self.emit({'schema': EPISODE_STREAM, 'episodeId': self.owner.episode_id,
+                       'kind': 'poseOverflow', 'after': self.pose_revision, 'revision': revision})
+
     def _on_frame(self, frame, rows=None):
         owner, started = self.owner, self.owner.clock()
         skipped = max(0, frame['revision'] - self.revision - 1) if not frame['control'] else 0
@@ -1492,6 +1535,8 @@ class _Publication:
         self.stats['frames'] += 1
         previous = self.frame
         self.frame = frame
+        if self.pose_lane:
+            self._drain_poses(frame)
         applied = owner.applied_sequence(frame['lastAppliedInputSeq'])
         self.input_seq = applied
         revision = frame['revision']
@@ -1539,6 +1584,10 @@ class _Publication:
 
     def _unit(self, frame, applied, *, retry=False):
         revision = frame['revision']
+        if self.pose_lane and frame['control'] and frame['poseGeometry'] > revision:
+            # A reset while paused keeps the tick number of a pose already delivered. Its restored tissue
+            # and restored hands leave together, with the first tick of the new generation.
+            return
         occupied = len(self.outstanding)
         if not frame['control'] and not retry:
             self.occupancy[occupied] += 1
@@ -1556,7 +1605,11 @@ class _Publication:
         if occupied >= self.unit_window:
             self.publisher.coalesced_frames += 1
             return
-        pose = self._pose(frame, applied, 0)
+        pose = self.pose_row or self._pose(frame, applied, 0)
+        if self.pose_row:
+            # The recovery copy adds bytes but no new delivered pose.
+            self.stats['poseBytes'] += len(pose)
+            self.window['bytes'] += len(pose)
         field = self._send_fields(revision, bundled=True)
         published = time.time() * 1000. if self.owner._measure_latency else None
         if reference_paths.use_reference('episode-copy-fields'):
@@ -1566,6 +1619,11 @@ class _Publication:
             data = stream.frame(stream.UNIT, self.owner.episode_id, revision, revision, applied,
                                 pose, tail=field, published_epoch_ms=published)
         self.emit_binary(stream.UNIT, data)
+        self.units_sent += 1
+        if self.pose_resync:
+            self.pose_restarts += 1
+            self.pose_revision = revision
+            self.pose_resync = False
         # On this reliable ordered lane only the previous send is a legal reconstruction base.
         # An install credit retires a number, never a snapshot.
         if not self.publisher.ack(revision):
@@ -1615,7 +1673,7 @@ class _Publication:
                 self.emit({'schema': EPISODE_STREAM, 'episodeId': owner.episode_id, 'kind': 'resumed', 'inputSeq': seq,
                            'revision': frame['revision']})
 
-    def _pose(self, frame, applied, skipped):
+    def _pose(self, frame, applied, skipped, *, independent=False):
         owner = self.owner
         if owner._measure_latency:
             started = owner.clock()
@@ -1679,16 +1737,23 @@ class _Publication:
         if publisher is not None and not reference_paths.use_reference('episode-pose-geometry-hold'):
             # The newest field content the world had published at this tick (ingested before the pose): the viewer
             # installs this POSE only over geometry of a FIELD at least this revision (docs/episode-stream-contract.md).
-            meta['geometryRevision'] = publisher.last_change
+            meta['geometryRevision'] = frame.get('poseGeometry', publisher.last_change)
         if owner._measure_latency:
             meta['startEpochMs'] = (owner._epoch_start + frame['tickStartWall']) * 1000.
             meta['committedEpochMs'] = (owner._epoch_start + frame['tickEndWall']) * 1000.
         flags = stream.BEHIND if frame['behindTicks'] > 0 else 0
         payload = stream.frame(stream.POSE, owner.episode_id, frame['revision'], frame['revision'], applied,
-                               stream.pose_payload(shim, meta, flags=flags),
+                               stream.pose_payload(shim, meta, flags=flags), pose_generation=frame.get('poseGeneration', 0),
                                published_epoch_ms=time.time() * 1000. if owner._measure_latency else None)
         if owner._measure_latency:
-            self.timings[-1]['poseMs'] = (owner.clock() - started) * 1000.
+            elapsed = (owner.clock() - started) * 1000.
+            if independent:
+                self.pose_timings.append({'revision': frame['revision'], 'geometry': frame['poseGeometry'],
+                                          'generation': frame['poseGeneration'], 'poseMs': elapsed})
+            else:
+                self.timings[-1]['poseMs'] = elapsed
+        if independent:
+            return payload
         if self.emit_binary is not None and not getattr(self, 'unit_window', 0):
             self.emit_binary(stream.POSE, payload)
         self.stats['poseBytes'] += len(payload)
@@ -2261,7 +2326,9 @@ class _Publication:
                    'bytesPerSecond': (self.stats['poseBytes'] + self.stats['fieldBytes'] + self.envelope_bytes) / running,
                    **({'unitWindow': self.unit_window, 'unitOccupancy': self.occupancy,
                        'engineWall': getattr(owner, 'cavity', None) is not None, 'wallRefusals': self.stats['wallRefusals'],
-                       'unitRateHz': self.stats['poses'] / running} if self.unit_window else {}),
+                       'unitRateHz': self.units_sent / running} if self.unit_window else {}),
+                   **({'poseLaneVersion': 1, 'poseRows': self.pose_rows, 'poseOverflows': self.pose_overflows,
+                       'poseResyncs': self.pose_restarts} if self.pose_lane else {}),
                    'commits': 0, 'checkpointPeriodSeconds': CHECKPOINT_PERIOD_S, 'saves': [],
                    'goalEnds': self.goal_ends, 'stateId': self.state_id, 'position': self.start_actions,
                    'startPosition': self.start_actions, 'installedStateId': None,
