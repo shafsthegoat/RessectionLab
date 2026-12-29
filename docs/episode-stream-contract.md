@@ -347,6 +347,14 @@ The renderer records receipt, admission, submission and the completed fence.
 The hidden capture calibrates the renderer clock against main. Cross-process
 differences near zero can be signed within that calibration error.
 
+With `poseLaneVersion: 1`, `nativeLatency.poseLane` gives the revision,
+generation, geometry dependency and encoding time (`poseMs`) of every
+drained pose, sent alone or inside its UNIT. A separate pipe row names each actual write.
+`frames` retains the field reader's sample and credit history. The pose
+meter uses the first receipt of a tick. For a duplicate copy in a UNIT,
+only the field meter uses the outer receipt. A pose supplies neither
+a field receipt nor evidence of displayed heat, removal or GPU completion.
+
 When `started.prioritizeCutWall` is true, the first positive removal for each
 goal requests a complete wall sample ahead of the regular interval. The writer
 can still defer a label-wall sample while its worker is occupied. The next
@@ -561,6 +569,51 @@ native lanes. `RESECTIONLAB_NATIVE_UNIT_WINDOW` selects the credit count (defaul
   Untraced native writes keep no per-frame timing history. See the
   [writer measurement](rehearsal-performance/20-the-first-cut-and-the-install-credit.md#native-session-memory-m1-december-15).
 
+**Independent native poses.** Start the desktop with
+`RESECTIONLAB_SANDBOX_POSE_LANE=1` to opt in for real-time Sandbox
+sessions. The desktop otherwise keeps the ordered UNIT stream.
+A Sandbox binary reader requests
+`poseLaneVersion: 1` in surgicalEpisode. Only a real-time native writer
+using ordered units can confirm it, by echoing 1 in `started`. Without
+confirmation, ordered delivery remains UNIT only. Set
+`RESECTIONLAB_REFERENCE_PATHS=episode-ordered-unit` to keep the original
+ordered stream. The older `episode-units` and
+`episode-pose-geometry-hold` references disable the negotiation too.
+
+* Kind 1 (POSE) now also arrives independently on the ordered pipe. RLS1
+  header bytes 22–23 carry a little-endian uint16 generation on these
+  poses and their UNIT copies. The initial generation is 1. Restore
+  advances it. Unnegotiated frames retain zero. Both hands, placed tools,
+  contact, input sequence and the required geometry come from the same
+  committed tick, before the ordinary sample combines any unread events.
+  A restore while paused sends no unit until the next tick: that tick
+  carries the restored hands and the restored tissue together.
+  Sequence and quantum are the native revision. Control messages create
+  no new tick. The reader drains through the serial of its sample before
+  encoding fields, even when all field credits are occupied.
+* Every native tick's pose is delivered once. A tick whose UNIT can leave
+  at once travels inside it. A tick whose UNIT is held back by the
+  install credit, and every tick older than the reader's sample, travels
+  as an independent POSE. When the credit returns for a tick already sent
+  that way, its UNIT repeats the pose.
+* An independent pose earns no credit and advances no FIELD base. A UNIT
+  still contains both frames. Receiving the same pose again must not
+  reissue a pose, regress the hand or create another response. A separate
+  pose must be consecutive. Only an ordered UNIT with the next valid
+  field base can bridge a gap. The two transports for started and binary
+  frames can race. At most three early units and 64 early poses may wait
+  for started.
+* The native ring holds 64 tick snapshots. The FIFO writer admits at most
+  64 independent poses including the write in progress. On a ring gap
+  or a refused ticket, `poseOverflow` identifies the last queued revision
+  (`after`) and the first observed gap or refusal (`revision`). Independent
+  delivery stops until the next complete UNIT reestablishes both hands
+  and all outstanding field changes. Terminal FIELD and END keep their
+  order, including when no credit returns before stop. Summary counters
+  `poseRows`, `poseOverflows` and `poseResyncs` distinguish successful
+  independent sends, interruptions and recoveries. `unitRateHz` counts
+  only complete units. An overflow can remain unresolved at stop.
+
 **Native UNIT buffer ownership.** The ordinary desktop sidecar may keep
 one receive buffer of at most 1 MiB. A subsequent UNIT of exactly the same
 size can reuse that allocation only after the owner has synchronously
@@ -705,7 +758,18 @@ stale gate still runs unchanged.
 
 A native POSE frame declares, in the uint32 after the flags (POSE byte 84, zero before A4 and on the
 Python engine), `geometryRevision`: the newest field content revision the publisher had ingested when
-it encoded that tick (`FieldPublisher.last_change`; the tick's own deltas are ingested before its POSE).
+it encoded that tick on the original path (`FieldPublisher.last_change`).
+
+With the independent lane the tick thread instead stamps the last global
+geometry change before the reader takes any deltas. A tick with only
+`temperatureV1` and/or `coagulationV1` updates inherits the prior dependency.
+An empty tick does too. Every other published family, including unknown
+ones and deletions, advances the dependency. A full start or restore
+requires the first unit of that generation. Nothing about distance from
+the hand relaxes this rule. Thermal appearance and dose evidence still
+depend on the installed FIELD. All of these counters are publication
+metadata outside the command log, world snapshot and state ID.
+
 A FIELD of message revision `M` carries every change up to `M`, so the consequence of tick `N` is
 the POSE of `N` plus the first FIELD with `M >= geometryRevision(N)`. The viewer installs a POSE only
 over drawn geometry of such a FIELD; until it is drawn the viewer keeps presenting the older pose and

@@ -432,6 +432,10 @@ py::object frame_dict(const std::shared_ptr<const Frame>& f) {
     d["serial"] = f->serial;
     d["control"] = f->control;
     d["worldTicks"] = f->worldTicks;
+    if (f->poseGeneration) {
+        d["poseGeneration"] = f->poseGeneration;
+        d["poseGeometry"] = f->poseGeometry;
+    }
     if (!f->rotaryInjuries.empty()) {
         py::list rows;
         for (const auto& r : f->rotaryInjuries)
@@ -2526,14 +2530,14 @@ PYBIND11_MODULE(_physics_cpp, m) {
 
     py::class_<Runner>(m, "Runner")
         .def(py::init([](const std::shared_ptr<Scene>& scene, py::object hands, double rate_hz, bool real_time,
-                         py::object snapshot, bool measure_latency, bool prime) {
+                         py::object snapshot, bool measure_latency, bool prime, bool pose_lane) {
                  auto world = make_world(scene, hands, rate_hz);
                  if (!snapshot.is_none()) world->restore(snapshot.cast<std::string>());
                  py::gil_scoped_release release;
-                 return std::make_unique<Runner>(std::move(world), real_time, measure_latency, prime);
+                 return std::make_unique<Runner>(std::move(world), real_time, measure_latency, prime, pose_lane);
              }), py::arg("scene"), py::arg("hands") = py::none(), py::arg("rate_hz") = DEFAULT_RATE_HZ,
              py::arg("real_time") = true, py::arg("snapshot") = py::none(), py::arg("measure_latency") = false,
-             py::arg("prime") = true)
+             py::arg("prime") = true, py::arg("pose_lane") = false)
         .def_property_readonly("prime_ms", &Runner::prime_ms)
         .def_property_readonly("body_soft_revision", &Runner::body_soft_revision)
         .def_property_readonly("contact_parameters", [](const Runner& r) {
@@ -2564,6 +2568,11 @@ PYBIND11_MODULE(_physics_cpp, m) {
         .def("step", &Runner::step, py::arg("n") = 1, py::call_guard<py::gil_scoped_release>())
         .def("stop", &Runner::stop, py::call_guard<py::gil_scoped_release>())
         .def("frame", [](const Runner& r) { return frame_dict(r.frame()); })
+        .def("take_poses", [](Runner& r, std::uint64_t through) {
+            py::list poses;
+            for (const auto& pose : r.take_poses(through)) poses.append(frame_dict(pose));
+            return poses;
+        })
         .def("wait_sample", [](Runner& r, std::uint64_t after, double timeout_s) -> py::object {
             std::shared_ptr<const Frame> f;
             Publication rows;

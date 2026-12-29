@@ -2545,8 +2545,11 @@ class BridgeRuntime:
                 if operation == "surgicalEpisode":
                     from .surgical_live_loop import EpisodeRunner
                     _keys(copied_args, {"caseHash", "expectedStateId", "expectedEpisodeId", "practiceHistory", "realTime",
-                                        "maxWallSeconds", "stateStream", "sandbox", "cavityWall"})
+                                        "maxWallSeconds", "stateStream", "sandbox", "cavityWall", "poseLaneVersion"})
                     sandbox = copied_args.pop("sandbox", False)
+                    if "poseLaneVersion" in copied_args and (type(copied_args["poseLaneVersion"]) is not int or
+                                                              copied_args["poseLaneVersion"] != 1):
+                        raise BridgeError("INVALID_ARGUMENT", "unsupported pose lane")
                     if type(sandbox) is not bool or type(copied_args.get("cavityWall", False)) is not bool:
                         raise BridgeError("INVALID_ARGUMENT", "sandbox and cavityWall must be booleans")
                     if "stateStream" in copied_args and (copied_args["stateStream"] is not True or self.stream is None):

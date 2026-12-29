@@ -88,6 +88,8 @@ and computes the dry cooling factor separately at each cell.
 ``episode-page-wall`` restores the viewer worker for the Sandbox cavity wall. The engine normally sends it
 with each changed unit (``physics/wall.hpp``). The old ``episode-engine-wall`` switch now selects the default.
 ``episode-units`` restores the native desktop's separate POSE and fence-paced FIELD lanes.
+``episode-ordered-unit`` keeps the native desktop's poses inside the ordered UNIT, behind its one install credit,
+  instead of the independent pose lane (docs/episode-stream-contract.md, poseLaneVersion).
 ``episode-rows-unbounded`` keeps every tick row of an episode instead of the newest ``ROWS_WINDOW`` and running
 aggregates (surgical_episode_loop.TickRows; no id depends on the rows).
 

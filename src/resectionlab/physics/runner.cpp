@@ -354,8 +354,8 @@ static void tools_of(const World& world, Frame& frame) {
     }
 }
 
-Runner::Runner(std::unique_ptr<World> world, bool real_time, bool measure_latency, bool prime)
-    : world_(std::move(world)), real_time_(real_time), measure_latency_(measure_latency) {
+Runner::Runner(std::unique_ptr<World> world, bool real_time, bool measure_latency, bool prime, bool pose_lane)
+    : world_(std::move(world)), real_time_(real_time), pose_lane_(pose_lane), measure_latency_(measure_latency) {
     if (!world_) throw std::invalid_argument("PHYSICS_RUNNER_INVALID: no world");
 #if defined(__APPLE__) && defined(__aarch64__)
     // The calling thread is one of the solve workers. Short, repeated
@@ -799,6 +799,16 @@ void Runner::publish_control() {
 void Runner::publish(std::shared_ptr<Frame> frame) {
     {
         std::lock_guard<std::mutex> lock(frame_mu_);
+        if (pose_lane_) {
+            frame->poseGeometry = pose_geometry_;
+            frame->poseGeneration = pose_generation_;
+            if (!frame->control) {
+                // Keep each tick's own hands and contact before appending
+                // unconsumed event history to the ordinary latest sample.
+                if (poses_.size() == 64) poses_.pop_front();
+                poses_.push_back(std::make_shared<Frame>(*frame));
+            }
+        }
         // A reader that was slower than a tick never saw the frame this one replaces. Its outcomes and goal events (a
         // goal's end, an input's effect) are facts a reader must not lose: they join the new frame, in order, so the
         // stream a slow reader gets still holds every event once (a frame itself is only ever the newest state).
@@ -815,6 +825,16 @@ void Runner::publish(std::shared_ptr<Frame> frame) {
 
 void Runner::publish_fields(std::uint64_t revision, bool full) {
     world_->publish(staging_, revision, full);
+    if (pose_lane_) {
+        // After a reset the last tick number still names a pre-reset
+        // frame. Require the first unit of the new generation.
+        if (full) {
+            ++pose_generation_;
+            pose_geometry_ = revision + 1;
+        } else if (staging_.affects_geometry()) {
+            pose_geometry_ = revision;
+        }
+    }
     if (staging_.empty()) return;
     std::lock_guard<std::mutex> lock(frame_mu_);
     fields_.merge(staging_);
@@ -830,6 +850,17 @@ std::shared_ptr<const Frame> Runner::wait_sample(std::uint64_t after, double tim
     delivered_ = frame_->serial;
     std::swap(rows, fields_);  // flatten after dropping the lock
     return frame_;
+}
+
+std::vector<std::shared_ptr<const Frame>> Runner::take_poses(std::uint64_t through_serial) {
+    std::vector<std::shared_ptr<const Frame>> result;
+    std::lock_guard<std::mutex> lock(frame_mu_);
+    result.reserve(poses_.size());
+    while (!poses_.empty() && poses_.front()->serial <= through_serial) {
+        result.push_back(std::move(poses_.front()));
+        poses_.pop_front();
+    }
+    return result;
 }
 
 std::vector<FieldDelta> Runner::take_fields() {
