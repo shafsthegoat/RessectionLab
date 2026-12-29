@@ -177,6 +177,11 @@ def _instrument_input(engine, name, tool):
             # Sensing electrodes are not powered coagulators.
             entry['electrodePowerW'] = 0.
         index = params['operativeToolProfileV1']
+        if os.environ.get('RESECTIONLAB_NATIVE_FOOTPLATE') == '2':
+            from .surgical_tool_profiles import PROFILE_INDEX
+            if index == PROFILE_INDEX['craniotome_router']:
+                index = PROFILE_INDEX['craniotome_dura_guard']
+                entry['footplateRevision'] = 2
         shape = tool_shape_input(index, params.get('operativeToolAssemblyRevision', 1), params['jawOpeningMm'])
         if index == flat.profile_index():
             shape['flatTube'] = dict(start=(0., 0., -flat.exact_length(engine)), end=(0., 0., 0.),

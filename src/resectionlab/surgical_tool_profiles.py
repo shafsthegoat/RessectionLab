@@ -21,6 +21,8 @@ PROFILE_IDS = (
     'scalpel_long_blade', 'craniotome_router',
     # Flat-faced CUSA tube, selected only by the removal field's cusaTipRevision 2.
     'cusa_flat_tip',
+    # Craniotome with a dura guard, selected only by a scene's ``footplateRevision`` 2.
+    'craniotome_dura_guard',
 )
 PROFILE_INDEX = {name: index for index, name in enumerate(PROFILE_IDS, 1)}
 # Instrument geometry revision 3 keeps every revision 2 device except these two,
@@ -43,6 +45,16 @@ CUSA_FLAT_TIP_RADIUS_MM = 1.
 # bounded); the shaft capsule starts behind it so its conservative swept
 # inflation never grazes the walls of the tube's own cut.
 CUSA_FLAT_TIP_EXACT_LENGTH_MM = 12.
+
+
+# The dura guard of ``craniotome_dura_guard`` (mm, assumed-research; no maker's drawing was found). A plate wider than
+# the 1.5 mm cutter closes its end, so what the plate pushes aside cannot reach the flute, and the nose falls away from
+# the bone ahead of the cut. US 6506199 describes a footplate at 100-135 degrees to its stem: the nose here is at 129.
+# US 4340060 describes a narrow leading tip that parts the dura and a wider heel that depresses it. The whole guard is
+# 3.3 mm long, so it enters through the 4 mm burr's own hole.
+GUARD_POST_MM = (1.15, .26)          # offset behind the cutter's axis, radius
+GUARD_PLATE_MM = (.24, .5, .32)      # depth of its centre plane, half width between edge centres, edge radius
+GUARD_NOSE_MM = (-.55, -1.55, .8)    # where the nose starts and ends ahead of the axis, its fall
 
 
 def operative_profile(instrument, revision):
@@ -85,6 +97,17 @@ def profile_segments(index, aperture_mm):
         axial(flute,0,.75,'side-cutter')
         part((1.55,0,flute),(1.55,0,.7),.34,'guard-post','shaft')
         part((1.55,0,.7),(-.55,0,.7),.36,'guard-foot','shaft')
+    elif name == 'craniotome_dura_guard':
+        flute = -ROUTER_FLUTE_MM
+        (behind, post), (deep, half_width, edge), (start, end, fall) = GUARD_POST_MM, GUARD_PLATE_MM, GUARD_NOSE_MM
+        shaft(flute, .85)
+        axial(flute,0,.75,'side-cutter')
+        part((behind,0,flute),(behind,0,deep),post,'guard-post','shaft')
+        part((behind,0,deep),(start,0,deep),edge,'guard-foot','shaft')
+        part((start,0,deep),(end,0,deep+fall),edge,'guard-foot','shaft')
+        for side in (-1,1):
+            part((.5,side*half_width,deep),(start,side*half_width,deep),edge,'guard-foot','shaft')
+            part((start,side*half_width,deep),(end+.3,side*.5*half_width,deep+.75*fall),edge,'guard-foot','shaft')
     elif name == 'scalpel_long_blade':
         # The revision 1 bevel pair scaled along the edge; the belly keeps its offset.
         heel = -LONG_BLADE_EDGE_MM
@@ -188,6 +211,7 @@ ASSEMBLIES = {
     # Revision 3 distal profiles mount on the unchanged handle and handpiece.
     'scalpel_long_blade':(143.,43.,4.2,'flat'),
     'craniotome_router':(172.,70.,9.,'motor'),
+    'craniotome_dura_guard':(172.,70.,9.,'motor'),
     # The flat tube mounts on the unchanged ultrasonic handpiece.
     'cusa_flat_tip':(194.,80.,10.,'ultrasonic'),
 }
