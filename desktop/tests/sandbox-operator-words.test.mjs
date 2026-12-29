@@ -67,7 +67,7 @@ test('what a blade, scissors, an elevator or a forceps does by being moved ends 
     assert.match(trouble(was,put(tool,'retract',['right'],line)),/no power on/,note.text);
     // Held tissue that is lost with it still ends the command, as the loss of the hold.
     assert.match(trouble({...was,hands:{...was.hands,right:{...was.hands.right,lines:[{kind:'holding',text:'Attached tissue · 0.8 N'}]}}},put(tool,works,['right'],line)),/no longer holds/,tool);
-    for(const [text,ends] of [['Simulation behind',/^simulation behind$/],['Refused: outside the exposed region.',/^refused/]])assert.match(trouble(was,put(tool,works,['right'],line,{kind:'effect',tone:'refused',text,refused:true})),ends);
+    for(const [text,ends] of [['Simulation behind. Motion not started. Release and retry.',/^refused, simulation behind/],['Refused: outside the exposed region.',/^refused/]])assert.match(trouble(was,put(tool,works,['right'],line,{kind:'effect',tone:'refused',text,refused:true})),ends);
     assert.match(trouble(was,put(tool,works,['right'],line,{kind:'injury',text:'Simulated vessel injury'})),/vessel injury/);
   }
 });

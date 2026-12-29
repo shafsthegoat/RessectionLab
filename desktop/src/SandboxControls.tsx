@@ -347,8 +347,8 @@ export function SandboxControls({c,blocked,params,onLeave,onRestartEngine,world=
               onClick={e=>bringTo(slot,pressStamp(e))}><span>Bring</span><kbd>F</kbd></button>
           </div>
         </div>
-        {running&&c.episode?.inputBehind&&!note?.admissionRefused&&
-          <small className="sandbox-effect is-refused" role="status" aria-label={`${handName(slot)} simulation delay`}>Simulation behind</small>}
+        {running&&c.episode?.inputBehind&&
+          <small className="sandbox-delay" role="status" aria-label={`${handName(slot)} simulation delay`}>{c.episode.inputBehind}</small>}
         {c.slot===slot&&forces&&onScreen.blade&&<small className="sandbox-line" aria-label={`${handName(slot)} blade`}>{onScreen.blade}</small>}
         {model.lines.map(line=>line.kind==='holding'?<small key="holding" className="sandbox-holding" aria-label={`${handName(slot)} holding`}>{line.text}</small>
           :line.kind==='touching'?<small key="touching" className="sandbox-touching" role="status" aria-label={`${handName(slot)} touching`}>{line.text}</small>
@@ -364,7 +364,7 @@ export function SandboxControls({c,blocked,params,onLeave,onRestartEngine,world=
               onClick={()=>{void sandbox.measureSpace(slot);focusPad();}}>Again</button></>}</small>
           :line.kind==='navigation'?<small key="navigation" className="sandbox-navigation" role="status" aria-label={`${handName(slot)} navigation`}>{line.text}</small>
           :line.kind==='injury'?<small key={line.text} className="sandbox-reason sandbox-injury" role="status" aria-label={`${handName(slot)} injury`}>{line.text}</small>
-          :<small key="effect" className={'sandbox-effect is-'+line.tone} role="status" aria-label={`${handName(slot)} last effect`} title={/mm³: /.test(line.text)?`${line.text} Region names are the model's labels of the tissue.`:line.text}>{line.text}</small>)}
+          :<small key="effect" className={'sandbox-effect is-'+line.tone} data-said={sandbox.handNote(slot)?.at} role="status" aria-label={`${handName(slot)} last effect`} title={/mm³: /.test(line.text)?`${line.text} Region names are the model's labels of the tissue.`:line.text}>{line.text}</small>)}
       </div>;
     })}</div>
     </div>

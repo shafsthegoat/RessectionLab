@@ -1,7 +1,7 @@
 import {checkPracticeReceipt,matchesPracticeParent,matchesResumedState,practiceStartIssue,practiceViewportMode} from './practice-input.ts';
 import {openingTarget,parseIncisionLine,targetBringPlan} from './sandbox-line.ts';
 import type {OpeningPlan} from './sandbox-line.ts';
-import {inputBehind} from './sandbox.ts';
+import {behindText} from './sandbox.ts';
 import {unassisted,unassistedContacts,unassistedNames,unassistedWords} from './field-display.ts';
 import {strokeCard,answersAppliedTool,arrivalText,contactAskNeeded,spaceOffered,restedMs,contactList,contactText,stoppedOnWords,estimatedWords,regionWords,workingSpaceText,measuringText,notMeasuredText,forgetWorking,markPointed,siteFailure,bringLimits,bringWithApproaches,siteOutcome,siteQuestion,changeTool,effectNote,goalNote,HandJaws,HandNotes,heldWhat,holdEndText,keepEngineFault,matchesResetBaseline,restContactNote,overloadCells,overloadNotice,handOverload,handRotaryInjury,planBring,plainReason,plannedOpeningSite,workingPoint,sandboxAutoStart,sandboxBaselineOf,sandboxEngineStopped,SandboxLifecycle,sandboxWaits,SessionClock,sandboxStatus,shaftAxis,toolMoved,withinMs} from './sandbox.ts';
 import type {BringPlan,BringPort,GoalResult,HandNow,HandPose,SandboxBaseline,SandboxFault,SandboxInputMode,SandboxPort,ToolChangePort,ToolChangeStage} from './sandbox.ts';
@@ -64,7 +64,7 @@ type EpisodeOwner = {run:EpisodeRun;goalWaits:Set<()=>void>;source:ViewerVolume;
   gestures:Map<AbortSignal,{slot:EpisodeSlot;end:(reason:string,inputAt?:number)=>void;finish:(event:EpisodeGoalEvent|null)=>void;
     /** Ended from outside its own control (another command of the hand, a lifecycle step): nothing more of it is sent. */ over?:boolean}>};
 export interface EpisodeStatus {episodeId:string;message:string|null;behind:boolean;
-  inputBehind?:boolean;
+  /** The warning of a simulation that is behind, while it is. */inputBehind?:string|null;
   last:{slot:string;goal:string;status:string;outcomeClass:string|null}|null;
   /** The engine's own pause state (its `paused` and `resumed` events). */
   paused?:boolean;
@@ -836,16 +836,16 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
             if(!memory.site&&name==='right')memory.site={position:[...hand.position] as HandPose['position'],quaternion:[...hand.quaternion] as HandPose['quaternion']};
           }
         }
+        const warning=behindText(pose.lagS,owner.run.log.started);
         if(now-clockAt>=250){
-          clockAt=now;setEpisodeStatus(s=>s?{...s,simulatedS:pose.simulatedS}:s);
+          clockAt=now;setEpisodeStatus(s=>s?{...s,simulatedS:pose.simulatedS,inputBehind:warning}:s);
           if(clock!==null)setClockS(clock);
         }
         acceptedPoseEvent({id:owner.run.id,caseHash:source.caseHash},{...pose,stateId:`episode:${owner.run.id}:pose:${pose.quantum}`,
           seq:pose.poseSeq,receivedAt:performance.now(),persistentEpisode:true,pollEpisodeFence:owner.run.log.started?.pollEpisodeFence===true,slotGeometryPending:owner.run.pendingSlotGeometry,
           slots:pose.slots});
         const behind=!!(pose.flags&4);
-        const warning=inputBehind(pose.lagS,owner.run.log.started);
-        setEpisodeStatus(s=>s&&(s.behind!==behind||s.inputBehind!==warning)?{...s,behind,inputBehind:warning}:s);
+        setEpisodeStatus(s=>s&&(s.behind!==behind||!s.inputBehind!==!warning)?{...s,behind,inputBehind:warning}:s);
         for(const [slot,event] of holdOutcomes){
           if(pose.quantum<event.revision)continue;
           holdOutcomes.delete(slot);

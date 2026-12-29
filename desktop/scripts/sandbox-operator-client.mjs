@@ -18,9 +18,11 @@ Points are [x, y] in window pixels = pixels of the app PNG. From a pixel (a, b) 
 Look at the picture, then decide. A command that acts names the observation you decided on: --on ID. It is sent only if that is the newest one, not older than "staleS"
 (30, at most 120), and the field and both hands still look like it; otherwise nothing is sent and you get STALE with a new picture.
 status: done (exit 0) · stopped: it ended early, all of it that was held is let go and the rest was not sent (exit 3) · REFUSED: nothing was sent (exit 3) · STALE (exit 4) · cancelled (exit 5) · error (exit 1).
-Any command ends at the first refusal, "Simulation behind", hold lost, tool that is not the one you had, injury, or tissue changed with no power on.
+Any command ends at the first refusal, hold lost, tool that is not the one you had, injury, or tissue changed with no power on.
 A scalpel, scissors, a dissector, an elevator or a grasping forceps works without power: what it does to tissue in the hand you are moving ends nothing. In the other hand, or in one at rest, it does.
-After "Simulation behind" the result says how far the command got: observe until the card no longer says it, then go on from where the tool is.
+"Simulation behind · 0.3 s" on a hand card is a warning and ends nothing: the engine does what you send, that much late, and the picture is as late. Stop if you want to see first.
+"Simulation behind. Motion not started." is a refusal (more than a second behind) and ends the command: the result says how far it got. Withdraw, and drawing back from what the tool
+leans on, still go through. Observe until the warning is gone, then go on from where the tool is.
 
 observe                 look. '{"pointer":[600,400]}' first moves the pointer there.
 act '{"events":[...]}'  a timeline of inputs, up to 5 s ("maxS" up to 15). Events follow one another; "t" (ms from the start) lets them overlap:
@@ -46,7 +48,7 @@ stroke '{"hand":"right","path":[[630,390],[650,400]],"apply":true}'  carry the t
 hold   '{"hand":"left","keys":["space"],"ms":1500}'                  hold keys, watching; with power only while the tip is in sight; "through":true as above
 hands  FILE.jsonl  or  '{"file":"FILE.jsonl","maxS":40}'
                         play both hands from a file of two-hands rows (v1: take, sample, end; docs/episode-stream-contract.md), up to 15 s, or "maxS" up to 60. Both hands are in the field first.
-                        Omit mapping or use "return" on take. On take only, poseSampleRevision 2 limits each changed pose to one tick. It defaults to 1.
+                        Omit mapping or use "return" on take. On take only, returnPathRevision 2 bounds the retreat while poses arrive late. poseSampleRevision 2 limits each changed pose to one tick. Both default to 1.
                         You see nothing while it plays. It ends at the first row the app refuses and at what ends any command; both hands then stop where they are and a hold stays.
                         A file or a timeline that takes a hold answers when the jaws have stopped, 4 s at most.
                         "receipts" tells what became of the rows, equal ones together: "seq":[first,last]; a take that was "anchored" gives the pose it began at.
@@ -54,6 +56,10 @@ cancel                  let go of everything held by hand now, also while a comm
                         on its way (Bring) goes on: stop that with act '{"events":[{"key":"escape"}]}'. Escape by itself is sent whatever the picture, also without --on.
 end                     finish the take.
 history [N]             your last N commands and results (default 20).
+
+A tool parked with G (the card: "Holding tissue") holds without a hand: the brain retractor, and a scalp hook or a stay suture where the tray has one. Withdraw takes it off what it holds
+and brings it out, and moving that hand takes it off too: what it held falls back. To leave it holding, choose another tool from the tray for that hand. Forceps are not parked: they hold
+only in the hand, and the tray refuses a change until G has let go. A clip that was applied stays by itself.
 
 Keys: left right up down (tip across the picture), W S (in, out), Q E (roll), shift + arrows (tilt), space or enter (apply), tab (other hand),
 G (take or release a hold; a suction holds only while G is down), X (extract), F (bring to the pointer), L (let go of the tool), I (inspect the cut), M (Operate / Navigate), P (pivot), [ ] (tray), alt (steer free of the marked line), escape (stop both hands).

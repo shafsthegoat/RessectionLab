@@ -1069,7 +1069,8 @@ before the next tick and reset the pacing anchor on resume. No solver or snapsho
 
 The live native mailbox samples debt even during an unfinished tick. Revision 2 declares `inputAdmission.warnTicks`
 (4) and `refuseTicks` (40) with the revision in the start, summary and recording. Below 4 ticks the hand takes
-input normally. At 4 through 39 the hand card says **Simulation behind**. At 40 or more a new motion or activation
+input normally. From 4 the hand card warns how far behind it is
+(**Simulation behind · 0.3 s**); up to 39 every motion is still taken. At 40 or more a new motion or activation
 gets a `SIMULATION_BEHIND` refusal with its own sequence, input effect and goal end. The card says
 **Simulation behind. Motion not started. Release and retry.** New work stays blocked until debt falls below 4.
 Cancellation, deactivation, release, letting go and Stop bypass the block. The thresholds are 100 ms and 1 s at 40 Hz.
@@ -1078,12 +1079,35 @@ The summary counts each accepted mailbox command in the warning band (`acceptedB
 `summarize-live-practice.mjs` add those counts across episodes. Either count fails a timed session's input latency
 gate, including when a refused goal has no matching frame. Recordings and untimed checks cannot qualify.
 
+### Releasing a push toward a tracked pose
+
+`releasePush` drops the whole opposed lean in a goal's first tick. That is right for a held key, a withdrawal or
+any pose farther off than the lean: the tool leaves on the first tick instead of after the command has walked back
+over up to 5 mm. A tracked hand often asks for less. With a lean of .357 mm on bone and a pose .06 mm back, the
+full release put the command .3 mm past that pose, and the next pose of the same retreat was then forward of the tool.
+
+A `move` with `trackedReturnRevision: 2` drops the lean only as far as its own pose along the step. While the pose is
+still inside the obstacle the tool stands and its load falls with the pose. Once the pose has come out the tool
+follows it. A pose farther off than the lean gives the same result as the full release. The law of the turn, the speed
+limits, the single newest goal and cancellation are unchanged. The page sets it on every goal of a stream taken with
+`returnPathRevision: 2`. Omission or 1 keeps the full release, so earlier recordings replay to their digest
+(`physics/contact.cpp` RELEASE, [the hand tests](../tests/test_physics_hand_hold.py)).
+
 ### Hand tracking under load
 
 Set `RESECTIONLAB_NATIVE_HAND_HOLD=2` before creating an operative
 scene to record `handHoldRevision=2` and the actual coupling on each instrument, including the
 navigation pointer and optional bone punch. Omission or 1 keeps the original scene. Replay uses
 the recorded scene. No environment setting rewrites an existing instrument.
+
+Set `RESECTIONLAB_NATIVE_HAND_ROLL=2` independently when building a new scene to declare
+`handRollRevision=2` on each instrument. At a stiff stop the hand measures angular
+deflection from the vector and scalar magnitudes of the relative quaternion using
+twice their atan2 angle. Equal orientations can otherwise produce a small apparent
+lean that limits the next steering step. The threshold stays at 1e-8 radians.
+Free motion, sweep angles, angular rate, spring stiffness and torque limits are
+unchanged. Omission or 1 keeps the original scene and the acos calculation.
+See [the hand tests](../tests/test_physics_hand_hold.py).
 
 | Tool class | Tracking stiffness N/mm | Force cap N | Maximum offset mm |
 | --- | --- | --- | --- |
@@ -1409,6 +1433,26 @@ Device, operator and hand-file inputs reject those choices. Absolute steering ca
 load while the controller is retreating. Incremental steering can travel past the calibrated origin
 after contact. Replay of native recordings uses the recorded goals. A take can still specify
 `speedMmPerSecond` (5 by default or 15 for trials).
+Select `returnPathRevision` only on a neutral take. Omit it or set 1 for the original Return path.
+That path discounts the reach blocked at reversal in proportion to the distance left to home.
+If spring release already moved the tool farther back, the next request can pull it towards the wall again.
+Revision 2 scales the remaining reach by the returning device fraction. Once commanded,
+a shorter reach is an upper bound even when an older outward pose is published late.
+Spring release can shorten the reach further. For example, with 2.875 mm
+remaining at the device and .2625 mm remaining at the tip, a device sample at 2.75 mm requests
+.2625 × 2.75 / 2.875 mm. Motion across the reach and roll keep their original mapping. This is
+a page calculation. Record the take to reproduce input. Native replay uses the recorded goals.
+Its goals also carry [`trackedReturnRevision=2`](#releasing-a-push-toward-a-tracked-pose).
+
+During a neutral retreat, a late outward pose can put the current target beyond the
+1.5 mm leash. If a new leashed target would extend the reach, the page retains the
+issued goal and reports `unchanged` with reason `pending-retreat`. Cancellation, power
+changes, finger control and explicit actions still take priority. The latest goal wins,
+including when several samples arrive in one tick. No extra increments are queued.
+The original pose lifetime follows that goal at the tool speed limit. An end or timeout
+can stop it short. The single-tick option below can stop short even with a continuing
+stream of identical samples.
+
 The `sandbox-hand-receipt` event reports page handling. Use the engine command record for admission,
 effects and supersession, then POSE and completed frames for motion. See
 [the page tests](../desktop/tests/sandbox-device.test.mjs).

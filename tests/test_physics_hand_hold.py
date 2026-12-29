@@ -143,3 +143,124 @@ def test_loaded_forceps_reverse_and_halt_with_the_same_grip(monkeypatch, solver,
     assert np.ptp(travel[16:]) < .01
     if hold == '2':
         assert max(lag) < .001
+
+
+def test_hand_roll_declaration_is_separate_from_translational_stiffness(monkeypatch):
+    monkeypatch.delenv('RESECTIONLAB_NATIVE_HAND_HOLD', raising=False)
+    monkeypatch.delenv('RESECTIONLAB_NATIVE_HAND_ROLL', raising=False)
+    assert physics_world._hand_hold({}) == {}
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_HAND_ROLL', '1')
+    assert physics_world._hand_hold({}) == {}
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_HAND_ROLL', '2')
+    assert physics_world._hand_hold({}) == {'handRollRevision': 2}
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_HAND_ROLL', '3')
+    with pytest.raises(ValueError, match='HAND_ROLL'):
+        physics_world._hand_hold({})
+
+
+@pytest.mark.parametrize('slot,sign', [('left', 1), ('right', -1)])
+@pytest.mark.parametrize('stiffness', [2., 56.])
+@pytest.mark.parametrize('single', [False, True])
+def test_roll_off_bone_spends_the_first_tick_turning(slot, sign, stiffness, single):
+    from math import atan2, cos, degrees, radians, sin
+    from test_physics_contact import pose, sphere
+
+    def drive(stop, revision):
+        def labels(l, m):
+            l[l == 1] = 0
+            if stop:
+                l[m:m+20, m:m+20, m:m+10] = 2
+        tool = dict(id='probe', toolShape=sphere(1.), couplingForceCapN=20., couplingStiffnessNPerMm=stiffness)
+        if revision:
+            tool['handRollRevision'] = revision
+        scene = scene_of((20, 20, 12), tools=[tool], shape_labels=labels)
+        x = 5. if sign > 0 else 15.
+        w = native.World(scene, hands(**{slot: ('probe', [x, 10., 10.2])}), 40.)
+        result = []
+        for i, target in enumerate([5., 10., 11.5, 12.25, 2.25, 1.5, .75, 0.], 1):
+            a = radians(sign*target)/2
+            params = dict(releasePush=1.)
+            if single:
+                params.update(poseSampleRevision=2., poseSampleSeq=i, poseSampleAxes=3.)
+            w.set_goal(dict(kind='move', slot=slot, speedMmPerSecond=5., angularDegPerSecond=30.,
+                            pose=pose([x, 10., 10.2-min(i, 8-i)*.375], [cos(a), -sin(a), 0., 0.]),
+                            parameters=params), i)
+            w.tick()
+            h = w.hands()[int(sign < 0)]
+            q = h['quaternion']
+            result.append((sign*degrees(2*atan2(-q[1], q[0])), h['contact'], w.contact.hand(slot)['offsetRad']))
+        return result
+
+    assert drive(False, None) == drive(False, 2)
+    old, new = drive(True, None), drive(True, 2)
+    assert old[3][1] and new[3][1]
+    assert new[3][2] < 1e-12
+    assert new[3][0] - new[4][0] == pytest.approx(.75)
+    assert new[-1][0] == pytest.approx(0., abs=1e-6)
+
+
+@pytest.mark.parametrize('sampled', [False, True])
+def test_tracked_retreat_cannot_drop_the_lean_past_a_nearby_target(sampled):
+    from test_physics_contact import pose, pushed_and_held
+
+    def release(distance, revision):
+        world = pushed_and_held()
+        start = world.contact.hand('right')['position'][2]
+        params = dict(releasePush=1.)
+        if revision:
+            params['trackedReturnRevision'] = revision
+        if sampled:
+            params.update(poseSampleRevision=2., poseSampleAxes=1., poseSampleSeq=1.)
+        world.set_goal(dict(kind='move', slot='right', pose=pose((10., 10., start + distance)),
+                            speedMmPerSecond=5., parameters=params))
+        world.tick()
+        hand = world.hands()[1]
+        return (hand['position'][2] - start, hand['commandPosition'][2] - start,
+                np.linalg.norm(hand['contactForceN']))
+
+    # A 5 mm lean drops instantly on a distant pull in either law.
+    assert release(2., 2) == pytest.approx(release(2., None))
+    assert release(2., 2)[0] == pytest.approx(.125)
+    assert release(.025, None)[0] == pytest.approx(.125)
+    assert release(.025, 2) == pytest.approx((.025, .025, 0.), abs=1e-8)
+    # A target still .5 mm inside the wall unloads the spring only that
+    # far. It must neither move the tip deeper nor retract past the wall.
+    assert release(-.5, 2) == pytest.approx((0., -.5, 1.), abs=1e-7)
+
+
+@pytest.mark.parametrize('sampled', [False, True])
+@pytest.mark.parametrize('slot', ['left', 'right'])
+@pytest.mark.parametrize('stiffness', [2., 56.])
+def test_a_tracked_retreat_from_bone_never_goes_forward_again(slot, sampled, stiffness):
+    """The hand asks for ever smaller reaches, as the mapper does under a late pose. One goal at a time, newest wins."""
+    from test_physics_contact import pose, sphere
+
+    def retreat(revision):
+        def labels(l, m):
+            l[l == 1] = 0
+            l[m:m+20, m:m+20, m:m+10] = 2
+        tool = dict(id='probe', toolShape=sphere(1.), couplingForceCapN=20., couplingStiffnessNPerMm=stiffness)
+        x = 5. if slot == 'left' else 15.
+        w = native.World(scene_of((20, 20, 12), tools=[tool], shape_labels=labels),
+                         hands(**{slot: ('probe', [x, 10., 10.2])}), 40.)
+        reach, load = [], []
+        for i, asked in enumerate([.375, .75, 1.125, 1.5, .371, .33, .33, .29, .21, .12, .05, 0.], 1):
+            params = dict(releasePush=1.)
+            if revision:
+                params['trackedReturnRevision'] = revision
+            if sampled:
+                params.update(poseSampleRevision=2., poseSampleSeq=i, poseSampleAxes=1.)
+            w.set_goal(dict(kind='move', slot=slot, speedMmPerSecond=15., pose=pose([x, 10., 10.2 - asked]),
+                            parameters=params), i)
+            w.tick()
+            hand = w.contact.hand(slot)
+            reach.append(10.2 - hand['position'][2])
+            load.append(np.linalg.norm(hand['forceN']))
+        return np.array(reach[3:]), np.array(load[3:])
+
+    reach, load = retreat(None)
+    assert np.diff(reach).max() > .05               # the whole lean dropped: past the pose, then forward again
+    reach, load = retreat(2.)
+    assert load[0] > 1. and load[1] < load[0]       # it lets go from the first tick of the reversal
+    assert np.diff(reach).max() <= 1e-6 and np.diff(load).max() <= 1e-6
+    assert reach[-1] == pytest.approx(0., abs=1e-6) and load[-1] == 0.

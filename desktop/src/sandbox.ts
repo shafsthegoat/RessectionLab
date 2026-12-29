@@ -535,6 +535,8 @@ export function inputBehind(lagS: number, started: unknown) {
   const world = meta?.nativeWorld, threshold = world?.inputAdmission?.warnTicks;
   return (world?.inputAdmissionRevision === 2 || world?.inputAdmissionRevision === 3) && !!threshold && !!meta?.rateHz && Math.round(lagS * meta.rateHz) >= threshold;
 }
+/** The card's warning, with how far behind: the engine goes on with what it is told, and refuses new motions only further behind (`behindRefusal`). */
+export const behindText = (lagS: number, started: unknown) => inputBehind(lagS, started) ? `Simulation behind · ${lagS.toFixed(1)} s` : null;
 const appliedWords: Record<string, string> = {remove: 'Removed tissue', coagulate: 'Coagulated tissue', suction: 'Aspirated', irrigate: 'Irrigated',
   incise: 'Cut tissue', transect: 'Cut tissue', sheet_cut: 'Cut membrane', dissect: 'Dissected', elevate: 'Elevated', retract: 'Retracted', grasp: 'Grasped',
   probe: 'Stimulated', kerf: 'Cut bone', burr: 'Drilled bone', apply_clip: 'Applied a clip', place_dressing: 'Placed a dressing'};

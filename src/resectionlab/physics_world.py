@@ -163,6 +163,11 @@ for _form in ROTARY_DRIVES:
 
 def _hand_hold(entry):
     """Declare hand tracking at scene creation, after any tool-specific coupling."""
+    roll = os.environ.get('RESECTIONLAB_NATIVE_HAND_ROLL', '1')
+    if roll not in ('1', '2'):
+        raise ValueError('RESECTIONLAB_NATIVE_HAND_ROLL must be 1 or 2')
+    if roll == '2':
+        entry['handRollRevision'] = 2
     revision = os.environ.get('RESECTIONLAB_NATIVE_HAND_HOLD', '1')
     if revision not in ('1', '2'):
         raise ValueError('RESECTIONLAB_NATIVE_HAND_HOLD must be 1 or 2')
