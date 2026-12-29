@@ -8,6 +8,7 @@
 #include "grasp.hpp"
 #include "rigid.hpp"
 #include "soft.hpp"
+#include "vessels.hpp"
 
 #include <cmath>
 #include <stdexcept>
@@ -243,6 +244,8 @@ std::unique_ptr<World> build_world(std::shared_ptr<const Scene> scene, const std
     world->add_family(std::make_unique<Rigid>(*world), true);
     // Detachment last: it reads this tick's edits and hands free material to the rigid family for the next tick.
     if (world->scene().material()) world->add_family(std::make_unique<Attach>(world->scene_ptr()), true);
+    // Vessels that deform (vessels.hpp), when the scene declares them: on this tick's tissue, before its wounds bleed.
+    if (world->scene().material() && Vessels::declared(world->scene())) world->add_family(std::make_unique<Vessels>(world->scene_ptr()));
     // The wet field after every family that changes geometry (fluid.hpp): liquid moves on this tick's open space.
     if (world->scene().material()) world->add_family(std::make_unique<Fluid>(world->scene_ptr()), true);
     return world;

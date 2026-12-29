@@ -11,6 +11,7 @@
 #include "grasp.hpp"
 #include "pool.hpp"
 #include "soft.hpp"
+#include "vessels.hpp"
 #include "rigid.hpp"
 #include "tools.hpp"
 
@@ -343,6 +344,12 @@ void Contact::set_parameters(const ContactParameters& p) {
         planes_.clear();
     }
     params_ = p;
+}
+
+void Contact::add_reaction(int slot, Vec3 force) {
+    auto& c = hands_.at(static_cast<std::size_t>(slot));
+    c.rigidReaction = c.rigidReaction + force;
+    c.soft = c.contact = true;
 }
 
 void Contact::set_moved_bodies(std::vector<MovedCell> cells, std::uint32_t revision) {
@@ -701,6 +708,7 @@ std::vector<Contact::Sample> Contact::stiff_samples(World& world, const std::vec
     // most (N-1)/(2N) voxels off centre along each affine column. By the triangle inequality
     // even a skewed cell outside every expanded capsule cannot contribute a sample.
     const auto& spacing = scene_->spacing();
+    const auto* vessels = world.find<Vessels>();   // a vessel that yields is no rigid obstacle
     const double bound = (.5 - .5 / GRID_N) * (spacing.x + spacing.y + spacing.z) + CULL_EPS_MM;
     for (const auto cell : cells_near(segments, radii, nullptr)) {
         if (!allCellSamples_ && solids.size() <= 32) {
@@ -713,7 +721,8 @@ std::vector<Contact::Sample> Contact::stiff_samples(World& world, const std::vec
             }
             if (!near) continue;
         }
-        if (grid.mask(cell) && grid.owner(cell) == 0 && !any_soft_active(cell, soft, grid)) gather(cell, nullptr);
+        if (grid.mask(cell) && grid.owner(cell) == 0 && !any_soft_active(cell, soft, grid) && !(vessels && vessels->yields(cell)))
+            gather(cell, nullptr);
     }
     for (const auto& m : moved_near(segments, radii)) gather(m.cell, &m.centre);
     return out;

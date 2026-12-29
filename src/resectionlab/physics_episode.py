@@ -625,6 +625,7 @@ class NativeEpisodeRunner:
         self._arrivals = {}
         self.continued = False              # the world began from the snapshot the previous episode of this practice ended with
         self.cavity = None                  # builds the page's cavity wall from the rows of each unit (None: the page does)
+        self.vessel_cells = False           # the desktop draws vessels where they lie (args.vesselCells)
         self.wall = None                    # the MaterialWall that describes the published wall rows (None: no wall)
         self._epoch_start = time.time()
 
@@ -988,6 +989,7 @@ class NativeEpisodeRunner:
         if native is None:
             raise ValueError('PHYSICS_WORLD_UNAVAILABLE: ' + str(physics_world.unavailable_reason()))
         identity, episode = args['caseHash'], args['expectedEpisodeId']
+        self.vessel_cells = bool(args.get('vesselCells'))
         committed, _ = surgical_bridge.episode_admit(session, identity, episode, args.get('expectedStateId'))
         # Read-only from here on: a fork answers the catalogue and the static views; the committed engine is never
         # ticked, stepped or replaced by this session.
@@ -1013,7 +1015,7 @@ class NativeEpisodeRunner:
                      os.environ.get('RESECTIONLAB_NATIVE_ROTARY_UNLOAD', '1'),
                      os.environ.get('RESECTIONLAB_NATIVE_SUPPORT', '2'),
                      os.environ.get('RESECTIONLAB_NATIVE_PROJECTION', '4'), os.environ.get('RESECTIONLAB_NATIVE_FAILURE', ''),
-                     os.environ.get(MOVED_BODIES_ENV, '3'))
+                     os.environ.get(MOVED_BODIES_ENV, '3'), physics_world.vessel_revision())
         kept = None if _rebuild_reset() else starts.get(identity)
         if kept is not None and kept['key'] != start_key:
             kept = None
@@ -1723,6 +1725,9 @@ class _Publication:
     def ingest(self, deltas, revision):
         changed = False
         for delta in deltas:
+            # A desktop that does not know the vessels' displacement would refuse the frame: it asks for it (``vesselCells``).
+            if delta['name'] == 'vesselDisplacementV1' and not self.owner.vessel_cells:
+                continue
             field = self.owner.fields.take(delta)
             if field is None:
                 continue

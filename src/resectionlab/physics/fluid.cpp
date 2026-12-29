@@ -23,6 +23,7 @@
 #include "rigid.hpp"
 #include "soft.hpp"
 #include "tools.hpp"
+#include "vessels.hpp"
 
 namespace resectionlab::physics {
 namespace {
@@ -625,6 +626,12 @@ double Fluid::vessel_pressure(const World&, std::int32_t segment, Vec3) const {
     return mmhg * MMHG_PA - number("bloodDensityKgPerM3") * geo.g * height_m;
 }
 
+double Fluid::calibre_of(const World& world, const Wound& w) const {
+    if (const auto* vessels = world.find<Vessels>()) return vessels->calibre(w);
+    const auto sp = scene_->spacing();
+    return w.segment >= 0 ? segments_[w.segment].calibreMm : std::min({sp.x, sp.y, sp.z});
+}
+
 void Fluid::open_wounds(World& world) {
     const auto* cutting = world.find<Cutting>();
     const auto* grid = world.find<MaterialGrid>();
@@ -666,7 +673,7 @@ void Fluid::open_wounds(World& world) {
     for (auto& w : wounds_) {
         std::int64_t cleared = 0;
         for (auto c : w.cells) cleared += popcount(grid->rest_mask(c) & ~grid->mask(c));
-        const double calibre = w.segment >= 0 ? segments_[w.segment].calibreMm : std::min({sp.x, sp.y, sp.z});
+        const double calibre = calibre_of(world, w);
         w.openingMm2 = std::min(M_PI * calibre * calibre / 4., double(std::max<std::int64_t>(1, cleared)) * s2);
     }
 }
@@ -703,7 +710,13 @@ void Fluid::after_families(World& world, double dt) {
     timing_.displacementMs = now_ms() - d0;
     // Wound positions follow the tissue (the soft family's displacement of the rest point).
     const double p0 = now_ms();
-    if (const auto* soft = world.find<Soft>()) {
+    if (const auto* vessels = world.find<Vessels>()) {
+        for (auto& w : wounds_) {
+            const Vec3 p = w.rest + (w.cells.empty() ? Vec3{} : vessels->shift(w.cells[w.cells.size() / 2]));
+            if (norm(p - w.position) > 0.) woundsDirty_ = true;
+            w.position = p;
+        }
+    } else if (const auto* soft = world.find<Soft>()) {
         for (auto& w : wounds_) {
             Vec3 u{};
             for (std::size_t r = 0; r < soft->region_count() && !any_nonzero(u); ++r)
@@ -990,8 +1003,76 @@ void Fluid::couple_immersion(World& world) {
 
 #include "fluid_vessels.hpp"
 
+// The liquid standing over ``at`` (whose nearest open cell is ``cell``), a tool pressing within one sub-sample of it and a clip.
+double Fluid::back_pressure(World& world, Vec3 at, std::int64_t cell, double* contact_pa) const {
+    const Geometry& geo = *geo_;
+    const auto* contact = world.find<Contact>();
+    const auto sp = scene_->spacing();
+    const double sub = std::min({sp.x, sp.y, sp.z}) / GRID_N;
+    double depth = 0.;
+    if (cell >= 0 && liquid_.count(cell)) depth = std::max(0., surface_over(world, cell) + dot(geo.down, at));
+    double pressed = 0.;
+    if (contact) {
+        for (int slot = LEFT; slot <= RIGHT; ++slot) {
+            if (!world.hands().hand[slot].inserted) continue;
+            const double f = norm(contact->hand(slot).force);
+            if (!(f > 0.)) continue;
+            for (const auto& cap : world.posed_tool(slot))
+                if (segment_distance(at, cap.a, cap.b) <= cap.radius + sub) {
+                    pressed = std::max(pressed, f / (M_PI * cap.radius * cap.radius) * 1e6);
+                    break;
+                }
+        }
+    }
+    if (const auto* grips = world.find<Grasp>()) pressed += grips->clamp_pressure_pa(at);
+    *contact_pa = pressed;
+    return number("bloodDensityKgPerM3") * geo.g * depth * 1e-3 + pressed;
+}
+
+void Fluid::bleed_stumps(World& world, Vessels& vessels, double h, bool* changed) {
+    auto& stumps = vessels.stumps(world, wounds_);
+    std::vector<std::int64_t> outlet;
+    for (auto& s : stumps) {
+        outlet.push_back(open_cell_near(world, s.position));
+        s.backPa = back_pressure(world, s.position, outlet.back(), &s.contactPa);
+    }
+    vessels.solve();
+    const double half = number("clotHalfTimeS");
+    for (auto& w : wounds_) {
+        w.flowMm3PerS = w.flowLowMm3PerS = w.flowHighMm3PerS = w.backPa = w.contactPa = 0.;
+        w.vesselPa = vessel_pressure(world, w.segment, w.position);
+        w.calibreUnknown = false;
+    }
+    for (std::size_t k = 0; k < stumps.size(); ++k) {
+        auto& s = stumps[k];
+        auto& w = wounds_[std::size_t(s.wound)];
+        if (half > 0.) for (auto* q : {&s.flowMm3PerS, &s.flowLow, &s.flowHigh}) *q *= std::exp2(-w.openedSeconds / half);
+        w.flowMm3PerS += s.flowMm3PerS;
+        w.flowLowMm3PerS += s.flowLow;
+        w.flowHighMm3PerS += s.flowHigh;
+        w.calibreUnknown |= vessels.nodes()[std::size_t(s.node)].floored;
+        w.vesselPa = k == 0 || stumps[k - 1].wound != s.wound ? s.pressurePa : std::max(w.vesselPa, s.pressurePa);
+        w.backPa = std::max(w.backPa, s.backPa);
+        w.contactPa = std::max(w.contactPa, s.contactPa);
+        if (!(s.flowMm3PerS > 0.)) { s.carry = 0.; continue; }
+        const double want = s.flowMm3PerS * h / quantum_mm3_ + s.carry;
+        const auto n = static_cast<std::int64_t>(std::floor(want));
+        s.carry = want - double(n);
+        if (n <= 0) continue;
+        Quanta add{};
+        add[BLOOD] = n;
+        ledger_.bled[BLOOD] += n;
+        w.outflowQuanta += n;
+        if (holding_) ledger_.spilled[BLOOD] += n;
+        else deposit(world, outlet[k], add);
+        *changed = true;
+    }
+    woundsDirty_ = true;
+}
+
 void Fluid::bleeding(World& world, double h, bool* changed) {
     if (wounds_.empty()) return;
+    if (auto* vessels = world.find<Vessels>()) { bleed_stumps(world, *vessels, h, changed); return; }
     const Geometry& geo = *geo_;
     const auto* grid = world.find<MaterialGrid>();
     const auto* contact = world.find<Contact>();

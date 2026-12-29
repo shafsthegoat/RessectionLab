@@ -120,6 +120,9 @@
 //    substep from every wound's back-pressure (orifices linearised, damped fixed point); rebuilt when a wound's cells,
 //    transection or seal change. A calibre at the grid floor is UNKNOWN below it: the wound also reports its flow at
 //    ``floorCalibreLowFraction`` and ``floorCalibreHighFraction`` of it (derived, not archived).
+//    STUMPS (``vesselRevision`` 1, F2, vessels.hpp; replaces the supply above). Every cut end and every hole of a wound is a
+//    stump of the vessel family's network, with its own place, back-pressure, flow and seal. A wound's flow is their sum, it is
+//    sealed when they all are, and each stump's blood enters the liquid where that end of the vessel now lies.
 // 4. COAGULATION. A driven hand with ``electrode`` parts whose tips are within ``electrodeMaxGapMm`` with retained
 //    tissue between them deposits ``electrodePowerW`` (hand, else instrument, else the declared default) into the
 //    cells between the tips by retained sub-samples, only into cells below ``desiccationC`` (water boils: dried tissue
@@ -352,6 +355,9 @@ private:
     void suction(World& world, int slot, double h, std::vector<Sink>* sinks);
     void irrigation(World& world, int slot, double h, bool* changed);
     void bleeding(World& world, double h, bool* changed);
+    void bleed_stumps(World& world, class Vessels& vessels, double h, bool* changed);   // vesselRevision 1 (vessels.hpp)
+    double back_pressure(World& world, Vec3 at, std::int64_t cell, double* contact_pa) const;
+    double calibre_of(const World& world, const Wound& w) const;
     void open_wounds(World& world);
     void electrodes(World& world, double dt);
     void coagulation(World& world, double dt);
