@@ -1080,6 +1080,7 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
   useEffect(()=>{
     if(!navigationKey||!navigationReading||navigationKey===lastNavigationKey.current)return;
     lastNavigationKey.current=navigationKey;
+    ruler.clear();
     const point=navigationReading.reading.reportedImageRasMm;
     onCursorChange(geometry?clampCursor(point,geometry.bounds):point);
   },[navigationKey]);
@@ -1088,6 +1089,7 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
   useEffect(()=>{
     if(!pointer||pointer===lastPointer.current)return;
     lastPointer.current=pointer;
+    ruler.clear();
     onCursorChange(geometry?clampCursor(pointer.reportedImageRasMm,geometry.bounds):pointer.reportedImageRasMm);
   },[pointer]);
   const operativeMeasurements=surgicalView&&<>

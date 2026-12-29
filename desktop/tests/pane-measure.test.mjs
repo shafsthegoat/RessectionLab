@@ -17,7 +17,7 @@ const page=`import {createElement as h,useState} from 'react';import {createRoot
   import {PaneMeasureLayer,PaneRuler,usePaneMeasure} from '${root}src/viewer/PaneRuler.tsx';import {mprPixel,mprPoint,mprView} from '${root}src/viewer/mprFraming.ts';import {measureHelp} from '${root}src/viewer/paneMeasure.ts';import {inverseAffine,volumeBounds} from '${root}src/viewer/coordinates.ts';
   const affine=[[1,0,0,-100],[0,1.2,0,-120],[0,0,.8,-60],[0,0,0,1]],shape=[200,200,200],bounds=volumeBounds(shape,affine),W=210,H=170,HELP=measureHelp('T1CE',false),stored={fit:'anatomy',zoom:1.5};
   const PLANES=[['axial','Axial',2],['coronal','Coronal',1],['sagittal','Sagittal',0]];
-  function Panes(){const [cursor,setCursor]=useState([12,9,40]),ruler=usePaneMeasure(stored,cursor,affine);window.read=setCursor;window.crosshair=cursor;window.view={};
+  function Panes(){const [cursor,setCursor]=useState([12,9,40]),ruler=usePaneMeasure(stored,cursor,affine);window.read=at=>{ruler.clear();setCursor(at)};window.crosshair=cursor;window.view={};
     return PLANES.map(([plane,title,axis],i)=>{const view=mprView(bounds,bounds,plane,W,H,ruler.framing);window.view[plane]=view;window.pixel=(p,at)=>mprPixel(window.view[p],p,at);
       return h('div',{key:plane,className:'pane',id:plane,style:{left:110+i*250},onMouseDown:keepHands},h(PaneRuler,{title,on:ruler.plane===plane,help:HELP,onClick:()=>ruler.toggle(plane)}),
         h('div',{className:'image',tabIndex:0,onPointerDown:e=>{const r=e.currentTarget.getBoundingClientRect(),p=mprPoint(view,plane,cursor,e.clientX-r.left,e.clientY-r.top,inverseAffine(affine),shape);if(p)ruler.plane===plane?ruler.press(plane,p):setCursor(p);}},
@@ -42,8 +42,11 @@ const main=`const {app,BrowserWindow}=require('electron');app.dock?.hide();app.w
     await press(await middle('#'+plane+' .rl-pane-ruler'));steps.on=await see(plane);
     await press(await at(plane,c));steps.one=await see(plane);await press(await at(plane,end));steps.two=await see(plane);await press(await at(plane,end));steps.three=await see(plane);await press(await at(plane,c));steps.again=await see(plane);
     await press(await middle('#'+plane+' .rl-slice-scrubber button'));steps.step=await see(plane);
+    await press(await middle('#'+plane+' .rl-slice-scrubber button:last-child'));steps.previous=await see(plane);
     await press(await at(plane,c));await press(await at(plane,end));steps.redrawn=await see(plane);
     await js('read(['+c.map(n=>n+5)+'])');await wait(80);steps.read=await see(plane);await js('read(['+c+'])');await wait(80);steps.back=await see(plane);
+    await press(await at(plane,c));steps.partial=await see(plane);
+    await js('read(['+c+'])');await wait(80);steps.same=await see(plane);
     await press(await middle('#'+plane+' .rl-pane-ruler'));steps.off=await see(plane);
   }
   await press(await middle('#axial .rl-pane-ruler'));await press(await middle('#coronal .rl-pane-ruler'));out.other=[await see('axial'),await see('coronal')];
@@ -70,6 +73,9 @@ test('two clicks in a scan pane print the distance between them, and leave the c
       assert.deepEqual([s.three.text,s.three.line],['Click the other edge.',0],'a third click starts again');mm(s.again.text);
       for(const name of ['on','one','two','three','again'])assert.deepEqual([s[name].crosshair,s[name].view],[s.before.crosshair,s.on.view],`${plane} ${name}: the crosshair and the picture stay`);
       assert.notDeepEqual(s.step.crosshair,s.before.crosshair);assert.deepEqual([s.step.text,s.step.line+s.step.marks],[HELP,0],'a slice step leaves no line');
+      assert.deepEqual(s.previous.crosshair,s.before.crosshair);
+      for(const name of ['previous','back','same'])assert.deepEqual([s[name].text,s[name].line+s[name].marks],[HELP,0],plane+' '+name+': neither a line nor a first point may come back');
+      assert.equal(s.partial.marks,1);
       assert.equal(s.redrawn.line,1);assert.deepEqual([s.read.text,s.read.line+s.read.marks],[HELP,0],'nor does a pointer reading');
       assert.notDeepEqual(s.read.view[plane].rect,s.redrawn.view[plane].rect,'which takes the magnified pane to the new place');
       assert.deepEqual([s.off.view,s.off.text,s.off.on,s.off.crosshair],[s.before.view,null,'false',s.before.crosshair],`${plane}: the pane comes back exactly`);

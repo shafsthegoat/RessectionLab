@@ -35,7 +35,10 @@ test('the value is printed with its plane and the spacing of the volume',()=>{
   assert.equal(text(affine),'6.8 mm in this plane, scan sampled at 1.0 × 1.2 mm');
   assert.deepEqual(planeSpacingMm(affine,'coronal'),[1,.8]);assert.deepEqual(planeSpacingMm(affine,'sagittal'),[1.2,.8]);
   const c=Math.cos(.3),s=Math.sin(.3);   // turned in the plane, with its first two axes exchanged
-  assert.deepEqual(planeSpacingMm([[-2*s,.5*c,0,0],[2*c,.5*s,0,0],[0,0,1,0]],'axial').map(n=>+n.toFixed(6)),[.5,2]);
+  const oblique=[[-2*s,.5*c,0,0],[2*c,.5*s,0,0],[0,0,1,0]];
+  const [u,v]=planeSpacingMm(oblique,'axial');
+  assert.ok(Math.abs(Math.hypot(u*s/2,u*c/.5)-1)<1e-9 && Math.abs(Math.hypot(v*c/2,v*s/.5)-1)<1e-9,
+    'one sample in each screen direction travels one voxel in the oblique source grid');
   assert.equal(measureText('axial',[],affine,'help'),'help');assert.equal(measureText('axial',points.slice(1),affine,'help'),'Click the other edge.');
   assert.match(measureHelp('T1CE',false),/T1CE: compact bone and the fluid under it are both dark, the inner edge is your judgement\. A slanted cut shows the skull thicker \(about 15 % at 30°\)\.$/);
   assert.match(measureHelp('T2 FLAIR',false),/both dark/);for(const [name,ct] of [['CT',true],['T2',false]])assert.doesNotMatch(measureHelp(name,ct),/dark/);

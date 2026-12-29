@@ -9,9 +9,12 @@ import {measureClick, measuredPoints, measureText, type PaneMeasure} from './pan
 export function usePaneMeasure(stored: SliceFraming, cursor: Point3, source: unknown) {
   const [measure, setMeasure] = useState<PaneMeasure | null>(null), plane = measure?.plane;
   useEffect(() => setMeasure(null), [source]);
+  // Discard both ends even if the reader later returns to this exact slice.
+  const clear = () => setMeasure(previous => previous?.points.length ? {...previous, points: []} : previous);
+  useEffect(clear, [cursor[0], cursor[1], cursor[2]]);
   const framing = useMemo<SliceFraming>(() => ({fit: stored.fit, zoom: stored.zoom, ...(plane && {magnified: {plane, centre: cursor}})}),
     [plane, stored.fit, stored.zoom, ...(plane ? cursor : [0, 0, 0])]);
-  return {framing, plane, points: measuredPoints(measure, cursor),
+  return {framing, plane, clear, points: measuredPoints(measure, cursor),
     toggle: (at: SlicePlane) => setMeasure(plane === at ? null : {plane: at, at: cursor, points: []}),
     /** A press at a point of the measured pane sets an end. */
     press: (at: SlicePlane, point: Point3) => { if (measure && plane === at) setMeasure(measureClick(measure, point, cursor)); }};

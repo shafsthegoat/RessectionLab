@@ -1,6 +1,6 @@
 /** A distance read off one scan pane by two clicks. It knows the pane's plane and the points, nothing of the engine, the labels or the plan; it is drawn in
  * the pane and nowhere else. While it is on, the pane shows MEASURE_SPAN_MM around the crosshair (`magnified`, mprFraming.ts). */
-import {PLANE_AXES} from './coordinates.ts';
+import {inverseAffine,PLANE_AXES} from './coordinates.ts';
 import type {Affine,Point3,SlicePlane} from './coordinates.ts';
 
 export interface PaneMeasure {plane:SlicePlane;/** The crosshair the points were set at. */at:Point3;points:Point3[]}
@@ -17,10 +17,11 @@ export function measureClick(measure:PaneMeasure,point:Point3,cursor:Point3):Pan
 export function measuredMm(plane:SlicePlane,[a,b]:Point3[]):number{
   const [u,v]=PLANE_AXES[plane];return Math.hypot(b[u]-a[u],b[v]-a[v]);
 }
-/** The volume's own sample spacing along the two axes of a plane: of each, the voxel axis that runs closest to it. */
+/** One voxel along each displayed axis, using the same metric as patientSliceNavigation for oblique volumes. */
 export function planeSpacingMm(affine:Affine,plane:SlicePlane):[number,number]{
-  const columns=[0,1,2].map(c=>[0,1,2].map(r=>affine[r][c])),length=(v:number[])=>Math.hypot(...v);
-  return [PLANE_AXES[plane][0],PLANE_AXES[plane][1]].map(axis=>length(columns.reduce((best,v)=>Math.abs(v[axis])/length(v)>Math.abs(best[axis])/length(best)?v:best))) as [number,number];
+  const inverse=inverseAffine(affine),[u,v]=PLANE_AXES[plane];
+  const spacing=(axis:number)=>1/Math.hypot(inverse[0][axis],inverse[1][axis],inverse[2][axis]);
+  return [spacing(u),spacing(v)];
 }
 const HOW='Click both edges.',SLANT='A slanted cut shows the skull thicker (about 15 % at 30°).';
 /** What a reader has to know before believing the number, short enough to stay under the crosshair of a small pane. On CT bone is bright, on T2 the fluid is. */
