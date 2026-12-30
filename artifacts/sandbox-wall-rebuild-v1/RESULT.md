@@ -1,8 +1,8 @@
 # Sandbox wall rebuild comparison
 
 The [viewer changes](../../desktop/src/viewer/docs/05-one-outstanding-build-under-continuous-cuts.md#rebuilding-the-native-cavity-wall)
-reduce work when edits touch a small part of a wall. The two source patches
-below are separate experiments. Neither is enabled by the viewer changes.
+reduce work when edits touch a small part of a wall. The measurements below cover the viewer, native builder and head wall search
+separately. The integrated build includes both former patches.
 
 ## Viewer
 
@@ -31,24 +31,23 @@ texels, including one-sample updates, a full upload, growth and reset.
 The [display tests](../../desktop/src/viewer/materialBoundaryDisplay.test.mjs)
 cover the CPU values and the exact upload bounds.
 
-## Optional source changes
+## Native builder and head wall search
 
-- [Native wall builder](native-wall-rebuild.patch) targets the C++ builder,
+- [Native wall builder](../../src/resectionlab/physics/wall.cpp) targets the C++ builder,
   its wire test and reference switch. In a standalone paired comparison
   the median build and serialization time fell from 3.66 to 2.76 ms over
   two passes. The original builder, the optimized builder and
   `RESECTIONLAB_REFERENCE_PATHS=native-wall-rebuild` produced identical
   bytes for all 1,474 recorded and generated wall updates. An isolated
   extension passed 162 physics tests and reproduced all 12 recorded
-  state IDs. Applying the patch requires a matching native rebuild.
-  The active extension and its build receipt were left in place.
-- [Head wall search](head-wall-search.patch) requires the separately
+  state IDs. The comparison used a separate extension.
+- [Head wall search](../../desktop/src/viewer/cutGap.ts) requires the separately
   developed `desktop/src/viewer/cutGap.ts` with SHA-256
   `4181177459e5e461de6fd745d3c7c5640b1eac73542ceea9b078f5701392ab71`.
   The file was outside the base commit. Across 15 recorded requests
   total time fell from 16.02 to 10.25 seconds with identical outputs.
-  A further 458 generated edits matched. This patch contains only the
-  search changes.
+  A further 458 generated edits matched. Use `RESECTIONLAB_REFERENCE_PATHS=head-wall-search` for the original search.
 
+The original patches are in commit `7692e347` under this directory.
 The recordings remain in the owner's local QC archive. The focused viewer
 tests linked in the viewer guide run without those recordings.

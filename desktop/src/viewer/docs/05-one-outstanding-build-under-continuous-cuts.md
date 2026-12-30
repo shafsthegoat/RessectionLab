@@ -136,7 +136,9 @@ The [wall tests](../nativeWorld.test.mjs) cover exact zeros, staged
 edits, separated openings, Reset and packet lifetime.
 
 The [wall comparison](../../../../artifacts/sandbox-wall-rebuild-v1/RESULT.md)
-records the replay checks and the separate native and head search patches.
+records the original measurements. The [native wall test](../../../../tests/test_physics_grid.py)
+compares wire bytes with `native-wall-rebuild`. The [head wall test](../cutGap.test.mjs)
+compares facing vertices with `head-wall-search`. Set either in `RESECTIONLAB_REFERENCE_PATHS`.
 
 #### Motion and frame accounting
 

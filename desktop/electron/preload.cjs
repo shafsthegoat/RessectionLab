@@ -30,7 +30,7 @@ const referencePaths = typeof process === 'undefined' ? [] :
       'native-lazy-wall', 'native-motion-resolution', 'wet-floor-bounds', 'native-wet-texture', 'native-probe-full-wall-pose',
       'accepted-surface-cpu-pose', 'native-override-per-vertex', 'native-cortical-fresh-field', 'native-display-cpu',
       'native-vessel-paths', 'native-worker-first', 'native-first-surface', 'native-timer-only', 'native-full-redraw',
-      'native-temporary-buffers', 'native-full-reductions', 'native-reset-rebuild', 'native-head-rebuild', 'native-head-whole',
+      'native-temporary-buffers', 'native-full-reductions', 'native-reset-rebuild', 'native-head-rebuild', 'head-wall-search', 'native-head-whole',
       'native-head-in-step', 'native-soft-bind', 'native-soft-nearest', 'native-soft-bounds', 'native-content-admitted-only',
       'native-cortical-tent', 'native-depth-ray-every-call', 'native-ray-through', 'native-head-pose-maps', 'native-cell-pose',
       'native-sheet-stencil', 'bone-inspection-rays', 'native-math-hypot', 'native-reset-lookups', 'episode-page-wall', 'episode-ordered-unit',

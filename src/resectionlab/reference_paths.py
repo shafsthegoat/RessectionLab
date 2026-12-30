@@ -131,6 +131,7 @@ and computes the dry cooling factor separately at each cell.
 ``episode-unit-allocations`` allocates a fresh desktop UNIT buffer for every native frame.
 ``episode-page-wall`` restores the viewer worker for the Sandbox cavity wall. The engine normally sends it
 with each changed unit (``physics/wall.hpp``). The old ``episode-engine-wall`` switch now selects the default.
+``native-wall-rebuild`` selects the original native cavity wall builder for section 33 at construction.
 ``episode-units`` restores the native desktop's separate POSE and fence-paced FIELD lanes.
 ``episode-single-credit`` disables the opt-in extra credit on the first removal by an input.
 ``episode-ordered-unit`` keeps the native desktop's poses inside the ordered UNIT, behind its one install credit,

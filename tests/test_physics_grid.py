@@ -260,7 +260,7 @@ def test_gap_distances_cross_empty_and_other_label_without_cutting_them(end):
     assert _wall_dict(grid) == wall and world.snapshot() == saved
 
 
-def test_native_wall_wire_matches_the_archived_band_through_overlap_and_reset():
+def test_native_wall_wire_matches_the_archived_band_through_overlap_and_reset(monkeypatch):
     from resectionlab import physics_episode, surgical_state_stream as stream
     from resectionlab.surgical_live_loop import EpisodeConsumer, FieldPublisher
 
@@ -283,8 +283,14 @@ def test_native_wall_wire_matches_the_archived_band_through_overlap_and_reset():
     affine = [[.96, -.28, 0., 12.5], [.28, .96, 0., -31.7], [0., 0., 1., 4.1]]
     ras = np.array([[-1, -1, 6], [15, -1, 6], [15, 14, 6], [-1, 14, 6]]) @ np.array(affine)[:, :3].T + np.array(affine)[:, 3]
     pial = dict(positions=ras.tolist(), normals=[[0, 0, 1]]*4, triangles=[[0, 1, 2], [0, 2, 3]])
-    cavity = native.CavityWall(labels, affine, .001, [1, 2], [1, 2], [(1, 1), (2, 2)], *(
+    cavity_args = (labels, affine, .001, [1, 2], [1, 2], [(1, 1), (2, 2)], *(
         np.array(pial[key], kind) for key, kind in (('positions', np.float32), ('normals', np.float32), ('triangles', np.uint32))))
+    # Each builder reads its selection once. Compare every section, including slot order and padding.
+    with monkeypatch.context() as paths:
+        paths.setenv('RESECTIONLAB_REFERENCE_PATHS', '')
+        cavity = native.CavityWall(*cavity_args)
+        paths.setenv('RESECTIONLAB_REFERENCE_PATHS', 'other, native-wall-rebuild')
+        reference = native.CavityWall(*cavity_args)
     assert cavity.fits(labels.shape) and not cavity.fits((400, 400, 400))   # sample indices are 32 bits wide
     builds = []
 
@@ -331,11 +337,13 @@ def test_native_wall_wire_matches_the_archived_band_through_overlap_and_reset():
         old = current
         edits = *(record['buffer'] if record['op'] == stream.FULL else (record['keys'], record['data'])), record.get('deleted', [])
         built = cavity.build(*edits)
+        assert reference.build(*edits) == built
         builds.append((edits, built))
         frames.append([body(stream.record(stream.WALL, revision, (full_keys, full_rows))), body(record),
                        base64.b64encode(built).decode()])
-    cavity.restart()
-    assert [cavity.build(*edits) for edits, _ in builds] == [built for _, built in builds]
+    for builder in (cavity, reference):
+        builder.restart()
+        assert [builder.build(*edits) for edits, _ in builds] == [built for _, built in builds]
     # The same wall through a page: its units, a page that receives one without a record and asks for a wall from nothing,
     # an opening in the skull, a record it rejects while that opening is there, and a Reset (a new episode).
     class Units(physics_episode._Publication):

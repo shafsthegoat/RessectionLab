@@ -131,4 +131,3 @@ export async function take(b,slot='right'){b.down('KeyG');b.up('KeyG');await b.s
 /** G on a loaded hand; the engine has not answered yet. */
 export function release(b){b.down('KeyG');b.up('KeyG');}
 export async function released(b,slot='right'){b.pose({[slot]:{grip:false,held:false}});b.end(slot,'release');b.pose();await b.settle();}
-

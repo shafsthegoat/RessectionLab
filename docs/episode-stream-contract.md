@@ -503,6 +503,13 @@ changed. FIELD 6 itself is unchanged. The native Sandbox requests this by defaul
 Without the request, on the separate lanes, or where the engine does not
 hold the registered pia it gave the page, no section 33 is sent and the page builds the wall as before.
 
+`RESECTIONLAB_REFERENCE_PATHS=native-wall-rebuild` selects the original native builder at wall creation.
+Both builders use the same published rows and emit the same section 33 bytes. The incremental builder
+checks the tile signs before filling the padded fields. A rim can patch its signed samples in place while
+the opening and its bounds stay fixed. The patch includes neighbours when exterior support changes and
+invalidates crossings and gradients within two samples. A changed box or a dense edit uses a full fill.
+The [wall wire test](../tests/test_physics_grid.py) compares both builders and the page across cuts and Reset.
+
 The body is little endian: i32 version (1), reset, rim, 17 counts, 5 numbers of the rim's slot order, the number of
 columns and their lengths, then the columns, each padded to four bytes. [`wall.cpp`](../src/resectionlab/physics/wall.cpp)
 (`columns`, `wall_record`) gives their order and [`nativeWallRecord.ts`](../desktop/src/viewer/nativeWallRecord.ts) reads

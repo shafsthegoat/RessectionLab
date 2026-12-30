@@ -97,12 +97,14 @@ public:
     RimBuilder(const Pia& pia, const PialDepth& depth, std::array<int, 3> shape, double spacing);
     // The surface of `field` over the ascending `cubes`. `state` holds the opening's last build (or is new); on return it
     // holds this one, except its surface and walks, which come back in `surface` and `walks`.
+    // For an in-place edit a sample index means a change to uncut (two
+    // samples of halo), its complement means only the pia changed.
     void build(Field& field, const std::vector<std::int32_t>& cubes, const Walks& previous, RimState& state,
-               RimSurface& surface, Walks& walks);
+               RimSurface& surface, Walks& walks, const std::vector<int>* changed);
     int walkHits = 0, walkSteps = 0;   // reuse of the last build
 
 private:
-    void compare(const Field& field, RimState& state);
+    void compare(const Field& field, RimState& state, const std::vector<int>* changed);
     int add_vertex(const Field& field, const std::int32_t* nodes, const double* weights, int count);
     const float* gradient(const Field& field, int node);
     int crossing(const Field& field, int a, int b, const RimState& state);
@@ -113,7 +115,7 @@ private:
     bool touched(const std::array<std::int32_t, 6>& box, const Field& field) const;
     void clip_face(const Field& field, int face, ClippedFace& out);
     int creator(std::int64_t key, int face, Point& bary);
-    void patch(const Field& field, RimState& state, RimSurface& surface);
+    void patch(const Field& field, RimState& state, RimSurface& surface, bool sameBox);
     Point rim_gradient(const Field& field, const Point& p, RimSurface& surface) const;
     bool walk_edges(const std::vector<Point>& rim, const std::vector<Point>& wall, const Walks& previous, Walk& out);
     void weld(const Field& field, const Walks& previous, RimSurface& surface, Walks& walks);

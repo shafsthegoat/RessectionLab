@@ -123,16 +123,44 @@ RimBuilder::RimBuilder(const Pia& pia, const PialDepth& depth, std::array<int, 3
 
 // ---- What the edit changed: the samples whose crossings must be made again (a vertex reads the gradient two samples
 // away and its own pial distance), and the box of the changed samples for the pial faces.
-void RimBuilder::compare(const Field& field, RimState& state) {
-    const auto [nx, ny, nz] = field.size;
+void RimBuilder::compare(const Field& field, RimState& state, const std::vector<int>* changed) {
+    const int nx = field.size[0], ny = field.size[1], nz = field.size[2];
     invalid_.assign(field.uncut.size(), 0);
-    allDirty_ = state.uncut.empty() || state.g0 != field.g0 || state.size != field.size;
+    allDirty_ = !changed && (state.uncut.empty() || state.g0 != field.g0 || state.size != field.size);
     anyDirty_ = false;
     if (allDirty_) {
         state.crossingAt.clear();
         state.crossings.clear();
         state.faceAt.clear();
         state.faces.clear();
+        return;
+    }
+    const auto mark = [&](int x, int y, int z0, int z1) {
+        const std::array<int, 3> low{x - 2, y - 2, z0 - 2}, high{x + 2, y + 2, z1 + 2};
+        for (int a = 0; a < 3; ++a) {
+            dirtyLow_[a] = anyDirty_ ? std::min(dirtyLow_[a], low[a]) : low[a];
+            dirtyHigh_[a] = anyDirty_ ? std::max(dirtyHigh_[a], high[a]) : high[a];
+        }
+        anyDirty_ = true;
+        const int from = std::max(0, low[2]), to = std::min(nz, high[2] + 1);
+        for (int a = std::max(0, low[0]); a <= std::min(nx - 1, high[0]); ++a)
+            for (int b = std::max(0, low[1]); b <= std::min(ny - 1, high[1]); ++b)
+                std::memset(&invalid_[(a * ny + b) * nz + from], 1, to - from);
+    };
+    if (changed) {
+        for (std::size_t n = 0; n < changed->size();) {
+            const int first = (*changed)[n++];
+            if (first < 0) {
+                invalid_[~first] = 1;
+                continue;
+            }
+            int last = first;
+            while (n < changed->size() && (*changed)[n] == last + 1 && (last + 1) % nz) {
+                ++n;
+                ++last;
+            }
+            mark(first / (ny * nz), first / nz % ny, first % nz, last % nz);
+        }
         return;
     }
     const float *u = field.uncut.data(), *old = state.uncut.data(), *p = field.pia.data(), *oldPia = state.pia.data();
@@ -151,16 +179,7 @@ void RimBuilder::compare(const Field& field, RimState& state) {
                 }
                 const int first = i++;
                 while (i < end && u[i] != old[i]) ++i;
-                const std::array<int, 3> low{x - 2, y - 2, first - start - 2}, high{x + 2, y + 2, i - 1 - start + 2};
-                for (int a = 0; a < 3; ++a) {
-                    dirtyLow_[a] = anyDirty_ ? std::min(dirtyLow_[a], low[a]) : low[a];
-                    dirtyHigh_[a] = anyDirty_ ? std::max(dirtyHigh_[a], high[a]) : high[a];
-                }
-                anyDirty_ = true;
-                const int from = std::max(0, low[2]), to = std::min(nz, high[2] + 1);
-                for (int a = std::max(0, low[0]); a <= std::min(nx - 1, high[0]); ++a)
-                    for (int b = std::max(0, low[1]); b <= std::min(ny - 1, high[1]); ++b)
-                        std::memset(&invalid_[(a * ny + b) * nz + from], 1, to - from);
+                mark(x, y, first - start, i - 1 - start);
             }
         }
 }
@@ -570,7 +589,7 @@ int RimBuilder::creator(std::int64_t key, int face, Point& bary) {
     return best;
 }
 
-void RimBuilder::patch(const Field& field, RimState& state, RimSurface& surface) {
+void RimBuilder::patch(const Field& field, RimState& state, RimSurface& surface, bool sameBox) {
     patchFace_.clear();
     patchBary_.clear();
     patchTriangles_.clear();
@@ -582,7 +601,8 @@ void RimBuilder::patch(const Field& field, RimState& state, RimSurface& surface)
         lo[a] = double(field.g0[a]) / SAMPLES - .5;
         hi[a] = double(field.g0[a] + field.size[a]) / SAMPLES - .5;
     }
-    depth_.in_box(lo, hi, boxFaces_);
+    // An in-place update reuses the last bounds on this fixed pia.
+    if (!sameBox) depth_.in_box(lo, hi, boxFaces_);
     std::vector<std::int32_t> global;
     for (const std::uint32_t id : boxFaces_) {
         const int f = static_cast<int>(id);
@@ -1015,14 +1035,14 @@ void RimBuilder::finish(const Field& field, RimSurface& surface) {
 }
 
 void RimBuilder::build(Field& field, const std::vector<std::int32_t>& cubes, const Walks& previous, RimState& state,
-                       RimSurface& surface, Walks& walks) {
+                       RimSurface& surface, Walks& walks, const std::vector<int>* changed) {
     walkHits = walkSteps = 0;
     copyFace_.clear();
     copyBary_.clear();
-    compare(field, state);
+    compare(field, state, changed);
     march(field, cubes, state);
     restrict_to_pia(field);
-    patch(field, state, surface);
+    patch(field, state, surface, changed != nullptr);
     weld(field, previous, surface, walks);
     finish(field, surface);
     state.g0 = field.g0;

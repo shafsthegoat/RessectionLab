@@ -28,7 +28,7 @@ private:
 struct TissueRegion { int id; int tissue; };   // tissue: index in TISSUE_CLASSES, or -1; the name rules stay with the caller
 class TissueField {
 public:
-    TissueField(const std::uint16_t* labels, std::array<int, 3> shape, const std::vector<TissueRegion>& regions);
+    TissueField(const std::uint16_t* labels, std::array<int, 3> shape, const std::vector<TissueRegion>& regions, bool reference = false);
     ~TissueField();
     struct Blocks;
     std::unique_ptr<Blocks> blocks;
@@ -57,7 +57,7 @@ struct RimOrder {
 };
 class RimWriter {
 public:
-    RimWriter();
+    explicit RimWriter(bool reference = false);
     ~RimWriter();
     RimOrder order(const std::vector<RimPart>& parts);
 private:

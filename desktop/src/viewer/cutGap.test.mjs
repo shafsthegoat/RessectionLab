@@ -23,7 +23,7 @@ test('a wall that faces nothing is wide open, and lengths follow the grid spacin
   assert.ok(Math.abs(gapsOf(positions, facing, new Float32Array(8), .5)[0] - .2) < 1e-6);
 });
 
-test('each point of a winding cut faces the nearest point across it that lies within the cone of its normal', () => {
+test('each point of a winding cut faces the nearest point across it that lies within the cone of its normal', t => {
   const p = [], n = [];
   for (const side of [-1, 1]) for (let i = 0; i < 60; i++) for (let k = 0; k < 8; k++) {
     // The cut opens from .1 mm to 5 mm, so its last part faces nothing within reach.
@@ -31,6 +31,13 @@ test('each point of a winding cut faces the nearest point across it that lies wi
     p.push(x, y, k / 4 + .01 * ((i * 7 + k * 3) % 5)); n.push(side * slope / l, -side / l, 0);
   }
   const facing = facingVertices(Float32Array.from(p), Float32Array.from(n)), at = v => [0, 1, 2].map(a => Math.fround(p[3 * v + a]));
+  const previous = process.env.RESECTIONLAB_REFERENCE_PATHS;
+  t.after(() => {
+    if (previous === undefined) delete process.env.RESECTIONLAB_REFERENCE_PATHS;
+    else process.env.RESECTIONLAB_REFERENCE_PATHS = previous;
+  });
+  process.env.RESECTIONLAB_REFERENCE_PATHS = 'head-wall-search';
+  assert.deepEqual(facing, facingVertices(Float32Array.from(p), Float32Array.from(n)));
   let faced = 0, wide = 0;
   for (let v = 0; v < p.length / 3; v++) {
     let best = 3;
