@@ -100,36 +100,6 @@ void Fluid::coagulation(World& world, double dt) {
     const Geometry& geo = *geo_;
     const auto sp = scene_->spacing();
     const double strength = number("sealStrengthNPerMm");
-    if (auto* vessels = world.find<Vessels>()) {
-        // Each cut end and each hole is its own seal (vessels.hpp), against the pressure its lumen rises to when it is shut.
-        auto& stumps = vessels->stumps(world, wounds_);
-        std::vector<int> open(wounds_.size(), 0), all(wounds_.size(), 0);
-        for (auto& s : stumps) {
-            auto& w = wounds_[std::size_t(s.wound)];
-            const double phi = 1. - std::exp(-vessels->end_dose(world, s, w, damage_));
-            s.burstPa = strength * phi / (vessels->nodes()[std::size_t(s.node)].calibreMm / 2.) * 1e6;
-            if (s.sealed && s.closedPa >= s.burstPa) {
-                s.sealed = false;
-                ++s.bursts;
-                ++w.bursts;
-                s.burstShare = phi;
-            } else if (!s.sealed && phi > 0. && phi > s.burstShare && s.closedPa < s.burstPa) {
-                s.sealed = true;
-            }
-            const bool first = !all[std::size_t(s.wound)]++;
-            open[std::size_t(s.wound)] += !s.sealed;
-            if (phi != s.sealShare) woundsDirty_ = true;
-            s.sealShare = phi;
-            w.sealShare = first ? phi : std::min(w.sealShare, phi);
-            w.burstPa = first ? s.burstPa : std::min(w.burstPa, s.burstPa);
-        }
-        for (std::size_t i = 0; i < wounds_.size(); ++i) {
-            const bool sealed = all[i] > 0 && open[i] == 0;
-            if (sealed != wounds_[i].sealed) { wounds_[i].sealed = sealed; woundsDirty_ = true; rest_ = false; }
-            if (sealed) wounds_[i].flowMm3PerS = 0.;
-        }
-        return;
-    }
     for (auto& w : wounds_) {
         // The seal is the wall around the opening: a wound cell's dose is its own, or its segment's neighbouring
         // cells' (a transected cell holds no tissue of its own); the wound seals as far as its least dosed cell.

@@ -26,7 +26,6 @@
 #include "stay.hpp"
 #include "runner.hpp"
 #include "stroke_query.hpp"
-#include "vessels.hpp"
 #include "wall.hpp"
 #include "way_query.hpp"
 
@@ -2497,57 +2496,6 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 return d;
             });
         world_class.def_property_readonly("fluid", [](World& w) { return w.find<Fluid>(); },
-                                          py::return_value_policy::reference_internal);
-        py::class_<Vessels>(m, "Vessels")
-            .def("nodes", [vec_tuple](const Vessels& v) {
-                py::list out;
-                for (std::size_t i = 0; i < v.nodes().size(); ++i) {
-                    const auto& n = v.nodes()[i];
-                    py::dict d;
-                    d["segment"] = n.segment; d["kind"] = n.kind; d["sinus"] = n.sinus; d["calibreUnknown"] = n.floored;
-                    d["calibreMm"] = n.calibreMm; d["wallMm"] = n.wallMm; d["rest"] = vec_tuple(n.rest); d["cells"] = n.cells;
-                    d["anchors"] = n.anchors.size(); d["edges"] = n.edges; d["displacement"] = vec_tuple(v.displacement(i));
-                    out.append(d);
-                }
-                return out;
-            })
-            .def("edges", [](const Vessels& v) {
-                py::list out;
-                for (std::size_t i = 0; i < v.edges().size(); ++i) {
-                    const auto& e = v.edges()[i];
-                    py::dict d;
-                    d["a"] = e.a; d["b"] = e.b; d["restMm"] = e.restMm; d["entry"] = e.entry; d["limit"] = e.limit;
-                    d["stretch"] = v.stretch(i); d["lumen"] = v.lumen(i); d["torn"] = v.torn(i);
-                    out.append(d);
-                }
-                return out;
-            })
-            .def("flow_through", &Vessels::flow_through, py::arg("edge"))
-            .def("shift", [vec_tuple](const Vessels& v, std::int64_t cell) { return vec_tuple(v.shift(cell)); })
-            .def("force", [vec_tuple](const Vessels& v, const std::string& slot) { return vec_tuple(v.force(parse_slot(slot))); })
-            .def("stumps", [vec_tuple](const Vessels& v) {
-                py::list out;
-                for (const auto& s : v.read_stumps()) {
-                    py::dict d;
-                    d["wound"] = s.wound + 1; d["node"] = s.node; d["hole"] = s.hole != 0; d["areaMm2"] = s.areaMm2;
-                    d["position"] = vec_tuple(s.position); d["flowMm3PerS"] = s.flowMm3PerS;
-                    d["flowLowMm3PerS"] = s.flowLow; d["flowHighMm3PerS"] = s.flowHigh;
-                    d["pressureMmHg"] = s.pressurePa / MMHG_PA; d["closedMmHg"] = s.closedPa / MMHG_PA;
-                    d["backMmHg"] = s.backPa / MMHG_PA; d["sealed"] = s.sealed; d["sealShare"] = s.sealShare;
-                    d["burstMmHg"] = s.burstPa / MMHG_PA; d["bursts"] = s.bursts;
-                    // An open lumen below the pressure outside it. How much air would enter is UNKNOWN.
-                    d["airEntryPossible"] = !s.sealed && s.contactPa == 0. && s.pressurePa < 0. && s.backPa == 0.;
-                    out.append(d);
-                }
-                return out;
-            })
-            .def("timing", [](const Vessels& v) {
-                const auto& t = v.timing();
-                py::dict d;
-                d["ms"] = t.ms; d["active"] = t.active; d["newton"] = t.newton; d["cg"] = t.cg; d["substeps"] = t.substeps;
-                return d;
-            });
-        world_class.def_property_readonly("vessels", [](World& w) { return w.find<Vessels>(); },
                                           py::return_value_policy::reference_internal);
         m.def("tool_solids", [](const Scene& scene, const std::string& instrument, py::dict pose, double aperture) {
             const auto* entry = scene.instrument(instrument);

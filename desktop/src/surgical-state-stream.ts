@@ -228,7 +228,7 @@ export const FIELD_MATERIAL_WALL=6;
 /** Native-world families (physics_episode.py), under their native publication names and row layouts. */
 export const FIELD_FLUID_SPECIES=8,FIELD_WOUNDS=9,FIELD_COAGULATION=10,FIELD_RIGID_BODIES=11,FIELD_DETACHED_CELLS=12,FIELD_TEMPERATURE=13;
 export const FIELD_FLUID_LEDGER=14,FIELD_INJURY=15,FIELD_RELEASED_INSTRUMENTS=16,FIELD_BODY_CELLS=17;
-export const FIELD_CRUMBS=18,FIELD_LOOSE_LEDGER=19,FIELD_START_ISLANDS=20,FIELD_STAYS=21,FIELD_SOFT_NODES=22,FIELD_SOFT_PIECES=23,FIELD_VESSEL_CELLS=24;
+export const FIELD_CRUMBS=18,FIELD_LOOSE_LEDGER=19,FIELD_START_ISLANDS=20,FIELD_STAYS=21,FIELD_SOFT_NODES=22,FIELD_SOFT_PIECES=23;
 const RECORD_BYTES=32,DTYPE_U32=3,DTYPE_I32=2,DTYPE_F64=5;
 type Kind='dense'|'keyed';
 type Rows=Uint32Array|Int32Array|Float64Array;
@@ -254,8 +254,7 @@ const SPEC:Record<number,{name:string;kind:Kind;dtype:number;width:number}>={
   [FIELD_START_ISLANDS]:{name:'startIslandsV1',kind:'keyed',dtype:DTYPE_U32,width:3},
   [FIELD_STAYS]:{name:'staysV1',kind:'keyed',dtype:DTYPE_F64,width:9},
   [FIELD_SOFT_NODES]:{name:'softNodesV1',kind:'keyed',dtype:DTYPE_U32,width:3},
-  [FIELD_SOFT_PIECES]:{name:'softPiecesV1',kind:'keyed',dtype:DTYPE_U32,width:25},
-  [FIELD_VESSEL_CELLS]:{name:'vesselDisplacementV1',kind:'keyed',dtype:DTYPE_F64,width:3}};
+  [FIELD_SOFT_PIECES]:{name:'softPiecesV1',kind:'keyed',dtype:DTYPE_U32,width:25}};
 const ITEM:Record<number,number>={[DTYPE_U32]:4,[DTYPE_I32]:4,[DTYPE_F64]:8};
 function typed(dtype:number,n:number):Rows{return dtype===DTYPE_U32?new Uint32Array(n):dtype===DTYPE_I32?new Int32Array(n):new Float64Array(n);}
 function view(dtype:number,buffer:ArrayBuffer):Rows{return dtype===DTYPE_U32?new Uint32Array(buffer):dtype===DTYPE_I32?new Int32Array(buffer):new Float64Array(buffer);}

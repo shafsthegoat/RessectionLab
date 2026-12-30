@@ -2,15 +2,6 @@
 // Part of fluid.cpp, not a standalone header: fluid.cpp includes it once, at namespace scope, so the family still compiles as one
 // unit with the same code and inlining.
 
-// The rinse a cutter runs around its own tip: ``coaxialIrrigationMlPerMin`` of its scene entry (absent: none, as in every scene
-// made before it), or the hand's ``irrigation``, which for such a tool is a flow in mL/min.
-namespace {
-double coaxial_flow(const NumericMap& hand, const InstrumentEntry& entry) {
-    const double own = lookup(entry.numbers, "coaxialIrrigationMlPerMin", 0.);
-    return own > 0. ? std::max(0., lookup(hand, "irrigationMlPerMin", lookup(hand, "irrigation", own))) : 0.;
-}
-}  // namespace
-
 // A driven hand whose tool has an irrigation part with a flow, or a suction mouth with a vacuum.
 bool Fluid::drives_liquid(World& world, int slot) const {
     const auto& hand = world.hands().hand[slot];
@@ -26,7 +17,6 @@ bool Fluid::drives_liquid(World& world, int slot) const {
         irrigates |= tool_flag(part.form) == ToolFlag::Irrigation;
         sucks |= tool_flag(part.form) == ToolFlag::Suction;
     }
-    if (entry && coaxial_flow(hand.parameters, *entry) > 0.) return true;
     if (irrigates && (lookup(hand.parameters, "irrigationMlPerMin", 0.) > 0. || lookup(hand.parameters, "irrigation", 0.) > 0.))
         return true;
     const double aspiration = lookup(hand.parameters, "aspiration", entry ? lookup(entry->numbers, "defaultAspiration", 0.) : 0.);
@@ -63,14 +53,12 @@ void Fluid::irrigation(World& world, int slot, double h, bool* changed) {
     std::size_t nozzle = shape.parts.size();
     for (std::size_t i = 0; i < shape.parts.size(); ++i)
         if (tool_flag(shape.parts[i].form) == ToolFlag::Irrigation) { nozzle = i; break; }
-    const auto* entry = scene_->instrument(hand.instrument);
-    const Tube* sleeve = shape.flatTube ? &*shape.flatTube : shape.suctionMouth ? &*shape.suctionMouth : nullptr;
-    const double coaxial = entry && sleeve && nozzle == shape.parts.size() ? coaxial_flow(hand.parameters, *entry) : 0.;
-    if ((nozzle == shape.parts.size() && !(coaxial > 0.)) || !driven(world, slot)) {
+    if (nozzle == shape.parts.size() || !driven(world, slot)) {
         fh.irrigationCarry = 0.;
         return;
     }
-    double ml_per_min = coaxial > 0. ? coaxial : lookup(hand.parameters, "irrigationMlPerMin", -1.);
+    const auto* entry = scene_->instrument(hand.instrument);
+    double ml_per_min = lookup(hand.parameters, "irrigationMlPerMin", -1.);
     if (ml_per_min < 0.) {
         const double share = std::clamp(lookup(hand.parameters, "irrigation", 0.), 0., 1.);
         ml_per_min = share * (entry ? lookup(entry->numbers, "irrigationMaxMlPerMin", number("irrigationMaxMlPerMin"))
@@ -85,7 +73,7 @@ void Fluid::irrigation(World& world, int slot, double h, bool* changed) {
     fh.irrigationCarry = want - double(n);
     if (n <= 0) return;
     const auto parts = posed(shape, world.tool_pose(slot), hand.aperture(shape));
-    const Vec3 tip = coaxial > 0. ? posed(*sleeve, world.tool_pose(slot)).end : distal(shape, parts, nozzle, hand.aperture(shape));
+    const Vec3 tip = distal(shape, parts, nozzle, hand.aperture(shape));
     Quanta q{};
     q[IRRIGANT] = n;
     ledger_.irrigated[IRRIGANT] += n;
