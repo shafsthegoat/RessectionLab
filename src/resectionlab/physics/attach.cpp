@@ -75,6 +75,7 @@ Attach::Attach(World& world) : scene_(world.scene_ptr()), grid_(world.find<Mater
         sampleFlood_ = names.find(",attach-sample-flood,") != std::string::npos;
         hashFlood_ = names.find(",attach-hash-flood,") != std::string::npos;
         materializeSupported_ = names.find(",attach-materialize-supported,") != std::string::npos;
+        cellIslands_ = names.find(",attach-cell-islands,") != std::string::npos;
     }
     region_of_label_.assign(65536, -1);
     density_of_label_.assign(65536, 0.);
@@ -451,7 +452,8 @@ const std::map<std::int64_t, Attach::Island>& Attach::islands(const MaterialGrid
     std::vector<std::int32_t> groups(static_cast<std::size_t>(n), NONE);
     std::vector<std::int64_t> parent(static_cast<std::size_t>(n)), extra;       // extra: the cell of each further node
     std::unordered_map<std::int64_t, std::vector<std::pair<std::uint64_t, std::int64_t>>> split;
-    std::vector<std::uint64_t> masks(static_cast<std::size_t>(n), 0);
+    auto masks = cellIslands_ ? std::vector<std::uint64_t>(static_cast<std::size_t>(n)) :
+                                grid.start_masks(params_.supportRevision >= 5);
     const auto grow = [](std::uint64_t r, std::uint64_t m) {
         for (;;) {
             const auto wide = (r | r << 16 | r >> 16 | (r & ~(LOW[1] << 12)) << 4 | (r & ~LOW[1]) >> 4 | (r & ~(LOW[2] << 3)) << 1 |
@@ -461,10 +463,12 @@ const std::map<std::int64_t, Attach::Island>& Attach::islands(const MaterialGrid
         }
     };
     for (std::int64_t c = 0; c < n; ++c) {
+        if (!cellIslands_ && !masks[c]) continue;
         parent[static_cast<std::size_t>(c)] = c;
         groups[static_cast<std::size_t>(c)] = group(c, grid);
         if (groups[static_cast<std::size_t>(c)] == NONE) continue;
-        const auto m = masks[static_cast<std::size_t>(c)] = start_mask(c);
+        if (cellIslands_) masks[c] = start_mask(c);
+        const auto m = masks[c];
         if (!m || m == GRID_FULL) continue;
         auto rest = m & ~grow(m & -m, m);
         if (!rest) continue;
@@ -486,6 +490,9 @@ const std::map<std::int64_t, Attach::Island>& Attach::islands(const MaterialGrid
         const auto it = split.find(c);
         return it != split.end() ? it->second : std::vector<std::pair<std::uint64_t, std::int64_t>>{{masks[static_cast<std::size_t>(c)], c}};
     };
+    const auto single = [&](std::int64_t c) {
+        return (!cellIslands_ && masks[c] == GRID_FULL) || split.empty() || !split.count(c);
+    };
     const auto index_of = [&](std::int64_t c) { return std::array<std::int64_t, 3>{c / next[0], c / next[1] % shape[1], c % shape[2]}; };
     for (std::int64_t c = 0; c < n; ++c) {
         if (!masks[static_cast<std::size_t>(c)]) continue;
@@ -494,7 +501,7 @@ const std::map<std::int64_t, Attach::Island>& Attach::islands(const MaterialGrid
             if (ijk[static_cast<std::size_t>(a)] + 1 >= shape[static_cast<std::size_t>(a)]) continue;
             const auto o = c + next[a];
             if (groups[static_cast<std::size_t>(o)] != groups[static_cast<std::size_t>(c)] || !masks[static_cast<std::size_t>(o)]) continue;
-            if (split.empty() || (!split.count(c) && !split.count(o))) {
+            if (single(c) && single(o)) {
                 if ((masks[static_cast<std::size_t>(c)] >> UP[a]) & masks[static_cast<std::size_t>(o)] & LOW[a]) parent[static_cast<std::size_t>(root(o))] = root(c);
             } else for (const auto& [m, x] : parts_of(c)) for (const auto& [k, y] : parts_of(o))
                 if ((m >> UP[a]) & k & LOW[a]) parent[static_cast<std::size_t>(root(y))] = root(x);
@@ -504,10 +511,15 @@ const std::map<std::int64_t, Attach::Island>& Attach::islands(const MaterialGrid
     std::unordered_map<std::int64_t, Sum> sums;
     const auto* soft = scene_->soft();
     const auto each = [&](auto visit) {
-        for (std::int64_t c = 0; c < n; ++c) if (masks[static_cast<std::size_t>(c)]) for (const auto& [m, x] : parts_of(c)) visit(c, m, root(x));
+        for (std::int64_t c = 0; c < n; ++c) if (masks[c]) {
+            if (!cellIslands_ && single(c)) visit(c, masks[c], root(c));
+            else for (const auto& [m, x] : parts_of(c)) visit(c, m, root(x));
+        }
     };
     each([&](std::int64_t c, std::uint64_t m, std::int64_t r) {
         auto& s = sums[r];
+        // Neither the count nor the bounds can undo support already proven.
+        if (!cellIslands_ && (s.held || s.samples > params_.farSamples)) return;
         s.samples += __builtin_popcountll(m);
         const auto ijk = index_of(c);
         const auto p = scene_->to_ras({double(ijk[0]), double(ijk[1]), double(ijk[2])});

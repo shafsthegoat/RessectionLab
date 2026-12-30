@@ -83,6 +83,15 @@ def test_compare_measures_real_completions_over_entire_paced_run(tmp_path):
         budget.observed_windows([{'completedMs': 15.}, {'completedMs': 20.}])
 
 
+def test_model_counts_catch_up_after_a_slow_first_tick(tmp_path):
+    baseline = write(tmp_path / 'before.json', contact_report('base', [238.] + [5.] * 800))
+    candidate = write(tmp_path / 'after.json', contact_report('new', [80.] + [5.] * 800))
+    pair = budget.compare(baseline, candidate)
+    assert pair['baseline']['modeledWorstAny10sTicksPerSecond'] == 40.
+    assert pair['baseline']['modeledFastestAny10sTicksPerSecond'] == 41.
+    assert pair['candidate']['modeledFastestAny10sTicksPerSecond'] == 40.3
+
+
 def test_compare_overlapping_solves_uses_wall_time_and_inclusive_ticks(tmp_path):
     baseline = write(tmp_path / 'before.json.gz', contact_report('base', [1, 60, 20]))
     candidate = write(tmp_path / 'after.json', contact_report('new', [1, 25, 15]))

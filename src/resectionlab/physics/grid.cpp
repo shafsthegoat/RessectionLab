@@ -197,6 +197,20 @@ std::uint64_t MaterialGrid::rest_mask(std::int64_t cell) const {
     return at != pia.end() && *at == cell ? rest_[static_cast<std::size_t>(at - pia.begin())] : GRID_FULL;
 }
 
+std::vector<std::uint64_t> MaterialGrid::start_masks(bool excludeExposure) const {
+    const auto& labels = scene_->labels();
+    std::vector<std::uint64_t> masks(labels.size());
+    for (std::size_t c = 0; c < labels.size(); ++c) masks[c] = labels[c] ? GRID_FULL : 0;
+    // These sparse overrides are validated against the rest grid on input.
+    for (std::size_t i = 0; i < rest_.size(); ++i) masks[material_->piaCells[i]] = rest_[i];
+    for (std::size_t i = 0; i < material_->startCells.size(); ++i)
+        masks[material_->startCells[i]] = material_->startMasks[i];
+    for (auto c : material_->startEmptied) masks[c] = 0;
+    if (excludeExposure)
+        for (const auto& [c, id] : owners_) if (id && id < LOOSE_BODY) masks[c] = 0;
+    return masks;
+}
+
 std::uint64_t MaterialGrid::mask(std::int64_t cell) const {
     const auto found = edits_.find(cell);
     return found != edits_.end() ? found->second : rest_mask(cell);

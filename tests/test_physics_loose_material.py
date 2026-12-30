@@ -19,13 +19,15 @@ FULL = (1 << 64) - 1
 SOFT, BONE, VESSEL = 1, 2, 3
 
 
-def scene(labels, gravity=None, tied=False, vessel=False):
+def scene(labels, gravity=None, tied=False, vessel=False, start=None):
     affine = np.eye(4)
     affine[:3, 3] = -1.5
     material = dict(subSamplesPerAxis=4, bandMm=2., pialDistanceQuantumMm=0., law='none', declarationJson='{}',
                     piaCells=np.zeros(0, np.int64), piaValues=np.zeros((0, 64), np.int8),
                     startEmptied=np.zeros(0, np.int64), startCells=np.zeros(0, np.int64),
                     startMasks=np.zeros(0, np.uint64), startRemovedByLabel={})
+    if start is not None:
+        material.update(start)
     soft = dict(regions=[dict(name='block', labels=[SOFT], youngPa=[1000.], poissonRatio=.45, prony=[], cellsPerElement=2,
                               slidingLabels=[], tensileTearStrain=0., **(dict(tiedLabels=[BONE], tiedPenaltyRatio=1.) if tied else {}))])
     table = [dict(id=SOFT, material='coupon', gripFriction=.5, densityKgPerM3=1040.), dict(id=BONE, material='bone', densityKgPerM3=1900.)]
@@ -290,6 +292,31 @@ def rows(w, revision, full):
     publication = native.Publication()
     w.publish(publication, revision, full)
     return {r['name']: dict(zip(r['keys'].tolist(), r['rows'].tolist())) for r in publication.take()}
+
+
+def test_start_islands_keep_separate_pial_parts_and_ignore_later_cuts(monkeypatch):
+    labels = np.zeros((12, 12, 12), np.uint16)
+    labels[5, 5, 2:8] = SOFT
+    first, split, _, _, empty, partial = map(int, np.flatnonzero(labels))
+    # One of the two disconnected corners touches a full cell. The other
+    # touches two full cells, taking it over the 65-sample support limit.
+    values = np.full((1, 64), -1, np.int8)
+    values[0, [0, 63]] = 1
+    start = dict(law='pia-clipped-v1', pialDistanceQuantumMm=.01,
+                 piaCells=np.array([split], np.int64), piaValues=values,
+                 startEmptied=np.array([empty], np.int64), startCells=np.array([partial], np.int64),
+                 startMasks=np.array([7], np.uint64), startRemovedByLabel={SOFT: 125})
+
+    def run(reference):
+        monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', reference)
+        w = world(labels, start=start, support=5)
+        w.attach.set_parameters(dict(farSamples=65))
+        w.grid.clear(first, FULL)
+        named = w.attach.start_islands(w)
+        assert [(c, i, bits) for c, i, bits in named] == [(first, 1, FULL), (split, 1, 1), (partial, 2, 7)]
+        return rows(w, 1, True)['startIslandsV1'], w.snapshot()
+
+    assert run('') == run('attach-cell-islands')
 
 
 def test_islands_of_the_start_are_named_and_free_once_they_are_touched():

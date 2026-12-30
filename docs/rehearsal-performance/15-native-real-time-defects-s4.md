@@ -419,8 +419,9 @@ original final digests and every tick's hand, removal and solve statistics,
 even when timing a shorter interval (one-based, inclusive). Traces,
 overrides, audits and restores belong in separate runs. Independent brain
 and dura work can overlap. Use the enclosing soft and contact wall times.
-The slowest ten-second window models a 25 ms release schedule with backlog
-starting empty at the first selected tick. A short interval may have no
+The slowest and fastest ten-second windows model a 25 ms release schedule
+with backlog starting empty at the first selected tick. The upper rate
+captures catch-up, including after a slow first tick. A short interval may have no
 complete window. These unpaced measurements exclude display and input lag.
 
 For a wall-clock check, capture both receipts with
@@ -444,6 +445,7 @@ coefficients through an edit and a restore.
 ```sh
 .venv/bin/python -m pytest tests/test_physics_soft.py -q -k 'converged_pieces or contact_changes_replay or dense_contact_rank or worker_count_and_task_order or regions_solved_at'
 .venv/bin/python -m pytest tests/test_physics_contact.py -q -k 'moving_contact_scan or sparse_tool_cover'
+.venv/bin/python -m pytest tests/test_physics_loose_material.py -q -k 'start_islands or vessel_bed'
 ```
 
 Use these comma-separated names in `RESECTIONLAB_REFERENCE_PATHS` to
@@ -451,6 +453,7 @@ select the earlier computations independently.
 
 | Name | Earlier computation |
 | --- | --- |
+| `attach-cell-islands` | Look up the starting mask cell by cell, materialize each part list and finish scanning even after a component has enough support. |
 | `contact-repeat-axes` | Recompute each tool segment's axis at every sample and evaluate every segment at cell centres. Swept intermediate poses always use their own axes. |
 | `contact-scan-samples` | Walk every bit of the retained 64-sample mask and decode the cell index separately for every retained sample. |
 | `soft-cover-cells` | Scan the tool window one cell at a time with a byte per mark. Sort and deduplicate after every pass. |

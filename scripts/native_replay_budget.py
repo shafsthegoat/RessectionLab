@@ -88,21 +88,25 @@ def minimum_rate(ends):
     return worst / (WINDOW_MS / 1000)
 
 
+def maximum_rate(ends):
+    """Include catch-up after a stall, including one on the very first tick."""
+    # A maximum occurs as a tick enters the window, or at the first window.
+    if not ends or ends[-1] < WINDOW_MS:
+        return None
+    best = bisect_right(ends, WINDOW_MS)
+    for i, end in enumerate(ends):
+        if end >= WINDOW_MS:
+            best = max(best, i + 1 - bisect_right(ends, end - WINDOW_MS))
+    return best / (WINDOW_MS / 1000)
+
+
 def observed_windows(rows):
     """Extrema over all complete (start, start + 10 s] windows in the wall clock trace."""
     ends = [amount(r['completedMs']) for r in rows]
     for i, end in enumerate(ends):
         if end < i * BUDGET_MS or (i and end <= ends[i - 1]):
             raise ValueError('completion times must increase and respect tick release times')
-    # A maximum occurs as a tick enters the window, or at the first window.
-    best = None
-    if ends[-1] >= WINDOW_MS:
-        best = bisect_right(ends, WINDOW_MS)
-        for i, end in enumerate(ends):
-            if end >= WINDOW_MS:
-                best = max(best, i + 1 - bisect_right(ends, end - WINDOW_MS))
-        best /= WINDOW_MS / 1000
-    return {'elapsedMs': ends[-1], 'minHz': minimum_rate(ends), 'maxHz': best}
+    return {'elapsedMs': ends[-1], 'minHz': minimum_rate(ends), 'maxHz': maximum_rate(ends)}
 
 
 def remainder(parent, children):
@@ -235,13 +239,15 @@ def compare(before, after, ticks=None):
         elapsed = [amount(r['ms']['tickMs']) for r in rows]
         if min(elapsed) <= 0.:
             raise ValueError('tickMs must be positive')
+        ends = paced_completions(elapsed)
         return {
             'build': report['build'], 'loadAverage': report.get('loadAverage'),
             **({'observedFullReplay10s': observed_windows(report['perTick'])} if report.get('paced') else {}),
             'meanMs': math.fsum(elapsed) / len(rows),
             'p95Ms': p95(elapsed), 'maxMs': max(elapsed),
             'overBudgetTicks': sum(t > BUDGET_MS for t in elapsed),
-            'modeledWorstAny10sTicksPerSecond': worst_sliding_rate(elapsed),
+            'modeledWorstAny10sTicksPerSecond': minimum_rate(ends),
+            'modeledFastestAny10sTicksPerSecond': maximum_rate(ends),
             'familyMeanMs': {key: math.fsum(amount(r['ms'][key]) for r in rows) / len(rows)
                              for key in ('contact', 'soft')},
         }
