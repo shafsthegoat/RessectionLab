@@ -35,6 +35,8 @@ act '{"events":[...]}'  a timeline of inputs, up to 5 s ("maxS" up to 15). Event
                                     On a hand card say which: "Withdraw right hand", "Let go left hand", "Bring right hand".
     Scan panes ("screen.scan"): {"click":[x,y]} in one puts the crosshair there; {"wheel":1,"at":[x,y]} over one, or {"click":"Next Axial slice"} ("Previous ...", Coronal, Sagittal), steps it.
                                     No tool moves and a held key stays held. The navigation pointer takes the panes to the position it reports, while it touches or on Space.
+                                    {"click":"Measure Axial"} (Coronal, Sagittal) magnifies that pane around the crosshair. Look, then click two points in it: "measured" gives the distance in that plane.
+                                    A slice step or a pointer reading removes the line. The same button gives the pane back.
     {"set":"Jaw opening · mm","value":5}   type a number (open "Tool settings" first)
     {"wait":500}
   Both hands: '{"events":[{"down":"W"},{"key":"tab"},{"key":"left","ms":900},{"up":"W"}]}': a key stays with the hand that was selected when it went down.

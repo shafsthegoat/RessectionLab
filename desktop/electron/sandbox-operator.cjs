@@ -55,6 +55,9 @@ const EXPOSED = [
   ['screen.scan.ras', 'the position of the crosshair of the scan panes, as the bottom line of the window prints it'],
   ['screen.scan.panes.*.slice', 'the slice printed at the head of that scan pane, and how many there are'],
   ['screen.scan.panes.*.at.[]', 'the edges of its image on the screen (left, top, right, bottom)'],
+  ['screen.scan.panes.*.bar', 'the length printed under its scale bar'],
+  ['screen.scan.panes.*.barPx', 'how many pixels that bar is long'],
+  ['screen.scan.panes.*.measured', 'only while "Measure Axial" (Coronal, Sagittal) is on: the pane is magnified around the crosshair, a click in it sets an end of a line, and this is what it prints'],
   ['screen.pane.[]', 'the edges of the operative field on the screen (left, top, right, bottom)'],
   ['drawn.*.tip.[]', 'a visible pixel on the working end, preferring the projected tip. At a gap between jaws or an open bore it can be the visible end of a jaw or the rim. No pixel if tissue, another tool or a label hides the end, or the readings around capture disagree'],
 ];
@@ -411,7 +414,7 @@ function installEyes() {
     if (node.closest('.sandbox-hand')) return 'card';
     if (node.matches('.sandbox-tool')) return 'tray';
     if (root()?.contains(node)) return 'sandbox';
-    if (node.closest('.rl-slice-scrubber')) return 'scan';
+    if (node.closest('.rl-slice-scrubber, .rl-pane-ruler')) return 'scan';
     if (node.closest('details.sandbox-tool-settings')) return 'toolSettings';
     return node.closest('.surgeon-view') ? 'microscope' : 'other';
   };
@@ -446,8 +449,8 @@ function installEyes() {
     const panes = Object.fromEntries(['axial', 'coronal', 'sagittal'].flatMap(plane => {
       const node = document.querySelector('.rl-viewer-' + plane), image = node?.querySelector('.rl-viewer-slice-image'), slice = printed(node?.querySelector('.rl-viewer-slice-position')).replace(/\s/g, '');
       if (!slice || !inSight(image)) return [];
-      const b = image.getBoundingClientRect();
-      return [[plane, {slice, at: [b.left, b.top, b.right, b.bottom].map(Math.round)}]];
+      const b = image.getBoundingClientRect(), bar = node.querySelector('.rl-viewer-scale'), measured = node.querySelector('.rl-pane-measure');
+      return [[plane, {slice, at: [b.left, b.top, b.right, b.bottom].map(Math.round), ...(inSight(bar) && {bar: printed(bar), barPx: Math.round(bar.getBoundingClientRect().width)}), ...(measured && {measured: printed(measured)})}]];
     }));
     const ras = /RAS\s+(-?[\d.]+(?:\s*\/\s*-?[\d.]+){2}) mm/.exec(printed(document.querySelector('.status-frame')))?.[1].replace(/\s+/g, ' ') ?? null;
     return Object.keys(panes).length || ras ? {ras, panes} : null;
@@ -676,7 +679,7 @@ function installEyes() {
   window.__operatorEyes = {
     /** What a running command goes by: the cards in sight, the label beside the tip, and the tips in sight. */
     look: () => ({hands: hands(), tag: tag(), mode: printed(litIn(root()?.querySelectorAll('[aria-label="Input mode"] button'))) || null,
-      selected: litIn(root()?.querySelectorAll('.sandbox-hand-pick'))?.closest('.sandbox-hand').dataset.hand ?? null, tips: tips(), view: pane()?.dataset.steerProjection ?? null, works: works(), moved: moved(), said: said(), scan: (s => s && [s.ras, ...Object.values(s.panes).map(p => p.slice)].join())(scan()), where: Object.fromEntries(Object.entries(window.__episodeHarness?.lastDrawnFrame?.slots ?? {}).map(([slot, p]) => [slot, p?.position ?? []]))}),
+      selected: litIn(root()?.querySelectorAll('.sandbox-hand-pick'))?.closest('.sandbox-hand').dataset.hand ?? null, tips: tips(), view: pane()?.dataset.steerProjection ?? null, works: works(), moved: moved(), said: said(), scan: (s => s && [s.ras, ...Object.values(s.panes).map(p => p.slice + ('measured' in p ? ' magnified' : ''))].join())(scan()), where: Object.fromEntries(Object.entries(window.__episodeHarness?.lastDrawnFrame?.slots ?? {}).map(([slot, p]) => [slot, p?.position ?? []]))}),
     display, tips, serial: () => window.__episodeHarness?.lastDrawnFrame?.serial ?? null,
     sinceNew: () => fresh.at === null ? null : performance.now() - fresh.at,
     /** For the record only: the clock of the status line, in sight or not. */

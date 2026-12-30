@@ -47,6 +47,7 @@ test('a take refuses what discards, pauses, saves or shows what tissue hides, an
   assert.equal(at('microscope', 'Field / magnification', 'input', 'range'), null);
   assert.equal(at('toolSettings', 'Jaw opening · mm', 'input', 'number'), null);
   assert.ok(at('toolSettings', 'x', 'label'));
+  assert.equal(at('scan', 'Measure Axial'), null);
   for (const label of ['Cases', 'Open ⌘O', 'Layers', 'Export 3D PNG', 'Expand Axial T1', 'something new']) assert.ok(at('other', label), label);
   assert.equal(at('scan', 'Next Axial slice'), null); assert.match(at('scan', 'Axial slice position', 'input', 'range'), /arrows/);
   assert.equal(forbidden(null), null);
@@ -808,8 +809,8 @@ function windowChecks() {
       <details class="sandbox-tool-settings" open><summary>Tool settings</summary><label>Jaw opening · mm <input type="number" value="4"></label></details><div style="height:900px"></div><p class="surgical-note">SECRET</p></section></div>
     <div class="rl-viewer" data-field-display="unassisted"><div class="pane" data-accepted-tools="{}"><canvas width="479" height="598"></canvas></div><div class="over" style="display:none">12</div>
       <details class="practice-hud"><summary>16:57</summary><div>SECRET</div></details>
-      <div class="rl-viewer-axial" style="position:absolute;left:497px;top:0;width:220px;height:240px"><output class="rl-viewer-slice-position" aria-label="SECRET" title="SECRET"><b>101</b><span>/219</span></output><button aria-label="Expand Axial T1">+</button>
-        <div class="rl-viewer-slice-image" tabindex="0" aria-label="SECRET region" style="height:200px;background:#333"><svg style="position:absolute;pointer-events:none"><title>SECRET</title></svg></div>
+      <div class="rl-viewer-axial" style="position:absolute;left:497px;top:0;width:220px;height:240px"><output class="rl-viewer-slice-position" aria-label="SECRET" title="SECRET"><b>101</b><span>/219</span></output><button class="rl-pane-ruler" aria-label="Measure Axial" title="SECRET">r</button><button aria-label="Expand Axial T1">+</button>
+        <div class="rl-viewer-slice-image" tabindex="0" aria-label="SECRET region" style="height:200px;background:#333"><svg style="position:absolute;pointer-events:none"><title>SECRET</title></svg><span class="rl-viewer-scale" style="display:block;width:47px"><i></i>10 mm</span></div>
         <div class="rl-slice-scrubber"><button aria-label="Next Axial slice">^</button><input type="range" aria-label="Axial slice position" title="SECRET"></div></div></div>
     <span class="status-frame" title="SECRET" style="position:fixed;right:4px;bottom:2px">Local research RAS  12.3  /  -7.1  /  81.5 mm</span>
     <script>
@@ -962,6 +963,13 @@ function windowChecks() {
     out.scan.step = [(await tell('act', {events: [{down: 'e'}, {click: 'Next Axial slice'}, {wheel: 2, at: [ix, iy]}, {click: [ix, iy]}, {up: 'e'}]})).ended, last.observation?.screen.scan, await pad()];
     await js('step(1)'); out.scan.stale = [(await tell('act', {events: [{key: 'e'}]})).status, last.ended];
     out.scan.no = []; for (const e of [{drag: [[ix, iy], [ix + 20, iy]]}, {click: 'Axial slice position'}, {click: 'Expand Axial T1'}]) { await tell('observe'); out.scan.no.push((await tell('act', {events: [e]})).status); }
+    // Measure: the button, then two clicks. A click chosen on a picture from before the pane was magnified is not sent.
+    await js(`{const image = q('.rl-viewer-slice-image'), say = text => { (q('.rl-pane-measure') ?? image.appendChild(Object.assign(document.createElement('output'), {className: 'rl-pane-measure'}))).textContent = text; }; let n = 0;
+      q('.rl-pane-ruler').addEventListener('click', () => say('Click both edges.')); image.addEventListener('click', () => { if (++n === 2) say('6.8 mm in this plane, scan sampled at 1.0 mm'); });}`);
+    await tell('observe'); const ruler = await tell('act', {events: [{click: 'Measure Axial'}]}), on = last.observation?.screen.scan.panes.axial.measured;
+    await js(`q('.rl-pane-measure').remove()`); await tell('observe'); await js(`q('.rl-viewer-slice-image').appendChild(Object.assign(document.createElement('output'), {className: 'rl-pane-measure', textContent: 'Click both edges.'}))`);
+    const old = (await tell('act', {events: [{click: [ix, iy]}]})).status; await tell('observe');
+    const two = await tell('act', {events: [{click: [ix, iy]}, {click: [ix + 32, iy]}]}); out.scan.ruler = [ruler.ended, on, old, two.ended, last.observation?.screen.scan.panes.axial.measured, await pad()];
     // A warning that the simulation is behind, and a refusal of it that is said a second time in the same words (`data-said`, the card's own time of it).
     await js(`q('.sandbox-hand[data-hand=left] .sandbox-hand-row').insertAdjacentHTML('afterend', '<small class="sandbox-delay" role="status">Simulation behind · 0.3 s</small>')`);
     const warned = await tell('act', {events: [{key: 'q', ms: 300}]}); out.behind = [warned.ended, last.observation?.screen.hands.left.lines.filter(l => /behind/.test(l.text))];
@@ -1039,9 +1047,10 @@ test('in a real hidden window: only words in sight, only tips in sight, a drag t
   assert.equal(out.tray.ended, 'done'); assert.deepEqual(out.tray.clicked, ['Tool 34does 4']); assert.ok(out.tray.screen.tools.some(t => t.label === 'Tool 34'));
   assert.equal(out.card.ended, 'done'); assert.deepEqual(out.card.clicked, ['Tool 34does 4', 'leftWithdraw']); assert.match(out.card.twice, /on both hand cards/);
   assert.ok(out.inputs.length >= 3 && out.inputs.every(([sent, had]) => sent === had && sent > 0), 'the record has the page\'s own moment of every input: ' + JSON.stringify(out.inputs));
-  assert.deepEqual(out.scan.first, {ras: '12.3 / -7.1 / 81.5', panes: {axial: {slice: '101/219', at: out.scan.first.panes.axial.at}}}); assert.ok(out.scan.line.some(l => l.kind === 'navigation' && l.text === 'Navigation · RAS 1.0 / 2.0 / 3.0 mm'));
+  assert.deepEqual(out.scan.first, {ras: '12.3 / -7.1 / 81.5', panes: {axial: {slice: '101/219', at: out.scan.first.panes.axial.at, bar: '10 mm', barPx: 47}}}); assert.ok(out.scan.line.some(l => l.kind === 'navigation' && l.text === 'Navigation · RAS 1.0 / 2.0 / 3.0 mm'));
   assert.deepEqual([out.scan.step[0], out.scan.step[1].ras, out.scan.step[1].panes.axial.slice, out.scan.step[2]], ['done', '1.0 / 2.0 / 60.0', '104/219', true], 'and the keyboard stays with the hands');
   assert.equal(out.scan.stale[0], 'STALE'); assert.match(out.scan.stale[1], /scan panes show another place/); assert.deepEqual(out.scan.no, ['REFUSED', 'REFUSED', 'REFUSED']);
+  assert.deepEqual(out.scan.ruler, ['done', 'Click both edges.', 'STALE', 'done', '6.8 mm in this plane, scan sampled at 1.0 mm', true], 'measured in a pane, on the picture that shows it magnified, with the keyboard left to the hands');
   assert.deepEqual(out.behind.slice(0, 3), ['done', [{kind: 'delay', text: 'Simulation behind · 0.3 s'}], 'done']); assert.match(out.behind[3], /^refused, simulation behind \(left hand\)/);
   assert.equal(out.set.status, 'done'); assert.equal(out.set.value, '12.5');
   assert.deepEqual(out.bring, {ended: 'done', at: [[330, 100]]}, 'F finds the pointer where the command put it');
