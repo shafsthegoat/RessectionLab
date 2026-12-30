@@ -111,7 +111,7 @@ test('preload sends only matched synchronous receipt fields and preserves acquis
   const page = new EventTarget(), replies=[];
   let receive;
   const ipcRenderer = {
-    on(name,handler) { assert.equal(name,'research:hand-sample'); receive=handler; },
+    on(name,handler) { if(name==='research:hands-frame')return; assert.equal(name,'research:hand-sample'); receive=handler; },
     send(name,id,reply) { assert.equal(name,'research:hand-receipt'); replies.push([id,reply]); }
   };
   const preload=await fs.readFile(path.join(__dirname,'preload.cjs'),'utf8');

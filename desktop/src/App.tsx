@@ -9,6 +9,7 @@ import {scalpOverviewSettings} from "./SurgeonViewControls";
 import {chosenFieldDisplay,scanCentre,useFieldDisplay} from "./field-display";
 import {caseImageEvidence,caseLayerEvidence,conditionalRehearsalNotice} from './data-case-evidence';
 import {SurgicalPanel} from "./SurgicalPanel";
+import {HandsPanel} from "./HandsPanel";
 import {EnvironmentPreparationPanel} from './EnvironmentPreparationPanel';
 import {OperativeSteps} from './OperativeSteps';
 import {EngineStudyReference} from './EngineStudyReference';
@@ -54,6 +55,7 @@ import {
   FlaskConical,
   Focus,
   FolderOpen,
+  Hand,
   Info,
   Layers3,
   LoaderCircle,
@@ -586,12 +588,13 @@ export default function App() {
   // Sandbox: the Rehearse tab in its free-practice mode. `sandbox` is the session (it outlives a visit to another tab);
   // the tab it shows on is still `rehearsal`. See docs/desktop-workflow.md, "Sandbox".
   const [sandbox,setSandbox]=useState(false);
+  const [handsRequested,setHandsRequested]=useState(false);
   const [preparedMissing,setPreparedMissing]=useState(false);
   const [endSandboxAsk,setEndSandboxAsk]=useState(false);
   const [discardRehearsalAsk,setDiscardRehearsalAsk]=useState(false);
   // Why the Sandbox could not be opened or ended (the Sandbox stays and offers Retry and Leave).
   const [sandboxOpenError,setSandboxOpenError]=useState<string|null>(null),[endSandboxError,setEndSandboxError]=useState<string|null>(null);
-  const sandboxLaunch=useRef(!!(typeof window!=='undefined'&&(window as unknown as {resectionApi?:{sandboxLaunch?:boolean}}).resectionApi?.sandboxLaunch));
+  const sandboxLaunch=useRef(!!(api?.sandboxLaunch || api?.handsLaunch));
   const sandboxHeld=useRef<NonNullable<typeof displayedCase>|null>(null);
   // The other worlds of this patient's Sandbox (an intact head beside a prepared exposure), found beside the open start; a world switch
   // loads the sibling as another case without ending the Sandbox.
@@ -927,8 +930,9 @@ export default function App() {
         const opensFullCase=!!source.artifacts?.surgical_toolbox&&(!!source.artifacts.nativeStudyReplay||hasSavedFullCaseBranch(source.artifacts)||savedPracticeEpisode(source.artifacts));
         setWorkbenchTab(opensFullCase?'rehearsal':'anatomy');
         if(opensFullCase)setCameraMode('instruments');
-        // `--sandbox`: a prepared start opened at launch lands in the Sandbox.
+        // Both launch modes use the same prepared start and episode.
         if(sandboxLaunch.current&&isSandboxStart(source.metadata)){
+          setHandsRequested(!!api?.handsLaunch);
           sandboxLaunch.current=false;setSandbox(true);setWorkbenchTab('rehearsal');setCameraMode('instruments');
         }
         const saved = source.artifacts?.workspace as
@@ -1683,7 +1687,8 @@ export default function App() {
   const sandboxWorldState = sandbox ? sandboxWorld({hasCase:!!payload,viewingPrepared,studyBound:!!study.binding,opening:openingPrepared,notCached:preparedMissing,openFailed:preparedOpenError,
     savedPackage:!!payload?.artifacts?.surgical_toolbox&&(hasSavedFullCaseBranch(payload.artifacts)||!!savedPracticeEpisode(payload.artifacts))}) : null;
   const sandboxBlocked = sandboxWorldState !== null && sandboxWorldState.kind !== 'ready';
-  async function enterSandbox(discardUnsaved = false) {
+  async function enterSandbox(discardUnsaved = false, useHands = false) {
+    setHandsRequested(useHands);
     setEndSandboxAsk(false); setDiscardRehearsalAsk(false);
     if (sandbox) { setWorkbenchTab('rehearsal'); setCasePanel(true); return; }
     // Rehearse holds the user's own unsaved steps of this field: ask in the app before the Sandbox returns it to the prepared start.
@@ -1778,13 +1783,18 @@ export default function App() {
   const libraryOpen = workbenchTab === 'cases' || (!hasStudy && (workbenchTab === 'anatomy' || workbenchTab === 'data'));
   const sandboxShowing = sandbox && workbenchTab === 'rehearsal';
   const activeTab = libraryOpen ? 'cases' : sandboxShowing ? 'sandbox' : workbenchTab;
+  const handsMode = sandboxShowing && handsRequested && !endSandboxAsk;
+  const railTab = handsMode ? 'hands' : activeTab;
+  useEffect(()=>{
+    if(handsMode)document.getElementById('case-evidence-panel')?.scrollTo(0,0);
+  },[handsMode]);
   const preparedReference=viewingPrepared?study.binding?.document.series.find(scan=>scan.id===study.binding?.document.reference_series):undefined;
   const savedPreparedScan=viewingPrepared?payload?.artifacts?.preparedStudyScan:undefined;
   const patientId = (viewingPrepared?study.binding:native.binding)?.document.patient_id ?? replayReceipt?.patientId ??
     (viewingPrepared&&typeof payload?.metadata.patient_id==='string'?payload.metadata.patient_id:caseData?.caseId) ?? null;
   const scanName = preparedReference?scanLabel(preparedReference):typeof savedPreparedScan==='string'?savedPreparedScan:showEngineRecording?'Engine playback':native.binding ? scanLabel(native.binding.document.series.find(s => s.id === native.series) ?? {id: '', modality: 'Study'})
     : displayedSource ? String(displayedSource.metadata.selected_modality ?? 'Source imaging') : '';
-  const inspectorName = {cases: 'Cases', data: 'Scans', anatomy: 'Anatomy', research: native.binding ? 'Planning' : 'Case evidence', rehearsal: sandbox ? 'Sandbox' : 'Rehearsal'}[workbenchTab];
+  const inspectorName = {cases: 'Cases', data: 'Scans', anatomy: 'Anatomy', research: native.binding ? 'Planning' : 'Case evidence', rehearsal: handsMode ? 'Hands' : sandbox ? 'Sandbox' : 'Rehearsal'}[workbenchTab];
 
   return (
     <div data-native-series={native.binding?native.series:undefined} data-native-view-state={native.binding?JSON.stringify(native.viewState):undefined} className={`app-shell poc-workbench ${native.binding?"native-workspace":""} ${libraryOpen?"library-open":""} ${workbenchTab === "research" && !native.binding ? "research-open" : "anatomy-only"} ${casePanel ? "" : "case-panel-collapsed"}`}>
@@ -1841,15 +1851,17 @@ export default function App() {
           {id: 'anatomy', label: 'Anatomy', name: '3D workspace', icon: Layers3},
           ...(study.binding&&!native.binding?.readOnlyStudy ? [{id: 'research' as const, label: 'Plan', name: 'Plan & compare', icon: Waypoints}] : []),
           ...(!native.binding?.readOnlyStudy ? [{id: 'rehearsal' as const, label: 'Rehearse', name: 'Rehearse', icon: Orbit},
-            {id: 'sandbox' as const, label: 'Sandbox', name: 'Sandbox', icon: Shapes}] : []),
+            {id: 'sandbox' as const, label: 'Sandbox', name: 'Sandbox', icon: Shapes},
+            {id: 'hands' as const, label: 'Hands', name: 'Hands', icon: Hand}] : []),
         ] as const).map(item => <button key={item.id}
-          className={`rail-button ${activeTab === item.id ? 'selected' : ''}`}
-          aria-label={item.name} aria-current={activeTab === item.id ? 'page' : undefined}
+          className={`rail-button ${railTab === item.id ? 'selected' : ''}`}
+          aria-label={item.name} aria-current={railTab === item.id ? 'page' : undefined}
           title={planningEditsPending && workbenchTab==='research' && item.id!=='research' ? 'Save or discard the approach edits first' : item.name}
           disabled={(!hasStudy && (item.id === 'data' || item.id === 'anatomy')) ||
-            (native.scanPreview && (item.id==='research'||item.id==='rehearsal'||item.id==='sandbox')) ||
+            (native.scanPreview && (item.id==='research'||item.id==='rehearsal'||item.id==='sandbox'||item.id==='hands')) ||
             (planningEditsPending && workbenchTab==='research' && item.id!=='research')}
           onClick={() => {
+            if (item.id === 'hands') { void enterSandbox(false,true); return; }
             if (item.id === 'sandbox') { void enterSandbox(); return; }
             if (item.id === 'rehearsal' && sandbox && !sandboxSource) setSandbox(false);
             else if (item.id === 'rehearsal' && sandbox) {
@@ -1916,7 +1928,7 @@ export default function App() {
         {workbenchTab==='rehearsal'?<>
           {!sandbox&&discardRehearsalAsk&&<section className="operative-inspector sandbox-end-ask" role="alert" aria-label="Open the Sandbox">
             <p>Opening the Sandbox returns this field to its prepared start. Your unsaved rehearsal steps will be discarded.</p>
-            <div className="surgical-actions"><button className="primary-button" onClick={()=>void enterSandbox(true)}>Discard and open Sandbox</button>
+            <div className="surgical-actions"><button className="primary-button" onClick={()=>void enterSandbox(true,handsRequested)}>Discard and open Sandbox</button>
               <button onClick={()=>setDiscardRehearsalAsk(false)}>Keep rehearsing</button></div></section>}
           {sandbox&&endSandboxAsk&&sandboxSource&&<section className="operative-inspector sandbox-end-ask" role="alert" aria-label="End the Sandbox">
             <p>Rehearse and the Sandbox do not share a session. Ending the Sandbox returns its prepared start and discards everything done in it.</p>
@@ -1924,6 +1936,7 @@ export default function App() {
             <div className="surgical-actions"><button className="primary-button" disabled={surgical.sandbox.ending} onClick={()=>void endSandboxForRehearse()}>{endSandboxError?'Try again':'End Sandbox and open Rehearse'}</button>
               {endSandboxError&&<button disabled={surgical.sandbox.ending} onClick={()=>void leaveSandboxDiscarding()}>Leave anyway (discard the Sandbox session)</button>}
               <button onClick={()=>{setEndSandboxAsk(false);setEndSandboxError(null);}}>Keep Sandbox</button></div></section>}
+          {handsMode&&<HandsPanel available={!!api?.handsAvailable} onControl={api?.handsControl}/>}
           {sandboxBlocked&&sandboxWorldState?<section className="operative-inspector sandbox-empty" aria-label="Sandbox"><h2>Sandbox</h2>
             <p role={sandboxWorldState.kind==='failed'?'alert':'status'}>{sandboxWorldState.message}</p>
             {sandboxWorldState.kind==='empty'&&sandboxWorldState.offersPlan&&<button className="outline-button" onClick={()=>{setSandbox(false);setWorkbenchTab('research');setCasePanel(true);}}>Open Plan</button>}

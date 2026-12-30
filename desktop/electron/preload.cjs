@@ -5,6 +5,8 @@ const { contextBridge, ipcRenderer } = require('electron');
 // Only this opt-in preload translates local acquisition clocks. The renderer
 // has no new callable API. Only an anchored v2 take can return a pose and view.
 if (typeof process !== 'undefined' && process.argv?.includes('--rl-hand-sources')) {
+  ipcRenderer.on('research:hands-frame', (_event, detail) =>
+    window.dispatchEvent(new CustomEvent('sandbox-hands',{detail})));
   ipcRenderer.on('research:hand-sample', (_event, id, row) => {
     const {epochMs,...sample} = row;
     let reply = 'no-receipt';
@@ -163,6 +165,11 @@ contextBridge.exposeInMainWorld('resectionApi', Object.freeze({
   importStructuralEvidence: args => ipcRenderer.invoke('research:importStructuralEvidence', args || {}),
   saveCase: args => ipcRenderer.invoke('research:saveCase', args || {}),
   workspaceInstalled: args => ipcRenderer.invoke('research:workspaceInstalled', args),
+  handsLaunch: typeof process !== 'undefined' && !!process.argv?.includes('--rl-hands'),
+  ...(typeof process !== 'undefined' && process.argv?.includes('--rl-hand-sources') ? {
+    handsAvailable:true,
+    handsControl:command=>ipcRenderer.send('research:hands-control',command),
+  } : {}),
   sandboxLaunch: typeof process !== 'undefined' && !!process.argv?.includes('--rl-sandbox'),
   setSandboxActive: active => ipcRenderer.invoke('research:setSandboxActive', active),
   rehearsalUnsaved: () => ipcRenderer.invoke('research:rehearsalUnsaved'),

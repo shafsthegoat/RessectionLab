@@ -1,3 +1,4 @@
+import {bindHandsKeys} from './hands-input';
 import {HandStream, directTake, gapMs, validSample, type HandSample} from './hand-stream';
 import {validCameraState} from './viewer/workspaceSettings';
 import {useEffect, useRef, useState} from 'react';
@@ -191,6 +192,7 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
   }
 
   function disconnect(s: Hand) {
+    if(s.stream?.desk)window.dispatchEvent(new CustomEvent('sandbox-hand-registration',{detail:{slot:s.slot}}));
     clearTimeout(s.stream?.timer);
     s.stream = null;
   }
@@ -699,6 +701,12 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
       window.addEventListener('sandbox-hand-sample',inactive);
       return () => window.removeEventListener('sandbox-hand-sample',inactive);
     }
+    const control=window.resectionApi?.handsControl;
+    const unbindKeys=armed && control && bindHandsKeys(window,control,()=>{
+      const {c}=latest.current, slot=c.slot as EpisodeSlot;
+      return {slot,anchored:!!hand(slot).stream?.desk,
+        held:handHolds(c.sandbox.handState(slot),c.view?.episodeDisplay?.hands[slot],heldWhat(c.view,slot))};
+    },()=>stopAll(performance.now()));
     const state = live.current, element = pad.current;
     const viewport = document.querySelector<HTMLElement>('[data-accepted-tools][data-steer-projection]');
     field.current = viewport;
@@ -922,6 +930,7 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
         const anchor = poseOf(displayed);
         s.streamAt = inputAt;
         s.stream = new HandStream(row,anchor,view);
+        if(s.stream.desk)window.dispatchEvent(new CustomEvent('sandbox-hand-registration',{detail:{slot,desk:s.stream.desk}}));
         watchdog(s.stream);
         window.dispatchEvent(new CustomEvent('sandbox-hand-anchor',{detail:{source,slot,seq,inputAt,...poseOf(anchor)}}));
         return receipt('anchored',view ? {...anchor,v:2,view} : anchor);
@@ -932,6 +941,7 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
       const target = stream.next(row,here);
       if (!target) { interruptStream(s,inputAt); return receipt('jump'); }
       watchdog(stream);
+      if(stream.desk)window.dispatchEvent(new CustomEvent('sandbox-hand-registration',{detail:{slot,desk:stream.desk,target}}));
       s.inputAt = inputAt;
       if (row.action) {
         if (s.owner) { release(s); s.owner = null; s.sent = ''; signalActivity(); }
@@ -991,6 +1001,7 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
       stopPointer: at => { const s = dragging(); if (s) { s.inputAt = at; stop(s); } },
       pointerEnded: id => { for (const s of hands()) if (s.planarEndpoint?.id === id) s.planarEndpoint = null; }});
     return () => {
+      if(unbindKeys)unbindKeys();
       cancelAnimationFrame(state.frame);
       listen.abort();
       if (viewport) {

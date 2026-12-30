@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "resectionlab-tracker"
+version = "0.1.0"
+description = "External camera adapter for the RessectionLab Sandbox"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "numpy>=2.0",
+  "scipy>=1.14",
+  "mediapipe==1.5.0",
+  "opencv-contrib-python==5.1.0.95",
+  "pyobjc-framework-AVFoundation>=11; sys_platform == 'darwin'",
+  "pyobjc-framework-CoreMedia>=11; sys_platform == 'darwin'",
+  "pyobjc-framework-libdispatch>=11; sys_platform == 'darwin'",
+  "pyobjc-framework-Quartz>=11; sys_platform == 'darwin'",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+
+[project.scripts]
+rl-tracker = "resectionlab_tracker.__main__:main"
+
+[tool.setuptools.package-data]
+resectionlab_tracker = ["*.swift"]

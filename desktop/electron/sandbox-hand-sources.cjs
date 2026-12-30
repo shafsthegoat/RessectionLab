@@ -150,13 +150,16 @@ function lane(slot, deliver) {
   return {server,interrupt};
 }
 
-async function openHandSources(directory, deliver) {
+async function openHandSources(directory, deliver, frame) {
   if (typeof directory !== 'string' || !path.isAbsolute(directory) ||
       Buffer.byteLength(path.join(directory,'right.sock')) > 100 || process.platform === 'win32')
     throw Error('Choose a short unused absolute directory for the two local hand sockets');
   // Exclusive creation. Never unlink or reuse somebody else's socket or directory.
   await fs.mkdir(directory,{mode:0o700});
   const lanes = [];
+  const tracker = frame && require('./hands-telemetry.cjs').telemetry(frame,()=>{
+    for (const item of lanes) if(item!==tracker) item.interrupt();
+  });
   const interrupt = () => { for (const item of lanes) item.interrupt(); };
   let closing;
   const close = () => closing ??= (async () => {
@@ -165,8 +168,8 @@ async function openHandSources(directory, deliver) {
     await fs.rmdir(directory).catch(() => {}); // only if still empty
   })();
   try {
-    for (const slot of ['left','right']) {
-      const item = lane(slot, deliver);
+    for (const slot of (tracker ? ['left','right','hands'] : ['left','right'])) {
+      const item = slot==='hands' ? tracker : lane(slot, deliver);
       lanes.push(item);
       await new Promise((resolve,reject) => {
         item.server.once('error',reject);
@@ -178,7 +181,7 @@ async function openHandSources(directory, deliver) {
       });
     }
   } catch (error) { await close(); throw error; }
-  return {interrupt,close};
+  return {interrupt,close,control:tracker?.control};
 }
 // Only the active Sandbox window may receive source samples or answer a
 // receipt. No device or socket object is exposed to the page.
@@ -203,11 +206,21 @@ async function bindHandSources({directory, window, ipcMain, allowedUrl, automati
   };
   ipcMain.on('research:hand-receipt',ack);
   let sources;
-  try { sources = await openHandSources(directory, deliver); }
+  const frame = row => {
+    if (!closed && !contents.isDestroyed() && contents.getURL()===allowedUrl)
+      contents.send('research:hands-frame',row);
+  };
+  function control(event,command) {
+    try { assertSender(event,window,allowedUrl); } catch { return; }
+    if (automationHidden || window.isFocused()) sources.control(command);
+  }
+  try { sources = await openHandSources(directory, deliver, frame); }
   catch (error) { ipcMain.off('research:hand-receipt',ack); throw error; }
+  ipcMain.on('research:hands-control',control);
   function close() {
     if (closed) return;
     closed = true;
+    ipcMain.off('research:hands-control',control);
     ipcMain.off('research:hand-receipt',ack);
     for (const finish of pending.values()) finish('unavailable');
     void sources.close();

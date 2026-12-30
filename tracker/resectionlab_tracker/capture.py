@@ -1,0 +1,183 @@
+"""AVFoundation capture. Each camera has its own serial queue and one frame slot.
+
+The output timestamp belongs to the capture session clock, not the Python
+callback. Convert it through the host clock before comparing with Unix time.
+"""
+from __future__ import annotations
+
+from contextlib import AbstractContextManager
+import math
+import sys
+import threading
+import time
+
+import cv2
+import numpy as np
+
+if sys.platform == "darwin":
+    import AVFoundation as av
+    import CoreMedia as cm
+    import dispatch
+    from Foundation import NSObject
+    import objc
+    import Quartz as cv
+
+
+def _devices():
+    if sys.platform != "darwin":
+        raise RuntimeError("Live capture requires AVFoundation on macOS")
+    types = [av.AVCaptureDeviceTypeBuiltInWideAngleCamera, av.AVCaptureDeviceTypeExternal,
+             av.AVCaptureDeviceTypeContinuityCamera]
+    discovery = av.AVCaptureDeviceDiscoverySession.discoverySessionWithDeviceTypes_mediaType_position_(
+        types, av.AVMediaTypeVideo, av.AVCaptureDevicePositionUnspecified)
+    found = list(discovery.devices())
+    names = [str(d.localizedName()) for d in found]
+    # Two identical UVC cameras can have the same localised name.
+    return {name if names.count(name) == 1 else f"{name} ({d.uniqueID()})": d
+            for name, d in zip(names, found)}
+
+
+def devices() -> list[str]:
+    return list(_devices())
+
+
+class LatestFrame:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.pending = None
+        self.last_ms = -math.inf
+
+    def put(self, epoch_ms, frame):
+        with self.lock:
+            if math.isfinite(epoch_ms) and epoch_ms > self.last_ms:
+                self.last_ms = epoch_ms
+                self.pending = (epoch_ms, frame)
+
+    def latest(self):
+        with self.lock:
+            item, self.pending = self.pending, None
+        if item and -1 <= time.time_ns() / 1e6 - item[0] <= 120:
+            return item
+        return None
+
+
+def _bgr(buffer):
+    if cv.CVPixelBufferLockBaseAddress(buffer, cv.kCVPixelBufferLock_ReadOnly):
+        raise RuntimeError("Could not read the capture buffer")
+    try:
+        if cv.CVPixelBufferGetPixelFormatType(buffer) != cv.kCVPixelFormatType_32BGRA:
+            raise RuntimeError("Unexpected camera pixel format")
+        width, height = cv.CVPixelBufferGetWidth(buffer), cv.CVPixelBufferGetHeight(buffer)
+        stride = cv.CVPixelBufferGetBytesPerRow(buffer)
+        raw = cv.CVPixelBufferGetBaseAddress(buffer).as_buffer(height * stride)
+        pixels = np.ndarray((height, width, 4), np.uint8, raw, strides=(stride, 4, 1))
+        return cv2.cvtColor(pixels, cv2.COLOR_BGRA2BGR)  # own the copy after unlocking
+    finally:
+        cv.CVPixelBufferUnlockBaseAddress(buffer, cv.kCVPixelBufferLock_ReadOnly)
+
+
+def _epoch_ms(pts, clock):
+    host = cm.CMClockGetHostTimeClock()
+    when = cm.CMSyncConvertTime(pts, clock, host)
+    now = cm.CMClockGetTime(host)
+    wall = time.time_ns() / 1e6
+    return wall + 1000 * cm.CMTimeGetSeconds(cm.CMTimeSubtract(when, now))
+
+
+if sys.platform == "darwin":
+    class RLFrameSink(NSObject, protocols=[objc.protocolNamed("AVCaptureVideoDataOutputSampleBufferDelegate")]):
+        def captureOutput_didOutputSampleBuffer_fromConnection_(self, output, sample, connection):
+            try:
+                clock = self.session.synchronizationClock()
+                if clock is None:
+                    return
+                epoch = _epoch_ms(cm.CMSampleBufferGetPresentationTimeStamp(sample), clock)
+                if -1 <= time.time_ns() / 1e6 - epoch <= 120:
+                    self.frames.put(epoch, _bgr(cm.CMSampleBufferGetImageBuffer(sample)))
+            except Exception as exc:
+                # Exceptions must not cross the native delegate boundary.
+                self.failure = str(exc)
+
+
+def _choose_format(device, size, fps):
+    candidates = []
+    for fmt in device.formats():
+        desc = fmt.formatDescription()
+        dim = cm.CMVideoFormatDescriptionGetDimensions(desc)
+        if (dim.width, dim.height) != tuple(size):
+            continue
+        if not any(r.minFrameRate() <= fps <= r.maxFrameRate() for r in fmt.videoSupportedFrameRateRanges()):
+            continue
+        codec = cm.CMFormatDescriptionGetMediaSubType(desc).to_bytes(4, 'big')
+        candidates.append((codec in (b'jpeg', b'dmb1', b'MJPG', b'mjpg'), fmt))
+    if not candidates:
+        raise ValueError(f"No camera format for {size[0]} × {size[1]} at {fps} Hz")
+    # Continuity Camera typically offers only decoded 420v. Prefer MJPEG on UVC.
+    return max(candidates, key=lambda entry: entry[0])[1]
+
+
+class Camera(AbstractContextManager):
+    def __init__(self, name: str, size=(1280, 720), fps=30):
+        device = _devices().get(name)
+        if device is None:
+            raise ValueError(f"Camera not connected: {name}")
+        self.name, self.serial, self.size = name, str(device.uniqueID()), tuple(size)
+        fmt = _choose_format(device, size, fps)
+        source, error = av.AVCaptureDeviceInput.deviceInputWithDevice_error_(device, None)
+        if source is None:
+            raise RuntimeError(f"Cannot open {name}: {error}")
+        self.session = av.AVCaptureSession.alloc().init()
+        self.output = av.AVCaptureVideoDataOutput.alloc().init()
+        self.output.setAlwaysDiscardsLateVideoFrames_(True)
+        self.output.setVideoSettings_({cv.kCVPixelBufferPixelFormatTypeKey: cv.kCVPixelFormatType_32BGRA})
+        self.session.beginConfiguration()
+        try:
+            if not self.session.canAddInput_(source):
+                raise RuntimeError("Camera input is unavailable")
+            self.session.addInput_(source)
+            if not self.session.canAddOutput_(self.output):
+                raise RuntimeError("Camera output is unavailable")
+            self.session.addOutput_(self.output)
+            ok, error = device.lockForConfiguration_(None)
+            if not ok:
+                raise RuntimeError(str(error))
+            try:
+                device.setActiveFormat_(fmt)
+                duration = cm.CMTimeMake(1, fps)
+                device.setActiveVideoMinFrameDuration_(duration)
+                device.setActiveVideoMaxFrameDuration_(duration)
+            finally:
+                device.unlockForConfiguration()
+            conn = self.output.connectionWithMediaType_(av.AVMediaTypeVideo)
+            if conn and conn.isVideoMirroringSupported():
+                conn.setAutomaticallyAdjustsVideoMirroring_(False)
+                conn.setVideoMirrored_(False)
+        finally:
+            self.session.commitConfiguration()
+        self.sink = RLFrameSink.alloc().init()
+        self.sink.session, self.sink.frames, self.sink.failure = self.session, LatestFrame(), None
+        self.queue = dispatch.dispatch_queue_create(b"org.resectionlab.frames", None)
+        self.output.setSampleBufferDelegate_queue_(self.sink, self.queue)
+        try:
+            self.session.startRunning()
+            if not self.session.isRunning():
+                raise RuntimeError(f"Camera failed to start: {name}. Check macOS camera permission.")
+        except BaseException:
+            self.close()
+            raise
+
+    def latest(self):
+        if self.sink.failure:
+            raise RuntimeError(self.sink.failure)
+        frame = self.sink.frames.latest()
+        if frame is not None and frame[1].shape[:2] != self.size[::-1]:
+            raise RuntimeError("Capture resolution changed. Calibrate the new resolution before use.")
+        return frame
+
+    def close(self):
+        self.output.setSampleBufferDelegate_queue_(None, None)
+        if self.session.isRunning():
+            self.session.stopRunning()
+
+    def __exit__(self, *args):
+        self.close()

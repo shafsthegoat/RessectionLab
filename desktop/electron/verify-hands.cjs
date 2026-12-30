@@ -7,7 +7,7 @@ const path = require('node:path');
 const net = require('node:net');
 const {createInterface} = require('node:readline');
 const {setTimeout: delay} = require('node:timers/promises');
-const {Vector3} = require('three');
+const {once} = require('node:events');
 const {drawnHand} = require('./sandbox-opening.cjs');
 const [pkg, out] = process.argv.slice(2);
 const temp = fs.mkdtempSync('/tmp/rl-hands-');
@@ -23,6 +23,7 @@ process.env.RESSECTIONLAB_REQUIRE_WARM_OPEN = '1';
 process.argv.push('--case',fs.realpathSync(pkg),'--sandbox','--automation-hidden','--hand-sources',directory);
 fs.mkdirSync(out);
 async function exercise(win) {
+  const {Vector3} = await import('three');
   const wc = win.webContents, js = code => wc.executeJavaScript(code);
   const until = async expr => {
     for (let i=0;i<1500;i++) {
@@ -31,7 +32,11 @@ async function exercise(win) {
     }
     throw Error('Timed out waiting for '+expr+'\n'+await js('document.body.innerText.slice(-1400)'));
   };
-  const capture = async name => fs.writeFileSync(path.join(out,name+'.png'),(await wc.capturePage()).toPNG());
+  const capture = async name => {
+    const shot=await wc.capturePage();
+    fs.writeFileSync(path.join(out,name+'.png'),shot.toPNG());
+    fs.writeFileSync(path.join(out,name+'-preview.png'),shot.resize({width:win.getContentSize()[0]}).toPNG());
+  };
   wc.setBackgroundThrottling(false);
   wc.debugger.attach('1.3');
   const send = (command,data) => wc.debugger.sendCommand(command,data);
@@ -41,12 +46,37 @@ async function exercise(win) {
   await until(`document.querySelector('[data-sandbox-run="running"]') &&
     document.querySelector('.rl-viewer')?.dataset.surfacesPending==='0' && window.__episodeHarness.frames>5`);
   assert.equal(await js('window.__resectionlabEpisode.log.started.engine'),'native');
+  const hands=process.argv.includes('--hands');
+  let tracker, frames;
+  if (hands) {
+    await until(`!!document.querySelector('[aria-label="Hand tracking"]')`);
+    await capture('disconnected');
+    tracker=net.connect(path.join(directory,'hands.sock'));
+    await once(tracker,'connect');
+    const controls=[];
+    createInterface({input:tracker}).on('line',line=>controls.push(JSON.parse(line)));
+    const frame={v:1,cameras:['Synthetic camera'],camera:'Synthetic camera',fps:30,inferenceMs:9,scale:3,
+      recording:false,replaying:false,calibration:{step:'check',state:'passed',message:'Synthetic fixture',
+        date:new Date().toISOString(),views:34,rmsPx:.28,tipMm:{A:.9,B:.8},checkMm:1.3,center:[0,0,0]},pens:{},
+      hands:['left','right'].map((slot,i)=>({slot,confidence:.85,landmarks:Array.from({length:21},(_,j)=>{
+        const finger=Math.floor((j-1)/4), joint=j?(j-1)%4+1:0;
+        return [(i?1:-1)*(43+(j?(finger-2)*(4+joint):0)),joint*13-30,3];
+      })}))};
+    frames=setInterval(()=>tracker.write(JSON.stringify({...frame,epochMs:Date.now()})+'\n'),33);
+    await until('document.querySelector(".hands-panel")?.innerText.includes("30.0 fps")');
+    await send('Input.dispatchKeyEvent',{type:'keyDown',code:'KeyC',key:'c',windowsVirtualKeyCode:67});
+    await delay(150);
+    await send('Input.dispatchKeyEvent',{type:'keyUp',code:'KeyC',key:'c',windowsVirtualKeyCode:67});
+    await delay(150);
+    assert.deepEqual(controls.filter(c=>c.kind==='clutch').slice(-3).map(c=>c.enabled),[false,true,false]);
+  }
   for (const [w,h] of [[1050,720],[1440,900]]) {
     win.setContentSize(w,h);
     await until(`innerWidth===${w} && innerHeight===${h}`);
     await delay(900);
-    await capture('sandbox-'+w);
+    await capture((hands?'hands-':'sandbox-')+w);
   }
+  if (tracker) { clearInterval(frames); tracker.end(); }
   if (process.argv.includes('--layout-only')) return;
   // Retract to free space. Contact would invalidate a pure frame/scale measurement.
   const key = type => send('Input.dispatchKeyEvent',{type,code:'KeyS',key:'s',windowsVirtualKeyCode:83,nativeVirtualKeyCode:83});
@@ -93,4 +123,5 @@ async function exercise(win) {
 }
 app.once('browser-window-created',(_,win)=>win.webContents.once('did-finish-load',()=>
   exercise(win).then(()=>app.exit(0),fail)));
+app.on('quit',()=>fs.rmSync(temp,{recursive:true,force:true}));
 require('./main.cjs');

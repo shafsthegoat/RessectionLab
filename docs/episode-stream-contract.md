@@ -1666,7 +1666,7 @@ pnpm --dir desktop build
 pnpm --dir desktop start --case "/absolute/path/to/prepared.ressectionlab" --sandbox --hand-sources "/tmp/rl-hands-$$"
 ```
 
-The desktop creates that private directory (0700) and two Unix stream sockets,
+The desktop creates that private directory (0700) with two motion sockets,
 `left.sock` and `right.sock`. The directory must be absent, with a short path
 on a local filesystem supporting Unix sockets. The sockets never listen on a
 network interface. This option is off by default. Only connect trusted local
@@ -1734,6 +1734,14 @@ on a prepared start with the right instrument visible and room to retract.
 The hidden window measures the drawn displacement for a 30 mm rightward
 desk motion at 50 Hz, 3:1 and 15 mm/s. The error must be at most 0.5 mm.
 Keep the captures and receipt private.
+
+The third local socket, `hands.sock`, has a single tracker peer. The tracker
+sends [status and geometry](../desktop/src/hands-protocol.ts) as JSON Lines
+up to 16 KiB, with 21 desk landmarks per observed hand and confidence. The
+[broker](../desktop/electron/hands-telemetry.cjs) drops stale frames and
+disconnects on malformed data. Only the focused page sends named tracker
+controls on this connection. No camera images, paths, tool choices or
+engine calls cross it. Tracking and tool ownership are separate.
 
 [Transport](../desktop/electron/sandbox-hand-sources.cjs) ·
 [Page bridge](../desktop/electron/sandbox-hand-stream.cjs) ·

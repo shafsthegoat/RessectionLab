@@ -17,6 +17,8 @@ here is clinical validation.
 
 [Phase 0](../episode-stream-contract.md#two-local-hand-sources) · On December 30 the 49.93 Hz socket check moved the drawn right tool 10.00 mm screen-right for 30 mm on the desk at 3:1. Private receipts are in `qc/hands-in-sandbox-20261230/phase0/drive1/` on the [local drive](../local-storage-ledger.md).
 
+[Phase 1](../../tracker/README.md) · The intact PTNT_9458 v3d start showed two synthetic hands at 1050 × 720 and 1440 × 900. See `phase1/intact1/`. The physical test, latency, jitter and live camera performance remain unmeasured.
+
 ## Integration checks
 
 The [desktop workflow](../desktop-workflow.md#sandbox-open-a-prepared-patient-and-operate)

@@ -145,6 +145,27 @@ Choose **Withdraw tool**, then **Save** to write the practice episode to its own
 
 The [local storage ledger](local-storage-ledger.md) locates the frozen sources, recordings, state checks and measured response times. [Recreate the cranial control](#reproduce-continuous-rehearsal).
 
+### Hands in Sandbox
+
+Choose **Hands** in the rail to use the current Sandbox episode with tracked
+pens. For device input, launch with `--hands --hand-sources DIR` and connect
+the [external tracker](../tracker/README.md#install-and-run). Use the
+[calibration steps](../tracker/README.md#print-and-calibrate) before operating.
+Choose the intended hand and instrument, Bring it into view and start with
+power off. At 3:1, 30 mm across the desk requests 10 mm across the view.
+The translucent hands show estimates. A faint target appears when the selected
+instrument falls more than 1 mm behind its request. The solid tool shows the
+engine result. Hide hands over tool tips keeps the working ends visible.
+
+Hold C to freeze both tools and reposition. Release to take fresh neutral
+positions. On the selected hand Space applies while held, G requests a take or
+release and X requests extraction. Press Escape to stop, then press and
+release C to re-anchor. A tracking gap ends motion and power but leaves a
+mechanical hold intact. Changing back to Sandbox removes the overlay and
+stops tracker control. [Record and replay](../tracker/README.md#recording-and-replay)
+use local, time-stamped inputs. The [socket contract](episode-stream-contract.md#two-local-hand-sources)
+defines the physical frame.
+
 ### Sandbox: open a prepared patient and operate
 
 **Sandbox** opens a prepared case for free operation. Both hands are available immediately, and the simulation keeps
