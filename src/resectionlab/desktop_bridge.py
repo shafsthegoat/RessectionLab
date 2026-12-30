@@ -2334,7 +2334,9 @@ class BridgeRuntime:
                 if operation == "surgicalEpisode":
                     from .surgical_live_loop import EpisodeRunner
                     _keys(copied_args, {"caseHash", "expectedStateId", "expectedEpisodeId", "practiceHistory", "realTime",
-                                        "maxWallSeconds", "stateStream", "sandbox", "cavityWall", "poseLaneVersion"})
+                                        "maxWallSeconds", "stateStream", "sandbox", "cavityWall", "poseLaneVersion", "vesselCells"})
+                    if "vesselCells" in copied_args and type(copied_args["vesselCells"]) is not bool:
+                        raise ValueError("vesselCells must be boolean")
                     sandbox = copied_args.pop("sandbox", False)
                     if "poseLaneVersion" in copied_args and (type(copied_args["poseLaneVersion"]) is not int or
                                                               copied_args["poseLaneVersion"] != 1):

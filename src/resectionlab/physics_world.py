@@ -805,7 +805,9 @@ def ultrasonic_numbers(engine):
             'defaultAmplitude': float(profile['defaultAmplitude']),
             'defaultAspiration': float(profile['defaultAspiration']),
             'ultrasonicStrokeMm': float(declaration['tipStrokeMm']),
-            'suctionDrawMm': float(declaration['suctionDrawMm'])}
+            'suctionDrawMm': float(declaration['suctionDrawMm']),
+            # F2: the rinse around the tip reaches the fluid ledger (physics/fluid_instruments.hpp). Declared with vesselRevision.
+            **({'coaxialIrrigationMlPerMin': float(profile['defaultIrrigationMlPerMinute'])} if vessel_revision() else {})}
 
 
 # --- unit P3a: weight (physics/soft.hpp WEIGHT, physics/rigid.hpp) ----------------------------------------------------
@@ -1364,6 +1366,46 @@ FLUID_PARAMETERS = {
                                   'groups rise less steeply, so with exponent 1 a 1 mm vessel would deliver 3.2 times '
                                   'more (uncertainty)'),
 }
+# Vessels that deform (physics/vessels.hpp). Opt-in: ``RESECTIONLAB_NATIVE_VESSELS=1`` declares ``vesselRevision`` 1 in a new scene.
+# Without it a scene, its digest and its recordings are what they were.
+VESSELS_ENV = 'RESECTIONLAB_NATIVE_VESSELS'
+VESSEL_PARAMETERS = {
+    'vesselRevision': (1., 'F2: vessels are chains of 2 mm steps with a wall, a bed and stumps (physics/vessels.hpp)'),
+    'veinModulusMPa': (6.43, 'verified (review table): human bridging vein, Monson, 6.43 +- 3.44 MPa; range of the review 6.4-30.7 '
+                             '(Famaey et al., Structural and mechanical characterisation of bridging veins, Table 3)'),
+    'veinWallMm': (.05, 'verified (review table): bridging vein wall 0.05 +- 0.02 mm (Lee); range 0.03-0.12 (Famaey Table 1); at most '
+                        'a quarter of the calibre'),
+    'arteryModulusMPa': (25.7, 'derived: cerebral arteries bear about twice the stress of veins at half the stretch at failure '
+                               '(Monson 2003, PMID 12751292, abstract), so four times the vein\'s modulus'),
+    'arteryWallRatio': (.1, ASSUMED + ': wall over calibre of a pial artery'),
+    'wallPoissonRatio': (.45, ASSUMED + ': nearly incompressible wall'),
+    'tearStretchVein': (1.51, 'verified (abstract): ultimate stretch of human parasagittal bridging veins 1.51 +- 0.24, independent of '
+                              'rate (Lee and Haut 1989, PMID 2808439)'),
+    'tearStretchEntry': (1.25, 'verified (review table): specimens that include the junction with the sinus part at 25 +- 8 % (Delye '
+                               '2006, PMID 17311180); 29.8 +- 13.3 % in Monea 2014 (PMID 24463477)'),
+    'tearStretchArtery': (1.25, 'derived: half the vein\'s strain at failure (Monson 2003, PMID 12751292, abstract)'),
+    'vesselBedNPerMm3': (.0126, ASSUMED + ': the pia-arachnoid normal traction modulus of soft.hpp (Benko 2021, PMID 34020233) taken '
+                                'for a vessel\'s bed, all round its touching area'),
+    'sinusCalibreMm': (3.5, ASSUMED + ': a venous label this wide or wider is a dural sinus: held by dura and bone, rigid'),
+    'venousReferenceFlowMlPerMin': (232., 'verified (abstract): superior sagittal sinus flow 232 +- 75 mL/min in 20 healthy adults (de '
+                                          'Boorder 2004, PMID 15131315); NOT MEASURED in this patient'),
+    'venousReferenceCalibreMm': (6.2, 'the calibre that flow is taken for: this patient\'s sinus is up to 6.2 mm wide on the scan'),
+    'venousCalibreExponent': (3.5, ASSUMED + ': Q proportional to d^n through that sinus and 1.1 cm/s in 0.6-2 mm cortical veins (Driver '
+                                   '2020, PMC7214844); a 2.4 mm vein carries 8 mL/min, plausible range 3 (velocity alone) to 13.5 (n = 3)'),
+    'venousStumpRiseMmHg': (9.5, 'verified (abstract): rise of the pressure upstream of an occluded cortical vein, mean over 29 '
+                                 'hemispheres of dogs, groups 5.5, 7.7, 11.2 and 16.4 mmHg (Yoshimoto 1997, PMID 9120634); human NOT MEASURED'),
+    'sinusOutletDropMmHg': (2., ASSUMED + ': pressure from the site to the unseen outflow of the sinus at its normal flow; it limits what '
+                                'runs back out of an opened sinus'),
+}
+
+
+def vessel_revision():
+    value = os.environ.get(VESSELS_ENV, '0')
+    if value not in ('0', '1'):
+        raise ValueError(f'{VESSELS_ENV} must be 0 or 1')
+    return int(value)
+
+
 VESSEL_KINDS = {'artery': 1, 'vein': 2, 'sinus': 2}
 
 
@@ -1392,11 +1434,23 @@ def fluid_input(engine):
             numbers[f'heartToSite{axis}Mm'] = float(value)
     spacing = np.linalg.norm(np.asarray(scene.affine, float)[:3, :3], axis=0)
     voxel = float(abs(np.linalg.det(np.asarray(scene.affine, float)[:3, :3])))
+    traced = {}
+    if vessel_revision():
+        numbers.update({key: float(value) for key, (value, _) in VESSEL_PARAMETERS.items()})
+        provenance.update({key: text for key, (_, text) in VESSEL_PARAMETERS.items()})
+        # A vein traced on the patient's scan brings its own calibre (the median over its stations).
+        for branch in (scene.properties.get('corticalVeinEstimateV1') or {}).get('branches', ()):
+            traced[str(branch['name'])] = float(np.median(branch['diameterMm']))
+            provenance[f'calibre:{branch["name"]}'] = 'measured on this patient\'s contrast scan by one reader, unreviewed (corticalVeinEstimateV1)'
+    names = {int(region['id']): str(region.get('name', '')) for region in scene.regions}
+    flat = np.asarray(scene.labels).reshape(-1) if traced else None
     segments = []
     for row in profile.get('segments') or ():
         cells = np.unique(np.concatenate([np.arange(start, start + count, dtype=np.int64)
                                           for start, count in row['runs']]))
         calibre = float((row.get('calibreMm') or {}).get('medialMedian') or spacing.min())
+        if traced:
+            calibre = traced.get(names.get(int(flat[cells[0]]), ''), calibre)
         segments.append({'id': str(row['id']), 'kind': VESSEL_KINDS.get(row.get('kind'), 0), 'calibreMm': calibre,
                          'lengthMm': max(calibre, len(cells) * voxel / (math.pi * calibre ** 2 / 4.)), 'cells': cells})
     labels = {}

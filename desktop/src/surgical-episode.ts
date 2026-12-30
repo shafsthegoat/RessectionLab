@@ -1161,7 +1161,7 @@ const FIELD_PIAL=1,FIELD_REMOVED=2,FIELD_MOVED=3,FIELD_DEFORMATION=4,FIELD_FLUID
  * native name as `NativeRows` (ascending keys and their rows, a read-only snapshot the renderer may keep). */
 export const nativeFamilyFields=[[8,'fluidSpeciesV1'],[9,'woundsV1'],[10,'coagulationV1'],[11,'rigidBodies'],
   [12,'detachedCells'],[13,'temperatureV1'],[14,'fluidLedgerV1'],[15,'injuryV1'],[16,'releasedInstrumentsV1'],
-  [17,'bodyCellsV1'],[18,'crumbsV1'],[19,'looseLedgerV1'],[20,'startIslandsV1'],[21,'staysV1'],[22,'softNodesV1'],[23,'softPiecesV1']] as const;
+  [17,'bodyCellsV1'],[18,'crumbsV1'],[19,'looseLedgerV1'],[20,'startIslandsV1'],[21,'staysV1'],[22,'softNodesV1'],[23,'softPiecesV1'],[24,'vesselDisplacementV1']] as const;
 export interface NativeRows {keys:Int32Array;rows:Float64Array|Uint32Array;width:number}
 export const episodeStaleFields={
   materialBoundaryV1:'Cavity wall', cusaV4:'Sub-cell removal', vesselBleedingV1:'Bleeding', fluidBodiesV2:'Fluid bodies',

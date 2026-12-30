@@ -1059,6 +1059,11 @@ Under `RESECTIONLAB_NATIVE_STAY=4` a new line records `stayRestRevision=2` on th
 Its initial tip-to-bite distance is slack. Pulling stretches the line under the same force, purchase
 and failure limits used after taking it back from the arm. Earlier recordings retain their initial pull.
 
+Native FIELD 24 `vesselDisplacementV1` carries three float64 RAS offsets in millimetres per vessel cell.
+A native stream consumer may request it with `vesselCells: true`. The desktop uses the existing vessel
+display. The opt-in native model is for replay and synthetic physics checks. It does not provide a
+verified moving vessel surface in the viewer.
+
 Native FIELD 23 `softPiecesV1` and FIELD 22 `softNodesV1` are the soft solver's own field, of the regions that declare
 `drawnElements` (the scalp of `RESECTIONLAB_NATIVE_SCALP_LAW=2` and `3`). They are display only: not state and not in a digest.
 Keys are stable slots with the region's index above bit 24 (1 scalp, 2 dura). A piece is 25 u32: the place of its element

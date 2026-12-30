@@ -184,6 +184,8 @@ public:
     void cancel_steer(World& world, int slot);
     // The tool's actual pose (the command when the hand is not tracked).
     Pose tool_pose(const Hand& hand, int slot) const;
+    // A yielding vessel's push on a hand's tool this tick (vessels.hpp), after the tissue's: the hand gives way to both next tick.
+    void add_reaction(int slot, Vec3 force);
     // The source cells of the exposure bodies moved off rest, at their posed centres (fresh world). movedBodyRevision 3 also
     // lets a turn leave them; 2 is the law's first day.
     struct MovedCell { Vec3 centre; std::int64_t cell = 0; };

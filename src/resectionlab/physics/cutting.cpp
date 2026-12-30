@@ -14,6 +14,7 @@
 #include "pool.hpp"
 #include "rigid.hpp"
 #include "soft.hpp"
+#include "vessels.hpp"
 #include "tools.hpp"
 
 namespace resectionlab::physics {
@@ -575,6 +576,15 @@ std::vector<Cutting::Point> Cutting::gather(World& world, const std::vector<std:
     }
     std::sort(cells.begin(), cells.end());
     cells.erase(std::unique(cells.begin(), cells.end()), cells.end());
+    // Cells of a yielding vessel are met where it now lies (vessels.hpp), and searched for as far as it has moved.
+    const auto* vessels = world.find<Vessels>();
+    if (vessels) {
+        std::vector<std::int64_t> near;
+        for (const auto& [a, b] : segments) vessels->cells_near(a, b, reach + cellReach, near);
+        for (auto cell : near) if (grid.mask(cell) && grid.owner(cell) == 0) cells.push_back(cell);
+        std::sort(cells.begin(), cells.end());
+        cells.erase(std::unique(cells.begin(), cells.end()), cells.end());
+    }
     // Which soft region (if any) holds each cell actively.
     std::vector<int> regionOf(cells.size(), -1);
     if (soft)
@@ -591,7 +601,7 @@ std::vector<Cutting::Point> Cutting::gather(World& world, const std::vector<std:
             }
         }
     std::vector<Point> out;
-    if (!serialGather_) {
+    if (!serialGather_ && !vessels) {
         // A cell owns a disjoint output interval. A prefix sum fixes the
         // original (cell, sub-sample) order regardless of task completion.
         struct Slice { std::uint64_t mask; std::size_t start; };
@@ -632,9 +642,10 @@ std::vector<Cutting::Point> Cutting::gather(World& world, const std::vector<std:
         std::vector<std::vector<Vec3>> softRest(gids.size());
         for (std::size_t n = 0; n < cells.size(); ++n) {
             const auto bits = grid.mask(cells[n]);
+            const Vec3 moved = vessels ? vessels->shift(cells[n]) : Vec3{};
             for (int sub = 0; sub < GRID_SAMPLES; ++sub) {
                 if (!(bits >> sub & 1u)) continue;
-                const Vec3 p = grid.sample_centre(cells[n], sub);
+                const Vec3 p = vessels ? grid.sample_centre(cells[n], sub) + moved : grid.sample_centre(cells[n], sub);
                 if (regionOf[n] >= 0) {
                     softIndex[static_cast<std::size_t>(regionOf[n])].push_back(out.size());
                     softRest[static_cast<std::size_t>(regionOf[n])].push_back(p);
