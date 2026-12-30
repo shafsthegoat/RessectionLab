@@ -519,6 +519,12 @@ contact wherever it falls in the take, and fails if a contact on bone printed no
 the angle changed by more than the tilt keys held between two looks allow. It does not steer
 the operator and asks for no particular order of touches.
 
+**Craniotome footplate.** Set `RESECTIONLAB_NATIVE_FOOTPLATE=2` for a new scene with
+the long router to record `footplateRevision=2` and the assumed guard geometry from
+[the instrument profile](../../src/resectionlab/surgical_tool_profiles.py). The default router
+keeps its original foot. The [shape check](../../tests/test_physics_bone.py) uses `-k footplate`.
+The check covers the declared parts. Tissue clearance during an opening remains unverified.
+
 **Bone punch in Sandbox.** With `RESECTIONLAB_NATIVE_BONE_PUNCH=1` a new native scene adds
 the Kerrison punch to the Bone tray. The saved instrument carries `biteRevision=1`,
 the assembly and the capacity parameters. Its fixed foot projects along local +X. Q/E roll

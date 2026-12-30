@@ -967,6 +967,18 @@ def _long_router():
     return pw._instrument_input(engine, 'craniotome', OPERATIVE_TOOLS['craniotome'])
 
 
+def test_footplate_is_an_opt_in_router_shape(monkeypatch):
+    monkeypatch.delenv('RESECTIONLAB_NATIVE_FOOTPLATE', raising=False)
+    original = _long_router()
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_FOOTPLATE', '2')
+    guarded = _long_router()
+    assert 'footplateRevision' not in original
+    assert original['toolShape']['profileId'] == 'craniotome_router'
+    assert guarded['footplateRevision'] == 2
+    assert guarded['toolShape']['profileId'] == 'craniotome_dura_guard'
+    assert sum(part['role'] == 'guard-foot' for part in guarded['toolShape']['parts']) == 6
+
+
 def _backed_table(monkeypatch, tool_id, *, compliant=True, strength=7., contact=2, shoe=2):
     """4 mm plate with no empty cells above its 1 mm bed. The edge at x=9.5 is open to air."""
     from types import SimpleNamespace

@@ -1220,6 +1220,7 @@ class NativeEpisodeRunner:
                      os.environ.get('RESECTIONLAB_NATIVE_BURR_FACE', '1'),
                      os.environ.get('RESECTIONLAB_NATIVE_BONE_PUNCH', '0'),
                      os.environ.get('RESECTIONLAB_NATIVE_ROUTER_SHOE', '1'),
+                     os.environ.get('RESECTIONLAB_NATIVE_FOOTPLATE', '1'),
                      os.environ.get('RESECTIONLAB_NATIVE_SHOE_LEAD', '1'),
                      support, json.dumps(vessel_ties, sort_keys=True) if vessel_ties else None,
                      os.environ.get('RESECTIONLAB_NATIVE_PROJECTION', '4'), os.environ.get('RESECTIONLAB_NATIVE_FAILURE', ''),
