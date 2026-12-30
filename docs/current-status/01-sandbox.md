@@ -118,8 +118,8 @@ Apple M2 Pro 16 GB, the prepared exposure of PTNT_9458, default app, ordinary ke
 the hand card's readings from `shaf/sandbox-win-clearance` were laid over the run copy (`ad261b28`, and the working-space speed-up and flat rim of
 `6ec43ce6` and `ddab82d8`); they change no physics. That branch was merged after these runs (`82477c12`). Other work used the machine that morning: every session quoted kept the live rate unless it says otherwise, and the
 180 s run is indicative. Rows that still rest on the build before (`85ffc195`, native `eb493522…`, runs of December 24 and 25, both window sizes) say so.
-Films, the comparison cut, the four reviews, the independent check's tables and receipts are on the owner's drive under `Dec 26 Sandbox materials/` and `qc/sandbox-20261222/`,
-and local under `testcases/outputs/sandbox-20261222/lead/` ([storage ledger](../local-storage-ledger.md)).
+Films, the comparison cut, the four reviews, the independent check's tables and receipts are on the owner's drive under `Dec 26 Sandbox materials/` and `qc/sandbox-20261222/`.
+The local notes are under `testcases/outputs/sandbox-20261222/lead/`. The [storage ledger](../local-storage-ledger.md) points to the archive of the larger run files.
 
 | Outcome | Target | State | Evidence |
 | --- | --- | --- | --- |
