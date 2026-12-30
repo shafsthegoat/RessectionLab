@@ -435,6 +435,16 @@ of the **entire** run, including stalls and catch-up. It includes the cost of
 replay bookkeeping. For the native target, check 39.6–40.4 Hz and a tick p95
 of at most 25 ms. This does not measure desktop interaction or rendering.
 
+For a separate accuracy run, add `--audit-states 4661 4840` to both
+unpaced capture commands and compare them with `--against`. The range
+uses one-based ticks and includes both endpoints. Each tick in the range
+gets two SHA-256 digests. One covers the full native archive. The other
+covers both hands' total and soft force and torque vectors, each region's
+anatomy and layer force totals and each reported contact normal force
+in row order, in double precision. The comparison reports the first
+disagreement, including one that disappears by the end of the session.
+It excludes timing because serializing a world can affect the next tick.
+
 The [contact tests](../../tests/test_physics_contact.py) exercise thin layers
 across 64-bit mask boundaries and check candidate counts, sample origins and
 forces through movement, cuts and restores. The [soft tissue tests](../../tests/test_physics_soft.py) compare the

@@ -3,6 +3,7 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -90,6 +91,46 @@ def test_model_counts_catch_up_after_a_slow_first_tick(tmp_path):
     assert pair['baseline']['modeledWorstAny10sTicksPerSecond'] == 40.
     assert pair['baseline']['modeledFastestAny10sTicksPerSecond'] == 41.
     assert pair['candidate']['modeledFastestAny10sTicksPerSecond'] == 40.3
+
+
+def test_state_audit_uses_archive_bytes_and_full_precision_reactions():
+    hand = {k: (1., 0., 0.) for k in ('forceN', 'torqueNmm', 'softForceN', 'softTorqueNmm')}
+    region = dict(contactForces=[.2, 0.], anatomyForceN=1., layerForceN=.1)
+    world = SimpleNamespace(snapshot=lambda: b'world', contact=SimpleNamespace(hand=lambda slot: hand),
+                            soft=SimpleNamespace(report=lambda name: region))
+    original = trace.state_audit(world, ['brain'])
+    region['contactForces'][1] = -0.
+    assert trace.state_audit(world, ['brain'])['reactions'] != original['reactions']
+    region['contactForces'][1] = 0.
+    hand['softTorqueNmm'] = (1., 0., 1e-20)
+    assert trace.state_audit(world, ['brain'])['reactions'] != original['reactions']
+    world.snapshot = lambda: b'World'
+    assert trace.state_audit(world, ['brain'])['archive'] != original['archive']
+
+
+def test_compare_state_audits_checks_transient_changes_and_excludes_timings(tmp_path):
+    data = dict(contact_report('base', [3., 4., 5.]), auditStates=[1, 2])
+    for row in data['perTick'][:2]:
+        row['stateAudit'] = {'archive': 'a' * 64, 'reactions': 'b' * 64}
+    baseline = write(tmp_path / 'before.json', data)
+    candidate = tmp_path / 'after.json'
+    data['build'] = 'new'
+    pair = budget.compare(baseline, write(candidate, data))
+    assert pair['auditedTicks'] == 2 and pair['checkedTicks'] == 3
+    assert 'speedup' not in pair
+    with pytest.raises(ValueError, match='state audits'):
+        budget.analyze([candidate])
+    with pytest.raises(ValueError, match='state audits'):
+        budget.compare(baseline, candidate, (2, 3))
+    for key in ('archive', 'reactions'):
+        audit = data['perTick'][0]['stateAudit']
+        original, audit[key] = audit[key], 'c' * 64
+        with pytest.raises(ValueError, match=f'tick 1: {key} digest differs'):
+            budget.compare(baseline, write(candidate, data))
+        audit[key] = original
+    del data['perTick'][1]['stateAudit']
+    with pytest.raises(ValueError, match='tick 2: missing'):
+        budget.compare(baseline, write(candidate, data))
 
 
 def test_compare_overlapping_solves_uses_wall_time_and_inclusive_ticks(tmp_path):

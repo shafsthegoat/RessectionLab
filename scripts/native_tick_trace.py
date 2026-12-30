@@ -40,6 +40,7 @@ CG, rounds, iterations, elements, pieces, nodes, active contacts, whether the re
 from that snapshot; ``--repeat N`` replays N times and reports the per-statistic medians.
 ``--pace`` releases recorded commands and ticks at the recording's clock rate and measures wall time
 through publication. Overruns carry forward. This includes replay bookkeeping and excludes the UI.
+``--audit-states FIRST LAST`` hashes each archive and its contact reactions in a separate accuracy run.
 ``--contact-history FIRST LAST`` includes every contact round and CG residual for that inclusive tick range.
 The trace includes the active rows after each round, changes in sample occupancy per tick, and PCG coefficients
 by component (alpha and incoming beta) for estimating extremal Ritz values. Use a separate run for timings.
@@ -549,8 +550,27 @@ def wait_for_tick(origin, revision, rate):
         time.sleep(delay)
 
 
+def state_audit(world, regions):
+    """Cover the archive and the reported reactions that are transient between ticks."""
+    import hashlib
+    import struct
+
+    reactions = hashlib.sha256()
+    if world.contact is not None:
+        for slot in ('left', 'right'):
+            hand = world.contact.hand(slot)
+            for key in ('forceN', 'torqueNmm', 'softForceN', 'softTorqueNmm'):
+                reactions.update(struct.pack('<3d', *hand[key]))
+    for name in regions:
+        report = world.soft.report(name)
+        forces = report['contactForces']
+        reactions.update(struct.pack('<ddQ', report['anatomyForceN'], report['layerForceN'], len(forces)))
+        reactions.update(struct.pack(f'<{len(forces)}d', *forces))
+    return {'archive': hashlib.sha256(world.snapshot()).hexdigest(), 'reactions': reactions.hexdigest()}
+
+
 def replay_once(recording, workers=4, permute=False, restore_at=None, detail=True, override=None, audit=False,
-                metadata=None, contact_history=None, audit_inversions=False, pace=False):
+                metadata=None, contact_history=None, audit_inversions=False, pace=False, audit_states=None):
     """Replay one recorded episode and return (ticks, final digest, recorded digest, final archive)."""
     import pickle
     from resectionlab import physics_world
@@ -590,6 +610,8 @@ def replay_once(recording, workers=4, permute=False, restore_at=None, detail=Tru
     if metadata is not None:
         if pace:
             metadata['paced'] = True
+        if audit_states:
+            metadata['auditStates'] = list(audit_states)
         metadata['rateHz'] = rate
         metadata['solverRevision'] = world.soft.parameters['solverRevision'] if world.soft is not None else None
         metadata['failureRevision'] = world.soft.parameters.get('failureRevision', 1) if world.soft is not None else None
@@ -646,6 +668,8 @@ def replay_once(recording, workers=4, permute=False, restore_at=None, detail=Tru
                'removed': sum(int(o.get('removedSubSamples') or 0) for o in result.get('outcomes', ()))}
         if pace:
             row['completedMs'] = completed
+        if audit_states and audit_states[0] <= revision + 1 <= audit_states[1]:
+            row['stateAudit'] = state_audit(world, regions)
         if trace and world.grid is not None:
             # A cut on this tick can expose new contact samples for the next.
             cells, masks = world.grid.edited()
@@ -719,6 +743,8 @@ def replay_once(recording, workers=4, permute=False, restore_at=None, detail=Tru
                     row['bodies'] = bodies
                     row['rigidStalls'] = world.rigid.contacts()['stalls']
         ticks.append(row)
+    if audit_states and audit_states[1] > len(ticks):
+        raise SystemExit(f'--audit-states ends after the last tick ({len(ticks)})')
     return ticks, world.digest(), meta['finalDigest'], world.snapshot()
 
 
@@ -774,7 +800,7 @@ def summarize_replay(ticks):
 
 
 def run_replay(recording, workers, permute, restore_at, repeat, rebaseline=None, override=None, audit=False,
-               contact_history=None, audit_inversions=False, pace=False):
+               contact_history=None, audit_inversions=False, pace=False, audit_states=None):
     from resectionlab import physics_world
     build = (physics_world.receipt() or {}).get('binarySha256')
     runs = []
@@ -783,7 +809,7 @@ def run_replay(recording, workers, permute, restore_at, repeat, rebaseline=None,
     for _ in range(max(1, repeat)):
         ticks, digest, recorded, final = replay_once(recording, workers, permute, restore_at, override=override,
                                                      audit=audit, metadata=metadata, contact_history=contact_history,
-                                                     audit_inversions=audit_inversions, pace=pace)
+                                                     audit_inversions=audit_inversions, pace=pace, audit_states=audit_states)
         sections = archive_sections(final)
         ok, differing, extra = compare_sections(sections_expected, sections)
         runs.append({'ticks': ticks, 'digest': digest, 'summary': summarize_replay(ticks), 'sections': sections,
@@ -900,6 +926,8 @@ def main(argv=None):
     parser.add_argument('--repeat', type=int, default=1, help='--replay: replays (medians reported)')
     parser.add_argument('--contact-history', type=int, nargs=2, metavar=('FIRST', 'LAST'),
                         help='--replay: record active-set, impact and CG histories over inclusive tick numbers')
+    parser.add_argument('--audit-states', type=int, nargs=2, metavar=('FIRST', 'LAST'),
+                        help='--replay: hash each archive and contact reactions over an inclusive tick range')
     parser.add_argument('--audit-inversions', action='store_true',
                         help='--replay: count nonpositive Gauss determinants in each committed soft region after timing')
     parser.add_argument('--audit-penetration', action='store_true',
@@ -917,9 +945,12 @@ def main(argv=None):
             action.choices = (*action.choices, 'atomic-4', 'atomic-5', 'atomic-6', 'atomic-7', 'coupling-2',
                               'coupling-1-atomic-5', 'coupling-2-atomic-5', 'coupling-3-atomic-5')
     args = parser.parse_args(argv)
-    if args.pace and (not args.replay or args.repeat != 1 or args.restore_at is not None or args.contact_history
-                      or args.audit_penetration or args.audit_inversions or args.law_override or args.rebaseline):
-        parser.error('--pace requires one unmodified --replay without audits, contact tracing or restore')
+    if (args.pace or args.audit_states) and (not args.replay or args.repeat != 1 or args.restore_at is not None
+            or args.contact_history or args.audit_penetration or args.audit_inversions or args.law_override
+            or args.rebaseline or (args.pace and args.audit_states)):
+        parser.error('--pace and --audit-states each require a separate, unmodified, single --replay')
+    if args.audit_states and not 1 <= args.audit_states[0] <= args.audit_states[1]:
+        parser.error('--audit-states requires 1 <= FIRST <= LAST')
     if args.audit_inversions and not args.replay:
         parser.error('--audit-inversions requires --replay')
     if args.contact_history and (not args.replay or not 1 <= args.contact_history[0] <= args.contact_history[1]):
@@ -928,7 +959,7 @@ def main(argv=None):
         parser.error('--release requires --native without --replay')
     if args.replay:
         report = run_replay(args.package, args.workers, args.permute, args.restore_at, args.repeat, args.rebaseline, args.law_override,
-                            args.audit_penetration, args.contact_history, args.audit_inversions, args.pace)
+                            args.audit_penetration, args.contact_history, args.audit_inversions, args.pace, args.audit_states)
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(json.dumps(report, indent=1))
         print(json.dumps({k: report[k] for k in ('matches', 'lawOverride', 'determinism', 'exactDigest', 'differingSections', 'extraSections',

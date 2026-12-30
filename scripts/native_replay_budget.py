@@ -187,9 +187,21 @@ def receipt(path):
     rows = report['perTick']
     if not isinstance(rows, list) or not rows:
         raise ValueError('expected nonempty perTick rows')
+    audit = report.get('auditStates')
+    if 'auditStates' in report and (report.get('paced') or not isinstance(audit, list) or len(audit) != 2
+                                    or not 1 <= count(audit[0]) <= count(audit[1]) <= len(rows)):
+        raise ValueError('invalid state audit interval or pacing')
     for index, row in enumerate(rows, 1):
         if count(row['tick']) != index:
             raise ValueError(f'expected contiguous perTick rows starting at 1, found {row["tick"]} at row {index}')
+        if audit and audit[0] <= index <= audit[1]:
+            hashes = row.get('stateAudit', {})
+            for key in ('archive', 'reactions'):
+                digest = hashes.get(key)
+                if not isinstance(digest, str) or len(digest) != 64 or any(c not in '0123456789abcdef' for c in digest):
+                    raise ValueError(f'tick {index}: missing or invalid {key} digest')
+        elif 'stateAudit' in row:
+            raise ValueError(f'tick {index}: unexpected state audit')
     return report, (build, workers, permute)
 
 
@@ -205,7 +217,7 @@ def compare(before, after, ticks=None):
         raise ValueError('different workers or task orders')
     if flag(baseline.get('paced', False)) != flag(candidate.get('paced', False)):
         raise ValueError('different pacing')
-    for key in ('recording', 'expectedDigest', 'failureRevision', 'sheetRevision', 'couplingRevision'):
+    for key in ('recording', 'expectedDigest', 'failureRevision', 'sheetRevision', 'couplingRevision', 'auditStates'):
         if baseline.get(key) != candidate.get(key):
             raise ValueError(f'different {key}')
     n = len(baseline['perTick'])
@@ -233,6 +245,22 @@ def compare(before, after, ticks=None):
     for a, b in zip(baseline['perTick'], candidate['perTick']):
         if decisions(a) != decisions(b):
             raise ValueError(f'tick {a["tick"]}: removal, contact or solve history differs')
+        if 'stateAudit' in a:
+            for key in ('archive', 'reactions'):
+                if a['stateAudit'][key] != b['stateAudit'][key]:
+                    raise ValueError(f'tick {a["tick"]}: {key} digest differs')
+
+    if 'auditStates' in baseline:
+        if ticks is not None:
+            raise ValueError('state audits cannot be used for --ticks timing')
+        first, last = baseline['auditStates']
+        return {
+            'schema': 'resectionlab.native-state-comparison.v1',
+            'recording': baseline['recording'], 'digest': baseline['expectedDigest'],
+            'workers': workers, 'permute': permute, 'checkedTicks': n,
+            'firstTick': first, 'lastTick': last, 'auditedTicks': last - first + 1,
+            'baselineBuild': baseline['build'], 'candidateBuild': candidate['build'],
+        }
 
     def times(report):
         rows = report['perTick'][first - 1:last]
@@ -328,6 +356,8 @@ def analyze(paths):
     for path in paths:
         try:
             report, configuration = receipt(path)
+            if 'auditStates' in report:
+                raise ValueError('use --against for state audits')
             if report.get('paced'):
                 raise ValueError('use --against for paced receipts')
             if settings is not None and configuration != settings:
