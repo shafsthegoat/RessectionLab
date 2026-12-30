@@ -62,7 +62,7 @@ def sphere(R):
 
 
 def scene_of(size, *, spacing=1., cpe=2, young=E, prony=(), tools=(), margin=2, shape_labels=None, alpha=None, contact_revision=1,
-             regions=None, fluid=None):
+             regions=None, fluid=None, extra_region=None):
     """Label 1 (soft, region 'brain') fills a block of ``size`` cells; RAS = (voxel + .5 - margin) * spacing, so the
     block spans [0, size * spacing] mm. ``shape_labels(labels, margin)`` may rewrite the labels (label 2 is bone)."""
     shape = tuple(int(n) + 2 * margin for n in size)
@@ -83,6 +83,8 @@ def scene_of(size, *, spacing=1., cpe=2, young=E, prony=(), tools=(), margin=2, 
                          'tensileTearStrain': 0.}]}   # elastic coupons: no failure law (unit P2b tears above it)
     if contact_revision != 1:
         soft['contactRevision'] = contact_revision
+    if extra_region is not None:
+        soft['regions'].append(extra_region)
     if alpha is not None:
         soft['regions'][0].update(materialLaw='ogden-1', ogdenAlpha=[alpha])
     return native.Scene(labels, affine, regions, list(tools), material, soft, fluid=fluid)
@@ -1091,6 +1093,37 @@ def test_moving_contact_scan_matches_fixed_scan_through_cut_and_restore(monkeypa
         np.testing.assert_array_equal(report['contactForces'], worlds[-1].soft.report('brain')['contactForces'])
         assert worlds[0].contact.hand('right')['softCandidates'] == worlds[-1].contact.hand('right')['softCandidates']
     assert loaded and edited
+
+
+def test_independent_tool_windows_follow_the_same_edits_and_installs(monkeypatch):
+    def layers(lab, margin):
+        lab[margin:-margin, margin:-margin, -margin-1] = 3
+
+    scene = scene_of((28, 16, 12), tools=[dict(id='probe', toolShape=sphere(.75))], shape_labels=layers,
+                     regions=[dict(id=1, material='soft_tissue'), dict(id=2, material='bone'),
+                              dict(id=3, material='membrane')],
+                     extra_region=dict(name='dura', labels=[3], youngPa=[10000.], poissonRatio=NU, cellsPerElement=1))
+    worlds = []
+    for path, workers, reverse in (('soft-serial-follow', 4, False), ('', 1, False), ('', 6, True)):
+        monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', path)
+        w = native.World(scene, hands(right=('probe', (7., 8., 12.7))))
+        w.soft.set_parameters(dict(workers=workers, permuteTasks=reverse, couplingRevision=1))
+        w.contact.set_parameters(dict(regionHalfMm=(5., 5., 4.), recentreMm=1.))
+        move(w, 'right', (21., 8., 12.7), speed=15.)
+        worlds.append(w)
+    installed = set()
+    for tick in range(32):
+        for w in worlds:
+            if tick == 6:
+                w.grid.clear_solid(dict(kind='capsule', a=[11., 8., 10.], b=[11., 8., 12.], radius=.7), None)
+            if tick == 11:
+                w.restore(w.snapshot())
+            w.tick()
+        for region in ('brain', 'dura'):
+            if worlds[0].soft.report(region)['installed']:
+                installed.add(region)
+        assert worlds[0].snapshot() == worlds[1].snapshot() == worlds[2].snapshot(), tick
+    assert installed == {'brain', 'dura'}
 
 
 def test_sparse_tool_cover_crosses_multiple_label_words(monkeypatch):

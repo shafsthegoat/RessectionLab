@@ -698,7 +698,7 @@
 
     std::int64_t maxElements = 8000;
     bool anatomyRings = false, serialAnatomy = false, serialRegions = false;
-    bool sizeLanes = false, coverCells = false;
+    bool sizeLanes = false, coverCells = false, serialFollow = false;
     bool restoreScanOnly = false;
     bool fullRebuild = false, fullRounds = false, powerBounds = false, singleGramSchmidt = false, wakeRows = false, unrelaxedSettle = false;
     bool auditResidual = false;

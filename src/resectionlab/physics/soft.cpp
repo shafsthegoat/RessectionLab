@@ -467,6 +467,7 @@ Soft::Soft(std::shared_ptr<const Scene> scene, const MaterialGrid* grid)
         impl_->anatomyRings = names.find(",soft-anatomy-rings,") != std::string::npos;
         impl_->serialAnatomy = names.find(",soft-serial-anatomy,") != std::string::npos;
         impl_->serialRegions = names.find(",soft-serial-regions,") != std::string::npos;
+        impl_->serialFollow = names.find(",soft-serial-follow,") != std::string::npos;
         impl_->coverCells = names.find(",soft-cover-cells,") != std::string::npos;
         impl_->sizeLanes = names.find(",soft-size-lanes,") != std::string::npos;
         impl_->restoreScanOnly = names.find(",soft-restore-scan-only,") != std::string::npos;
@@ -792,9 +793,9 @@ void Soft::before_hands(World& world, double dt) {
 bool Soft::follow(const MaterialGrid& grid, Vec3 centre, Vec3 half, const std::vector<Capsule>& tools, bool moving,
                   const std::vector<Capsule>& ahead, bool placed, bool swept) {
     impl_->maxElements = params_.maxElements;
-    bool changed = false;
-    for (auto& R : impl_->regions) {
-        if (!moving && R.declared && !R.automatic) continue;
+    const auto follow = [&](Impl::Region& R) {
+        if (!moving && R.declared && !R.automatic) return false;
+        bool changed = false;
         const double start = now_ms();
         // Placement or exchange can jump arbitrarily far and has no previous moving cover.
         if (placed || swept) R.pending = {};
@@ -864,8 +865,26 @@ bool Soft::follow(const MaterialGrid& grid, Vec3 centre, Vec3 half, const std::v
         }
         if (impl_->sync_region(R, grid)) R.pendingTopologyChange = true;
         R.fringeMs += now_ms() - start;
+        return changed;
+    };
+    // The grid and tool paths are fixed for the entire sweep. Each task
+    // owns one region, including its mesh, cover cache and pending install.
+    // Background preparation has a separate queue and does not use run().
+    const auto count = impl_->regions.size();
+    if (impl_->serialFollow || impl_->serialRegions || params_.couplingRevision != 1 ||
+        count < 2 || impl_->pool->workers() < 2) {
+        bool changed = false;
+        for (auto& R : impl_->regions) changed |= follow(R);
+        return changed;
     }
-    return changed;
+    std::vector<std::uint8_t> changed(count);
+    std::vector<std::exception_ptr> errors(count);
+    impl_->pool->run(count, [&](std::size_t i) {
+        try { changed[i] = follow(impl_->regions[i]); }
+        catch (...) { errors[i] = std::current_exception(); }
+    });
+    for (const auto& error : errors) if (error) std::rethrow_exception(error);
+    return std::find(changed.begin(), changed.end(), 1) != changed.end();
 }
 
 void Soft::clear_active(int region) {

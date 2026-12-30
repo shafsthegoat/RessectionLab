@@ -444,7 +444,7 @@ coefficients through an edit and a restore.
 
 ```sh
 .venv/bin/python -m pytest tests/test_physics_soft.py -q -k 'converged_pieces or contact_changes_replay or dense_contact_rank or worker_count_and_task_order or regions_solved_at'
-.venv/bin/python -m pytest tests/test_physics_contact.py -q -k 'moving_contact_scan or sparse_tool_cover'
+.venv/bin/python -m pytest tests/test_physics_contact.py -q -k 'moving_contact_scan or sparse_tool_cover or independent_tool_windows'
 .venv/bin/python -m pytest tests/test_physics_loose_material.py -q -k 'start_islands or vessel_bed'
 ```
 
@@ -457,6 +457,7 @@ select the earlier computations independently.
 | `contact-repeat-axes` | Recompute each tool segment's axis at every sample and evaluate every segment at cell centres. Swept intermediate poses always use their own axes. |
 | `contact-scan-samples` | Walk every bit of the retained 64-sample mask and decode the cell index separately for every retained sample. |
 | `soft-cover-cells` | Scan the tool window one cell at a time with a byte per mark. Sort and deduplicate after every pass. |
+| `soft-serial-follow` | Update the independent regions' tool windows one at a time. Coupled regions always keep that order. |
 | `soft-repeat-ranges` | Search the mesh's sorted element ids at every sample, even within a batch of points in one element. Split pieces and shape weights are always resolved individually. |
 | `soft-serial-gaps` | Interpolate each row's normal displacement serially. Pressure decisions, line-search reductions and reaction sums always use the original order. |
 | `soft-all-components` | Visit every disconnected component even after its own conjugate gradient recurrence stops. Paired and rigid projections always keep the joint solve. |
