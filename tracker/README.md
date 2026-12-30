@@ -48,9 +48,18 @@ The first trial uses the original 15 mm/s command cap. Add
 It is opt-in. Omit the flag or launch both processes with
 `RESECTIONLAB_REFERENCE_PATHS=native-steering-1` to use the original law.
 
-Use `--width`, `--height` and `--fps` for an advertised camera format.
-The default is 1280 × 720 at 30 Hz. AVFoundation prefers MJPEG where available
-and supplies decoded frames. [Capture](resectionlab_tracker/capture.py) converts
+For one camera, including wireless iPhone Continuity Camera, the tracker
+requests 1920 × 1080 at 60 fps. If 60 fps is unavailable, the tracker
+tries 30 fps at the same resolution. The same preference
+applies to an explicit `--width` and `--height`. If neither rate is available,
+camera selection reports the unsupported format. Specify `--fps` to require
+an exact rate. Stereo defaults to 1280 × 720 at 30 fps on both cameras.
+
+The [capture code](resectionlab_tracker/capture.py) logs the configured
+rate when the camera opens (in `tracker.log` for the first-test launcher). Hands shows
+the rate of processed frames, which can be lower. [Format tests](tests/test_capture.py)
+exercise the choice without a camera. AVFoundation prefers MJPEG for
+equivalent formats. The tracker converts
 the [session timestamp](https://developer.apple.com/documentation/avfoundation/avcapturesession/synchronizationclock)
 through the host clock and keeps only the newest frame. Apple Vision landmarks
 have no measured depth. Single-camera MediaPipe depth is wrist-relative and

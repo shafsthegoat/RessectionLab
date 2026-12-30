@@ -13,9 +13,9 @@ def main():
     parser.add_argument("--camera")
     parser.add_argument("--second-camera", help="Enable stereo with a distinct second camera; select the primary in Hands")
     parser.add_argument("--backend", choices=("vision", "mediapipe"), default="mediapipe")
-    parser.add_argument("--width", type=int, default=1280)
-    parser.add_argument("--height", type=int, default=720)
-    parser.add_argument("--fps", type=int, default=30)
+    parser.add_argument("--width", type=int, help="Capture width in pixels (default 1920, stereo 1280)")
+    parser.add_argument("--height", type=int, help="Capture height in pixels (default 1080, stereo 720)")
+    parser.add_argument("--fps", type=int, help="Require this exact frame rate (default 60 then 30, stereo 30)")
     parser.add_argument("--steering-revision", type=int, choices=(1, 2), default=1,
                         help="Request revision 2 steering at 60 mm/s (default: revision 1 at 15 mm/s)")
     parser.add_argument("--record-frames", action="store_true",
@@ -23,7 +23,7 @@ def main():
     parser.add_argument("--measurements", type=Path,
                         help="Write private capture timing and calibrated pen positions as JSON Lines")
     args = parser.parse_args()
-    from .capture import Camera, devices
+    from .capture import DEFAULT_SIZE, Camera, devices
 
     if args.list_cameras:
         for name in devices():
@@ -33,7 +33,16 @@ def main():
         parser.error("--sockets and --output are required")
     if args.backend == "mediapipe" and not args.model:
         parser.error("--model is required for MediaPipe")
-    if min(args.width, args.height, args.fps) <= 0:
+    # A stereo pair needs one fixed format on both devices. Only a single
+    # camera negotiates its rate when the caller leaves --fps unspecified.
+    width, height = (1280, 720) if args.second_camera else DEFAULT_SIZE
+    if args.width is None:
+        args.width = width
+    if args.height is None:
+        args.height = height
+    if args.second_camera and args.fps is None:
+        args.fps = 30
+    if min(args.width, args.height) <= 0 or (args.fps is not None and args.fps <= 0):
         parser.error("Capture dimensions and rate must be positive")
     if args.second_camera is not None and (not args.second_camera.strip() or args.camera == args.second_camera):
         parser.error("The second camera needs a distinct, non-empty name")

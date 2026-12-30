@@ -40,6 +40,33 @@ def test_cli_forwards_steering_opt_in_without_opening_a_camera(monkeypatch, args
     assert received[0].steering_revision == revision
 
 
+@pytest.mark.parametrize("args,expected", [
+    ([], (1920, 1080, None)),
+    (["--width", "1920", "--height", "1080"], (1920, 1080, None)),
+    (["--width", "1280", "--height", "720"], (1280, 720, None)),
+    (["--fps", "60"], (1920, 1080, 60)),
+    (["--fps", "30"], (1920, 1080, 30)),
+])
+def test_cli_single_camera_capture_options(monkeypatch, args, expected):
+    received = []
+    monkeypatch.setattr(service, "run", lambda options, *unused: received.append(options))
+    monkeypatch.setattr(sys, "argv", ["rl-tracker", "--backend", "vision", "--sockets", "sockets",
+                                      "--output", "out", *args])
+    main()
+    settings = received[0]
+    assert (settings.width, settings.height, settings.fps) == expected
+
+
+@pytest.mark.parametrize("fps", ["0", "-1"])
+def test_cli_rejects_nonpositive_frame_rates(monkeypatch, fps):
+    monkeypatch.setattr(service, "run", lambda *args: pytest.fail("Unexpected service launch"))
+    monkeypatch.setattr(sys, "argv", ["rl-tracker", "--backend", "vision", "--sockets", "sockets",
+                                      "--output", "out", "--fps", fps])
+    with pytest.raises(SystemExit) as error:
+        main()
+    assert error.value.code == 2
+
+
 def test_cli_stereo_and_measurements_are_opt_in(monkeypatch):
     from resectionlab_tracker import vision
     received = []
@@ -51,6 +78,7 @@ def test_cli_stereo_and_measurements_are_opt_in(monkeypatch):
     main()
     assert received[0][0].camera is None
     assert received[0][0].second_camera == "Desk B"
+    assert (received[0][0].width, received[0][0].height, received[0][0].fps) == (1280, 720, 30)
     assert received[0][0].measurements == Path("capture.jsonl")
     assert received[0][-1] is object
     argv.extend(["--camera", "Desk B"])

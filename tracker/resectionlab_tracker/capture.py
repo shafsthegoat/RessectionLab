@@ -14,6 +14,9 @@ import time
 import cv2
 import numpy as np
 
+DEFAULT_SIZE = (1920, 1080)
+AUTO_RATES = (60, 30)
+
 if sys.platform == "darwin":
     import AVFoundation as av
     import CoreMedia as cm
@@ -104,29 +107,35 @@ if sys.platform == "darwin":
 
 
 def _choose_format(device, size, fps):
+    """Choose the capture format and its supported rate before opening the input."""
+    rates = AUTO_RATES if fps is None else (fps,)
     candidates = []
     for fmt in device.formats():
         desc = fmt.formatDescription()
         dim = cm.CMVideoFormatDescriptionGetDimensions(desc)
         if (dim.width, dim.height) != tuple(size):
             continue
-        if not any(r.minFrameRate() <= fps <= r.maxFrameRate() for r in fmt.videoSupportedFrameRateRanges()):
-            continue
-        codec = cm.CMFormatDescriptionGetMediaSubType(desc).to_bytes(4, 'big')
-        candidates.append((codec in (b'jpeg', b'dmb1', b'MJPG', b'mjpg'), fmt))
+        ranges = fmt.videoSupportedFrameRateRanges()
+        for rate in rates:
+            if any(r.minFrameRate() <= rate <= r.maxFrameRate() for r in ranges):
+                codec = cm.CMFormatDescriptionGetMediaSubType(desc).to_bytes(4, 'big')
+                candidates.append((rate, codec in (b'jpeg', b'dmb1', b'MJPG', b'mjpg'), fmt))
+                break
     if not candidates:
-        raise ValueError(f"No camera format for {size[0]} × {size[1]} at {fps} Hz")
-    # Continuity Camera typically offers only decoded 420v. Prefer MJPEG on UVC.
-    return max(candidates, key=lambda entry: entry[0])[1]
+        requested = " or ".join(map(str, rates))
+        raise ValueError(f"No camera format for {size[0]} × {size[1]} at {requested} Hz")
+    # Prefer a faster capture over MJPEG. Use codec preference only to break ties.
+    rate, _, fmt = max(candidates, key=lambda entry: entry[:2])
+    return fmt, rate
 
 
 class Camera(AbstractContextManager):
-    def __init__(self, name: str, size=(1280, 720), fps=30):
+    def __init__(self, name: str, size=DEFAULT_SIZE, fps=None):
         device = _devices().get(name)
         if device is None:
             raise ValueError(f"Camera not connected: {name}")
-        self.name, self.serial, self.size, self.fps = name, str(device.uniqueID()), tuple(size), fps
-        fmt = _choose_format(device, size, fps)
+        self.name, self.serial, self.size = name, str(device.uniqueID()), tuple(size)
+        fmt, self.fps = _choose_format(device, self.size, fps)
         source, error = av.AVCaptureDeviceInput.deviceInputWithDevice_error_(device, None)
         if source is None:
             raise RuntimeError(f"Cannot open {name}: {error}")
@@ -150,7 +159,7 @@ class Camera(AbstractContextManager):
                 raise RuntimeError(str(error))
             try:
                 device.setActiveFormat_(fmt)
-                duration = cm.CMTimeMake(1, fps)
+                duration = cm.CMTimeMake(1, self.fps)
                 device.setActiveVideoMinFrameDuration_(duration)
                 device.setActiveVideoMaxFrameDuration_(duration)
             finally:
@@ -169,6 +178,9 @@ class Camera(AbstractContextManager):
             self.session.startRunning()
             if not self.session.isRunning():
                 raise RuntimeError(f"Camera failed to start: {name}. Check macOS camera permission.")
+            fallback = " (60 fps unavailable)" if fps is None and self.fps == 30 else ""
+            print(f"Capture configured at {self.size[0]} × {self.size[1]}, {self.fps} fps{fallback}",
+                  file=sys.stderr, flush=True)
         except BaseException:
             self.close()
             raise
