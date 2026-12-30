@@ -2,6 +2,25 @@
 // Part of fluid.cpp, not a standalone header: fluid.cpp includes it once, at namespace scope, so the family still compiles as one
 // unit with the same code and inlining.
 
+// The union of the present objects' masks, drawn at the poses the last tick recorded.
+void Fluid::draw_objects(const MaterialGrid& grid) const {
+    auto& s = *sys_;
+    s.undrawn = false;
+    s.occupied.clear();
+    for (auto& [key, obj] : s.objects) {
+        if (!obj.drawn) {
+            obj.masks.clear();
+            const Raster raster{*scene_, grid, s.clip, geo_->reach, obj.masks};
+            const auto& p = obj.pose;
+            const Pose pose{{p[0], p[1], p[2]}, {p[3], p[4], p[5], p[6]}};
+            if (obj.shape) raster.tool(*obj.shape, pose, p[7]);
+            else raster.rigid(pose.position, pose.quaternion, obj.plane, obj.parts);
+            obj.drawn = true;
+        }
+        for (const auto& [cell, bits] : obj.masks) s.occupied[cell] |= bits;
+    }
+}
+
 // Merge only the cells entered or left. A second object covering the same sample
 // keeps it closed. The previous masks let a newly covered cell expel its contents.
 void Fluid::solids(World& world, std::vector<std::int64_t>* displaced) {
@@ -20,6 +39,9 @@ void Fluid::solids(World& world, std::vector<std::int64_t>* displaced) {
         lo = lo <= 0 ? 0 : lo - 1;
         hi = hi >= geo_->shape[a] - 1 ? geo_->shape[a] - 1 : hi + 1;
     }
+    // Without liquid nothing can be displaced or woken: record what moved, draw nothing.
+    const bool dry = liquid_.empty() && !s.eagerSolids;
+    if (!dry && s.undrawn) draw_objects(grid);
     const bool resized = s.clip != clip;
     s.clip = clip;
     for (auto& [key, obj] : s.objects) obj.present = false;
@@ -53,6 +75,18 @@ void Fluid::solids(World& world, std::vector<std::int64_t>* displaced) {
         if (!added && !resized && obj.shape == shape && obj.pose == key && (!body || obj.matches(*body))) return;
         obj.shape = shape;
         obj.pose = key;
+        if (dry) {
+            if (body) {
+                if (added || !obj.matches(*body)) {
+                    obj.sources = body->cells;
+                    obj.parts = body->parts;
+                }
+                obj.plane = body->plane;
+            }
+            obj.drawn = false;
+            s.undrawn = true;
+            return;
+        }
         Masks next;
         Raster raster{*scene_, grid, clip, geo_->reach, next};
         if (body) {
@@ -62,7 +96,7 @@ void Fluid::solids(World& world, std::vector<std::int64_t>* displaced) {
                 obj.parts = body->parts;
             }
             obj.plane = body->plane;
-            raster.rigid(*body);
+            raster.rigid(body->pose.position, body->pose.quaternion, body->plane, body->parts);
         } else raster.tool(*shape, pose, aperture);
         diff(obj.masks, next);
         diff(next, obj.masks);
@@ -85,6 +119,11 @@ void Fluid::solids(World& world, std::vector<std::int64_t>* displaced) {
         }
     for (auto it = s.objects.begin(); it != s.objects.end();) {
         if (it->second.present) { ++it; continue; }
+        if (dry) {
+            s.undrawn = true;
+            it = s.objects.erase(it);
+            continue;
+        }
         returned(it->second);
         diff(it->second.masks, {});
         it = s.objects.erase(it);

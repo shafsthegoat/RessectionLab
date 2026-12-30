@@ -92,6 +92,8 @@ the caller. ``cutting-full-box`` sweeps the full heat box and checks wet neighbo
 the support and parted-face lookups on the global walk.
 ``fluid-node-lookups`` uses the original node map and binary searches for heads. ``fluid-rescan-faces`` recomputes wet face
 counts. ``fluid-separate-residual`` allocates the alternate pressure start and scans residuals serially.
+``fluid-map-cells`` uses the sparse index and recomputes the mixture on each substep. ``fluid-eager-solids``
+draws moving solids into the fluid grid even when the field is dry.
 ``contact-fixed-scan`` restores the original pose-specific contact scan and cached material masks.
 ``runner-four-workers`` keeps paced Sandbox episodes at four solve workers on Apple Silicon
 machines with at least six performance cores. Unpaced worlds and explicit replay sizes are unchanged.

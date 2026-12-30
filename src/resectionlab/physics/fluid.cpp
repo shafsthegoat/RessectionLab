@@ -209,6 +209,7 @@ struct Occupant {
     std::vector<CellBits> sources;   // the vacated cells of a detached body
     std::optional<Vec3> plane;
     Masks masks;
+    bool drawn = true;   // ``masks`` is the raster of this pose (a dry field leaves it to the first reader)
 
     bool matches(const RigidBody& body) const {
         if (bool(plane) != bool(body.plane) || (plane && any_nonzero(*plane - *body.plane))) return false;
@@ -281,12 +282,10 @@ struct Raster {
         }
     }
 
-    void rigid(const RigidBody& body) const {
-        const auto pos = body.pose.position;
-        const auto q = body.pose.quaternion;
-        if (body.plane)
-            paint(clip, [&](Vec3 p, double pad) { return dot(p - pos, *body.plane) <= pad; });
-        for (const auto& part : body.parts) {
+    void rigid(Vec3 pos, Quat q, const std::optional<Vec3>& plane, const std::vector<Solid>& parts) const {
+        if (plane)
+            paint(clip, [&](Vec3 p, double pad) { return dot(p - pos, *plane) <= pad; });
+        for (const auto& part : parts) {
             if (part.kind == SolidKind::Capsule) {
                 const auto& c = part.capsule;
                 round_part({false, pos + rotate(q, c.a), pos + rotate(q, c.b), c.radius});
@@ -330,14 +329,39 @@ struct Fluid::System {
     // The index is only queried by key. The append order in cell, not the
     // order of hash slots, determines every face, pressure row and reduction.
     bool referenceLookups = false;
-    wall::Table<std::uint64_t> slots;
+    wall::Table<std::uint64_t> sparseSlots;
     std::unordered_map<std::int64_t, std::int32_t> index;
-    std::int32_t find_node(std::int64_t cell) const {
-        if (!referenceLookups) return slots.get(static_cast<std::uint64_t>(cell));
-        auto it = index.find(cell);
-        return it == index.end() ? -1 : it->second;
+    // The tick's cells by position in the box of the tracked region: each cell's node (-1: none) and its liquid (quanta),
+    // in step with ``liquid_`` from ``begin_system`` to ``end_system`` (``live``). ``held`` is each wet node's entry in
+    // ``liquid_``. Reference path ``fluid-map-cells``, and larger boxes use the existing sparse index.
+    struct Slot { std::int32_t node = -1, total = 0; };
+    static constexpr std::int64_t MAX_SLOTS = std::int64_t(1) << 22;
+    bool flat = true, live = false;
+    Bounds box{0, -1, 0, -1, 0, -1};
+    std::vector<Slot> slots;
+    std::vector<std::int64_t> used, slotOf;   // the slots to clear; each node's slot
+    std::vector<Quanta*> held;
+    std::int64_t slot(const std::array<std::int64_t, 3>& q) const {   // -1 outside the box
+        for (int a = 0; a < 3; ++a)
+            if (q[a] < box[2 * a] || q[a] > box[2 * a + 1]) return -1;
+        return ((q[0] - box[0]) * (box[3] - box[2] + 1) + q[1] - box[2]) * (box[5] - box[4] + 1) + q[2] - box[4];
+    }
+    std::int32_t find(std::int64_t cell, const std::array<std::int64_t, 3>& q) const {
+        if (live) {
+            const auto at = slot(q);
+            return at < 0 ? -1 : slots[static_cast<std::size_t>(at)].node;
+        }
+        if (!referenceLookups) return sparseSlots.get(static_cast<std::uint64_t>(cell));
+        const auto f = index.find(cell);
+        return f == index.end() ? -1 : f->second;
     }
     std::vector<std::int64_t> cell, cap;
+    std::vector<std::int64_t> tot, brim;   // liquid in the node; at least ``brim`` counts as full (``cap`` less a thousandth)
+    std::vector<std::uint8_t> stale, listed;   // the node's fill, head and mixture are out of date; it is in ``dirty_``
+    std::vector<double> level, storage;   // a node's head and storage before saturation
+    std::array<double, 3> speciesRho{}, speciesMu{};
+    double film = 0.;
+    int maxFallSweeps = 1;
     std::vector<std::uint64_t> open;
     std::vector<double> floor, ceil, warm;
     std::vector<std::int32_t> up, down, downFace;
@@ -377,6 +401,10 @@ struct Fluid::System {
     Bounds clip{};
     std::map<std::pair<int, std::uint64_t>, Occupant> objects;
     Masks occupied, previous;
+    // A field without liquid keeps only what each object is and where: the masks are drawn when open space is next read
+    // (``draw_objects``). ``occupied`` depends on the present objects alone, so drawing late gives the same masks.
+    // Reference path ``fluid-eager-solids``: every moved object is drawn on its tick.
+    bool eagerSolids = false, undrawn = false;
     // One tick's displacement searches share the reachable faces and unfilled room.
     struct Passage {
         std::uint64_t open = 0;
@@ -388,7 +416,7 @@ struct Fluid::System {
     // traversal depends only on this tick's final geometry, never on liquid levels.
     // Keep the queue itself as an ordered prefix, growing it only when needed.
     struct SourceRoute {
-        struct Entry { std::int64_t cell, capacity; int depth, local; };
+        struct Entry { std::int64_t cell, capacity, slot; int depth, local; };
         std::vector<Entry> queue;
         std::vector<bool> seen;
         std::size_t expanded = 0;
@@ -401,8 +429,12 @@ struct Fluid::System {
     void clear() {
         rows.clear();
         index.clear();
-        slots.clear();
-        for (auto* v : {&cell, &cap}) v->clear();
+        sparseSlots.clear();
+        live = false;
+        for (auto* v : {&cell, &cap, &tot, &brim, &slotOf}) v->clear();
+        held.clear();
+        stale.clear();
+        listed.clear();
         open.clear();
         for (auto* v : {&floor, &ceil, &warm}) v->clear();
         up.clear();
@@ -469,12 +501,18 @@ Fluid::Fluid(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)), inp
         sys_->separateProduct = names.find(",fluid-separate-product,") != std::string::npos;
         sys_->separateResidual = names.find(",fluid-separate-residual,") != std::string::npos;
         sys_->cacheSources = names.find(",fluid-source-bfs,") == std::string::npos;
+        sys_->eagerSolids = names.find(",fluid-eager-solids,") != std::string::npos;
+        sys_->flat = !sys_->referenceLookups && names.find(",fluid-map-cells,") == std::string::npos;
         damageLookup_ = names.find(",fluid-damage-lookup,") != std::string::npos;
         supplyRebuild_ = names.find(",fluid-supply-rebuild,") != std::string::npos;
         woundsAwake_ = names.find(",fluid-wounds-awake,") != std::string::npos;
         noHold_ = names.find(",fluid-no-hold,") != std::string::npos;
         noWarm_ = names.find(",fluid-cold-start,") != std::string::npos;
     }
+    sys_->speciesRho = {number("bloodDensityKgPerM3"), number("irrigantDensityKgPerM3"), number("csfDensityKgPerM3")};
+    sys_->speciesMu = {number("bloodViscosityPaS"), number("irrigantViscosityPaS"), number("csfViscosityPaS")};
+    sys_->film = number("retainedFilmMm");
+    sys_->maxFallSweeps = std::max(1, static_cast<int>(number("maxFallSweeps")));
     quantum_mm3_ = geo_->cellMm3 / (64. * QUANTA_PER_SAMPLE);
     steadyCellQuanta_ = static_cast<std::int64_t>(std::floor(STEADY_CELL_FRACTION * geo_->cellMm3 / quantum_mm3_));
     const auto sp = scene_->spacing();
