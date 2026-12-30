@@ -330,17 +330,23 @@ def _instrument_input(engine, name, tool):
                 entry.update(rotaryRevision=3, rotaryUnloadRevision=2, routerShoeRevision=2)
                 shape['flatTube'] = dict(start=flute['a0'], end=flute['b0'], outerRadius=flute['radius'],
                                          innerRadius=.1, openBore=False)
+                # The footplate profile defines its own post and six guard segments.
+                # The closed flute still applies, but the single shoe cannot replace them.
+                footplate = entry.get('footplateRevision') == 2
+                if footplate and shoe == '2':
+                    raise ValueError('RESECTIONLAB_NATIVE_SHOE_LEAD=2 requires the single router shoe')
                 r, x, lead = .27, 1.15, 0.
                 if shoe == '2':
                     # Rotatable duraguard US4071030A describes forward projection.
                     # No scale. Dimension assumed as one sample of the 1 mm fixture.
                     lead = .25
                     entry.update(shoeLeadRevision=2, assumedShoeLeadMm=lead, assumedShoeThicknessMm=2. * r)
-                for part in shape['parts']:
-                    if part['form'] == 'guard-post':
-                        part.update(a0=(x, 0., flute['a0'][2]), b0=(x, 0., r), radius=r)
-                    elif part['form'] == 'guard-foot':
-                        part.update(a0=(x, 0., r), b0=(r - flute['radius'] - lead, 0., r), radius=r)
+                if not footplate:
+                    for part in shape['parts']:
+                        if part['form'] == 'guard-post':
+                            part.update(a0=(x, 0., flute['a0'][2]), b0=(x, 0., r), radius=r)
+                        elif part['form'] == 'guard-foot':
+                            part.update(a0=(x, 0., r), b0=(r - flute['radius'] - lead, 0., r), radius=r)
         if entry.get('rotaryRevision') == 3 and os.environ.get('RESECTIONLAB_NATIVE_ROTARY_PUNCTURE') == '2':
             entry['rotaryPunctureRevision'] = 2
         if any(part['form'] in SHARP_FORMS for part in shape['parts']):

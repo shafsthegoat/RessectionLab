@@ -84,7 +84,8 @@ function inside(geometry,solids,moving){
 }
 
 test('the drawn form of every instrument agrees with the solid the engine collides and cuts with',t=>{
-  assert.equal(profiles.length,25);
+  assert.equal(profiles.length,26);
+  assert.equal(profiles.at(-1).profileId,'craniotome_dura_guard');
   for(const shape of profiles){
     const pieces=instrumentPieces(shape.parts,shape.profileId,shape.flatTube??shape.suctionMouth);
     const heads=pieces.head.length?['head','driven-head']:['head'];

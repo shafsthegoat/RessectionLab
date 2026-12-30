@@ -968,6 +968,8 @@ def _long_router():
 
 
 def test_footplate_is_an_opt_in_router_shape(monkeypatch):
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_ROUTER_SHOE', '2')
+    monkeypatch.delenv('RESECTIONLAB_NATIVE_SHOE_LEAD', raising=False)
     monkeypatch.delenv('RESECTIONLAB_NATIVE_FOOTPLATE', raising=False)
     original = _long_router()
     monkeypatch.setenv('RESECTIONLAB_NATIVE_FOOTPLATE', '2')
@@ -976,7 +978,13 @@ def test_footplate_is_an_opt_in_router_shape(monkeypatch):
     assert original['toolShape']['profileId'] == 'craniotome_router'
     assert guarded['footplateRevision'] == 2
     assert guarded['toolShape']['profileId'] == 'craniotome_dura_guard'
-    assert sum(part['form'] == 'guard-foot' for part in guarded['toolShape']['parts']) == 6
+    assert guarded['toolShape']['flatTube']['openBore'] is False
+    feet = [part for part in guarded['toolShape']['parts'] if part['form'] == 'guard-foot']
+    assert len(feet) == 6
+    assert len({tuple(part['b0']) for part in feet}) == 6
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_SHOE_LEAD', '2')
+    with pytest.raises(ValueError, match='single router shoe'):
+        _long_router()
 
 
 def _backed_table(monkeypatch, tool_id, *, compliant=True, strength=7., contact=2, shoe=2):
