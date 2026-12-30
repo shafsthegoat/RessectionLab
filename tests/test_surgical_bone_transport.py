@@ -278,6 +278,22 @@ def test_unknown_attachment_review_stays_inspectable_and_blocks_bone_work():
     assert engine.snapshot() == before
 
 
+def test_unknown_attachments_also_block_reference_replay():
+    engine, _, _, _ = shell(unknown_attachments=True)
+    accepted(engine, 'configure', mechanicsRevision=2)
+    before = engine.snapshot()
+    placement = request('place', pose=pose(26, 26, 55))
+    # A callback uses the reference transition. It must apply the same
+    # evidence gate when it checks whether the flap is already evacuated.
+    check = lambda: None
+    assert not engine.observe()['craniotomy']['openingComplete']
+    result = engine.step(placement, check=check)
+    assert (result['status'], result['reasonCode']) == ('rejected', 'CRANIOTOMY_ATTACHMENTS_EVIDENCE_REQUIRED')
+    assert engine.snapshot() == before
+    with pytest.raises(ValueError, match='Saved action no longer replays'):
+        SurgicalEngine.restore(engine.scene, {**before, 'actions': [*before['actions'], placement]}, check=check)
+
+
 def test_native_case_contract_and_full_flap_history_survive_save_reopen(tmp_path):
     from resectionlab.core import CaseData, SourceRef, thaw_json
     from resectionlab.imaging import load_case, read_case_artifacts, save_case

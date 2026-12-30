@@ -7,19 +7,29 @@ current Sandbox runtime and its separate `_physics_cpp` world, start with
 
 ## Replay compatibility on the full-resection branch
 
-The resident simulator in `_geometry_cpp` predates the live scopes in
-`surgical_engine.py`. Its stock-code check compares the wrapped functions
-with the undecorated source. With those scopes present the adapter falls back
-to Python even when individual C++ kernels load. This affects the legacy
-simulator, separate from the Sandbox world in `_physics_cpp`.
+The legacy `_geometry_cpp` actor qualifies four live context managers in
+[`surgical_engine.py`](../src/resectionlab/surgical_engine.py). The
+[adapter](../src/resectionlab/surgical_native_engine.py) checks that the
+standard helper closes over the declared generator. It keeps the wrapper
+and generator in its live checks. A replaced method or closure still
+disqualifies the actor. `RESECTIONLAB_REFERENCE_PATHS=resident-scopes`
+selects the earlier Python actor with individual C++ kernels available.
+Sandbox runs its own `_physics_cpp` world.
 
-Before changing that selection, run [resident replay checks](../tests/test_cpp_resident.py)
-and [bone transport checks](../tests/test_surgical_bone_transport.py). In a
-guarded forceps placement the two paths can encode a jaw request as `0` and
-`0.0`, producing different state IDs. They also disagree on a synthetic
-placement with unknown attachment evidence. Compare every recorded state
-with [the segment benchmark](../scripts/engine_segment_bench.py). Keep the
-historical checkpoint and the missing-evidence assertion intact.
+The guarded forceps fixture has two saved state IDs. The resident actor
+recorded a jaw endpoint as `0.0` and the Python actor recorded `0`. A
+checkpoint can identify the encoding. With actions alone an unobserved
+trial resolves the choice before any replay callback. Both routes replay
+the original input and verify the ID and any supplied checkpoint. A
+callback that requires Python execution still checks the evidence for a
+bone flap before testing evacuation. An unreviewed declaration remains
+inspectable.
+
+Run [resident checks](../tests/test_cpp_resident.py), [bone transport
+checks](../tests/test_surgical_bone_transport.py) and the
+[segment benchmark](../scripts/engine_segment_bench.py) after any change.
+The tests cover both archive formats, cold seek, branch, tampering,
+replacement of a live scope and refusal on unknown attachment evidence.
 
 ## Scope of the November measurements
 

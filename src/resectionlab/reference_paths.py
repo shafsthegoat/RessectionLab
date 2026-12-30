@@ -209,7 +209,9 @@ Native stiff contact (physics/contact.cpp): ``contact-repeated-cover-cells`` sca
 station box before sorting the labelled cells, including those already read by the previous box.
 ``contact-all-cell-samples`` expands every stiff cell in the cover before testing its samples against
 the swept solids, including cells whose nearest sample cannot reach any solid.
-Replay scope of the engine (surgical_engine.replaying): ``state-id-memo`` hashes a committed state at every
+Replay scope of the engine (surgical_engine.replaying): ``resident-scopes`` keeps the Python actor used before
+live scopes qualified for resident execution, with individually available C++ kernels still enabled.
+``state-id-memo`` hashes a committed state at every
 request instead of keeping the id the step computed; ``step-metrics`` computes metrics for every accepted outcome
 of a replay; ``scene-check-scope`` proves the scene metadata at the start and end of every replayed step instead of
 once per step.

@@ -1128,8 +1128,11 @@ class SurgicalEngine:
 
     def fresh(self):
         """Intact anatomy with the same evidence and guard policy."""
-        return type(self)(self.scene, protection=self.protection, guard_config=self.guard_config,
+        result = type(self)(self.scene, protection=self.protection, guard_config=self.guard_config,
             **({'cranial_stages':self._cranial_stages} if self._cranial_stages is not None else {}))
+        if '_recorded_jaw_type' in self.__dict__:
+            result._recorded_jaw_type = self._recorded_jaw_type
+        return result
 
     def guard_report(self):
         from .surgical_rl_protection import missing_critical
@@ -1505,6 +1508,43 @@ class SurgicalEngine:
             return False
         declaration = action.get('tissueMechanics')
         return isinstance(declaration, Mapping) and declaration.get('revision') == 4
+
+    @staticmethod
+    def _integer_jaw_request(action):
+        parameters = action.get('parameters') if isinstance(action, Mapping) else None
+        return isinstance(parameters, Mapping) and type(parameters.get('jawOpeningMm')) is int
+
+    def _select_recorded_jaw_type(self, record, check):
+        """Two historical guarded executors encoded an articulated endpoint as 0 or 0.0.
+
+        A checkpoint can hint at its number type. With actions alone, try the
+        resident representation privately before exposing any replay boundaries.
+        Full replay still has to verify the state ID and the entire checkpoint.
+        """
+        if (not self._protected_ids or self._operative or self._cranial_access is not None
+                or record.get('hardConstraintPolicy') != 'atomic-protection-v1'
+                or record.get('legacyGuardPartialActions')):
+            return
+        request = next((a for a in reversed(record['actions']) if self._integer_jaw_request(a)), None)
+        if request is None:
+            return
+        state = (record.get('checkpoint') or {}).get('state')
+        if (isinstance(state, Mapping) and isinstance(state.get('slots'), Mapping)
+                and isinstance(request.get('slot'), str)):
+            slot = state['slots'].get(request['slot'])
+            params = slot.get('parameters') if isinstance(slot, Mapping) else None
+            jaw = params.get('jawOpeningMm') if isinstance(params, Mapping) else None
+            if type(jaw) in (int, float) and jaw == request['parameters']['jawOpeningMm']:
+                self._recorded_jaw_type = type(jaw)
+                return
+        trial = self.fresh()
+        trial._recorded_jaw_type = float
+        trial._restoring_legacy_guard_partial = False
+        with replaying():
+            for action in record['actions']:
+                if trial._step_recorded(action, check=check)['status'] == 'rejected':
+                    return
+        self._recorded_jaw_type = float if trial.state_id == record['stateId'] else int
 
     def _step_recorded(self, action, *, stored_surface_green=False, check=None):
         """Replay the short-lived stored-calibration format without altering the recorded action."""
@@ -2045,6 +2085,11 @@ class SurgicalEngine:
             validate_holder(self, key)
         jaw_target = params['jawOpeningMm']
         articulate = self.state.get('toolMechanicsRevision') in (1, 2) and tool['geometry'] in ('forceps','scissors') and previous_jaw != jaw_target
+        # An observer or cancellation callback can require Python replay of a
+        # resident checkpoint. Preserve the endpoint type without editing the action.
+        if (articulate and '_restoring_legacy_guard_partial' in self.__dict__
+                and self.__dict__.get('_recorded_jaw_type') is float):
+            jaw_target = float(jaw_target)
         if articulate: slot['parameters']['jawOpeningMm'] = previous_jaw
         # cusa_v3 marks the contact-limited CUSA; cusaV4, when declared, replaces V3.
         selective = slot['instrument'] == 'cusa' and cusa_v4.enabled(self)
@@ -3510,6 +3555,7 @@ class SurgicalEngine:
         legacy = set(legacy)
         historical = 'hardConstraintPolicy' not in record
         stored = result._recorded_surface_green(record, check=check)
+        result._select_recorded_jaw_type(record, check)
         if on_boundary is not None:
             on_boundary(result)
         writer = cache._begin_replay(result, record) if cache is not None else None
