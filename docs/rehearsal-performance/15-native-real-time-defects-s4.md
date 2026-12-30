@@ -608,3 +608,33 @@ joined by commas. Use the same recording and worker count. For saved actions run
 source and check every state ID. For the native world compare the digest,
 the fields and the per-tick distribution. The [hidden session](#hidden-native-session-budget-december-20)
 measures response and display timing separately.
+
+**Paired check on December 29, 2026.** The M2 Pro was shared with other work.
+The table shows unpaced tick time in milliseconds, original → optimized,
+on three deliberately busy intervals. Each pair used four workers and the
+same saved state and commands. The run order was original, optimized,
+optimized, original. Each column pools two passes. Percentiles use nearest rank. Tick indices start at zero.
+
+| Recording | Inclusive ticks | Mean ms | p95 ms | Ticks above 25 ms |
+| --- | ---: | ---: | ---: | ---: |
+| `830c7a06` | 3100–3249 | 38.80 → 30.26 | 53.41 → 41.99 | 300 → 206 |
+| `4c1647b9` | 4660–4839 | 75.96 → 74.28 | 156.89 → 168.34 | 314 → 291 |
+| `f189ebd3` | 13900–13941 | 155.17 → 151.70 | 222.17 → 233.99 | 84 → 84 |
+
+Across 744 timed ticks per build the mean fell from 69.92 to 65.27 ms.
+Ticks over budget fell from 698 to 581. The 95th percentile increased on
+two of the three intervals. One-minute system load averages at the ends
+of the runs ranged from 11.5 to 14.4, so treat these times as indicative.
+
+The original binary (`0beeb7dab07b`) and optimized binary
+(`29e58a085261`) both included the same pre-existing local engine
+changes on top of `632a42e2f6fb`. The intervals matched on final digest,
+action outcomes and per-tick solve histories. Across a separate 108 ticks,
+snapshot bytes, published fields, outcomes and solver reports also matched
+after save and restore, with six workers in reverse task order and with one
+worker on the reference paths.
+
+A separate build of `b170be0d59de` excluded those local changes. Both that
+build and the optimized local build reproduced all 12 and 13 saved action
+IDs from the two corridor packages. Long tissue solves still exceed
+the 25 ms budget. Sustained 40 Hz remains unverified.
