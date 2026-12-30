@@ -8,6 +8,7 @@ type Tube = {start: Point; end: Point; innerRadius: number; outerRadius: number;
 /** The scene's immutable affine assembly in tip-local millimetres. */
 export interface NativeAssembly {
   instrument: string;
+  maxAperture?: number;
   parts: {a0: Point; b0: Point; a1: Point; b1: Point; radius: number; role: string; form: string}[];
   flatTube?: Tube;
   suctionMouth?: Tube;

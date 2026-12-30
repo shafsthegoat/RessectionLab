@@ -275,7 +275,7 @@ export function interactionOnlyChange(previous:SurgicalInteraction|null,next:Sur
 }
 type PosePacket={loopId:string;quantum:number;stateId:string;caseHash?:string;sceneId?:string;persistentEpisode?:true;
   pollEpisodeFence?:boolean;slotGeometryPending?:readonly string[];geometryRevision?:number;
-  slots:Record<string,{instrument?:string;position:number[];quaternion:number[];active?:boolean;inserted?:boolean;jawOpeningMm?:number;driven?:boolean}>;
+  slots:Record<string,{instrument?:string;position:number[];quaternion:number[];active?:boolean;reactionN?:number;inserted?:boolean;jawOpeningMm?:number;driven?:boolean}>;
   left?:SurgicalView['leftInstruments']};
 export class VolumeRenderer {
   readonly bounds: Bounds3;
@@ -459,7 +459,7 @@ export class VolumeRenderer {
   /** POSE stream adapter (contracts STATE-STREAM.md R1): an accepted quantum's instrument poses, delivered outside
    * React, are drawn on the next refresh over the installed (possibly older) tissue state of the same scene, and
    * kept over older full states until a full state of that id arrives or the loop ends. */
-  private posePacket:{loopId:string;quantum:number;stateId:string;slots:SurgicalView['slots'];left?:SurgicalView['leftInstruments'];
+  private posePacket:{forces?:PosePacket['slots'];loopId:string;quantum:number;stateId:string;slots:SurgicalView['slots'];left?:SurgicalView['leftInstruments'];
     persistentEpisode?:true;pollEpisodeFence?:boolean;admittedAt:number}|null=null;
   private readonly onAcceptedPose=(event:Event)=>this.acceptPosePacket((event as CustomEvent).detail);
   private readonly onLiveEnd=()=>{this.posePacket=null;this.episodeGeometryDemand=null;this.pendingCorticalState=null;this.heldPoses=[];this.settledEpisode=null;};
@@ -555,7 +555,7 @@ export class VolumeRenderer {
       slots[name]={...toolState,position:[...pose.position] as Point3,quaternion:[...pose.quaternion] as [number,number,number,number],
         active:pose.active??base.active,inserted:pose.inserted??base.inserted,jawOpeningMm:pose.jawOpeningMm,driven:pose.driven};
     }
-    this.posePacket={loopId:packet.loopId,quantum:packet.quantum,stateId:packet.stateId,slots,left:packet.left,persistentEpisode:packet.persistentEpisode,pollEpisodeFence:packet.pollEpisodeFence,admittedAt:performance.now()};
+    this.posePacket={forces:packet.slots,loopId:packet.loopId,quantum:packet.quantum,stateId:packet.stateId,slots,left:packet.left,persistentEpisode:packet.persistentEpisode,pollEpisodeFence:packet.pollEpisodeFence,admittedAt:performance.now()};
     this.showAcceptedPoses({...interaction,view:{...installed,stateId:packet.stateId,slots}},false,packet.persistentEpisode,pending);
     this.showLeftInstruments(installed,packet.left);
     const pose=this.posePacket;
@@ -4390,7 +4390,10 @@ export class VolumeRenderer {
       if(this.surgicalInteraction)this.positionSurgicalGhost(this.surgicalInteraction);
       if(this.trackedHands){
         const operating=!!renderedView?.nativeWorldV1 && !!renderedView.episodeDisplay && !this.surgicalInteraction?.preview;
-        this.trackedHands.draw(this.camera,this.controls.target,this.surgicalSlots,operating);
+        const episode=renderedView?.episodeDisplay;
+        const loads=this.posePacket && this.posePacket.loopId===episode?.episodeId &&
+          this.posePacket.quantum>=(episode.poseRevision??0)?this.posePacket.forces:episode?.hands;
+        this.trackedHands.draw(this.camera,this.controls.target,this.surgicalSlots,operating,loads);
         if(this.trackedHands.enabled && operating && this.surgicalGhost && this.surgicalInteraction){
           const requested=this.trackedHands.ghost(this.surgicalInteraction.selectedSlot,this.surgicalSlots);
           this.surgicalGhost.visible=!!requested;

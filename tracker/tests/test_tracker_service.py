@@ -131,6 +131,10 @@ def test_camera_gates_steering_and_discovery_is_cached(tmp_path, monkeypatch):
     assert not tracker.tick()["pens"]
     assert not sent
     tracker.control(dict(kind="calibrate", step="check"), 2000)
+    tracker.control(dict(kind="jaw", slot="left", maxMm=6), 2000)
+    assert tracker.adapter.jaws["left"] == 6
+    tracker.control(dict(kind="jaw", slot="left", maxMm=None), 2000)
+    assert tracker.adapter.jaws["left"] is None
     clock[0] += 20
     assert tracker.tick()["pens"]["right"]["pen"] == "A"
     assert sent[0]["kind"] == "take"
@@ -191,7 +195,33 @@ def test_recording_and_replay_run_without_camera_and_restart_neutral(sockets, mo
     dict(kind="scale", scale=0),
     dict(kind="record", enabled=True, path="/tmp/file"),
     dict(kind="camera", name=""),
+    dict(kind="jaw", slot="left", maxMm=-1),
+    dict(kind="jaw", slot="left", maxMm=13),
+    dict(kind="jaw", slot="left", maxMm=True),
+    dict(kind="jaw", slot="left", maxMm=float("inf")),
 ])
 def test_invalid_control_rejected_before_side_effects(command):
     with pytest.raises(ValueError):
         service.validate(command)
+
+
+def test_withdrawn_second_hand_does_not_poison_recording(sockets, monkeypatch):
+    from resectionlab_tracker.replay import read_rows
+    monkeypatch.setattr(service, "epoch_ms", lambda: 1050)
+    writer = Writers(sockets)
+    writer.recording = recording = service.Recording(sockets)
+    pose = dict(position=[0, 0, 0], quaternion=[0, 0, 0, 1], active=False,
+                jawOpeningMm=None, frame="desk", scale=3, speedMmPerSecond=15)
+    for slot, status in [("left", "not-visible"), ("right", "anchored")]:
+        sock, peer = socket.socketpair()
+        writer.sockets[slot] = sock
+        with peer:
+            peer.sendall(encode(dict(seq=1, status=status)))
+            writer.send(slot, dict(v=2, kind="take", seq=1, epochMs=1000, **pose))
+            if slot == "right":
+                peer.sendall(encode(dict(seq=2, status="ended")))
+                writer.send(slot, dict(v=2, kind="end", seq=2, epochMs=1050))
+    writer.close()
+    recording.close()
+    assert [r["slot"] for r in read_rows(recording.path)] == ["right", "right"]
+    assert len(recording.path.with_suffix(".wire").read_text().splitlines()) == 3

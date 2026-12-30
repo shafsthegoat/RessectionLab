@@ -33,3 +33,20 @@ test('two independent translucent hands share the frozen pen transform, expire a
   assert(!overlay.group.visible);
   overlay.dispose();
 });
+
+test('load rings follow reported forces on the actual tool even when the camera loses tracking',()=>{
+  const overlay=new HandOverlay(), tool=new Group(), camera=new PerspectiveCamera(60,1,.1,500);
+  const ring=overlay.hands.left.ring;
+  camera.position.z=100;overlay.enabled=true;
+  tool.position.set(2,3,4);
+  const draw=reactionN=>overlay.draw(camera,new Vector3(),new Map([['left',{group:tool}]]),true,{left:{reactionN}});
+  for(const [n,colour] of [[0,0x80c8ef],[.005,0xf9c462],[.1,0xff695f]]){
+    draw(n);
+    assert.equal(ring.visible,true);
+    assert.equal(ring.material.color.getHex(),colour);
+    assert.deepEqual(ring.position.toArray(),[2,3,4]);
+  }
+  draw(undefined);assert(!ring.visible);
+  tool.userData.parked=true;draw(1);assert(!ring.visible);
+  overlay.dispose();
+});

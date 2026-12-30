@@ -24,7 +24,7 @@ def test_recording_reorders_late_acquisitions_and_replay_preserves_spacing(tmp_p
     record.append("right", row(1, 1000, "take"))
     record.append("left", row(1, 1010, "take"))
     record.append("left", row(2, 1070, "end"))
-    record.append("right", row(2, 1020, "sample"))
+    record.append("right", dict(row(2, 1020, "sample"), jawOpeningMm=2.5))
     record.append("right", row(3, 1040, "sample"))
     record.append("right", row(4, 1060, "end"))
     record.close()
@@ -43,10 +43,12 @@ def test_recording_reorders_late_acquisitions_and_replay_preserves_spacing(tmp_p
     assert replay.advance(4070, send)
     assert [r["epochMs"] for _, r in sent] == [4000, 4010, 4020, 4040, 4060, 4070]
     assert all("source" not in wire and "slot" not in wire for _, wire in sent)
+    assert sent[2][1]["jawOpeningMm"] == 2.5
 
 
 def test_incomplete_or_invalid_files_never_start_a_replay(tmp_path):
-    for invalid in [dict(active=True, action="take"), dict(mapping="absolute"),
+    for invalid in [dict(active=True, action="take"), dict(mapping="absolute"), dict(jawOpeningMm=-1),
+                    dict(jawOpeningMm=13), dict(jawOpeningMm=1, active=True), dict(jawOpeningMm=1, action="extract"),
                     dict(position=[0, 4, 0]), dict(seq=1), dict(epochMs=999)]:
         record = Recording(tmp_path)
         record.append("right", row(1, 1000, "take"))
@@ -72,6 +74,22 @@ def test_refused_replay_stops_without_sending_the_next_row(tmp_path):
     with pytest.raises(ValueError, match="not-visible"):
         replay.advance(4000, lambda slot, wire: "not-visible")
     assert replay.cursor == 0
+
+
+@pytest.mark.parametrize("limit", [None, 1])
+def test_replay_refuses_a_jaw_target_without_a_matching_tool(tmp_path, limit):
+    record = Recording(tmp_path)
+    record.append("left", row(1, 1000, "take"))
+    record.append("left", dict(row(2, 1020, "sample"), jawOpeningMm=2))
+    record.append("left", row(3, 1040, "end"))
+    record.close()
+    replay = Replay(tmp_path)
+    sent = []
+    send = lambda slot, wire: sent.append(wire) or "anchored"
+    replay.advance(4000, send, {"left": limit})
+    with pytest.raises(ValueError, match="jawed tool"):
+        replay.advance(4020, send, {"left": limit})
+    assert len(sent) == 1
 
 
 CLIP = Path("/Volumes/shafrir/old coding projects/RessectionLabData/qc/"

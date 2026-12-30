@@ -85,10 +85,20 @@ intrinsics can be reused. Repeat the desk step if the camera moves and
 recalibrate a tip if the pen changes. Use [Hands mode](../docs/desktop-workflow.md#hands-in-sandbox)
 to operate. The panel shows which camera, calibration and hands are available.
 
+## Pedals and pinch
+
+Map the three pedals to C, G and Space. Use the [Hands controls](../docs/desktop-workflow.md#hands-in-sandbox)
+to assign instruments. The tray starts 75 mm beyond centre, within 100 mm
+either side and 12 mm above the desk. A bare left pinch uses the distance
+between thumb and index tips divided by wrist-to-middle-knuckle length.
+Engage below 0.25 for 80 ms. Release above 0.40 for 150 ms. Tracking loss
+clears gesture history and requires a fresh pinch before any jaw command.
+
 ## Recording and replay
 
 Record starts a neutral take. Stop recording to finalize a timestamped file
-under `recordings/`. Add `--record-frames` only to save raw local BGR arrays,
+under `recordings/`. Each `.wire` log contains all emitted packets, including
+refused neutral takes. The `.jsonl` used by Replay excludes those attempts. Add `--record-frames` only to save raw local BGR arrays,
 which consume substantial disk space. Replay can send real tool commands.
 Restore the same starting state, camera and inserted instruments first.
 Choose Replay for the latest recording or use the [hidden harness](../docs/episode-stream-contract.md#hidden-hand-trials)

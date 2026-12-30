@@ -743,6 +743,7 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
         Math.hypot(x - press.origin[0], y - press.origin[1]) <= endpointMaxPixels;
     };
     const wheel = (event: WheelEvent) => {
+      if(unbindKeys && unbindKeys.frozen()){event.preventDefault();event.stopImmediatePropagation();return;}
       if (!event.deltaY || event.ctrlKey || event.metaKey || !directlyOnSurface(event) || (event.buttons & 2)) return;
       if (latest.current.blocked && latest.current.c.pendingCommand !== 'liveLoop') return;
       event.preventDefault();
@@ -771,6 +772,7 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
       if (s.rebase || s.wheelAt - s.sentAt >= 16) updateInput(s, s.wheelAt, 0, s.rebase);
     };
     const pointerDown = (event: PointerEvent) => {
+      if(unbindKeys && unbindKeys.frozen()){event.preventDefault();event.stopImmediatePropagation();return;}
       if (event.button !== 0 || !event.isPrimary || !directlyOnSurface(event)) return;
       // OrbitControls also listens on the pane. Claim the primary gesture in
       // capture phase while steering is armed. The other mouse buttons stay with the camera.
@@ -870,6 +872,26 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
     const doubleClick = (event: MouseEvent) => { if (directlyOnSurface(event)) event.stopImmediatePropagation(); };
     const listen = new AbortController();
     const options = {capture: true, signal: listen.signal};
+    // Only expose the aperture range. Neither the catalogue nor instrument
+    // names cross the tracker boundary. Refresh on reconnect and on exchange.
+    if(control && armed) {
+      const limits=new Map<string,number|null>();
+      window.addEventListener('sandbox-hands', event=>{
+        if(!(event as CustomEvent).detail || !document.documentElement.dataset.handsMode){
+          limits.clear(); return;
+        }
+        const {c}=latest.current;
+        for(const slot of ['left','right'] as const){
+          const actual=c.sandbox.handState(slot);
+          const forceps=actual?.inserted && c.view?.catalog.some(t=>t.id===actual.instrument && t.geometry==='forceps');
+          const maxMm=forceps ? c.view?.nativeWorldV1?.assembliesV1?.find(t=>t.instrument===actual.instrument)?.maxAperture || null : null;
+          if(limits.get(slot)!==maxMm){
+            control({kind:'jaw',slot,maxMm});
+            limits.set(slot,maxMm);
+          }
+        }
+      },options);
+    }
     // Use the very pose the viewer submitted for this hand. A device needs no access to the world.
     let drawn: Record<string,SurgicalPose & {inserted:boolean;visible:boolean;instrument:string}> = {};
     document.addEventListener('anatomy-frame', event => {
@@ -883,6 +905,7 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
       if (!armed || !c.sandbox.native) return sampleReceipt(row,'not-armed');
       const player = (window as Window & {__sandboxHandPlayer?: {comparisonTakes?: WeakSet<HandSample>}}).__sandboxHandPlayer;
       if (!validSample(row,player?.comparisonTakes?.has(row))) return sampleReceipt(row,'invalid');
+      if(unbindKeys && unbindKeys.frozen() && row.v===2 && row.kind!=='end')return sampleReceipt(row,'not-armed');
       reconcile();
       const {slot,source,seq,inputAt} = row, now = performance.now(), s = hand(slot);
       const receipt = (status: string, extra = {}) => sampleReceipt(row,status,extra);

@@ -14,11 +14,19 @@ class Recording:
         self.path = directory / f"{name}.jsonl"
         self.pending = self.path.with_suffix(".partial")
         self.file = self.pending.open("x", encoding="utf8")
+        self.wire = None
         self.queue = []
         self.count = 0
         self.frames = directory / name if frames else None
         if self.frames:
             self.frames.mkdir()
+
+    def emitted(self, slot, row):
+        # Keep even refused take attempts and unacknowledged packets for diagnosis.
+        # They must not become fresh takes when replayed with another tool inserted.
+        if self.wire is None:
+            self.wire = self.path.with_suffix(".wire").open("x", encoding="utf8")
+        self.wire.write(json.dumps(dict(row, slot=slot, source=f"tracker-{slot}"), allow_nan=False) + "\n")
 
     def append(self, slot, row):
         # A key-up on one hand can precede arrival of an older camera sample
@@ -40,6 +48,8 @@ class Recording:
     def close(self):
         self._flush(float("inf"))
         self.file.close()
+        if self.wire:
+            self.wire.close()
         if self.count:
             self.pending.replace(self.path)
         else:

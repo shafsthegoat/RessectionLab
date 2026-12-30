@@ -47,7 +47,7 @@ async function exercise(win) {
     document.querySelector('.rl-viewer')?.dataset.surfacesPending==='0' && window.__episodeHarness.frames>5`);
   assert.equal(await js('window.__resectionlabEpisode.log.started.engine'),'native');
   const hands=process.argv.includes('--hands');
-  let tracker, frames;
+  let tracker, frames, orbit;
   if (hands) {
     await until(`!!document.querySelector('[aria-label="Hand tracking"]')`);
     await capture('disconnected');
@@ -57,7 +57,10 @@ async function exercise(win) {
     createInterface({input:tracker}).on('line',line=>controls.push(JSON.parse(line)));
     const frame={v:1,cameras:['Synthetic camera'],camera:'Synthetic camera',fps:30,inferenceMs:9,scale:3,
       recording:false,replaying:false,calibration:{step:'check',state:'passed',message:'Synthetic fixture',
-        date:new Date().toISOString(),views:34,rmsPx:.28,tipMm:{A:.9,B:.8},checkMm:1.3,center:[0,0,0]},pens:{},
+        date:new Date().toISOString(),views:34,rmsPx:.28,tipMm:{A:.9,B:.8},checkMm:1.3,center:[0,0,0]},pens:{
+          left:{pen:'B',position:[-43,0,20],quaternion:[0,0,0,1]},
+          right:{pen:'A',position:[43,0,20],quaternion:[0,0,0,1]}},
+
       hands:['left','right'].map((slot,i)=>({slot,confidence:.85,landmarks:Array.from({length:21},(_,j)=>{
         const finger=Math.floor((j-1)/4), joint=j?(j-1)%4+1:0;
         return [(i?1:-1)*(43+(j?(finger-2)*(4+joint):0)),joint*13-30,3];
@@ -68,15 +71,44 @@ async function exercise(win) {
     await delay(150);
     await send('Input.dispatchKeyEvent',{type:'keyUp',code:'KeyC',key:'c',windowsVirtualKeyCode:67});
     await delay(150);
-    assert.deepEqual(controls.filter(c=>c.kind==='clutch').slice(-3).map(c=>c.enabled),[false,true,false]);
+    const clutches = () => controls.filter(c=>c.kind==='clutch').map(c=>c.enabled);
+    assert.deepEqual(clutches().slice(-3),[false,true,false]);
+    orbit=async()=>{
+      const press=(type,code)=>send('Input.dispatchKeyEvent',{type,code,key:code==='Space'?' ':'c',windowsVirtualKeyCode:code==='Space'?32:67});
+      const camera=()=>js(`document.querySelector('[data-steer-projection]')?.dataset.steerProjection`);
+      const start=await camera();
+      await press('keyDown','KeyC');
+      await press('keyDown','Space');
+      await delay(300);
+      for(let i=0;i<6;i++){
+        frame.pens.right.position[0]+=2;frame.pens.right.position[2]+=1;
+        await delay(66);
+      }
+      await press('keyUp','Space');
+      await press('keyUp','KeyC');
+      await delay(900);
+      const end=await camera();
+      fs.writeFileSync(path.join(out,'orbit.json'),JSON.stringify({start,end,controls}));
+      assert(start && end && start!==end,'Clutched pen must change the projection');
+      assert(new Vector3(...JSON.parse(start).up).dot(new Vector3(...JSON.parse(end).up))>.9,'camera flipped');
+      assert.deepEqual(clutches().slice(-2),[true,false]);
+      assert(!controls.some(c=>c.kind==='apply'||c.kind==='action'));
+      await capture('orbit');
+    };
   }
   for (const [w,h] of [[1050,720],[1440,900]]) {
     win.setContentSize(w,h);
     await until(`innerWidth===${w} && innerHeight===${h}`);
     await delay(900);
     await capture((hands?'hands-':'sandbox-')+w);
+    if(hands){
+      await js(`{const el=document.querySelector('.hands-keys');el.open=true;el.scrollIntoView({block:'end'});}`);
+      await delay(300);
+      await capture('keys-'+w);
+      await js(`{document.querySelector('.hands-keys').open=false;document.querySelector('#case-evidence-panel').scrollTo(0,0);}`);
+    }
   }
-  if (tracker) { clearInterval(frames); tracker.end(); }
+  if (tracker) { await orbit(); clearInterval(frames); tracker.end(); }
   if (process.argv.includes('--layout-only')) return;
   // Retract to free space. Contact would invalidate a pure frame/scale measurement.
   const key = type => send('Input.dispatchKeyEvent',{type,code:'KeyS',key:'s',windowsVirtualKeyCode:83,nativeVirtualKeyCode:83});

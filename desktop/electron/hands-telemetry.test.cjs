@@ -43,3 +43,9 @@ test('one tracker receives controls, malformed geometry disconnects and stops mo
     assert.deepEqual(rows.map(r=>r.kind),['take','end']);
     assert.equal(frames.at(-1),null);
   });
+
+test('the tracker gets only the native jaw range for that hand',()=>{
+  for(const maxMm of [null,12,8]) assert(validControl({kind:'jaw',slot:'left',maxMm}));
+  for(const maxMm of [0,-1,NaN,100]) assert(!validControl({kind:'jaw',slot:'right',maxMm}));
+  assert(!validControl({kind:'jaw',slot:'left',maxMm:12,instrument:'forceps'}));
+});

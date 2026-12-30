@@ -9,7 +9,7 @@ import {scalpOverviewSettings} from "./SurgeonViewControls";
 import {chosenFieldDisplay,scanCentre,useFieldDisplay} from "./field-display";
 import {caseImageEvidence,caseLayerEvidence,conditionalRehearsalNotice} from './data-case-evidence';
 import {SurgicalPanel} from "./SurgicalPanel";
-import {HandsPanel} from "./HandsPanel";
+import {HandsPanel,type PenAssignments} from "./HandsPanel";
 import {EnvironmentPreparationPanel} from './EnvironmentPreparationPanel';
 import {OperativeSteps} from './OperativeSteps';
 import {EngineStudyReference} from './EngineStudyReference';
@@ -18,6 +18,7 @@ import type {VerifiedStudyReplay} from './types';
 import {operativeRouteIssue} from './operative-field';
 import {savedPracticeEpisode} from './practice-input';
 import {defaultSurgeonView} from './viewer/microscope';
+import {bindHandsCamera} from './hands-camera';
 import {regionProvenance} from './viewer/operativeProvenance';
 import {rehearsalPresentation,initialRehearsalPresentation} from './rehearsal-presentation';
 import {operativeFieldFrame} from './full-case-presentation';
@@ -589,6 +590,7 @@ export default function App() {
   // the tab it shows on is still `rehearsal`. See docs/desktop-workflow.md, "Sandbox".
   const [sandbox,setSandbox]=useState(false);
   const [handsRequested,setHandsRequested]=useState(false);
+  const [penAssignments,setPenAssignments]=useState<PenAssignments>({});
   const [preparedMissing,setPreparedMissing]=useState(false);
   const [endSandboxAsk,setEndSandboxAsk]=useState(false);
   const [discardRehearsalAsk,setDiscardRehearsalAsk]=useState(false);
@@ -815,6 +817,7 @@ export default function App() {
   // Leaving the Sandbox tab pauses the session; coming back shows it paused with Resume.
   const leaveSandbox = surgical.sandbox.leave;
   useEffect(()=>{if(sandbox&&workbenchTab!=="rehearsal")leaveSandbox();},[sandbox,workbenchTab]);
+  useEffect(()=>{if(!sandbox)setPenAssignments({});},[sandbox]);
   useEffect(()=>{if(workbenchTab!=='rehearsal')setDiscardRehearsalAsk(false);},[workbenchTab]);
   useEffect(()=>{void api?.setSandboxActive?.(sandbox);if(!sandbox){setEndSandboxAsk(false);setEndSandboxError(null);setSandboxOpenError(null);}},[sandbox,api]);
   const nativeReference=viewingStudyRecording&&study.patientFrameReady&&!study.original?study.volume:null;
@@ -1784,6 +1787,19 @@ export default function App() {
   const sandboxShowing = sandbox && workbenchTab === 'rehearsal';
   const activeTab = libraryOpen ? 'cases' : sandboxShowing ? 'sandbox' : workbenchTab;
   const handsMode = sandboxShowing && handsRequested && !endSandboxAsk;
+  useEffect(()=>{
+    if(!handsMode || !surgical.view)return;
+    const view=surgical.view;
+    return bindHandsCamera(window,()=>{
+      if(viewerSettings.operativeView==='surgeon')return viewerSettings;
+      // Enter the microscope with the current view's orientation, even from the whole head.
+      const projection=document.querySelector<HTMLElement>('[data-steer-projection]')?.dataset.steerProjection;
+      if(!projection)return;
+      const {position,target,up}=JSON.parse(projection);
+      const settings=defaultSurgeonView(view,{...viewerSettings,operativeView:undefined},null,chosenFieldDisplay()==='unassisted');
+      return {...settings,camera:{position,target,up}};
+    },setViewerSettings);
+  },[handsMode,surgical.view,viewerSettings,setViewerSettings]);
   const railTab = handsMode ? 'hands' : activeTab;
   useEffect(()=>{
     if(handsMode)document.getElementById('case-evidence-panel')?.scrollTo(0,0);
@@ -1936,7 +1952,8 @@ export default function App() {
             <div className="surgical-actions"><button className="primary-button" disabled={surgical.sandbox.ending} onClick={()=>void endSandboxForRehearse()}>{endSandboxError?'Try again':'End Sandbox and open Rehearse'}</button>
               {endSandboxError&&<button disabled={surgical.sandbox.ending} onClick={()=>void leaveSandboxDiscarding()}>Leave anyway (discard the Sandbox session)</button>}
               <button onClick={()=>{setEndSandboxAsk(false);setEndSandboxError(null);}}>Keep Sandbox</button></div></section>}
-          {handsMode&&<HandsPanel available={!!api?.handsAvailable} onControl={api?.handsControl}/>}
+          {handsMode&&<HandsPanel available={!!api?.handsAvailable} onControl={api?.handsControl}
+            c={surgical} assignments={penAssignments} onAssign={setPenAssignments}/>}
           {sandboxBlocked&&sandboxWorldState?<section className="operative-inspector sandbox-empty" aria-label="Sandbox"><h2>Sandbox</h2>
             <p role={sandboxWorldState.kind==='failed'?'alert':'status'}>{sandboxWorldState.message}</p>
             {sandboxWorldState.kind==='empty'&&sandboxWorldState.offersPlan&&<button className="outline-button" onClick={()=>{setSandbox(false);setWorkbenchTab('research');setCasePanel(true);}}>Open Plan</button>}

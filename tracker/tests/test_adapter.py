@@ -122,3 +122,91 @@ def test_refused_sample_stops_and_requires_a_fresh_neutral_take(stream):
     adapter.frame(80, right, 80)
     adapter.frame(100, right, 100)
     assert rows[-2]["kind"] == "take" and not rows[-1]["active"]
+
+
+def bare(gap, wrist=0, confidence=.9):
+    points = [[wrist, 0, 0] for _ in range(21)]
+    points[9] = [wrist, 100, 0]
+    points[4] = [wrist, 0, gap]
+    return [dict(slot="left", confidence=confidence, landmarks=points)]
+
+
+def test_bare_left_hand_moves_only_jaw_with_no_automatic_actions(stream):
+    adapter, rows = stream
+    adapter.set_jaw("left", 10, 0)
+    for at in range(0, 101, 20):
+        adapter.frame(at, {}, at, hands=bare(9, wrist=at))
+    assert rows[0]["kind"] == "take" and rows[0]["jawOpeningMm"] is None
+    assert all(r["position"] == [0, 0, 0] and not r["active"] and "action" not in r for r in rows)
+    assert [r["jawOpeningMm"] for r in rows if r["jawOpeningMm"] is not None] == [3, 3]
+    adapter.frame(120, {}, 120, hands=bare(60))
+    adapter.frame(140, {}, 140, hands=bare(60, confidence=.3))
+    adapter.frame(160, {}, 160, hands=bare(60))
+    for at in [220, 300, 380]:
+        adapter.frame(at, {}, at, hands=bare(60))
+    assert all(r.get("jawOpeningMm") is None for r in rows if r["epochMs"] >= 140)
+    adapter.set_jaw("left", None, 400)
+    assert rows[-1]["kind"] == "end"
+    adapter.frame(420, {}, 420, hands=bare(6))
+    assert rows[-1]["kind"] == "end"
+
+
+def test_bare_hand_can_control_jawed_right_pen_but_not_while_holding_a_pen(stream):
+    adapter, rows = stream
+    adapter.set_jaw("right", 5, 0)
+    for at in (0, 33, 66, 99, 132, 165):
+        adapter.frame(at, {"right": pen(at / 10)}, at, hands=bare(24 if at < 132 else 3))
+    assert [(r["epochMs"], r["jawOpeningMm"]) for r in rows if r["jawOpeningMm"] is not None] == [
+        (100, 5), (120, 5), (140, 1), (160, 1)]
+    assert all(r["slot"] == "right" for r in rows)
+    for at in (200, 240, 280, 320):
+        adapter.frame(at, {"right": pen(), "left": pen(name="B")}, at, hands=bare(0))
+    assert all(r.get("jawOpeningMm") is None for r in rows if r["epochMs"] >= 200)
+
+
+def test_pinch_keeps_sending_targets_for_single_tick_jaw_increments(stream):
+    adapter, rows = stream
+    adapter.set_jaw("left", 6, 0)
+    for at in range(0, 401, 20):
+        adapter.frame(at, {}, at, hands=bare(0 if at < 100 else 60))
+    samples = [r for r in rows if r["kind"] == "sample"]
+    assert all(r["jawOpeningMm"] == 0 for r in samples if 80 <= r["epochMs"] < 260)
+    assert all(r["jawOpeningMm"] == 6 for r in samples if r["epochMs"] >= 260)
+    adapter.frame(420, {}, 420, hands=bare(60, confidence=.2))
+    adapter.frame(440, {}, 440, hands=bare(60))
+    adapter.frame(460, {}, 460, hands=bare(60))
+    assert rows[-1]["jawOpeningMm"] is None
+
+
+def test_five_minute_hold_with_jitter_and_dropouts_has_no_false_release(stream):
+    adapter, rows = stream
+    adapter.set_jaw("left", 6, 0)
+    rng = np.random.default_rng(13)
+    for at in range(0, 300_000, 20):
+        # Short spikes and gaps should never commit an opening.
+        phase = at % 6000
+        gap = 50 if 3000 <= phase < 3100 else max(0, rng.normal(.6, .25))
+        fingers = [] if 4400 <= phase < 4540 else bare(gap)
+        adapter.frame(at, {}, at, hands=fingers)
+    targets = [r["jawOpeningMm"] for r in rows if r.get("jawOpeningMm") is not None]
+    assert len(targets) > 12_000
+    assert max(targets) < .5
+    assert not any(r.get("active") or r.get("action") for r in rows)
+
+
+def test_visible_tray_pen_ends_immediately_without_reanchoring_on_the_tray(stream):
+    adapter, rows = stream
+    adapter.set_jaw("left", 6, 0)
+    center = [120, 80, 0]
+    active_pen = {"left": pen(name="B")}
+    adapter.frame(0, active_pen, 0, center=center)
+    parked = {"left": dict(pen(name="B"), position=[220, 155.01, 12])}
+    for at in (20, 40, 60):
+        adapter.frame(at, parked, at, center=center, hands=bare(5))
+    assert [r["kind"] for r in rows] == ["take", "end"]
+    assert rows[-1]["epochMs"] == 20
+    adapter.frame(80, active_pen, 80, center=center)
+    assert rows[-1]["kind"] == "take" and not rows[-1]["active"]
+    for position in ([220, 155, 12], [220.1, 156, 12], [20, 156, 12.1]):
+        adapter.frame(100, {"left": dict(pen(name="B"), position=position)}, 100, center=center)
+        assert rows[-1]["kind"] != "end"

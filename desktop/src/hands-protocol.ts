@@ -19,5 +19,6 @@ export type HandsControl =
   | {kind:'calibrate'; step:Exclude<CalibrationStep,'camera'>}
   | {kind:'scale'; scale:number}
   | {kind:'record'|'replay'|'clutch'; enabled:boolean}
+  | {kind:'jaw'; slot:HandSlot; maxMm:number|null}
   | {kind:'apply'; slot:HandSlot; enabled:boolean}
   | {kind:'action'; slot:HandSlot; action:'take'|'release'|'extract'};

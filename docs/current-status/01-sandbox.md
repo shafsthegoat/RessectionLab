@@ -19,6 +19,8 @@ here is clinical validation.
 
 [Phase 1](../../tracker/README.md) · The intact PTNT_9458 v3d start showed two synthetic hands at 1050 × 720 and 1440 × 900. See `phase1/intact1/`. The physical test, latency, jitter and live camera performance remain unmeasured.
 
+[Phase 2](../../tracker/README.md#pedals-and-pinch) · Zero false releases in a five-minute synthetic pinch hold with injected noise and gaps. Clutched orbit changed the drawn view without applying a tool. See both layouts in `phase2/keys/` (orbit at 1440 × 900). The owner’s pedal and tissue test is pending.
+
 ## Integration checks
 
 The [desktop workflow](../desktop-workflow.md#sandbox-open-a-prepared-patient-and-operate)

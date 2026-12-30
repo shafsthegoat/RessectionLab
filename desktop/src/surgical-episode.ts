@@ -1185,7 +1185,7 @@ export interface EpisodeSlotGeometry {
 export interface EpisodeDisplay {episodeId:string;revision:number;poseRevision:number|null;elapsedSeconds:number|null;stale:(keyof typeof episodeStaleFields)[];
   corticalRevision?:number;
   fieldRevisions:Record<string,number>;slotGeometryPending:readonly string[];slotGeometryRevisions:Record<string,number>;
-  hands:Record<string,{grip:boolean;held:boolean;placed?:boolean;contact:boolean;contactLimited:boolean;outcomeClass:string|null}>}
+  hands:Record<string,{grip:boolean;held:boolean;placed?:boolean;reactionN?:number;contact:boolean;contactLimited:boolean;outcomeClass:string|null}>}
 const drawnEpisodeFields = ['sourcePialBoundaryV1','removed','moved','deformation','materialBoundaryV1',...corticalJsonFields];
 /** POSE may run ahead of the FIELD cadence. A received geometry revision must be installed before drawing tools. */
 export function episodeGeometryPending(installed:EpisodeDisplay|undefined,demand:EpisodeDisplay|null){
@@ -1468,6 +1468,6 @@ export function episodeView<V extends {stateId:string;slots:Record<string,{instr
       elapsedSeconds:pose&&Number.isFinite(pose.elapsedSeconds)?pose.elapsedSeconds:null,
       fieldRevisions:{...Object.fromEntries(stale.map(name=>[name,0])),...fieldRevisions},stale,
       slotGeometryPending:geometry?.pending??[],slotGeometryRevisions:Object.fromEntries(Object.keys(slots).map(name=>[name,geometry?.slots[name]?.revision??0])),
-      hands:Object.fromEntries(Object.entries(pose?.slots??{}).map(([name,slot])=>[name,{grip:slot.grip,held:slot.held,...(slot.placed?{placed:true}:{}),contact:slot.contact,
+      hands:Object.fromEntries(Object.entries(pose?.slots??{}).map(([name,slot])=>[name,{grip:slot.grip,held:slot.held,...(slot.reactionN===undefined?{}:{reactionN:slot.reactionN}),...(slot.placed?{placed:true}:{}),contact:slot.contact,
         contactLimited:slot.contactLimited===true,outcomeClass:slot.outcomeClass??null}]))}};
 }

@@ -35,6 +35,7 @@ function validControl(c) {
     case 'camera': return only(c,['kind','name']) && name(c.name);
     case 'calibrate': return only(c,['kind','step']) && steps.includes(c.step);
     case 'scale': return only(c,['kind','scale']) && scale(c.scale);
+    case 'jaw': return only(c,['kind','slot','maxMm']) && slots.includes(c.slot) && (c.maxMm===null || (number(c.maxMm)&&c.maxMm>0&&c.maxMm<=12));
     case 'apply': return only(c,['kind','slot','enabled']) && slots.includes(c.slot) && typeof c.enabled==='boolean';
     case 'action': return only(c,['kind','slot','action']) && slots.includes(c.slot) && ['take','release','extract'].includes(c.action);
     case 'clutch': case 'record': case 'replay': return only(c,['kind','enabled']) && typeof c.enabled==='boolean';

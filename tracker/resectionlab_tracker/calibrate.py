@@ -42,6 +42,21 @@ def desk_pose(obj, image, k, distortion):
     return to_desk, rms
 
 
+def tray_bounds(center):
+    """The surface outside the FAR edge, aligned with the 200 mm work width."""
+    return dict(xMinMm=center[0] - 100, xMaxMm=center[0] + 100,
+                yBeyondMm=center[1] + 75, zMaxMm=12)
+
+
+def on_tray(position, center):
+    if center is None:
+        return False
+    x, y, z = position
+    bounds = tray_bounds(center)
+    return (bounds["xMinMm"] <= x <= bounds["xMaxMm"]
+            and y > bounds["yBeyondMm"] and z <= bounds["zMaxMm"])
+
+
 class Calibration:
     def __init__(self, directory, serial, size):
         self.size = tuple(size)
@@ -270,6 +285,7 @@ class Calibration:
             if np.max(np.linalg.norm(self.touches - targets.VOLUME, axis=1)) > 2:
                 raise ValueError("Work area does not match the 200 × 150 mm marks. Retry.")
             self.summary["center"] = np.mean(self.touches, axis=0).tolist()
-            self.finish("Work area set. Check both tips at the remaining corner.", cornersMm=np.asarray(self.touches).tolist())
+            self.finish("Tray beyond FAR edge, within the work width, at desk height. Check both tips.",
+                        cornersMm=np.asarray(self.touches).tolist(), tray=tray_bounds(self.summary["center"]))
         else:
             self.message = self.touch_prompt()

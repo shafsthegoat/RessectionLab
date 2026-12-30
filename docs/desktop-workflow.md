@@ -157,6 +157,19 @@ The translucent hands show estimates. A faint target appears when the selected
 instrument falls more than 1 mm behind its request. The solid tool shows the
 engine result. Hide hands over tool tips keeps the working ends visible.
 
+Assign a tool to each pen for this session. **Choose** uses the wrist currently
+nearest that pen. **Bring** requests the usual checked approach. Put the pen tip
+flat on the desk just beyond the far edge of the work rectangle to park it.
+With the bare left hand, pinch thumb and index finger for 80 ms to close the
+forceps and spread them for 150 ms to open. The left forceps take precedence.
+
+**Keys, pedals and load** shows the pedal bindings C, G and Space from left
+to right. Hold C first, then Space, and move the right pen to orbit the
+microscope. Lift or lower to change magnification. Release both to resume.
+Tip rings show simulated reaction force in newtons. Blue is below 0.005,
+amber from 0.005 to below 0.1, red from 0.1. No ring means no reading.
+These are display bands only.
+
 Hold C to freeze both tools and reposition. Release to take fresh neutral
 positions. On the selected hand Space applies while held, G requests a take or
 release and X requests extraction. Press Escape to stop, then press and

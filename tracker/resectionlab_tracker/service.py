@@ -1,5 +1,6 @@
 """Camera-independent control and transport for the local Sandbox sockets."""
 import json
+from math import isfinite
 import select
 import socket
 import time
@@ -42,7 +43,7 @@ class Writers:
                 raise ValueError("Stale hand sample")
             sock.sendall(encode(row))
             if self.recording:
-                self.recording.append(slot, row)
+                self.recording.emitted(slot, row)
             data = b""
             while not data.endswith(b"\n"):
                 part = sock.recv(1024)
@@ -53,6 +54,8 @@ class Writers:
             if (not isinstance(reply, dict) or reply.get("seq") != row["seq"]
                     or not isinstance(reply.get("status"), str)):
                 raise ValueError("Invalid hand receipt")
+            if self.recording and (row["kind"] != "take" or reply["status"] == "anchored"):
+                self.recording.append(slot, row)
             return reply["status"]
         except (OSError, ValueError):
             if slot in self.sockets:
@@ -75,9 +78,13 @@ def validate(command):
         fields.add("enabled")
     elif kind == "action" and command.get("action") in ("take", "release", "extract"):
         fields.add("action")
+    elif kind == "jaw" and (command.get("maxMm") is None or
+                             (type(command["maxMm"]) in (int, float)
+                              and isfinite(command["maxMm"]) and 0 < command["maxMm"] <= 12)):
+        fields.add("maxMm")
     else:
         raise ValueError("Invalid Hands command")
-    if kind in ("apply", "action"):
+    if kind in ("apply", "action", "jaw"):
         fields.add("slot")
         if command.get("slot") not in SLOTS:
             raise ValueError("Invalid hand")
@@ -138,6 +145,8 @@ class Service:
             self.adapter.clutch(cmd["enabled"], now)
             if cmd["enabled"] and self.replay:
                 self._stop(now)
+        elif kind == "jaw":
+            self.adapter.set_jaw(cmd["slot"], cmd["maxMm"], now)
         elif kind == "camera":
             self._stop(now)
             self._close_camera()
@@ -199,7 +208,7 @@ class Service:
             self.writers.recording.frame(at, bgr)
         now = epoch_ms()
         if not self.replay:
-            self.adapter.frame(at, self.pens, now)
+            self.adapter.frame(at, self.pens, now, hands=self.hands, center=self.calibration.get("center"))
         if now - at > LOSS_MS:
             self.hands, self.pens = [], {}
             self.fps = self.last_frame = 0
@@ -221,7 +230,7 @@ class Service:
         now = epoch_ms()
         if self.replay:
             try:
-                complete = self.replay.advance(now, self.writers.send)
+                complete = self.replay.advance(now, self.writers.send, self.adapter.jaws)
             except ValueError as exc:
                 self.error = str(exc)
                 complete = True

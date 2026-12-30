@@ -38,9 +38,9 @@ const frame={
   hands:[],pens:{},scale:3,recording:false,replaying:false,
   calibration:{step:'camera',state:'passed',message:'Camera ready.'},
 };
-function settings(changes={}) {
+function settings(changes={},instruments) {
   const commands=[], hidden=[];
-  const tree=HandsSettings({frame:{...frame,...changes},onControl:command=>commands.push(command),
+  const tree=HandsSettings({frame:{...frame,...changes},instruments,onControl:command=>commands.push(command),
     hideAtTip:true,onHideAtTip:hide=>hidden.push(hide)});
   const nodes=node=>Array.isArray(node) ? node.flatMap(nodes) : React.isValidElement(node)
     ? [node,...nodes(node.props.children)] : [];
@@ -85,7 +85,11 @@ test('calibrated pens, scale and overlay settings remain visible with the record
   const ready=settings({calibration,pens:{left:{pen:'B'}}});
   assert.match(ready.markup,/29.8 fps · 7.4 ms inference/);
   assert.match(ready.markup,/Just saved · Tip error 1.25 mm/);
-  assert.match(ready.markup,/Pen A · RMS 0.80 mm · Untracked.*Pen B · RMS 0.90 mm · left hand/);
+  assert.match(ready.markup,/Pen A · IDs 0–4 · RMS 0.80 mm · Untracked.*Pen B · IDs 10–14 · RMS 0.90 mm · left hand/);
+  assert.match(ready.markup,/Left pedal.*<kbd>C<\/kbd>.*Middle pedal.*<kbd>G<\/kbd>.*Right pedal.*<kbd>Space<\/kbd>.*<kbd>X<\/kbd> extract/);
+  assert.match(ready.markup,/<kbd>C<\/kbd> \+ <kbd>Space<\/kbd>.*right hand to orbit.*zoom/);
+  assert.match(ready.markup,/far tray.*beyond the far crosses.*bare left thumb and index finger.*forceps/);
+  assert.match(ready.markup,/Blue.*Below 0.005 N.*Amber.*0.005 N to below 0.1 N.*Red.*0.1 N or more.*No ring · Unknown/);
   const scale=ready.controls('select')[1];
   assert.equal(scale.value,3);
   scale.onChange({currentTarget:{value:'5'}});
@@ -104,20 +108,81 @@ test('calibrated pens, scale and overlay settings remain visible with the record
   assert.deepEqual(replay.commands,[{kind:'replay',enabled:false}]);
 });
 
+test('pen assignments persist by marker and only explicit commands use the observed wrist',t=>{
+  t.mock.method(Date,'now',()=>1000);
+  const calls=[],errors=[];
+  const hand={instrument:'forceps',held:false,grip:false};
+  const c={
+    view:{catalog:[
+      {id:'scalpel',name:'Scalpel',category:'Cutting',effect:'incise'},
+      {id:'forceps',name:'Forceps',category:'Manipulation',effect:'grasp'},
+    ]},
+    selectSlot:slot=>calls.push(['slot',slot]),
+    sandbox:{status:{run:'running'},mode:'operate',toolChanges:{},handBusy:()=>false,
+      handState:()=>hand,chooseTool:(...args)=>calls.push(['choose',...args]),bring:(...args)=>calls.push(['bring',...args])},
+  };
+  let latest={...frame,epochMs:Date.now(),calibration:{step:'check',state:'passed',message:'Passed.'},
+    pens:{left:{pen:'A'},right:{pen:'B'}}};
+  const tools={c,assignments:{B:'forceps'},onAssign:change=>{tools.assignments=change(tools.assignments);},
+    latest:()=>latest,report:message=>errors.push(message)};
+  const render=()=>settings(latest,tools);
+  let panel=render();
+  panel.controls('select').find(p=>p['aria-label']==='Instrument for pen A').onChange({currentTarget:{value:'scalpel'}});
+  assert.deepEqual(tools.assignments,{A:'scalpel',B:'forceps'});
+  assert.deepEqual(calls,[]);
+  const button=(action,pen)=>panel.controls('button').find(p=>p.children===action&&p['aria-label'].includes(`pen ${pen}`));
+  panel=render();
+  assert.equal(button('Choose','A').disabled,false);
+  assert.equal(button('Bring','A').disabled,true);
+  latest={...latest,pens:{left:{pen:'B'},right:{pen:'A'}}};
+  button('Choose','A').onClick({timeStamp:7});
+  assert.deepEqual(calls,[]);
+  assert.match(errors.at(-1),/tracking changed/);
+  panel=render();
+  button('Choose','A').onClick({timeStamp:12});
+  assert.deepEqual(calls,[['slot','right'],['choose','right','scalpel',12]]);
+  hand.instrument='scalpel';
+  panel=render();
+  assert.equal(button('Choose','A').disabled,true);
+  assert.equal(button('Bring','A').disabled,false);
+  button('Bring','A').onClick({timeStamp:17});
+  assert.deepEqual(calls.slice(-2),[['slot','right'],['bring','right',null,17]]);
+  assert.deepEqual(panel.commands,[]);
+  hand.held=true;
+  panel=render();
+  assert.equal(button('Bring','A').disabled,true);
+  latest={...latest,pens:{}};
+  panel=render();
+  assert.equal(button('Choose','A').disabled,true);
+  assert.equal(button('Bring','A').disabled,true);
+  latest={...latest,pens:{right:{pen:'A'}},replaying:true};
+  panel=render();
+  assert.ok(button('Choose','A').disabled && button('Bring','A').disabled);
+  latest={...latest,epochMs:879,replaying:false};
+  hand.held=false;
+  panel=render();
+  button('Bring','A').onClick({timeStamp:23});
+  assert.equal(calls.length,4);
+  assert.match(errors.at(-1),/tracking changed/);
+});
+
 test('the inspector samples the newest frame and drops pending readings on disconnect and unmount',()=>{
   const target=new EventTarget(),frames=[];
   let tick;
   target.setTimeout=(fn,ms)=>{assert.equal(ms,250);tick=fn;return 1;};
   target.clearTimeout=()=>{tick=undefined;};
   const send=detail=>target.dispatchEvent(new CustomEvent('sandbox-hands',{detail}));
-  const stop=subscribeHands(target,value=>frames.push(value?.epochMs??null));
+  const current={current:null};
+  const stop=subscribeHands(target,value=>frames.push(value?.epochMs??null),current);
   send(frame);
   send({...frame,epochMs:2});
   send({...frame,epochMs:3});
   assert.deepEqual(frames,[1]);
+  assert.equal(current.current.epochMs,3);
   tick();
   send({...frame,epochMs:4});
   send(null);
+  assert.equal(current.current,null);
   assert.deepEqual(frames,[1,3,null]);
   assert.equal(tick,undefined);
   send({...frame,epochMs:5});

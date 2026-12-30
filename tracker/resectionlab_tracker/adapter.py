@@ -1,10 +1,13 @@
 """Two independent, acquisition-clocked streams of desk poses."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from math import radians
 from typing import Callable
 
 import numpy as np
 from scipy.spatial.transform import Rotation
+
+from .calibrate import on_tray
+from .pinch import Pinch
 
 SLOTS = ("left", "right")
 PERIOD_MS = 20
@@ -57,6 +60,8 @@ class Hand:
     powered: bool = False
     action: tuple[float, str] | None = None
     missing: bool = False
+    pinch: Pinch = field(default_factory=Pinch)
+    jaw: list[tuple[float, float]] = field(default_factory=list)
 
 
 class Adapter:
@@ -66,6 +71,7 @@ class Adapter:
         self.scale = scale
         self.clutched = True
         self.hands = {slot: Hand() for slot in SLOTS}
+        self.jaws = dict.fromkeys(SLOTS)
 
     def _emit(self, slot, kind, epoch_ms, **extra):
         h = self.hands[slot]
@@ -96,13 +102,25 @@ class Adapter:
             self.stop(now)
             self.scale = scale
 
+    def set_jaw(self, slot, maximum, now):
+        if self.jaws[slot] == maximum:
+            return
+        self.jaws[slot] = maximum
+        h = self.hands[slot]
+        h.pinch.reset()
+        h.jaw.clear()
+        if h.pen == "pinch" and maximum is None:
+            self._end(slot, now)
+
     def apply(self, slot, enabled, now):
         h = self.hands[slot]
-        if h.sent is None or h.missing:
+        if h.sent is None or h.missing or h.pen == "pinch":
             return
         if enabled:
             if h.press_at is None and h.action is None:
                 h.press_at = now
+                h.pinch.reset()
+                h.jaw.clear()
         else:
             h.press_at = None
             if h.powered:
@@ -113,6 +131,8 @@ class Adapter:
         h = self.hands[slot]
         if h.sent is not None and not h.missing and h.press_at is None and h.action is None:
             h.action = (now, action)
+            h.pinch.reset()
+            h.jaw.clear()
 
     def expire(self, now):
         for slot, h in self.hands.items():
@@ -136,25 +156,49 @@ class Adapter:
         if h.action and at >= h.action[0]:
             extra["action"] = h.action[1]
             h.action = None
+        jaw = None
+        # Each direct sample grants at most one native aperture increment.
+        # Retain the newest target already observed at this grid time.
+        while len(h.jaw) > 1 and at >= h.jaw[1][0]:
+            h.jaw.pop(0)
+        if h.jaw and at >= h.jaw[0][0] and not active and not extra:
+            jaw = h.jaw[0][1]
         status = self._emit(slot, "sample", at, **pose.fields(), active=active,
-                            jawOpeningMm=None, **extra)
+                            jawOpeningMm=jaw, **extra)
         if status in ("steered", "unchanged", "stroke-pending", "control", "ineligible"):
             h.sent, h.sent_at, h.powered = pose, at, active
         else:
             self._end(slot, at)
 
-    def frame(self, epoch_ms, pens, now):
+    def frame(self, epoch_ms, pens, now, *, hands=(), center=None):
         """Emit only grid times bracketed by measured poses, with a fresh take after loss."""
         self.expire(now)
         if self.clutched or not 0 <= now - epoch_ms <= LOSS_MS:
             return
+        left = next((hand["landmarks"] for hand in hands
+                     if hand["slot"] == "left" and hand["confidence"] >= .5), None)
+        jaw_slot = None
+        if left is not None and "left" not in pens:
+            jaw_slot = "left" if self.jaws["left"] is not None else "right"
         pending = []
         for slot, h in self.hands.items():
             pen = pens.get(slot)
+            if pen and on_tray(pen["position"], center):
+                self._end(slot, epoch_ms)
+                continue
+            if slot == "left" and jaw_slot == "left":
+                # A bare hand supplies no tool orientation or translation. The
+                # wrist locates the neutral origin once, then the pose is fixed.
+                pen = dict(pen="pinch", position=left[0], quaternion=[0, 0, 0, 1])
+            if slot != jaw_slot or self.jaws[slot] is None:
+                h.pinch.reset()
+                h.jaw.clear()
             if not pen:
                 if h.sent is not None:
                     h.missing = True
                     h.action = h.press_at = None
+                    h.pinch.reset()
+                    h.jaw.clear()
                     if h.powered:
                         self._sample(slot, max(now, h.sent_at), h.sent)
                 continue
@@ -166,7 +210,16 @@ class Adapter:
                 h = self.hands[slot]
             if h.sent is None:
                 self._take(slot, pen["pen"], pose, epoch_ms)
+            if h.sent is None:
                 continue
+            if h.pen == "pinch":
+                pose = h.sent
+            if slot == jaw_slot and self.jaws[slot] is not None and h.press_at is None and h.action is None:
+                opening = h.pinch.observe(epoch_ms, left, self.scale, self.jaws[slot])
+                if h.pinch.opening is None:
+                    h.jaw.clear()
+                if opening is not None:
+                    h.jaw.append((epoch_ms, opening))
             if epoch_ms <= h.acquired:
                 continue
             while h.next_at <= epoch_ms:

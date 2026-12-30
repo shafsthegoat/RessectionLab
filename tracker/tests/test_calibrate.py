@@ -106,6 +106,7 @@ def test_calibration_walkthrough_saves_evidence_and_rechecks_on_reopen(tmp_path)
     for target in targets.VOLUME:
         touch(c, target)
     np.testing.assert_allclose(c.status["center"], [122.5, 87.5, 0])
+    assert c.load("volume")["tray"] == dict(xMinMm=22.5, xMaxMm=222.5, yBeyondMm=162.5, zMaxMm=12)
     c.start("check")
     touch(c, targets.CORNERS[3])
     assert not c.passed

@@ -32,7 +32,10 @@ def read_rows(path: Path):
             active.pop(slot, None)
         elif kind in ("take", "sample"):
             fields.update(("position", "quaternion", "active", "jawOpeningMm"))
-            if type(row.get("active")) is not bool or row.get("jawOpeningMm") is not None:
+            jaw = row.get("jawOpeningMm")
+            if type(row.get("active")) is not bool or (jaw is not None and (
+                    kind != "sample" or row["active"] or "action" in row
+                    or type(jaw) not in (int, float) or not isfinite(jaw) or not 0 <= jaw <= 12)):
                 invalid()
             for key in ("position", "quaternion"):
                 if not isinstance(row.get(key), list) or not all(type(value) in (int, float) for value in row[key]):
@@ -73,7 +76,7 @@ class Replay:
         self.shift = None
         self.cursor = 0
 
-    def advance(self, now, send):
+    def advance(self, now, send, jaw_limits=None):
         if self.shift is None:
             self.shift = now - self.rows[0]["epochMs"]
         while self.cursor < len(self.rows):
@@ -83,6 +86,11 @@ class Replay:
                 return False
             if now - at > 100:
                 raise ValueError("Replay fell behind the recording")
+            jaw = row.get("jawOpeningMm")
+            if jaw is not None and jaw_limits is not None:
+                maximum = jaw_limits.get(row["slot"])
+                if maximum is None or jaw > maximum:
+                    raise ValueError(f"Replay needs a matching jawed tool in the {row['slot']} hand")
             payload = {key: value for key, value in row.items() if key not in ("slot", "source")}
             payload["epochMs"] = at
             status = send(row["slot"], payload)

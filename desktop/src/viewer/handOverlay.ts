@@ -12,6 +12,11 @@ type Registration = {slot:HandSlot; desk?:ReturnType<typeof deskMapping>; target
 type Drawn = Map<string,{group:THREE.Group;instrument?:string}>;
 const sides = ['left','right'] as const;
 
+// Display bands in simulator newtons. No ring for an unknown reading.
+export function loadColour(n?:number) {
+  return n==null || !Number.isFinite(n) || n<0 ? null : n<.005 ? 0x80c8ef : n<.1 ? 0xf9c462 : 0xff695f;
+}
+
 function skeleton(side:HandSlot) {
   const material=new THREE.MeshBasicMaterial({color:side==='left'?0x86cde1:0xead3a9,
     transparent:true,opacity:.36,depthWrite:false,depthTest:false,toneMapped:false});
@@ -24,7 +29,11 @@ function skeleton(side:HandSlot) {
     mesh.visible=false;
   }
   const points=Array.from({length:21},()=>new THREE.Vector3());
-  return {joints,bones,points,material};
+  const ring=new THREE.Mesh(new THREE.RingGeometry(.81,1,40),
+    new THREE.MeshBasicMaterial({depthWrite:false,depthTest:false,transparent:true,opacity:.88,toneMapped:false}));
+  ring.renderOrder=61;
+  ring.visible=false;
+  return {joints,bones,points,material,ring};
 }
 
 /** Physical desk positions only. A landmark never changes the realized instrument. */
@@ -40,7 +49,7 @@ export class HandOverlay {
   constructor(){
     this.group.name='Tracked hands';
     this.group.visible=false;
-    for(const side of sides)this.group.add(this.hands[side].bones,this.hands[side].joints);
+    for(const side of sides)this.group.add(this.hands[side].bones,this.hands[side].joints,this.hands[side].ring);
   }
 
   bind(win:Window, invalidate:()=>void) {
@@ -75,17 +84,33 @@ export class HandOverlay {
       tip.position.distanceToSquared(projected.set(...request.position))>1 ? request : null;
   }
 
-  draw(camera:THREE.PerspectiveCamera, target:THREE.Vector3, drawn:Drawn, active:boolean) {
+  draw(camera:THREE.PerspectiveCamera, target:THREE.Vector3, drawn:Drawn, active:boolean, loads?:Record<string,{reactionN?:number}>) {
     const frame=this.frame;
-    this.group.visible=!!(this.enabled && active && frame && Date.now()-frame.epochMs<=120);
-    if(!this.group.visible || !frame)return;
+    this.group.visible=this.enabled && active;
+    if(!this.group.visible)return;
     camera.updateMatrixWorld();
     const tips:THREE.Vector3[]=[];
     for(const side of sides){
       const {joints,bones}=this.hands[side];
       joints.visible=bones.visible=false;
       const tip=drawn.get(side)?.group;
-      if(tip?.visible&&!tip.userData.parked) tips.push(tip.position.clone().project(camera));
+      const ring=this.hands[side].ring;
+      ring.visible=false;
+      if(tip?.visible&&!tip.userData.parked){
+        tips.push(tip.position.clone().project(camera));
+        const colour=loadColour(loads?.[side]?.reactionN);
+        if(colour!==null){
+          ring.visible=true;
+          ring.material.color.setHex(colour);
+          ring.position.copy(tip.position);ring.quaternion.copy(camera.quaternion);
+          const depth=-projected.copy(tip.position).applyMatrix4(camera.matrixWorldInverse).z;
+          ring.scale.setScalar(Math.max(.3,depth*Math.tan(camera.fov*Math.PI/360)*.032));
+        }
+      }
+    }
+    if(!frame || Date.now()-frame.epochMs>120){
+      this.group.visible=sides.some(side=>this.hands[side].ring.visible);
+      return;
     }
     // Without a pen, register the measured work area around the microscope focus.
     const neutral=frame.calibration.center;
@@ -132,7 +157,8 @@ export class HandOverlay {
   }
   dispose(){
     this.events.abort();this.group.removeFromParent();
-    for(const {bones,joints,material} of Object.values(this.hands)){
+    for(const {bones,joints,material,ring} of Object.values(this.hands)){
+      ring.geometry.dispose();ring.material.dispose();
       for(const mesh of [bones,joints]){mesh.dispose();mesh.geometry.dispose();}
       material.dispose();
     }
