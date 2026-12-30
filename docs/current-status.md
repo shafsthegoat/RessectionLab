@@ -1,10 +1,12 @@
 # Current status and working entry points
 
-The current goal on `shaf/full-resection` is one complete simulated resection in
-**Sandbox** with real-time input and display. That goal remains open. The
-[measured gates](current-status/01-sandbox.md#sandbox) document specific builds,
-cases and starting conditions. An intact start includes the planned opening.
-A prepared exposure assumes the opening has already been made.
+The goal is one complete simulated resection in **Sandbox** with real-time input
+and display. Both the complete procedure and sustained 40 Hz remain open.
+The [integration checks](current-status/01-sandbox.md#integration-checks) cover
+replay and the desktop. The [measured gates](current-status/01-sandbox.md#real-time-milestone-goal-of-december-26-2026-state-on-december-27)
+describe the earlier attempts on specific builds and starting conditions.
+An intact start includes the planned opening. A prepared exposure assumes the
+opening has already been made.
 
 - To operate, follow the [Sandbox controls](desktop-workflow.md#sandbox-open-a-prepared-patient-and-operate).
   The resident C++ world advances while both hands are idle. Rehearse and saved practice

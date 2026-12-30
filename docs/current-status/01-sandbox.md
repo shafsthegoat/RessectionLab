@@ -13,6 +13,27 @@ when selected explicitly. Rehearse and saved practice use the Python engine.
 [pause, resume and reset contract](../episode-stream-contract.md#pause-resume-and-reset). Research prototype: nothing
 here is clinical validation.
 
+## Integration checks
+
+The [desktop workflow](../desktop-workflow.md#sandbox-open-a-prepared-patient-and-operate)
+includes scan measurement, burr depth, two-hand controls and declared prepared fields.
+The native world supports opt-in membrane sections and a guarded craniotome.
+The [replay budget](../rehearsal-performance/15-native-real-time-defects-s4.md#contact-and-multigrid-replay-checks)
+and [session scoring](../rehearsal-performance/34-accessibility-demonstrated-physically-x2.md#scoring-a-recorded-session)
+run on recorded evidence. The [paired timing comparisons](../rehearsal-performance/15-native-real-time-defects-s4.md#exact-native-tick-optimizations)
+cover selected intervals on earlier builds.
+
+On the combined build, all 38 saved Rehearse action IDs matched in three
+packages. Three native replays reproduced their recorded terminal digests
+with six workers. The fluid checks compare the new lookup and dry-field paths
+with the reference solver. The supported 3 mm slit still lifts 23–27% less
+on the working grid than on the fine grid.
+
+The separate December 28 archive check stopped on F01 at tick 59,450. Five
+recordings matched. The final cutting state differed on F01, and the remaining
+five recordings were pending when the run stopped. The [storage ledger](../local-storage-ledger.md)
+locates the original report. The first divergent tick and cause remain open.
+
 ## Real-time milestone (goal of December 26, 2026): state on December 27
 
 **No target passed.** Branch `shaf/realtime-simulation`, head `d1af7591`. What that head adds to the default app: the
