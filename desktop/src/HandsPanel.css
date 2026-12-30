@@ -14,3 +14,7 @@
 .hands-panel .hands-readings > div { margin-top: 8px; }
 .hands-panel .surgical-actions button { flex: 1 1 auto; text-align: center; }
 .hands-panel kbd { color: var(--teal); font: inherit; }
+.hands-panel .pen-board > div { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px; }
+.hands-panel .pen-board svg { display: block; width: min(100%, 236px); margin: 0 auto; text-anchor: middle; fill: currentColor; font: 600 14px system-ui; }
+.hands-panel .pen-board progress { display: block; width: 100%; height: 6px; accent-color: var(--teal); }
+.hands-panel .pen-board + p { min-height: 3em; }

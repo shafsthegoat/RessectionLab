@@ -1707,7 +1707,9 @@ function send(socket, seq, kind, position, quaternion, active = false, jawOpenin
    sequence or clock reversals, an unanswered page or an excessive queue
    disconnect the affected writer. There are at most two connected writers,
    12 pending rows and one outstanding page receipt per hand during normal
-   operation. Only one source owns a slot. Losing focus closes both connections.
+   operation. Only one source owns a slot. Losing focus clutches the tracker
+   and closes both tool connections. The camera and calibration stay live
+   over `hands.sock`. Returning to the window requires fresh neutral takes.
    A hidden automation window is for diagnostic inputs only.
 
 Version 2 uses the same connection, clock, sequence and ownership rules. Use
@@ -1773,7 +1775,21 @@ up to 16 KiB, with 21 desk landmarks per observed hand and confidence. The
 [broker](../desktop/electron/hands-telemetry.cjs) drops stale frames and
 disconnects on malformed data. Only the focused page sends named tracker
 controls on this connection. No camera images, paths, tool choices or
-engine calls cross it. Tracking and tool ownership are separate.
+engine calls cross it. During tip calibration the tracker reports the
+pen, left or right corner index, hold progress, saved-fit flag and guidance phase.
+The first corner is a known pivot. The second corner is an independent
+check. Tracking and tool ownership are separate.
+
+The [calibration preview](../desktop/electron/hands-preview.cjs) uses a
+separate display-only `view.sock` in the same private directory. It carries
+a reduced primary camera JPEG (at most 768 × 576 and 128 KiB), its timestamp
+and calibration step, and optional target and marker diagnostics. A failed
+right-corner check can include its signed XYZ difference in desk mm.
+There is no provisional tip or shaft projection during placement.
+It follows processed frames up to 60 Hz and has no path to a goal or receipt.
+Frames over 500 ms old are dropped.
+Closing this channel leaves calibration and the two tool sockets alone.
+Calibration frames are excluded from replay and recording logs.
 
 [Transport](../desktop/electron/sandbox-hand-sources.cjs) ·
 [Page bridge](../desktop/electron/sandbox-hand-stream.cjs) ·

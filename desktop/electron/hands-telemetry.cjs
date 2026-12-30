@@ -10,13 +10,21 @@ const number = n => Number.isFinite(n) && n>=0;
 const optional = n => n===undefined || number(n);
 const point = p => Array.isArray(p) && p.length===3 && p.every(v=>Number.isFinite(v) && Math.abs(v)<1e6);
 const scale = s => Number.isFinite(s) && s>=1 && s<=5;
+function validTouch(t) {
+  return only(t,['pen','index','progress','cached','phase']) && ['A','B'].includes(t.pen) &&
+    ['missing','place','pivot','hold','settle','angle','faces','retry'].includes(t.phase) &&
+    (t.index===0 || t.index===1) && number(t.progress) && t.progress<=1 &&
+    typeof t.cached==='boolean' && (!t.cached || t.index===1) && (t.phase!=='retry' || t.index===1) &&
+    (t.phase!=='pivot' || t.index===0);
+}
 function validFrame(r) {
   if(!only(r,['v','epochMs','cameras','camera','fps','inferenceMs','hands','pens','calibration','scale','recording','replaying','error']) ||
       r.v!==1 || !number(r.epochMs) || !number(r.fps) || !number(r.inferenceMs) || !scale(r.scale) ||
       !Array.isArray(r.cameras) || r.cameras.length>64 || !r.cameras.every(name) || !(r.camera===null || name(r.camera)) ||
       typeof r.recording!=='boolean' || typeof r.replaying!=='boolean' || (r.error!==undefined && typeof r.error!=='string'))return false;
   const c=r.calibration;
-  if(!only(c,['step','state','message','date','views','rmsPx','tipMm','checkMm','center']) ||
+  if(!only(c,['step','state','message','date','views','rmsPx','tipMm','checkMm','center','touch']) ||
+      (c.touch!==undefined && (c.state!=='busy' || !['tips','check'].includes(c.step) || !validTouch(c.touch))) ||
       !['camera',...steps].includes(c.step) || !['ready','busy','passed','failed'].includes(c.state) ||
       typeof c.message!=='string' || (c.date!==undefined && !name(c.date)) ||
       ![c.views,c.rmsPx,c.checkMm].every(optional) || (c.center!==undefined&&!point(c.center)) ||
@@ -48,7 +56,9 @@ function telemetry(deliver, stop) {
     if (!writer) return;
     writer.destroy();
     writer=undefined;
-    clearTimeout(timer); latest=undefined;
+    clearTimeout(timer);
+    timer=undefined;
+    latest=undefined;
     stop();
     deliver(null);
   };

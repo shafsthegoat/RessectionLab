@@ -11,6 +11,8 @@ export interface HandsFrame {
     step:CalibrationStep; state:'ready'|'busy'|'passed'|'failed'; message:string;
     date?:string; views?:number; rmsPx?:number; tipMm?:{A?:number;B?:number}; checkMm?:number;
     center?:Point3;
+    touch?:{pen:'A'|'B'; index:0|1; progress:number; cached:boolean;
+      phase:'missing'|'place'|'pivot'|'hold'|'settle'|'angle'|'faces'|'retry'};
   };
   scale:number; recording:boolean; replaying:boolean; error?:string;
 }

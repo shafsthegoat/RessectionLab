@@ -8,6 +8,7 @@ import time
 
 from .adapter import Adapter, LOSS_MS, SLOTS
 from .measurements import Measurements
+from .preview import Preview
 from .record import Recording
 from .replay import Replay
 
@@ -106,6 +107,7 @@ class Service:
         self.second_name = getattr(options, "second_camera", None)
         self.measurements = Measurements(getattr(options, "measurements", None))
         self.resources = ExitStack()
+        self.preview = Preview(options.sockets)
         self.names = []
         self.last_discovery = 0
         self.directory = options.output / "recordings"
@@ -121,6 +123,7 @@ class Service:
         self.error = None
 
     def _close_camera(self):
+        self.preview.close()
         try:
             self.resources.close()
         finally:
@@ -229,6 +232,10 @@ class Service:
     def _process(self, at, bgr):
         start = time.perf_counter()
         result = self.vision.process(at, bgr)
+        if self.replay or self.writers.recording:
+            self.preview.close()
+        else:
+            self.preview.update(at, bgr.first_bgr if self.secondary else bgr, self.vision)
         self.inference_ms = (time.perf_counter() - start) * 1000
         if self.last_frame and at > self.last_frame:
             self.fps = 1000 / (at - self.last_frame)
@@ -311,7 +318,7 @@ class Service:
         peer.settimeout(.1)
         pending = b""
         while True:
-            if select.select([peer], [], [], .004)[0]:
+            if select.select([peer], [], [], .001 if self.camera else .004)[0]:
                 data = peer.recv(4096)
                 if not data:
                     return

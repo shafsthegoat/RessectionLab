@@ -55,7 +55,7 @@ async function exercise(win) {
     document.querySelector('.rl-viewer')?.dataset.surfacesPending==='0' && window.__episodeHarness.frames>5`);
   assert.equal(await js('window.__resectionlabEpisode.log.started.engine'),'native');
   const hands=process.argv.includes('--hands');
-  let tracker, frames, orbit;
+  let tracker, frames, orbit, showTouches;
   if (steady) {
     win.setContentSize(1440,900);
     await until('innerWidth===1440 && innerHeight===900');
@@ -91,6 +91,106 @@ async function exercise(win) {
       return;
     }
     await until('document.querySelector(".hands-panel")?.innerText.includes("30.0 fps")');
+    const ready = frame.calibration;
+    showTouches = async w=>{
+      frame.calibration={step:'tips',state:'busy',message:'Pen A · Keep the tip planted. Rock the cube gently left and right.',
+        touch:{pen:'A',index:0,phase:'pivot',progress:.6,cached:false}};
+      await until('!!document.querySelector(".pen-board")');
+      await js(`document.querySelector('.hands-panel details button').focus()`);
+      await send('Input.dispatchKeyEvent',{type:'keyDown',key:'Tab',code:'Tab',modifiers:8,windowsVirtualKeyCode:9});
+      await send('Input.dispatchKeyEvent',{type:'keyUp',key:'Tab',code:'Tab',windowsVirtualKeyCode:9});
+      await until('document.activeElement.matches(".hands-panel summary:focus-visible")');
+      assert(await js(`(()=>{const el=document.querySelector('.pen-board');
+        const r=el.getBoundingClientRect();return el.scrollWidth<=el.clientWidth && r.top>0 &&
+          document.querySelector('.hands-panel details button').getBoundingClientRect().bottom<=innerHeight;})()`));
+      await capture('middle-square-'+w);
+      const view=net.connect(path.join(directory,'view.sock'));
+      await once(view,'connect');
+      const [jpeg,lost,recovered]=await js(`(()=>{
+        const canvas=document.createElement('canvas');canvas.width=768;canvas.height=432;
+        const ctx=canvas.getContext('2d');
+        ctx.fillStyle='#655647';ctx.fillRect(0,0,768,432);
+        for(let i=0;i<35;i++){
+          ctx.fillStyle=i%2?'white':'#171717';ctx.fillRect(139+(i%7)*70,41+Math.floor(i/7)*70,70,70);
+        }
+        ctx.fillStyle='white';ctx.font='16px system-ui';ctx.fillText('Synthetic camera fixture',15,24);
+        const board=ctx.getImageData(0,0,768,432);
+        return [349,349,419].map(targetX=>{
+          ctx.putImageData(board,0,0);
+          ctx.lineWidth=1;
+          for(const [radius,color] of [[13,'#0f1416'],[12,'#51e6c2']]){
+            ctx.strokeStyle=color;ctx.beginPath();ctx.arc(targetX,251,radius,0,7);ctx.stroke();
+          }
+          return canvas.toDataURL('image/jpeg').split(',')[1];
+        });
+      })()`);
+      const projection={step:'tips',pen:'A',index:0,faces:2,ambiguous:false,jpeg};
+      assert(require('./hands-preview.cjs').validPreview({...projection,epochMs:Date.now()}),'Invalid synthetic JPEG');
+      for(const invalid of [{delta:[1,1,1]},{index:1,delta:[1,1]},{index:1,ambiguous:true,delta:[1,1,1]}]){
+        assert(!require('./hands-preview.cjs').validPreview({...projection,...invalid,epochMs:Date.now()}));
+      }
+      await js(`window.__previewCount=0;window.addEventListener('sandbox-hands-preview',window.__previewCounter=()=>window.__previewCount++)`);
+      const publish=setInterval(()=>view.write(JSON.stringify({...projection,epochMs:Date.now()})+'\n'),1000/60);
+      await until(`document.querySelector('.camera-image img')?.naturalWidth===768`);
+      await delay(300);
+      const count=await js(`window.removeEventListener('sandbox-hands-preview',window.__previewCounter); window.__previewCount`);
+      assert(count>=9,'Preview still throttled: '+count);
+      await capture('preview-'+w);
+      const bounds=await js(`(()=>{const el=document.querySelector('.calibration-camera');
+        return [el.scrollWidth-el.clientWidth,el.scrollHeight-el.clientHeight,!!el.querySelector('progress') && !el.querySelector('.tip-difference') && !/Shaft|Estimated tip/.test(el.innerText)];})()`);
+      assert.deepEqual(bounds,[0,0,true],'Camera preview overflow or misleading tip estimate: '+JSON.stringify(bounds));
+      // Reproduce a disappearing pose, then status arriving before the new
+      // target's camera image. The image must never unmount or change bounds.
+      await js(`(()=>{
+        const img=document.querySelector('.camera-image img');
+        const box=()=>JSON.stringify(img.getBoundingClientRect());
+        const initial=box();
+        window.__previewStable=true;
+        const check=()=>{
+          if(!img.isConnected || !img.naturalWidth || initial!==box())window.__previewStable=false;
+          window.__previewRaf=requestAnimationFrame(check);
+        };check();
+      })()`);
+      frame.calibration.touch.phase='angle';
+      frame.calibration.touch.progress=0;
+      frame.calibration.message='Pen A · Roll the pen slightly so the camera sees two broad faces.';
+      projection.faces=3;
+      projection.jpeg=lost;
+      await until(`document.querySelector('.camera-key strong').innerText==='Adjust angle'`);
+      await delay(300);
+      await capture('missing-angle-'+w);
+      frame.calibration.touch.phase='faces';
+      frame.calibration.message='Pen A · Keep the tip down. Tilt the pen until two blue outlines appear.';
+      projection.faces=1;
+      projection.ambiguous=true;
+      await until(`document.querySelector('.camera-key strong').innerText==='Show two faces'`);
+      await delay(300);
+      await capture('single-face-'+w);
+      projection.ambiguous=false;
+      projection.faces=2;
+      frame.calibration={step:'tips',state:'busy',message:'Pen A · Slide to the next ring. Keep the same grip and tilt.',
+        touch:{pen:'A',index:1,phase:'place',progress:0,cached:false}};
+      await until(`document.querySelector('.calibration-camera header')?.innerText.includes('Right corner · 2 of 2')`);
+      await delay(200);
+      projection.index=1;
+      projection.jpeg=recovered;
+      await delay(300);
+      assert(await js(`!document.querySelector('.tip-difference')`));
+      await capture('right-corner-'+w);
+      frame.calibration.touch.phase='retry';
+      frame.calibration.message='Pen A · 3.7 mm off. Lift the tip 1 cm. Set it back in the center of the right ring.';
+      projection.delta=[2,-1,3];
+      await until(`document.querySelector('.tip-difference')?.innerText.includes('3.0 mm above')`);
+      await delay(300);
+      await capture('verify-tip-'+w);
+      assert(await js('cancelAnimationFrame(window.__previewRaf);window.__previewStable'),'Calibration preview flashed');
+      await js(`document.querySelector('.calibration-camera button').click()`);
+      await until('!document.querySelector(".calibration-camera")');
+      clearInterval(publish);
+      view.end();
+      frame.calibration=ready;
+      await until('!!document.querySelector(".hands-keys")');
+    };
     await send('Input.dispatchKeyEvent',{type:'keyDown',code:'KeyC',key:'c',windowsVirtualKeyCode:67});
     await delay(150);
     await send('Input.dispatchKeyEvent',{type:'keyUp',code:'KeyC',key:'c',windowsVirtualKeyCode:67});
@@ -126,6 +226,7 @@ async function exercise(win) {
     await delay(900);
     await capture((hands?'hands-':'sandbox-')+w);
     if(hands){
+      if(process.argv.includes('--layout-only')) await showTouches(w);
       await js(`{const el=document.querySelector('.hands-keys');el.closest('.hands-setup').open=true;el.open=true;el.scrollIntoView({block:'end'});}`);
       await delay(300);
       await capture('keys-'+w);

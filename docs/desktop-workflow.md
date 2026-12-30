@@ -166,7 +166,27 @@ The translucent hands show estimates. A faint target appears when the selected
 instrument falls more than 1 mm behind its request. The solid tool shows the
 engine result. Hide hands over tool tips keeps the working ends visible.
 
-After the four work-area touches pass, a pale rectangle in the Hands 3D view
+During calibration, look for the **middle square** of the taped checkerboard.
+Plant Pen A’s tip on its bottom left corner inside the thin mint ring.
+Keep two cube faces outlined in blue and gently rock the cube from side
+to side, about 2–3 cm in total. Keep the tip on that printed corner.
+When the ring moves, keep your grip and tilt. Slide the tip along the
+arrow to the very next crossing, 35 mm away. Hold it in the center of
+the ring for about 0.6 seconds. Repeat with Pen B. The outer crosses
+already define the work area.
+
+The live preview follows processed frames up to 60 Hz. The left corner
+locates the tip relative to the cube. The right corner checks it independently
+within 2 mm. A missed check shows the difference along the three desk axes
+below the image. If you went a square too far, follow the arrow back.
+For a small miss, lift the tip about 1 cm and retouch the same crossing.
+After three unsuccessful placements, follow the ring back to the left
+to refit just this pen. A pen saved with the current cube model only
+needs the right corner after desk registration.
+**Redo pen** replaces the current fit if the mount moved. **Hide preview**
+restores the anatomy view.
+
+After both tips pass, a pale rectangle in the Hands 3D view
 shows the 200 × 150 mm paper surface between the white crosses. The edge is
 solid in front of anatomy and dashed behind it. At 3:1 it spans 66.7 × 50 mm
 in the scene. Until a pen anchors, the rectangle previews the desk around

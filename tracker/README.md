@@ -55,8 +55,8 @@ applies to an explicit `--width` and `--height`. If neither rate is available,
 camera selection reports the unsupported format. Specify `--fps` to require
 an exact rate. Stereo defaults to 1280 × 720 at 30 fps on both cameras.
 
-The [capture code](resectionlab_tracker/capture.py) logs the configured
-rate when the camera opens (in `tracker.log` for the first-test launcher). Hands shows
+The [capture code](resectionlab_tracker/capture.py) waits for the session to start,
+then applies the selected format and logs the configured rate (in `tracker.log` for the first-test launcher). Hands shows
 the rate of processed frames, which can be lower. [Format tests](tests/test_capture.py)
 exercise the choice without a camera. AVFoundation prefers MJPEG for
 equivalent formats. The tracker converts
@@ -85,18 +85,62 @@ and other effects off. See [Continuity Camera](https://support.apple.com/en-us/1
    stationary sheet or tilt a flat backing. The fit requires RMS below 0.5 px.
 3. Fix the camera, lay the board flat with NEAR toward you and register the
    desk. The near-left outside corner is the origin in millimetres.
-4. Hold each pen tip in a dimple and tilt through 30–45 degrees in several
-   directions for at least 200 poses. Follow the prompts for the first three
-   outside corners, starting at near left and moving counterclockwise.
-5. With A, touch the four white crosses in the same order around the
-   200 × 150 mm work area. The centre anchors the view of the bare hands.
-6. Check both tips on the far-left outside corner within 2 mm. Check drawn
-   motion separately in free space. A desk fit alone cannot certify it.
+4. Choose **Next · Pen tips**. With Pen A, touch the bottom left corner of
+   the middle square (three squares from the left and two up from NEAR).
+   Keep the tip planted. With two cube faces outlined in blue, gently rock
+   the cube left and right about 2–3 cm in total. Leave the tip on the
+   corner until the mint ring moves. The paper cube can sit at an angle.
+5. Keep the same grip and tilt. Slide the tip along the arrow to the
+   **next crossing**, 35 mm away on the same square. Rest the tip in the
+   center of the ring for about 0.6 seconds. This checks the
+   result independently within 2 mm. Repeat with Pen B when prompted.
 
-[Calibration](resectionlab_tracker/calibrate.py) saves results in
-`calibration/<camera-and-resolution-key>/`. On restart only the matching
-intrinsics can be reused. Repeat the desk step if the camera moves and
-recalibrate a tip if the pen changes. Use [Hands mode](../docs/desktop-workflow.md#hands-in-sandbox)
+The [live preview](resectionlab_tracker/preview.py) follows processed frames
+up to 60 Hz. Its fixed crop is based on the registered board. A thin open
+ring with four ticks marks the corner. The outer arc shows progress.
+Leave the outer crosses alone. **Hide preview** restores the anatomy view.
+Preview images stay in memory and stop on verification, replay, recording
+or camera closure.
+
+If the check misses, keep aiming at the printed crossing. **Last check**
+shows the discrepancy along the desk axes. It can include tracking error.
+
+- One square past the target makes the arrow point back to the ring.
+- For a small miss, lift the tip about 1 cm and touch the same crossing
+  again. A fresh hold requires two successive observations at least 4 mm
+  away from the missed contact. Simply waiting cannot clear the miss.
+- After three failed checks at separate placements, return to the left
+  ring for a fresh pivot. The desk registration and the other verified pen
+  stay in place. A full square of overshoot does not count toward a refit.
+  If the cube slips when turning the pen, secure it and choose **Redo pen**.
+
+The [pen detector](resectionlab_tracker/pens.py) searches 1080p frames at
+half size and measures the ink boundaries at full resolution. For a missing
+or narrow face, it also checks a local crop with enhanced contrast. That
+pass requires an exact marker code and refines edges on the original image.
+A single face cannot supply a mono calibration hold. With two or three
+faces visible the solver can refine the cube pose and side folds together.
+It allows up to 12° about each printed crease and requires a substantial
+drop in pixel error. The requested point never steers the pose solve.
+This models a bent fold. A shifted crease, warped paper or a loose mount
+can still move the apparent tip.
+
+[Pen calibration](resectionlab_tracker/pen_calibration.py) transforms the
+known left corner into the cube frame for each observation. It makes no
+assumption about the barrel direction. Across a small sideways pivot
+(about 8°), the corner must stay fixed relative to the cube. At least ten
+inlier samples in 0.6 seconds and 75% agreement are required. Their median
+is the local tip. RMS describes variation during this pivot. The right
+corner is reserved for verification and never enters the fit. The registered
+board geometry supplies the 200 × 150 mm working rectangle.
+[Calibration](resectionlab_tracker/calibrate.py) saves verified pens separately
+under `calibration/<camera-and-resolution-key>/`. A pen saved with
+`desk-middle-square-v3` needs only the right corner after desk registration.
+Older tip fits require both touches once. Valid camera intrinsics are reused.
+Choose **Redo pen A** or **Redo pen B** during that pen's check if its mount or
+tip changed. When already calibrated, open Calibration and **Repeat tip
+check** to reach these controls. Repeat the desk step if the camera moves.
+Use [Hands mode](../docs/desktop-workflow.md#hands-in-sandbox)
 to operate. The panel shows which camera, calibration and hands are available.
 
 ## Stereo calibration and measurement
@@ -126,7 +170,7 @@ each other throughout. The tracker collects 30 distinct views with at least
 12 common corners and may ask for 10 more twice. It estimates each camera
 matrix independently (below 0.5 px RMS), then fits the latest 30 pairs with
 those matrices fixed (below 1 px stereo RMS). Register the desk with at least
-20 common corners, then pivot and check each tip. Camera
+20 common corners, then pivot and check each tip on the middle square. Camera
 order matters. The first camera supplies the acquisition time. The tracker
 interpolates observations that bracket it in the second camera. A computed
 alignment residual below 3 ms does not establish hardware synchronization.

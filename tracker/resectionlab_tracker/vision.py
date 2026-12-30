@@ -4,7 +4,7 @@ import cv2 as cv
 
 from .calibrate import Calibration
 from .hands import Hands, held_pens
-from .pens import Pens
+from .pens import PEN_IDS, Pens
 from .stereo import PairedFrames, StereoFrames, alignment, fuse_hands, fuse_pens, interpolate
 from .stereo_calibrate import StereoCalibration
 
@@ -41,7 +41,10 @@ class Vision:
                         setup.observe_board(epoch_ms, gray)
                     else:
                         poses = self.pens.detect(epoch_ms, gray, setup.k, setup.distortion, setup.to_desk)
-                        setup.observe_pens(epoch_ms, poses)
+                        pen = setup.touch.pen
+                        base = PEN_IDS[pen]
+                        count = sum(base <= i < base+5 for i in self.pens.detections)
+                        setup.observe_pens(epoch_ms, poses, pen in self.pens.ambiguous, count)
                 except (ValueError, cv.error) as exc:
                     setup.finish("Geometry solve failed. Check target visibility and retry."
                                  if isinstance(exc, cv.error) else str(exc), failed=True)
@@ -117,6 +120,7 @@ class StereoVision(Vision):
                         info["pairedHands"] = list(fused)
                         tips = self.pens.tips(epoch_ms, poses, setup.offsets)
                     else:
+                        self.pens.detections = markers
                         setup.observe_pens(epoch_ms, poses)
                         if setup.passed:
                             self.cache.clear()

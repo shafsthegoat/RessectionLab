@@ -100,6 +100,7 @@ class StereoCalibration(Calibration):
             return
         self.last_view = epoch_ms
         first = board_points(self.detector, primary)
+        self.board_pixels = list(first.values())
         a = board_points(self.detector, before)
         b = a if before is after else board_points(self.detector, after)
         if any(np.linalg.norm(a[key] - b[key]) > 4 for key in a.keys() & b.keys()):

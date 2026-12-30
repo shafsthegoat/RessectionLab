@@ -133,9 +133,13 @@ test('a mismatched version or malformed anchor stops the v2 owner',local,async t
 
 test('preload sends only matched synchronous receipt fields and preserves acquisition time',async()=>{
   const page = new EventTarget(), replies=[];
-  let receive;
+  let receive,preview;
   const ipcRenderer = {
-    on(name,handler) { if(name==='research:hands-frame')return; assert.equal(name,'research:hand-sample'); receive=handler; },
+    on(name,handler) {
+      if(name==='research:hands-frame')return;
+      if(name==='research:hands-preview'){preview=handler;return;}
+      assert.equal(name,'research:hand-sample'); receive=handler;
+    },
     send(name,id,reply) { assert.equal(name,'research:hand-receipt'); replies.push([id,reply]); }
   };
   const preload=await fs.readFile(path.join(__dirname,'preload.cjs'),'utf8');
@@ -150,6 +154,11 @@ test('preload sends only matched synchronous receipt fields and preserves acquis
     page.dispatchEvent(new CustomEvent('sandbox-hand-receipt',{detail:{...detail,seq:99,status:'jump'}}));
   });
   const row={slot:'right',source:'A',epochMs:performance.timeOrigin+100};
+  let shown;
+  page.addEventListener('sandbox-hands-preview',e=>{shown=e.detail;});
+  preview(null,{step:'desk'});
+  assert.equal(shown.step,'desk');
+  assert.equal(replies.length,0);
   receive(null,1,{...sample(1,'take'),...row});
   receive(null,2,{...v2(2,'take'),...row});
   receive(null,3,{...v2(3,'sample'),...row});

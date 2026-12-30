@@ -7,6 +7,8 @@ const { contextBridge, ipcRenderer } = require('electron');
 if (typeof process !== 'undefined' && process.argv?.includes('--rl-hand-sources')) {
   ipcRenderer.on('research:hands-frame', (_event, detail) =>
     window.dispatchEvent(new CustomEvent('sandbox-hands',{detail})));
+  ipcRenderer.on('research:hands-preview', (_event, detail) =>
+    window.dispatchEvent(new CustomEvent('sandbox-hands-preview',{detail})));
   ipcRenderer.on('research:hand-sample', (_event, id, row) => {
     const {epochMs,...sample} = row;
     let reply = 'no-receipt';

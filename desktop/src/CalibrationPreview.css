@@ -1,0 +1,28 @@
+.calibration-camera {
+  position: absolute; inset: 0; z-index: 30; isolation: isolate;
+  background: #0a1012; color: #edf5f5; font-size: 13px; font-variant-numeric: tabular-nums;
+  display: grid; grid-template-columns: minmax(0,1fr);
+  grid-template-rows: 46px minmax(130px,1fr) 120px; overflow: auto;
+}
+.calibration-camera header, .camera-key {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px 20px; padding: 10px 18px;
+  border-bottom: 1px solid var(--line); color: #c8d2d4;
+}
+.calibration-camera header strong { font-size: 15px; color: white; }
+.calibration-camera header button { margin-left: auto; padding: 5px 10px; font-size: 12px; }
+.calibration-camera .camera-image { position: relative; background: #040608; min-width: 0; min-height: 0; }
+.calibration-camera .camera-image img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.camera-key span::before { content: ''; display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 7px; }
+.camera-key .target-key::before { border: 1px solid var(--teal); }
+.camera-key .face-key::before { border: 1px solid #48c9fb; border-radius: 1px; }
+.camera-key strong { margin-left: auto; color: var(--teal); }
+.calibration-camera .preview-tip { padding: 16px 20px; margin: 0; }
+.calibration-camera:not(:has(.camera-feedback)) { grid-template-rows: 46px minmax(130px,1fr) 64px; }
+.calibration-camera .camera-image > span { position: absolute; inset: 0; display: grid; place-items: center; background: #091013d9; }
+.calibration-camera .camera-key { flex-wrap: nowrap; padding: 0 16px; gap: 16px; height: 100%; }
+.camera-feedback { display: grid; grid-template-columns: minmax(0,1fr); grid-template-rows: 34px 42px 40px; align-items: center; }
+.camera-feedback > p { margin: 0; text-align: center; padding: 0 12px; color: #e6f6f6; font-size: 14px; }
+.camera-feedback progress { justify-self: center; width: min(68%,420px); height: 6px; accent-color: var(--teal); }
+.tip-difference { display: flex; align-items: center; justify-content: center; gap: clamp(12px,2vw,32px); font-size: 12px; }
+.tip-difference > div { text-align: center; width: 108px; }
+.tip-difference svg { display: block; width: 100%; height: 14px; }

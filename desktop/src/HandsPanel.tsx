@@ -4,6 +4,7 @@ import type {CalibrationStep,HandsControl,HandsFrame} from './hands-protocol';
 import type {SurgicalController} from './use-surgical';
 import {HandsOperating} from './HandsOperating';
 import {penSlot} from './hands-operation';
+import {CalibrationPreview} from './CalibrationPreview';
 import './HandsPanel.css';
 
 const steps: CalibrationStep[] = ['camera','intrinsics','desk','tips','volume','check'];
@@ -74,6 +75,36 @@ type Settings = {
   onHideAtTip: (hide:boolean)=>void;
 };
 
+// Paper coordinates in mm, viewed with NEAR at the bottom.
+const marks = [[105,105],[140,105]];
+function PenBoard({touch:t}:{touch:NonNullable<HandsFrame['calibration']['touch']>}) {
+  const title = `Pen ${t.pen} · ${t.cached?'Check saved fit':t.index?'Check tip':'Pivot on corner'}`;
+  return <div className="pen-board">
+    <div><strong>{title}</strong><span>{t.cached?'One touch':`${t.index+1} of 2`}</span></div>
+    <svg viewBox="-4 -26 253 227" role="img" aria-label={`${title}, target ${t.index+1}. NEAR faces you.`}>
+      <text x="122.5" y="-10">FAR</text>
+      <text x="122.5" y="195">NEAR</text>
+      <rect width="245" height="175" fill="#1a242b" stroke="#798990"/>
+      {Array.from({length:35},(_,i)=>i%2===1 &&
+        <g key={i} transform={`translate(${i%7*35} ${Math.floor(i/7)*35})`}>
+          <rect width="35" height="35" fill="#c1cacf"/>
+          <rect x="6" y="6" width="23" height="23" fill="#53616a"/>
+        </g>)}
+      <rect x="105" y="70" width="35" height="35" fill="none" stroke="var(--teal)" strokeWidth="1"/>
+      {marks.map(([x,y],i)=>{
+        const done=i<t.index && !t.cached, active=t.index===i;
+        return <g key={i} transform={`translate(${x} ${y})`}>
+          <circle r={active?10:7} fill="none" stroke="#11232b" strokeWidth="2"/>
+          <circle r={active?10:7} fill="none" stroke={active?'var(--teal)':done?'#61cf93':'#d2dfe4'} strokeWidth="1"/>
+          <text x={i?21:-21} y="5" stroke="#11232b" strokeWidth="2" paintOrder="stroke"
+            fill={active?'var(--teal)':'white'}>{done?'✓':i+1}</text>
+        </g>;
+      })}
+    </svg>
+    <progress aria-label="Calibration progress" value={t.progress} max="1"/>
+  </div>;
+}
+
 export function HandsSettings({frame,onControl,hideAtTip,onHideAtTip}:Settings) {
   const {calibration:c, camera, cameras, recording, replaying} = frame;
   const step = c.step;
@@ -101,15 +132,21 @@ export function HandsSettings({frame,onControl,hideAtTip,onHideAtTip}:Settings) 
     {camera && <p className="hands-readings">
       {frame.fps>0 ? `${frame.fps.toFixed(1)} fps · ${frame.inferenceMs.toFixed(1)} ms inference` : 'Waiting for camera frames'}
     </p>}
+    {camera && !playing && !checked && <CalibrationPreview key={camera} frame={frame}/>}
     <details key={checked?'checked':'setup'} open={!checked}>
-      <summary>Calibration · {index+1} of {steps.length} · {labels[step]} · {status[c.state]}</summary>
+      <summary>{c.touch?'Checkerboard calibration':`Calibration · ${index+1} of ${steps.length} · ${labels[step]} · ${status[c.state]}`}</summary>
+      {c.touch && <PenBoard touch={c.touch}/>}
       <p role="status" className={c.state==='failed'?'surgical-warning':'surgical-note'}>{c.message}</p>
-      {c.views!==undefined && <p className="hands-readings">
+      {!c.touch && c.views!==undefined && <p className="hands-readings">
         {c.views} board views{c.rmsPx!==undefined && ` · RMS ${c.rmsPx.toFixed(2)} px`}
       </p>}
       {!checked && check && <p className="hands-readings">{check}</p>}
       {camera && <div className="surgical-actions">
-        {next && next!=='camera' && <button type="button" disabled={playing}
+        {c.touch && <button type="button" disabled={playing}
+          onClick={()=>onControl({kind:'calibrate',step:'tips'})}>Redo pen {c.touch.pen}</button>}
+        {c.touch && !frame.fps && <button type="button" disabled={playing}
+          onClick={()=>onControl({kind:'camera',name:camera})}>Reconnect camera</button>}
+        {!c.touch && next && next!=='camera' && <button type="button" disabled={playing}
           onClick={()=>onControl({kind:'calibrate',step:next})}>
           {busy?'Restart step':`${passed?'Next':c.state==='failed'?'Retry':'Start'} · ${labels[next]}`}
         </button>}
@@ -121,8 +158,8 @@ export function HandsSettings({frame,onControl,hideAtTip,onHideAtTip}:Settings) 
           onClick={()=>onControl({kind:'calibrate',step:'intrinsics'})}>Recalibrate</button>}
       </div>}
     </details>
-    {saved && <p className="surgical-note">{saved}</p>}
-    {camera && <div className="hands-readings">
+    {saved && !c.touch && <p className="surgical-note">{saved}</p>}
+    {camera && !c.touch && <div className="hands-readings">
       {(['A','B'] as const).map(pen=>{
         const residual = c.tipMm?.[pen];
         const slot = penSlot(frame,pen);
@@ -132,20 +169,22 @@ export function HandsSettings({frame,onControl,hideAtTip,onHideAtTip}:Settings) 
         </div>;
       })}
     </div>}
-    <label>Motion scale
-      <select disabled={!checked || locked} value={frame.scale}
-        onChange={event=>onControl({kind:'scale',scale:Number(event.currentTarget.value)})}>
-        {[1,2,3,4,5].map(scale=><option key={scale} value={scale}>{scale}:1</option>)}
-      </select>
-    </label>
-    <label><input type="checkbox" checked={hideAtTip} onChange={event=>onHideAtTip(event.currentTarget.checked)}/>
-      Hide hands over tool tips</label>
-    <div className="surgical-actions">
-      <button type="button" disabled={!recording && (!checked || replaying)} aria-pressed={recording}
-        onClick={()=>onControl({kind:'record',enabled:!recording})}>{recording?'Stop recording':'Record'}</button>
-      <button type="button" disabled={!replaying && (busy || recording)} aria-pressed={replaying}
-        onClick={()=>onControl({kind:'replay',enabled:!replaying})}>{replaying?'Stop replay':'Replay'}</button>
-    </div>
+    {(!c.touch || playing) && <>
+      <label>Motion scale
+        <select disabled={!checked || locked} value={frame.scale}
+          onChange={event=>onControl({kind:'scale',scale:Number(event.currentTarget.value)})}>
+          {[1,2,3,4,5].map(scale=><option key={scale} value={scale}>{scale}:1</option>)}
+        </select>
+      </label>
+      <label><input type="checkbox" checked={hideAtTip} onChange={event=>onHideAtTip(event.currentTarget.checked)}/>
+        Hide hands over tool tips</label>
+      <div className="surgical-actions">
+        <button type="button" disabled={!recording && (!checked || replaying)} aria-pressed={recording}
+          onClick={()=>onControl({kind:'record',enabled:!recording})}>{recording?'Stop recording':'Record'}</button>
+        <button type="button" disabled={!replaying && (busy || recording)} aria-pressed={replaying}
+          onClick={()=>onControl({kind:'replay',enabled:!replaying})}>{replaying?'Stop replay':'Replay'}</button>
+      </div>
+    </>}
     {checked && <details className="hands-keys">
       <summary>Keys, pedals and load</summary>
       <p className="surgical-note">Left pedal · Hold <kbd>C</kbd> to clutch both hands.<br/>

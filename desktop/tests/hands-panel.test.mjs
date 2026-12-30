@@ -160,3 +160,37 @@ test('the inspector samples the newest frame and drops pending readings on disco
   assert.deepEqual(frames,[1,3,null,5]);
   assert.equal(tick,undefined);
 });
+
+test('checkerboard guides a single hold, preserves the other pen and offers cached rechecks',()=>{
+  const touch={pen:'B',index:0,phase:'pivot',progress:.6,cached:false};
+  const calibration={step:'tips',state:'busy',message:'Keep the tip planted. Rock the cube gently left and right.',touch};
+  const panel=settings({calibration});
+  assert.match(panel.markup,/Pen B · Pivot on corner.*1 of 2/);
+  assert.match(panel.markup,/Calibration progress.*value="0.6"/);
+  assert.equal((panel.markup.match(/✓/g)??[]).length,0);
+  assert.doesNotMatch(panel.markup,/Restart step|Motion scale|Hide hands over tool tips|Record|Replay|Uncalibrated/);
+  panel.controls('button').find(b=>[].concat(b.children).join('')==='Redo pen B').onClick();
+  assert.deepEqual(panel.commands,[{kind:'calibrate',step:'tips'}]);
+  const saved=settings({fps:0,calibration:{...calibration,touch:{...touch,cached:true,index:1}}});
+  assert.match(saved.markup,/Check saved fit.*target 2/);
+  saved.button('Reconnect camera').onClick();
+  assert.deepEqual(saved.commands,[{kind:'camera',name:'iPhone'}]);
+});
+
+test('the independent touch stays live without a retry button',()=>{
+  const touch={pen:'A',index:1,progress:0,cached:false,phase:'retry'};
+  const panel=settings({calibration:{step:'tips',state:'busy',message:'Lift and retouch.',touch}});
+  assert.match(panel.markup,/Check tip.*2 of 2.*✓.*Lift and retouch/);
+  assert.doesNotMatch(panel.markup,/Retry cross|Paused|Review holds/);
+});
+
+test('calibration has no shaft estimate and reports only a completed check',async()=>{
+  const {TipDifference}=await server.ssrLoadModule('/src/CalibrationPreview.tsx');
+  const show=delta=>renderToStaticMarkup(React.createElement(TipDifference,{delta}));
+  assert.equal(show(undefined),'');
+  assert.match(show([-3,4,-12]),/Last check.*3.0 mm left.*4.0 mm far.*12.0 mm below/);
+  const touch={pen:'B',index:0,phase:'pivot',progress:.4,cached:false};
+  const {markup}=settings({calibration:{step:'tips',state:'busy',message:'Rock side to side',touch}});
+  assert.match(markup,/circle r="10" fill="none" stroke="var\(--teal\)" stroke-width="1"/);
+  assert.doesNotMatch(markup,/Shaft|Estimated tip|Height unknown/);
+});
