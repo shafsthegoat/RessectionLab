@@ -398,7 +398,7 @@ def override_start(original, inputs, meta, override):
     import struct
     from resectionlab import physics_world
     native = physics_world.module()
-    if override not in ('rotation', 'ogden-1', 'ogden-1-layers', 'ogden-elastic-1', 'solver-2', 'solver-3', 'solver-4', 'atomic-2', 'atomic-3', 'sheet-2', 'contact-4', 'projection-2', 'projection-3', 'aperture-2', 'contact-10-11'):
+    if not override.startswith('stiffness-') and override not in ('rotation', 'ogden-1', 'ogden-1-layers', 'ogden-elastic-1', 'solver-2', 'solver-3', 'solver-4', 'atomic-2', 'atomic-3', 'sheet-2', 'contact-4', 'projection-2', 'projection-3', 'aperture-2', 'contact-10-11'):
         raise ValueError('unknown law override')
     if override in ('atomic-2', 'atomic-3', 'sheet-2'):
         params = {'failureRevision': 2 if override == 'atomic-2' else 3}
@@ -456,8 +456,14 @@ def override_start(original, inputs, meta, override):
     if keep == 'soft':
         index = next(i for i, r in enumerate(regions) if r['name'] == 'brain')
         elastic = override == physics_world.OGDEN_ELASTIC
-        regions[index] = physics_world.ogden_brain(regions[index], inputs[2],
-                                                    brain_law=override if elastic else 'ogden-1')
+        if override.startswith('stiffness-'):
+            scale = float(override.split('-', 1)[1])
+            if not math.isfinite(scale) or scale <= 0:
+                raise ValueError('a stiffness factor is a finite number above zero')
+            regions[index] = {**regions[index], 'youngPa': [scale * value for value in regions[index]['youngPa']]}
+        else:
+            regions[index] = physics_world.ogden_brain(regions[index], inputs[2],
+                                                        brain_law=override if elastic else 'ogden-1')
         params = original.soft.parameters
         if params['failureRevision'] == 1:
             # Historical policy 1 can only be selected at construction.
@@ -465,7 +471,7 @@ def override_start(original, inputs, meta, override):
             inputs[5]['failureRevision'] = 1
         scene = native.Scene(*inputs)
         world = native.World(scene, meta['hands'], float(meta['rateHz']))
-        if not elastic:  # preserve the two historical Q4 overrides
+        if not elastic and not override.startswith('stiffness-'):  # preserve the two historical Q4 overrides
             params['lawRevision'] = 4 if override == 'ogden-1-layers' else 2
         world.soft.set_parameters(params)
 
@@ -569,8 +575,13 @@ def state_audit(world, regions):
 
 
 def replay_once(recording, workers=4, permute=False, restore_at=None, detail=True, override=None, audit=False,
-                metadata=None, contact_history=None, audit_inversions=False, pace=False, audit_states=None):
-    """Replay one recorded episode and return (ticks, final digest, recorded digest, final archive)."""
+                metadata=None, contact_history=None, audit_inversions=False, pace=False, audit_states=None,
+                start=None, observe=None):
+    """Return the tick rows, replayed digest, recorded digest and final archive.
+
+    Offline scoring may resume from (tick, snapshot). The observer receives
+    the starting world and then each completed tick. True ends the segment.
+    """
     import pickle
     from resectionlab import physics_world
     native = physics_world.module()
@@ -622,8 +633,18 @@ def replay_once(recording, workers=4, permute=False, restore_at=None, detail=Tru
     publication = native.Publication()
     regions = list(world.soft.regions) if world.soft is not None else []
     ticks, stopped, full, last_goal = [], False, True, None
+    first = 0
+    if start is not None:
+        first = int(start[0])
+        if not 0 <= first <= int(meta['revision']):
+            raise ValueError('resume tick outside the recording')
+        world = fresh(start[1])
+        last_goal = max((r for r, given in by_revision.items() if r < first and
+                         any(c['command'] == 'setGoal' for _, c in given)), default=None)
+    if observe is not None and observe(world, first, None):
+        return ticks, world.digest(), meta['finalDigest'], world.snapshot()
     origin = time.perf_counter() if pace else None
-    for revision in range(int(meta['revision']) + 1):
+    for revision in range(first, int(meta['revision']) + 1):
         if pace and revision < int(meta['revision']):
             wait_for_tick(origin, revision, rate)
         for seq, command in by_revision.get(revision, ()):
@@ -742,6 +763,8 @@ def replay_once(recording, workers=4, permute=False, restore_at=None, detail=Tru
                     row['bodies'] = bodies
                     row['rigidStalls'] = world.rigid.contacts()['stalls']
         ticks.append(row)
+        if observe is not None and observe(world, revision + 1, result):
+            break
     if audit_states and audit_states[1] > len(ticks):
         raise SystemExit(f'--audit-states ends after the last tick ({len(ticks)})')
     return ticks, world.digest(), meta['finalDigest'], world.snapshot()

@@ -118,3 +118,45 @@ In the December 25 runs the card read 150–277 mm³ for C1 leaned and 840–1,3
 - **Retraction at C1** is not shown to change access: a blade there meets the same rigid vein.
 - **Injury note.** The stream does not say which tool loaded a cell; with two candidate hands the card says *A tool pressed past …*.
 - **Tumour** is not coloured apart from cortex in the working view.
+
+<a id="scoring-a-recorded-session"></a>
+
+### Scoring a recorded session after it has ended
+
+`scripts/score_sandbox_session.py` measures one recorded Sandbox session from its replay, and compares sessions. It reads engine state that nobody at the controls saw, so its output is evidence about a finished run and must never be read by an operator, a policy or a driver.
+
+```sh
+PY=".venv/bin/python scripts/score_sandbox_session.py"
+$PY trace RECORDING TRACE --case CASE.json          # heavy: through dev_job.py; run again to continue after 420 s
+$PY score RECORDING TRACE --case CASE.json --route A --t0-tick N --t0-review FRAME.json --session RUN/live.json --series --out A.json
+$PY material RECORDING TRACE --case CASE.json --at TICK TICK --out MATERIAL.json   # where every sample is, by tissue
+$PY compare A.json B.json --repeat-a A2.json --repeat-b B2.json --short-a ... --short-b ... --chord BC.json --mechanics ... --band BAND.json --out TABLE.json
+$PY stress-band RECORDING TRACE --case CASE.json --score A.json --out BAND.json
+$PY trace RECORDING TRACE-SOFT --case CASE.json --stiffness 0.5
+$PY stress-order --first TRACE:FROM:TO --second TRACE:FROM:TO --out ORDER.json
+```
+
+The case file holds what a study fixes in advance: each target's original samples (grid cell and bits, with their digest), each route's bone centre, inward line and proposed outline, the windows and moments in active seconds after t0, and the shifts of the estimated vein. It belongs to the study, not to this repository. `FRAME.json` is `{episodeId, t0Tick, frameSha256, reviewer}`: the frame someone looked at.
+
+**What must hold before a number is printed as a score.** The trace is of this recording, case, build and session record, with every tick and saved state, and ended on the recorded state. The start is an intact head, no brain, tumour or vessel was lost before t0, anatomy is in sight through an open dural edge for a second from t0 and not before, and a reviewed frame names it. Active time is the engine's own completion time of each tick less the logged pauses. Every reason that fails is listed in `notComparable`, and the scores are then withheld; the raw readings stay.
+
+| Score | How it is obtained | Resolution |
+| --- | --- | --- |
+| Opening | Open where a ray that met the layer in the whole head passes it all now; a thinned place is a recess, reported apart. The rim is read on the outer face along its own normal: centre, normal, area, longest chord, distance from the proposed outline. With it: active seconds, what was lost before by tissue and cause, and where the flaps, their hinge and seam and the freed pieces lie at t0 | 0.25 mm lattice; compare contours at 1 mm |
+| Visible part of the original material | Parallel rays on the moved quarter-millimetre samples, with folds, held, placed and dropped tools and loose pieces in the way; the samples hit, over the original count. Eight lattices, down the route and in one view common to all routes. The range spans the lattices and every ray at an edge or at two equal depths. Unknown (`known`, `inSight`) where matter has no known place, a target lies past 40 mm aside or the lattices disagree. Fluid, light and recognition in a frame are not in it | 1 sample (1/64 mm³) |
+| Every second (`--series`) | The same reading at each whole active second, by the same eight lattices in both views, with the tools in the head. The most that lasts two whole seconds between 60 and 180 s is what came newly in sight; one missing second leaves it unknown | 1 sample |
+| Bed in sight | The driver's rule on engine geometry (cut faces over 2 mm behind the uncut surface, the blade masked) beside the app's own reading, and their difference | 0.1 mm pixel; the driver's grid is about 0.56 mm. On 15 readings of two recordings the app read 0.80 mm² more on average, from 1.55 less to 2.07 more; why is UNKNOWN |
+| Tip reach | Every tick: from the aspirator's working ring to the posed cube of the nearest attached original sample, and the force on that material at the ring. Reached means 0.25 mm or less, with force, for 0.25 s; unknown where the engine and the distance disagree | 0.25 mm; the distance is good to 0.01 mm |
+| Feeds and stops | A feed begins with the order that sent the tool along the line. A stop is half a second of ordered advance without progress against a force that opposes it | one tick |
+| What stopped it | The engine's force and stop codes, beside a distance from the declared parts to the posed cubes. Disagreement is UNKNOWN, a tie within 0.05 mm is mixed | 0.05 mm for a tie |
+| Room and paired work | Directions of the aspirator held 0.25 s on the target, in 5° bins, beside a blade that really holds tissue and with no stop on either tool, against the unpowered recheck alone. Paired work also needs an exit or separation in such a stay and both hands moved by their own orders | 1 bin |
+| Retraction | How far the tissue within 1 mm of the held blade lies from where it lay before the blade came in, with the load on every tick | 0.25 mm, 0.001 N |
+| Material | Each original sample, by its identity, is attached, loose, delivered, aspirated, in transit or unresolved, once; the six add up for each target and for the whole lesion or the session is not comparable. In a tick where a tool and the engine's clearing both took samples, the tick is run again without the tool to see which it took. A held piece that crosses the rim is in transit until it is let go outside and is still there. `material` prints the table by tissue at any tick, with held pieces told apart in the head and across the rim; a soft piece at the jaws that cannot be told from the tissue round it is unresolved | 1 sample |
+
+**What is independent of the engine and what is not.** Distances, rays and joins are computed here from the samples, the declared tool shapes and the published poses. The poses themselves are the engine's: the displacement of tissue, the pose of a freed piece, and the place of a folded flap (`contact.moved_samples`). A wrong pose would not show. The gap between two tools is sampled every 0.25 mm along one of them.
+
+**Verdicts.** `compare` names a difference only between distinct, comparable sessions of both routes from one start, with repeats of the whole attempt and of the decisive minute, the control with an equal chord, both stiffness controls and the band control present. Each ordered difference must be strictly larger than the floor, than the spread of repeats within a route and than both measurement ranges added, with one sign in every order. Otherwise the row says INCONCLUSIVE or NOT MEASURED and why; the same recording twice is refused.
+
+**The stress tests say something about this model only.** `stress-band` moves or removes the estimated vein at every pose of the first feed and reports the first stiff contact, with everything else touched then; nobody drives on, so the dynamic effect stays UNKNOWN. `--stiffness` replays the recorded commands on a brain whose Young's moduli alone are scaled, which no one reacts to: the protocol's mechanics control is a new session. `stress-order` shows only that the engine reproduces two manoeuvres in either order.
+
+**Cost.** Tracing steps the recorded world once and writes a state each second: 141 and 158 s for two sessions of about 17,800 ticks, 8 to 9 ms a tick at loads 6 to 18 and 2.1 GB of swap. At that rate a three-hour session (432,000 ticks) takes about an hour and 15 GiB of states; no such session was traced. `--series` steps one world through the seconds once and poses and draws again only what changed; a test holds each carried view to the one drawn afresh. Its cost on a real recording is NOT MEASURED (the earlier series, which built every second anew, took 31 minutes for 301 seconds). `material` needs the trace and one restored state per tick asked for.
