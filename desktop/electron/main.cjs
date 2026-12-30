@@ -536,7 +536,8 @@ function bindOperations() {
   // until stopped; its JSON events are 'live' research events and its POSE and FIELD frames the binary stream. Goals,
   // acknowledgements, save and stop are episodeInput messages to its mailbox (never waiting for the engine).
   handle('surgicalEpisode', async (owner,args) => {
-    args=plainArgs(args, ['requestId','caseHash','expectedStateId','expectedEpisodeId','practiceHistory','realTime','maxWallSeconds','stateStream','sandbox','cavityWall']);
+    args=plainArgs(args, ['requestId','caseHash','expectedStateId','expectedEpisodeId','practiceHistory','realTime','maxWallSeconds','stateStream','sandbox','cavityWall','poseLaneVersion']);
+    if('poseLaneVersion' in args&&args.poseLaneVersion!==1)throw Error('Unsupported pose lane');
     for(const name of ['sandbox','cavityWall'])if(name in args&&typeof args[name]!=='boolean')throw Error(name+' must be a boolean');
     if(studyReplaySources.has(args.caseHash))throw Error('STUDY_REPLAY_ONLY: use the recorded branch replay controls');
     if(automationHidden && cliValue('--operator'))args=operatorEpisodeArgs(args,Number(cliValue('--duration')));

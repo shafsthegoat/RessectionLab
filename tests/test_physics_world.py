@@ -616,6 +616,9 @@ def test_paced_idle_run_keeps_real_time():
     """Tolerant of a loaded machine: simulated over wall within 5 % and no tick skipped."""
     with native.Runner(_scene(), _hands(), RATE, real_time=True) as runner:
         time.sleep(3.)
+        # A tick can finish between these two reads. Compare the final
+        # publication with the counters after the worker has joined.
+        runner.stop()
         frame = runner.frame()
         stats = runner.stats()
     ratio = stats['simSeconds'] / stats['wallSeconds']

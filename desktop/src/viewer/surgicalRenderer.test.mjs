@@ -1543,3 +1543,30 @@ test('R1: the depth ray is answered again only when the installed scene, the ray
   r.surfaceAlong([1, 2, 3.5], axis); r.surfaceAlong([1, 2, 3.5], axis);
   assert.equal(rays, 6);
 });
+
+test('A4: heat leaves hands free but a cut holds both its own pose and every later heat pose',()=>{
+  const r=renderer(),input={...interaction(),practiceHud:{episodeId:'e'}};
+  Object.assign(r,{volume:{caseHash:'case'},heldPoses:[],settledEpisode:null,poseHoldsReleased:[]});
+  const install=revision=>{
+    const episodeDisplay={episodeId:'L',revision,fieldRevisions:{},stale:[]};
+    r.setSurgical({...input,view:{...input.view,stateId:`episode:L:${revision}`,episodeDisplay}});
+    r.releaseHeldPoses();
+  };
+  const step=(quantum,geometryRevision)=>r.acceptPosePacket({loopId:'L',quantum,persistentEpisode:true,
+    geometryRevision,stateId:`episode:L:pose:${quantum}`,
+    slots:{left:{instrument:'cusa',position:[1,2,quantum],quaternion:[0,0,0,1],active:false,inserted:true}}});
+  install(1);
+  const z=()=>r.surgicalSlots.get('left').group.position.z;
+  step(2,1);step(3,1);
+  assert.equal(z(),3);
+  step(4,4);step(5,4);step(6,4);
+  assert.equal(z(),3);
+  assert.deepEqual(r.heldPoses.map(p=>p.quantum),[4,5,6]);
+  install(4);
+  assert.equal(z(),6);
+  assert.equal(r.heldPoses.length,0);
+  step(7,7); // first tick after a reset
+  assert.equal(z(),6);
+  install(7);
+  assert.equal(z(),7);
+});

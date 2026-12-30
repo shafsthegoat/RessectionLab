@@ -121,6 +121,9 @@ struct PlacedView {
 
 struct Frame {
     std::uint64_t revision = 0;   // runner ticks so far (monotonic across resets)
+    // Display-only clocks. Neither is part of a world snapshot or command log.
+    std::uint64_t poseGeometry = 0;
+    std::uint32_t poseGeneration = 0;
     std::uint64_t serial = 0;     // publication count: also advances for a control frame (no tick ran)
     bool control = false;         // published by the command batch of a paused runner or a reset, not by a tick
     std::uint64_t worldTicks = 0; // the world clock (returns to the baseline's on reset)
@@ -172,7 +175,8 @@ class Runner {
 public:
     // ``prime`` (S4 START-UP): the world's first activation and settle run here, before the baseline is taken and
     // before the first paced tick (``prime_ms`` reports their wall time), so tick 1 is an ordinary tick.
-    Runner(std::unique_ptr<World> world, bool real_time, bool measure_latency = false, bool prime = true);
+    Runner(std::unique_ptr<World> world, bool real_time, bool measure_latency = false, bool prime = true,
+           bool pose_lane = false);
     std::uint32_t projection_revision() const { return projectionRevision_; }
     std::uint32_t moved_body_revision() const { return movedBodyRevision_; }
     double recovery_speed() const { return recoverySpeed_; }
@@ -206,6 +210,9 @@ public:
     // Every field change published since the last call, coalesced per field (the newest row of each key); the first
     // call returns each field in full. Thread safe; holds the tick for the time of a pointer swap at most.
     std::vector<FieldDelta> take_fields();
+    // The single episode reader drains through its sample, never into
+    // a later unit. A sequence gap requires a joint snapshot to resume.
+    std::vector<std::shared_ptr<const Frame>> take_poses(std::uint64_t through_serial);
 
     // State of the world at a tick boundary (paced: taken by the tick thread between ticks).
     std::string snapshot();
@@ -261,6 +268,10 @@ private:
 
     std::unique_ptr<World> world_;
     const bool real_time_;
+    const bool pose_lane_;
+    std::uint32_t pose_generation_ = 0;
+    std::uint64_t pose_geometry_ = 0;
+    std::deque<std::shared_ptr<const Frame>> poses_;    // under frame_mu_
     double rate_ = DEFAULT_RATE_HZ;   // constant: a restore refuses another rate
     bool dwell_waits_ = false;        // RESECTIONLAB_REFERENCE_PATHS=native-dwell-waits: a move or steer waits behind an unsampled dwell
     std::uint64_t baselineRejectedSettles_ = 0;

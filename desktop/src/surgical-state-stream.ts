@@ -100,6 +100,8 @@ export interface AcceptedPose {loopId:string;poseSeq:number;quantum:number;input
   /** Episode POSE (native world, A4): the newest field revision published at or before this tick; 0 when not declared. The viewer installs
    * the POSE only over the geometry of a FIELD at least this revision (docs/episode-stream-contract.md). */
   geometryRevision?:number;
+  /** Native ordered pose lane. The generation changes when the world is reset. */
+  poseGeneration?:number;
   /** POSE revision 5 (native episode): the instruments left in the field, in the order they were left. */
   left?:LeftInstrument[]}
 /** Typed bulk fields of a FIELD frame for the viewer (the same values are also in the reconstructed view). */
@@ -122,7 +124,7 @@ function header(frame:StreamFrame){
   if(b.byteLength<HEADER_BYTES||b[0]!==0x52||b[1]!==0x4c||b[2]!==0x53||b[3]!==0x31)fail('magic');
   const kind=view.getUint16(4,true),headerBytes=view.getUint16(6,true),payload=view.getUint32(8,true);
   if(headerBytes+payload!==b.byteLength)fail('frame size');
-  return {kind,payload:b.subarray(headerBytes),seq:view.getUint32(12,true),quantum:view.getUint32(16,true),
+  return {kind,generation:view.getUint16(22,true),payload:b.subarray(headerBytes),seq:view.getUint32(12,true),quantum:view.getUint32(16,true),
     inputSeq:Number(view.getBigUint64(24,true))};
 }
 
@@ -151,6 +153,14 @@ export function decodeEpisodeUnit(frame:StreamFrame){
   const pose=part('pose',STREAM_POSE),field=part('field',STREAM_FIELD);
   if(offset!==outer.payload.length)fail('unit tail');
   return {pose,field};
+}
+
+/** The two reserved bytes are nonzero only on a negotiated native POSE. */
+export function poseGeneration(frame:StreamFrame){
+  const h=header(frame);
+  if(h.kind!==STREAM_POSE||h.seq!==frame.seq||h.quantum!==frame.quantum||h.inputSeq!==frame.inputSeq)
+    return fail('pose header');
+  return h.generation;
 }
 
 /** The accepted pose of a POSE frame. */
@@ -196,6 +206,7 @@ export function decodePose(frame:StreamFrame,episode=false):AcceptedPose {
     elapsedSeconds:view.getFloat64(8,true),lagS:view.getFloat64(16,true),committedEpochMs:view.getFloat64(24,true),
     startEpochMs:view.getFloat64(32,true),worldTicks:view.getUint32(40,true),status:STATUS[p[44]]??null,operation:OPERATION[p[45]]??'other',
     outcomeClass:OUTCOME_CLASSES[p[46]]??'refused-other',stateId:'sha256:'+hex(p.subarray(48,80)),flags,slots,
+    ...(episode&&h.generation?{poseGeneration:h.generation}:{}),
     ...(episode?{geometryRevision:view.getUint32(84,true)}:{}),...(carries?{left}:{}),
     ...(frame.mainReceivedEpochMs!==undefined?{mainReceivedEpochMs:frame.mainReceivedEpochMs}:{})};
 }

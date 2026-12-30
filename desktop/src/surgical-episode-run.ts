@@ -7,7 +7,7 @@ import {prepareLiquid} from './viewer/nativeLiquidJob.ts';
 import {corticalJsonFields,decodeEpisodeField,decodeEpisodeInputEffects,type EpisodeInputEffect,type EpisodePose,episodeBinaryViewFields,episodeInstruments,episodeView,episodeViewFields,episodeWall,isSafetyTransition,EpisodeFieldConsumer,EpisodeGoalSender,EpisodeMaterialWall,EpisodePoseTrack,EpisodeResponseMeter,EpisodeViewFields,
   type EpisodeCommand,type EpisodeGoal,type EpisodeInstruments,type EpisodeSlot,type EpisodeSlotGeometry,type SentCommand} from './surgical-episode.ts';
 import type {AcceptedPose,StreamFrame} from './surgical-state-stream';
-import {decodeEpisodeUnit,FIELD_DEFORMATION,FIELD_FLUID,FIELD_FLUID_SPECIES,FIELD_MATERIAL_WALL,FIELD_MOVED,FIELD_PIAL_POSITIONS,FIELD_REMOVED,FIELD_RIGID_BODIES,FIELD_WOUNDS} from './surgical-state-stream.ts';
+import {decodeEpisodeUnit,poseGeneration,FIELD_DEFORMATION,FIELD_FLUID,FIELD_FLUID_SPECIES,FIELD_MATERIAL_WALL,FIELD_MOVED,FIELD_PIAL_POSITIONS,FIELD_REMOVED,FIELD_RIGID_BODIES,FIELD_WOUNDS} from './surgical-state-stream.ts';
 import type {SurgicalView} from './surgical-types';
 import {fieldDisplayHistory,type FieldDisplayChange} from './field-display.ts';
 import {measureEpisodeField} from './viewer/episodeFieldTiming.ts';
@@ -17,7 +17,7 @@ import {useReference} from './viewer/referencePaths.ts';
 import {indexNativeMoves,indexNativeDisplacements,NativeFluidSlabs,nativeFluidBodies,nativeWounds,cellAt,invertAffine,type NativeRows} from './viewer/nativeWorld.ts';
 
 export interface EpisodeApi {
-  surgicalEpisode(args:{requestId:string;caseHash:string;expectedStateId:string;expectedEpisodeId:string;practiceHistory:'selected';realTime:boolean;stateStream:true;sandbox?:true;cavityWall?:true}):Promise<EpisodeSummary|null>;
+  surgicalEpisode(args:{requestId:string;caseHash:string;expectedStateId:string;expectedEpisodeId:string;practiceHistory:'selected';realTime:boolean;stateStream:true;sandbox?:true;cavityWall?:true;poseLaneVersion?:1}):Promise<EpisodeSummary|null>;
   episodeInput(args:{episodeId:string;command:EpisodeCommand['command']}&Record<string,unknown>):Promise<EpisodeInputReceipt>;
   episodeFieldConsumed?(args:{episodeId:string;revision:number}):Promise<boolean>;
   onEvent(callback:(event:{id:string;event:string;live?:Record<string,unknown>})=>void):()=>void;
@@ -83,6 +83,7 @@ export class EpisodeRun {
   private earlyUnits:StreamFrame[]=[];
   private installingUnits=new Map<number,number>();
   private wallRefusals=0;
+  private get poseLane(){return this.orderedUnits&&this.log.started?.poseLaneVersion===1;}
   get orderedUnits(){return this.log.started?.engine==='native'&&!!this.log.started.unitWindow;}
   private pendingFieldAt=0;
   private drawnHands='';
@@ -125,7 +126,10 @@ export class EpisodeRun {
     }));
     try{
       const summary=await this.api.surgicalEpisode({requestId:this.id,caseHash,expectedStateId,expectedEpisodeId,practiceHistory:'selected',realTime,stateStream:true,
-        ...(this.sandbox?{sandbox:true as const,...(!useReference('episode-page-wall')?{cavityWall:true as const}:{})}:{})});
+        ...(this.sandbox?{sandbox:true as const,
+          ...(realTime&&typeof window!=='undefined'&&window.resectionApi?.sandboxPoseLane&&!useReference('episode-ordered-unit')
+            ?{poseLaneVersion:1 as const}:{}),
+          ...(!useReference('episode-page-wall')?{cavityWall:true as const}:{})}:{})});
       this.log.summary=summary;
       if(summary?.status!=='failed'&&this.log.started)this.flush();
       return summary;
@@ -389,6 +393,8 @@ export class EpisodeRun {
         this.nativeFront=live.engine==='native'&&!!wall?.nativeCutFront;
         if(live.unitWindow!==undefined&&(!this.orderedUnits||![1,2,3].includes(Number(live.unitWindow))))
           throw Error('EPISODE_STREAM_BASE: invalid unit window');
+        if(live.poseLaneVersion!==undefined&&!this.poseLane)
+          throw Error('EPISODE_STREAM_BASE: invalid pose lane');
         // The native world's display constants (gravity) ride with the view, so the renderer can draw its families.
         if(live.engine==='native'&&live.nativeWorld&&typeof live.nativeWorld==='object')this.fieldsView.nativeWorldV1=live.nativeWorld;
         if(wall)this.wallSubSamples=wall.subSamplesPerAxis;
@@ -499,13 +505,15 @@ export class EpisodeRun {
     if(this.finished&&frame.kind!=='field')return;
     if(this.discarded){if(frame.kind==='field')this.fieldConsumed(frame);return;}
     const at=receivedAt??performance.now();
+    // stdout and fd 3 can deliver started and the first frames in either order.
+    if(!this.log.started&&(frame.kind==='unit'||frame.kind==='pose'&&poseGeneration(frame))){
+      const limit=frame.kind==='unit'?3:64;
+      if(this.earlyUnits.filter(e=>e.kind===frame.kind).length>=limit)
+        throw Error('EPISODE_STREAM_BASE: too many early '+frame.kind+'s');
+      this.earlyUnits.push(frame);return;
+    }
     if(frame.kind==='unit'){
-      // stdout and fd 3 may deliver started and the first units in either order.
-      if(!this.log.started){
-        if(this.earlyUnits.length>=3)throw Error('EPISODE_STREAM_BASE: too many early units');
-        this.earlyUnits.push(frame);return;
-      }
-      if(!this.orderedUnits||this.installingUnits.size>=Number(this.log.started.unitWindow))
+      if(!this.orderedUnits||this.installingUnits.size>=Number(this.log.started?.unitWindow))
         throw Error('EPISODE_STREAM_BASE: unexpected unit');
       const {pose,field}=decodeEpisodeUnit(frame);
       if(this.measure)this.meter.publication('field',frame.seq,{publishedEpochMs:frame.publishedEpochMs,
@@ -513,14 +521,28 @@ export class EpisodeRun {
       this.flush({pose,field,at});
       return;
     }
+    if(frame.kind==='pose'&&this.orderedUnits){
+      if(this.poseLane){
+        const newest=this.poses.newest,generation=poseGeneration(frame);
+        if(!generation||generation<(newest?.poseGeneration??0)||frame.seq!==frame.quantum||
+          frame.seq<(newest?.quantum??0)||(receivedAt===undefined&&frame.seq!==(newest?.quantum??0)+1))
+          throw Error('EPISODE_STREAM_BASE: invalid native pose order');
+        // The ordinary UNIT retains the exact hands and cumulative field
+        // for recovery. Never count a second receipt of the same pose.
+        if(receivedAt!==undefined&&newest?.quantum===frame.seq)return;
+      }else if(receivedAt===undefined)throw Error('EPISODE_STREAM_BASE: separate pose in unit stream');
+    }
     if(this.measure&&frame.kind!=='end')
       this.meter.publication(frame.kind,frame.seq,{publishedEpochMs:frame.publishedEpochMs,
         mainReceivedEpochMs:frame.mainReceivedEpochMs,rendererAt:at});
     if(frame.kind==='pose'){
-      if(this.orderedUnits&&receivedAt===undefined)throw Error('EPISODE_STREAM_BASE: separate pose in unit stream');
       const previous=this.poses.newest;
       const pose=this.poses.take(frame,at);
       if(!pose)return;
+      if(this.poseLane&&(!pose.geometryRevision||pose.geometryRevision>pose.quantum||
+        pose.geometryRevision<(previous?.geometryRevision??0)||
+        previous&&pose.poseGeneration!==previous.poseGeneration&&pose.geometryRevision<=previous.quantum))
+        throw Error('EPISODE_STREAM_BASE: invalid pose geometry');
       if(this.measure){
         this.log.poses.push({revision:pose.quantum,inputSeq:pose.inputSeq,at,simulatedS:pose.simulatedS,behind:!!(pose.flags&4)});
         this.meter.pose(pose,at);

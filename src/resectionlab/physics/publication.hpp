@@ -108,6 +108,14 @@ public:
         return true;
     }
 
+    // A geometry dependency is conservative. Only these two fields are
+    // known to change appearance alone. An unrecognised field must block.
+    bool affects_geometry() const {
+        for (const auto& [name, delta] : fields_)
+            if (!delta.empty() && name != "temperatureV1" && name != "coagulationV1") return true;
+        return false;
+    }
+
     void clear() { fields_.clear(); }
 
 private:

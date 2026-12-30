@@ -1811,6 +1811,10 @@ def test_native_signed_wall_folds_edits_until_the_display_fence():
 def test_ordered_native_units_keep_a_sent_base_across_stalls_and_pause(thermal, monkeypatch, window):
     monkeypatch.setenv('RESECTIONLAB_NATIVE_UNIT_WINDOW', str(window))
     monkeypatch.setenv('RESSECTIONLAB_EPISODE_LATENCY', '1')
+    if window == 2:
+        from resectionlab import reference_paths
+
+        monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', frozenset({'episode-ordered-unit'}))
     open_session, child = thermal
     session, identity = open_session('s')
     reply = child(session)
@@ -1818,7 +1822,7 @@ def test_ordered_native_units_keep_a_sent_base_across_stalls_and_pause(thermal, 
     runners.append(runner)
     events, frames, summaries = [], [], []
     args = dict(caseHash=identity, expectedEpisodeId=reply['branchId'], expectedStateId=reply['view']['stateId'],
-                stateStream=True)
+                stateStream=True, **({'poseLaneVersion': 1} if window == 2 else {}))
     thread = threading.Thread(target=lambda: summaries.append(runner.run(
         session, args, events.append, lambda kind, data: frames.append((kind, data)))))
     thread.start()
@@ -2098,6 +2102,7 @@ def test_credit_retry_timing_row_names_the_wall_it_sends():
     pub = _Publication.__new__(_Publication)
     pub.owner = SimpleNamespace(_measure_latency=True, episode_id='e')
     pub.timings, pub.outstanding, pub.unit_window, pub.occupancy = [], set(), 1, [0, 0]
+    pub.pose_row, pub.pose_resync, pub.units_sent = None, False, 0
     pub.envelope_bytes, pub.window = 0, {'bytes': 0}
     pub.publisher = SimpleNamespace(coalesced_frames=1, current={stream.WALL: (41, b'')}, ack=lambda revision: True)
     pub._pose = lambda frame, applied, skipped: b'p' * 8
@@ -2178,3 +2183,151 @@ def test_stationary_jaw_effect_reports_actual_opening_including_under_load(jaw_r
     frame['goalEvents'] = []
     # A remembered tray setting must not borrow an unrelated opening change.
     assert report(dict(hand, jawOpeningMm=2.))['noEffectReason'] == 'CONTACT_NO_TRAVEL'
+
+
+def test_ordered_pose_ring_preserves_each_hand_without_changing_a_tick_or_reset():
+    from test_physics_world import _hands, _scene, RATE
+
+    scene = _scene()
+    plain, lane = [physics_world.module().Runner(scene, _hands(), RATE, real_time=False, pose_lane=enabled)
+                   for enabled in (False, True)]
+    before = []
+    for tick in range(1, 73):
+        for runner in (plain, lane):
+            if tick in (1, 11, 27, 50):
+                for slot, speed in [('left', 4.), ('right', -3.)]:
+                    runner.post({'command': 'setGoal', 'goal': {'kind': 'steer', 'slot': slot,
+                                 'velocityMmPerSecond': [0., speed if tick != 11 else -speed, 0.]}})
+            if tick == 30:
+                runner.post({'command': 'reset'})
+            runner.step(1)
+        assert plain.digest() == lane.digest()
+        before.append(plain.frame())
+    assert plain.snapshot() == lane.snapshot()
+    assert plain.take_poses(before[-1]['serial']) == []
+    # The first eight older poses have expired. Splitting the drain at a
+    # previous serial cannot pull a newer hand into the previous field.
+    batch = lane.take_poses(before[19]['serial']) + lane.take_poses(before[-1]['serial'])
+    assert len(batch) == 64
+    assert lane.take_poses(before[-1]['serial']) == []
+    for expected, pose in zip(before[-64:], batch, strict=True):
+        for key in ('serial', 'revision', 'lastAppliedInputSeq', 'hands', 'placed'):
+            np.testing.assert_equal(pose.get(key), expected.get(key))
+        assert 0 < pose['poseGeometry'] <= pose['revision']
+        assert pose['poseGeneration'] == (1 if pose['revision'] < 30 else 2)
+
+
+def test_ordered_pose_lane_keeps_sending_while_the_only_install_credit_is_held(thermal, monkeypatch):
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_UNIT_WINDOW', '1')
+    open_session, child = thermal
+    session, identity = open_session('s')
+    reply = child(session)
+    runner = NativeEpisodeRunner('pose-lane')
+    runners.append(runner)
+    events, frames, summaries = [], [], []
+    args = dict(caseHash=identity, expectedEpisodeId=reply['branchId'], expectedStateId=reply['view']['stateId'],
+                stateStream=True, poseLaneVersion=1)
+    thread = threading.Thread(target=lambda: summaries.append(runner.run(
+        session, args, events.append, lambda kind, data: frames.append((kind, data)))))
+    thread.start()
+    def revisions(kind):
+        return [stream.parse_header(data)[3] for lane, data in frames if lane == kind]
+    try:
+        wait_for(lambda: len(revisions(stream.POSE)) >= 5)
+        assert next(e for e in events if e['kind'] == 'started')['poseLaneVersion'] == 1
+        first, = revisions(stream.UNIT)
+        assert len(revisions(stream.POSE)) >= 5
+        runner.post('episodeAck', revision=first)
+        wait_for(lambda: len(revisions(stream.UNIT)) >= 2)
+    finally:
+        runner.post('stopEpisode')
+        thread.join(30)
+    summary, = summaries
+    assert summary['status'] == 'stopped' and summary['poseOverflows'] == 0
+    rows, units = revisions(stream.POSE), revisions(stream.UNIT)
+    assert rows == sorted(set(rows)) and sorted({*rows, *units}) == list(range(1, summary['ticks'] + 1))
+    assert first not in rows and summary['poseRows'] == len(rows) and summary['poses'] == summary['ticks']
+    assert [k for k, _ in frames[-2:]] == [stream.FIELD, stream.END]
+    consumer = EpisodeConsumer()
+    for kind, data in frames[:-2]:
+        if kind == stream.POSE:
+            assert int.from_bytes(data[22:24], 'little') == 1
+            continue
+        assert kind == stream.UNIT
+        _, offset, _, revision, *_ = stream.parse_header(data)
+        pose = stream.parse_header(data, offset)
+        field = data[offset + pose[1] + pose[2]:]
+        assert consumer.take(field[stream.parse_header(field)[1]:]) == revision
+    assert _deliver(consumer, frames[-2:]) == summary['ticks'] + 1
+
+
+def test_pose_overflow_resumes_at_a_complete_unit_without_using_install_credit():
+    from test_physics_world import _scene, _hands, RATE
+
+    runner = physics_world.module().Runner(_scene(), _hands(), RATE, real_time=False, pose_lane=True)
+    events, frames = [], []
+
+    def offer(kind, data):
+        revision = stream.parse_header(data)[3]
+        if kind == stream.POSE and revision == 3:
+            return False
+        frames.append((kind, revision))
+
+    owner = SimpleNamespace(episode_id='lane', _measure_latency=False, clock=time.perf_counter, unit_window=1,
+                            pose_lane=True, applied_sequence=lambda n: n)
+    pub = _Publication(owner, None, runner, events.append, offer, None, 's', 0, RATE)
+    pub._send_fields = lambda revision, bundled: b'f'
+    pub.publisher.ack = lambda r: True
+    for tick in (1, 2, 3, 4, 5):
+        runner.step(1)
+        frame = runner.frame()
+        pub._drain_poses(frame)
+        if tick == 4:
+            pub.outstanding.remove(1)
+        pub._unit(frame, 0)
+    assert frames == [(stream.UNIT, 1), (stream.POSE, 2), (stream.UNIT, 4), (stream.POSE, 5)]
+    assert len(events) == 1 and (events[0]['kind'], events[0]['after'], events[0]['revision']) == ('poseOverflow', 2, 3)
+    assert pub.pose_overflows == pub.pose_restarts == 1
+    # With the same field held, a stopped reader can also overrun the native ring.
+    runner.step(65)
+    pub._drain_poses(runner.frame())
+    assert events[-1]['after'] == 5 and events[-1]['revision'] == 7
+    assert pub.outstanding == {4} and pub.pose_resync
+    pub.outstanding.clear()
+    pub._unit(runner.frame(), 0)
+    assert frames[-1] == (stream.UNIT, 70)
+    assert pub.pose_overflows == pub.pose_restarts == 2
+
+
+def test_a_reset_while_paused_sends_restored_tissue_only_with_its_restored_hands():
+    from test_physics_world import _hands, _scene, RATE
+
+    runner = physics_world.module().Runner(_scene(), _hands(), RATE, real_time=False, pose_lane=True)
+    frames = []
+    owner = SimpleNamespace(episode_id='lane', _measure_latency=False, clock=time.perf_counter, unit_window=1,
+                            pose_lane=True, applied_sequence=lambda n: n)
+    pub = _Publication(owner, None, runner, lambda row: None, lambda kind, data: frames.append((kind, data)),
+                       None, 's', 0, RATE)
+    pub._send_fields = lambda revision, bundled: b'f'
+    pub.publisher.ack = lambda r: True
+
+    def turn():
+        runner.step(1)
+        frame = runner.frame()
+        pub.frame = frame
+        pub._drain_poses(frame)
+        if not frame['control'] or frame['paused']:
+            pub._unit(frame, 0)
+        return frame
+
+    assert turn()['revision'] == 1
+    pub.outstanding.clear()
+    runner.post({'command': 'pause'})
+    runner.post({'command': 'reset'})
+    paused = turn()
+    assert paused['control'] and paused['revision'] == 1 and paused['poseGeometry'] == 2
+    assert [kind for kind, _ in frames] == [stream.UNIT]
+    runner.post({'command': 'resume'})
+    first = turn()
+    assert not first['control'] and first['poseGeneration'] == 2 and first['poseGeometry'] <= first['revision'] == 2
+    assert [(kind, stream.parse_header(data)[3]) for kind, data in frames[1:]] == [(stream.UNIT, 2)]

@@ -19,13 +19,13 @@ const noReading:Reading={cue:depthCue({inserted:false,contact:false,aboveMm:null
 
 /** Probe only the displayed field. A surface in front of the tip in the camera view makes a positive
  * shaft distance ambiguous. Neither the number nor a marker pointing through tissue is shown then. */
-function readDepth(slot:string,hand:Pick<AcceptedSlotPose,'position'|'quaternion'|'contact'|'contactLimited'|'stiffForceN'>,native:boolean,assembly?:NativeAssembly):Reading{
+function readDepth(slot:string,hand:Pick<AcceptedSlotPose,'position'|'quaternion'|'contact'|'contactLimited'|'stiffForceN'>,native:boolean,assembly?:NativeAssembly,burrFace=0):Reading{
   const axis=shaftAxis(hand),origin=hand.position.map((v,i)=>v-axis[i]*depthRayBackMm);
   const hit=surfaceAlong(origin,axis);
   // Keep the same visible-surface ray, but measure along it from a closed
   // cutter's distal face. The pose can be at the middle of the cutter.
   const tube=assembly?.flatTube;
-  const face=tube&&!tube.openBore&&tube.end[0]===0&&tube.end[1]===0&&tube.end[2]>=tube.start[2]?tube.end[2]:0;
+  const face=tube&&!tube.openBore&&tube.end[0]===0&&tube.end[1]===0&&tube.end[2]>=tube.start[2]?tube.end[2]:burrFace;
   let aboveMm=hit?hit.distance-depthRayBackMm-face:null;
   let tip:Reading['tip']=null;
   const field=fieldElement();
@@ -110,7 +110,11 @@ export function useDrawnHands(nativeId:string|undefined,slot:string,redraw:()=>v
         }
       }
       const name=selected.current,hand=slots[name],previous=held.current.shown;
-      const depth:Reading=pose&&hand?.inserted?{...readDepth(name,hand,true,shapes.current?.find(a=>a.instrument===hand.instrument)),of:name,
+      const burrFace=(instrument:string)=>{
+        const tool=toolsById.current?.find(t=>t.id===instrument);
+        return tool?.geometry==='burr'?tool.radiusMm:0;
+      };
+      const depth:Reading=pose&&hand?.inserted?{...readDepth(name,hand,true,shapes.current?.find(a=>a.instrument===hand.instrument),burrFace(hand.instrument)),of:name,
         engine:{id:nativeId,revision:pose.quantum,inputSeq:pose.inputSeq}}:noReading;
       if(tools[name]?.visible===false&&depth!==noReading)depth.tip=null;
       const blade=pose&&hand?.inserted&&hand.instrument==='scalpel'?
@@ -119,8 +123,7 @@ export function useDrawnHands(nativeId:string|undefined,slot:string,redraw:()=>v
       // A step back in the world's own count is another start: what was bored before it is gone.
       if(pose&&pose.quantum<(previous.revision??0))depths.clear();
       for(const [side,{instrument,inserted,position,quaternion}] of Object.entries(pose?.slots??{})){
-        const tool=toolsById.current?.find(t=>t.id===instrument);
-        const faceMm=tool?.geometry==='burr'?tool.radiusMm:0,axis=shaftAxis({quaternion});
+        const faceMm=burrFace(instrument),axis=shaftAxis({quaternion});
         const crossing=faceMm&&inserted&&slots[side]?uncutBoneAlong(position.map((v,i)=>v-axis[i]*boreRayBackMm),axis):null;
         const said=depths.take(side,instrument,boreReading(position,axis,faceMm,boreRayBackMm,crossing));
         if(said)bores[side]=said;

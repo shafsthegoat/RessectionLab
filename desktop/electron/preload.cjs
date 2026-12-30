@@ -33,7 +33,7 @@ const referencePaths = typeof process === 'undefined' ? [] :
       'native-temporary-buffers', 'native-full-reductions', 'native-reset-rebuild', 'native-head-rebuild', 'native-head-whole',
       'native-head-in-step', 'native-soft-bind', 'native-soft-nearest', 'native-soft-bounds', 'native-content-admitted-only',
       'native-cortical-tent', 'native-depth-ray-every-call', 'native-ray-through', 'native-head-pose-maps', 'native-cell-pose',
-      'native-sheet-stencil', 'bone-inspection-rays', 'native-math-hypot', 'native-reset-lookups', 'episode-page-wall',
+      'native-sheet-stencil', 'bone-inspection-rays', 'native-math-hypot', 'native-reset-lookups', 'episode-page-wall', 'episode-ordered-unit',
       'native-unit-redraw', 'native-all-indices', 'native-late-flush'
     ].includes(name));
 
@@ -95,6 +95,7 @@ if (receiptFlag === '1') {
 
 contextBridge.exposeInMainWorld('resectionApi', Object.freeze({
   viewerReferencePaths: Object.freeze(referencePaths),
+  sandboxPoseLane: typeof process !== 'undefined' && process.env?.RESECTIONLAB_SANDBOX_POSE_LANE === '1',
   openWorkspace: () => ipcRenderer.invoke('research:openWorkspace'),
   startupWorkspace: () => ipcRenderer.invoke('research:startupWorkspace'),
   openListedWorkspace: id => ipcRenderer.invoke('research:openListedWorkspace',id),

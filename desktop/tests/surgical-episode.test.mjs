@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {tmpdir} from 'node:os';
+import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
 import {SessionTrace} from '../electron/sandbox-session-trace.cjs';
 import {sessionAccounting,sessionInputRows,summarizeEpisode} from '../electron/live-episode-session.cjs';
@@ -2018,6 +2019,90 @@ test('every input of a live operator is timed to its first drawn tool and its fi
   assert.deepEqual(summary, {inputs: 3, withEngineCommand: 2, drawnToolMs: {timed: 1, p50: 48, p95: 48, max: 48}, physicalEffectMs: {timed: 1, p50: 130, p95: 130, max: 130},
     notTimed: {NO_MATERIAL_IN_REACH: 1}, commandsOfNoHeardInput: 1});
   assert.equal(operatorInputClocks(heard, [{latency: {...episode.latency, commands: [command(5, 100, 'ok', false)], drawnTool: [], firstVisible: []}}]).rows[0].reason, 'its command has no event time');
+});
+
+test('only an opted-in real-time Sandbox requests independent poses and the ordered reference wins',async()=>{
+  const preload=readFileSync(new URL('../electron/preload.cjs',import.meta.url),'utf8');
+  const before=globalThis.window;
+  try{
+    for(const [flag,sandbox,realTime,reference,expected] of [
+      [undefined,true,true,'',undefined],['0',true,true,'',undefined],['1',true,true,'',1],
+      ['1',false,true,'',undefined],['1',true,false,'',undefined],['1',true,true,'episode-ordered-unit',undefined],
+    ]){
+      globalThis.window={};
+      let request;
+      runInNewContext(preload,{
+        process:{argv:['--rl-episode-stream'],env:{RESECTIONLAB_SANDBOX_POSE_LANE:flag,RESECTIONLAB_REFERENCE_PATHS:reference}},
+        require:()=>({contextBridge:{exposeInMainWorld:(name,value)=>{window[name]=value;}},
+          ipcRenderer:{invoke:async(channel,args)=>{assert.equal(channel,'research:surgicalEpisode');request=args;return null;}}}),
+      });
+      const api={surgicalEpisode:window.resectionApi.surgicalEpisode,onEvent:()=>()=>{},onStream:()=>()=>{}};
+      const run=new EpisodeRun({api,sandbox,id:'episode-t',base:{slots:{},removed:[]},onView(){},onGoal(){},onPose(){}});
+      await run.run('case','s0','branch',realTime);
+      assert.equal(request.poseLaneVersion,expected);
+    }
+  }finally{
+    if(before===undefined)delete globalThis.window;
+    else globalThis.window=before;
+  }
+});
+
+function orderedPose(tick,dependency,generation=1){
+  const p=poseFrame(tick,0,[tick,0,0]);
+  const v=new DataView(p.bytes.buffer,p.bytes.byteOffset,p.bytes.byteLength);
+  v.setUint16(22,generation,true);
+  v.setUint32(v.getUint16(6,true)+84,dependency,true);
+  return p;
+}
+
+function poseUnit(pose,base,records=[]){
+  const field=fieldFrame(pose.seq,base,records);
+  return {...frame(4,pose.seq,pose.inputSeq,Buffer.concat([pose.bytes,field.bytes])),kind:'unit'};
+}
+
+test('ordered pose delivery advances both before started and while a unit awaits its first draw',async()=>{
+  const f=episodeFixture(),observed=[];
+  f.run.onPose=pose=>observed.push([pose.quantum,pose.geometryRevision,pose.poseGeneration]);
+  try{
+    const p=orderedPose(1,1);
+    f.field(p);f.field(poseUnit(p,0,[removedRecord(1,{full:[1]})]));
+    f.event({kind:'started',engine:'native',unitWindow:1,poseLaneVersion:1});
+    for(let tick=2;tick<=5;tick++)f.field(orderedPose(tick,tick<4?1:4));
+    assert.deepEqual(observed,[[1,1,1],[2,1,1],[3,1,1],[4,4,1],[5,4,1]]);
+    assert.equal(f.views.length,1);
+    const ack=()=>f.posted.filter(p=>p.command==='episodeAck').map(p=>p.revision);
+    assert.deepEqual(ack(),[]);
+    assert.equal(f.run.unitInstalled(f.views[0]),true);
+    f.field(poseUnit(orderedPose(5,4),1,[removedRecord(4,{keys:[8],rows:2,base:1})]));
+    assert.equal(observed.length,5);
+    assert.deepEqual(f.views[1].removed,[1,8]);
+    assert.equal(f.run.unitInstalled(f.views[1]),true);
+    assert.deepEqual(ack(),[1,5]);
+    // A full pair can bridge an overflow gap. An unpaired pose cannot.
+    f.field(poseUnit(orderedPose(10,10,2),5));
+    assert.deepEqual(observed.at(-1),[10,10,2]);
+    assert.equal(f.run.unitInstalled(f.views[2]),true);
+    f.field(orderedPose(11,10,2));
+    assert.deepEqual(observed.at(-1),[11,10,2]);
+    assert.equal(f.run.log.failure,undefined);
+  }finally{await f.stop();}
+});
+
+test('a pose cannot cross a gap alone, discard a cut dependency, or reuse geometry from a previous generation',async()=>{
+  for(const [body,reason] of [
+    [[orderedPose(1,1),orderedPose(3,1)],'order'],
+    [[orderedPose(1,1),orderedPose(2,2),orderedPose(3,1)],'geometry'],
+    [[orderedPose(1,1),orderedPose(2,1,2)],'geometry'],
+    [[orderedPose(1,1,2),orderedPose(2,2,1)],'order'],
+    [[orderedPose(1,2)],'geometry'],
+  ]){
+    const f=episodeFixture();
+    try{
+      f.event({kind:'started',engine:'native',unitWindow:1,poseLaneVersion:1});
+      for(const frame of body)f.field(frame);
+      assert.match(f.run.log.failure,new RegExp(reason));
+    }finally{await f.stop();}
+  }
 });
 
 test('simultaneous hand samples keep separate commands, drawn times and silent hands', () => {
