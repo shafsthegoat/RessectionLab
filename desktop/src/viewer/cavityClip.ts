@@ -15,6 +15,43 @@ export function setTextureBoxUpload(upload: TextureBoxUpload | null) { textureBo
 /** Clear `upload` if it is the one set (a disposed renderer). */
 export function releaseTextureBoxUpload(upload: TextureBoxUpload) { if (textureBoxUpload === upload) textureBoxUpload = null; }
 
+// FIELD 6 carries signed bytes. Round to the CPU value before converting
+// to the texture format, just as for the dense field. An absent row has
+// the same value as +127. A new texture also clamps the -128 entry.
+const nativeValues=Float32Array.from({length:256},(_,i)=>.5-(i-128)/254);
+const nativeHalf=Uint16Array.from(nativeValues,v=>THREE.DataUtils.toHalfFloat(v));
+const nativePacked=nativeHalf.slice();
+nativePacked[0]=THREE.DataUtils.toHalfFloat(1);
+
+// Storage grows in whole cells. Only the changed samples need to
+// reach a resident texture. Its width runs along the field's z axis.
+function patchNativeCells(changes:Map<number,Int8Array|null>,live:Set<number>|undefined,
+  shape:readonly number[],base:readonly number[],field:CavityField,half:Uint16Array|null,encoded:Uint16Array){
+  const {size:[,sy,sz],values}=field;
+  const [,ny,nz]=shape;
+  let changed=0,x0=Infinity,y0=Infinity,z0=Infinity,x1=-1,y1=-1,z1=-1;
+  const [bx,by,bz]=base;
+  for(const [cell,d] of changes){
+    if(d)live?.add(cell);else live?.delete(cell);
+    const x=4*(Math.floor(cell/(ny*nz))-bx),y=4*(Math.floor(cell/nz)%ny-by),z=4*(cell%nz-bz);
+    for(let a=x,r=0;a<x+4;a++)for(let b=y;b<y+4;b++){
+      let at=(a*sy+b)*sz+z;
+      for(let c=z;c<z+4;c++,r++,at++){
+        const index=d?d[r]+128:255,value=nativeValues[index];
+        if(values[at]===value)continue;
+        values[at]=value;
+        if(half)half[at]=encoded[index];
+        changed++;
+        x0=Math.min(x0,a);x1=Math.max(x1,a);
+        y0=Math.min(y0,b);y1=Math.max(y1,b);
+        z0=Math.min(z0,c);z1=Math.max(z1,c);
+      }
+    }
+  }
+  const lo:Point3=[z0,y0,x0],hi:Point3=[z1+1,y1+1,x1+1];
+  return {changed,lo,hi};
+}
+
 export class CavityClip {
   readonly uniforms = {uCavityOn: {value: false}, uCavity: {value: null as THREE.Data3DTexture | null},
     uCavityOrigin: {value: new THREE.Vector3()}, uCavityStep: {value: 0.5}, uCavityLevel: {value: CAVITY_LEVEL}, uCavityProbe: {value: 0}};
@@ -163,26 +200,13 @@ export class CavityClip {
     // A borrowed clip includes CPU values as well as the texture. A patch
     // inside the held bounds still needs private values before writing.
     if(held&&field===held&&!data)field={...held,values:held.values.slice()};
-    const {size:[,sy,sz],values}=field!;
-    let changed=0;
-    for(const [cell,d] of changes){
-      if(d)live?.add(cell);else live?.delete(cell);
-      const [x,y,z]=xyz(cell).map((v,a)=>4*(v-base[a]));
-      for(let a=0;a<4;a++)for(let b=0;b<4;b++)for(let c=0;c<4;c++){
-        const i=((x+a)*sy+y+b)*sz+z+c,value=d?Math.fround(.5-d[(a*4+b)*4+c]/254):0;
-        if(values[i]===value)continue;
-        values[i]=value;
-        if(data)data[i]=THREE.DataUtils.toHalfFloat(value);
-        if(packed)packed[i]=THREE.DataUtils.toHalfFloat(Math.max(0,Math.min(1,value)));
-        changed++;
-      }
-    }
+    const {changed,lo,hi}=patchNativeCells(changes,live,shape,base,field!,packed??data,packed?nativePacked:nativeHalf);
     if(!data||!texture)return this.replaceField(field,.5,packed);
-    const lo=low.map((v,a)=>4*(v-base[a])).reverse() as Point3,hi=high.map((v,a)=>4*(v-base[a])).reverse() as Point3;
     const uploaded=changed&&textureBoxUpload?.(texture,lo,hi);
     if(changed&&!uploaded)texture.needsUpdate=true;
     this.texels=undefined;
-    return {compared:changes.size*64,changed,upload:!changed?'none':uploaded?'box':'whole',texels:hi.reduce((n,v,a)=>n*(v-lo[a]),1)};
+    return {compared:changes.size*64,changed,upload:!changed?'none':uploaded?'box':'whole',
+      texels:changed?hi.reduce((n,v,a)=>n*(v-lo[a]),1):0};
   }
   /** `inward`: test the point `probe` cells under the surface (the pia and the arachnoid lie on the brain's
    * boundary, half over the open space above, so their own position would not decide). */

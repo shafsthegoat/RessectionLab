@@ -1109,7 +1109,8 @@ for(const nativeGapRows of [true,false])test('direct first frame equals every re
   t.diagnostic(JSON.stringify({vertices,updates}));
 });
 
-test('persistent native rims retire the prepared box and alternate distances only after comparing both fields',()=>{
+for(const evict of [false,true])test('persistent native rims retire the prepared box and '+
+  (evict?'alternate distances after grid eviction':'keep both distances in a stable grid'),()=>{
   const core=new MaterialBandCore(init,false,true,false,true);
   core.build({...request([]),nativeFront:false});
   assert.ok(core.builder);
@@ -1117,8 +1118,12 @@ test('persistent native rims retire the prepared box and alternate distances onl
   assert.equal(core.builder,undefined);
   const scratch=core.native.rimScratch;
   assert.ok(scratch);
+  const grid=core.native.grid;
+  assert.ok(grid);
   const retired=new Set();
   for(const radius of [1.401,1.41,1.42,1.41,1.42,1.41]){
+    // A different opening can take the shared scratch between visits.
+    if(evict){core.native.grid.retire();core.native.grid=undefined;}
     const rows=removal(0,radius);
     const delta=core.apply({...request([]),set:rows,drop:[]});
     if(delta.nativeUpdate.rim)held=delta;
@@ -1127,6 +1132,16 @@ test('persistent native rims retire the prepared box and alternate distances onl
       assert.deepEqual(held[key],full[key],key);
     assert.equal(core.native.rimScratch,scratch);
     const spare=core.native.spare;
+    if(!evict){
+      assert.equal(core.native.grid,grid);
+      assert.equal(spare,undefined);
+      for(const part of core.native.rims.values()){
+        const live=core.native.clips.get(part);
+        assert.equal(live.uncut,grid.field.uncut);
+        assert.equal(live.pia,grid.field.pia);
+      }
+      continue;
+    }
     if(!spare)continue;
     for(const part of core.native.rims.values()){
       const live=core.native.clips.get(part);
@@ -1135,7 +1150,7 @@ test('persistent native rims retire the prepared box and alternate distances onl
     }
     retired.add(spare.uncut);
   }
-  assert.equal(retired.size,2);
+  if(evict)assert.equal(retired.size,2);
 });
 
 test('a retained tent checks cell identity through page holes, permutations, removal and Reset',async()=>{

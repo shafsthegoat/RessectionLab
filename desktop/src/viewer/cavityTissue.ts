@@ -49,6 +49,8 @@ export class TissueClassField {
   private readonly shape: readonly [number, number, number];
   private readonly classOf: Int8Array;
   private readonly blocks = new Map<number, Float32Array>();
+  private lastKey = -1;
+  private lastBlock?: Float32Array;
   private readonly kernel: Float32Array;
   private readonly mass: number;
   private readonly deeper = new Float32Array(K);
@@ -65,11 +67,18 @@ export class TissueClassField {
     // The three separable passes use an unnormalised kernel.
     this.mass = this.kernel.reduce((a, b) => a + b, 0) ** 3;
   }
-  /** Smoothed indicators of one block (K values per cell, cell-major). */
   private block(bx: number, by: number, bz: number) {
-    const [nx, ny, nz] = this.shape, key = (bx * 4096 + by) * 4096 + bz;
-    let out = this.blocks.get(key);
-    if (out) return out;
+    const key = (bx * 4096 + by) * 4096 + bz;
+    if (key === this.lastKey) return this.lastBlock!;
+    let rows = this.blocks.get(key);
+    if (!rows) this.blocks.set(key, rows = this.blur(bx, by, bz));
+    this.lastKey = key;
+    this.lastBlock = rows;
+    return rows;
+  }
+  /** Smoothed indicators of one block (K values per cell, cell-major). */
+  private blur(bx: number, by: number, bz: number) {
+    const [nx, ny, nz] = this.shape;
     const r = this.radius, s = BLOCK + 2 * r, x0 = bx * BLOCK - r, y0 = by * BLOCK - r, z0 = bz * BLOCK - r;
     // Indicators on the padded block, then separable blur (z, y, x), keeping only the block's own cells.
     let a = new Float32Array(s * s * s * K);
@@ -79,25 +88,23 @@ export class TissueClassField {
       const c = this.classOf[this.owner[(X * ny + Y) * nz + Z]];
       if (c >= 0) a[((x * s + y) * s + z) * K + c] = 1;
     }
-    const k = this.kernel, strides = [s * s, s, 1];
-    for (let axis = 2; axis >= 0; axis--) {
-      const b = new Float32Array(a.length), st = strides[axis];
-      for (let x = 0; x < s; x++) for (let y = 0; y < s; y++) for (let z = 0; z < s; z++) {
-        const p = [x, y, z][axis], base = (x * s + y) * s + z;
-        if (p < r || p >= s - r) continue;
-        for (let c = 0; c < K; c++) {
+    // Each pass removes its two halos. The already filtered axes form
+    // contiguous rows of K, BLOCK*K, then BLOCK*BLOCK*K values. Keep the
+    // original z, y, x order and round to float32 after each pass.
+    const k = this.kernel;
+    for (let stride = K, axis = 2; axis >= 0; axis--, stride *= BLOCK) {
+      const b = new Float32Array(a.length / s * BLOCK);
+      let at = 0;
+      for (let row = 0; row < a.length; row += s * stride) {
+        for (let j = row, end = row + BLOCK * stride; j < end; j++) {
           let acc = 0;
-          for (let i = -r; i <= r; i++) acc += k[i + r] * a[(base + i * st) * K + c];
-          b[base * K + c] = acc;
+          for (let i = 0; i < k.length; i++) acc += k[i] * a[j + i * stride];
+          b[at++] = acc;
         }
       }
       a = b;
     }
-    out = new Float32Array(BLOCK * BLOCK * BLOCK * K);
-    for (let x = 0; x < BLOCK; x++) for (let y = 0; y < BLOCK; y++) for (let z = 0; z < BLOCK; z++)
-      for (let c = 0; c < K; c++) out[((x * BLOCK + y) * BLOCK + z) * K + c] = a[(((x + r) * s + y + r) * s + z + r) * K + c];
-    this.blocks.set(key, out);
-    return out;
+    return a;
   }
   private cell(x: number, y: number, z: number, c: number) {
     const [nx, ny, nz] = this.shape;
@@ -109,6 +116,23 @@ export class TissueClassField {
   sample(px: number, py: number, pz: number, out: Float32Array, nativeFront = false) {
     const x = Math.floor(px), y = Math.floor(py), z = Math.floor(pz), fx = px - x, fy = py - y, fz = pz - z;
     out.fill(0);
+    // Within a block all eight rows share one buffer with fixed
+    // strides. Boundary and out-of-grid probes use the general lookup below.
+    if (nativeFront && x >= 0 && y >= 0 && z >= 0 &&
+        x + 1 < this.shape[0] && y + 1 < this.shape[1] && z + 1 < this.shape[2] &&
+        x % BLOCK < BLOCK - 1 && y % BLOCK < BLOCK - 1 && z % BLOCK < BLOCK - 1) {
+      const rows = this.block(Math.floor(x / BLOCK), Math.floor(y / BLOCK), Math.floor(z / BLOCK));
+      const at = ((x % BLOCK * BLOCK + y % BLOCK) * BLOCK + z % BLOCK) * K;
+      for (let dx = 0; dx < 2; dx++) for (let dy = 0; dy < 2; dy++) {
+        const xy = (dx ? fx : 1 - fx) * (dy ? fy : 1 - fy);
+        const from = at + (dx * BLOCK + dy) * BLOCK * K;
+        for (let dz = 0; dz < 2; dz++) {
+          const w = xy * (dz ? fz : 1 - fz);
+          for (let c = 0; c < K; c++) out[c] += w * rows[from + dz * K + c];
+        }
+      }
+      return out;
+    }
     for (let dx = 0; dx < 2; dx++) for (let dy = 0; dy < 2; dy++) for (let dz = 0; dz < 2; dz++) {
       const w = (dx ? fx : 1 - fx) * (dy ? fy : 1 - fy) * (dz ? fz : 1 - fz);
       if (w === 0) continue;
@@ -141,7 +165,8 @@ export class TissueClassField {
       // Keep the label field continuous even where the retained side has little support.
       // A second, deeper probe fades in as the first loses coverage.
       this.sample(px + TISSUE_PROBE_CELLS*qx, py + TISSUE_PROBE_CELLS*qy, pz + TISSUE_PROBE_CELLS*qz, out, true);
-      let sum = out.reduce((s, w) => s + w, 0);
+      let sum = 0;
+      for (let c = 0; c < K; c++) sum += out[c];
       if (sum < this.mass) {
         // Only a small illumination correction may lag. At gaps or
         // weak label support always do both probes on the first frame.

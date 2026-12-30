@@ -72,6 +72,88 @@ moved, removed, partial progress, cuts, vessels and exposure), so a
 pose or deformation alone can reuse the same volume. Keep that dependency
 list aligned with the volume key.
 
+During a native episode, [modeled volume](../../modeled-volume.ts) groups
+both ends of a move into seven-cell bins. A cavity sample checks at most
+two bins per axis and still rejects any moved cell within three cells on
+all axes. A replacement mask can read its complete overlay directly.
+For consecutive frames, compare the changed indices. Sort the full set
+only when a later read or seek needs it. See the
+[volume comparisons](../../../tests/modeled-volume.test.mjs).
+
+#### Rebuilding the native cavity wall
+
+The [section 33 reader](../nativeWallRecord.ts) copies each changed tile
+into its own buffer. Retaining a tile cannot keep the rest of its record
+alive. [Rim slots](../nativeRimSlots.ts) match every word, including the
+sign of zero. The writer recycles retired slots in insertion order. The
+reader restores canonical vertex and face order in fresh output arrays.
+A subsequent update cannot overwrite a published mesh.
+
+When [the worker builds the wall](../nativeFrontTiles.ts), each interior
+tile owns eight cubes per axis. [Row masks](../nativeSampleSurface.ts)
+use nine samples so the eighth cube sees its neighbour across the tile
+boundary. A zero is on the cut side. Mixed cubes visit each edge once
+in the original tetrahedron order. At a plateau of retained samples,
+three integer passes reproduce the full 5 × 5 × 5 sign filter before
+the single rounding step.
+
+The worker retains one [padded rim grid](../nativeRimGrid.ts) of at
+most 1,048,576 samples. Edits accumulate across tile-only updates.
+The next rebuild of the same opening at the same bounds rewrites
+affected cells and invalidates the two-sample gradient halo. Moving
+the box, changing its set of tiles or switching openings requires a
+full grid. Only equal-sized grids alternate spare distance columns.
+Closing the last opening releases the scratch space and the spare.
+A split or merge can still reuse a matching weld walk.
+[Clipping](../materialBoundarySurface.ts) uses the same subdivision
+and bisection order for all changed source triangles. The [rim tests](../nativeRim.test.mjs)
+compare both a warm grid and a freshly filled grid to a full build.
+
+The [display code](../materialBoundaryDisplay.ts) uses each referenced
+vertex once to find the height of the opening. Bounds still include
+every vertex. The patch interpolates vector components in source order.
+Consecutive sorted lists of hidden faces can be merged directly.
+The [display tests](../materialBoundaryDisplay.test.mjs) check unused
+vertices, signed zero, overlapping uploads and reordered openings.
+
+The [native clip](../cavityClip.ts) keeps full cells for future edits.
+It uses the 256 signed byte values to look up the same CPU distances
+and half floats as the original conversion. For a resident texture, the
+upload spans the changed samples in z, y, x order. Unchanged cells and
+deleted rows already at zero leave the box alone. A pending full upload
+still uses the complete texture. The [clip test](../materialBoundaryDisplay.test.mjs)
+checks all 256 inputs and a one-texel update.
+
+[Tissue shading](../cavityTissue.ts) drops the padding from each axis
+after its blur pass. Within a single block, the eight corner samples
+share a lookup. The [shading tests](../cavityTissue.test.mjs) compare
+grid edges and block seams with an independent convolution.
+The [wall tests](../nativeWorld.test.mjs) cover exact zeros, staged
+edits, separated openings, Reset and packet lifetime.
+
+The [wall comparison](../../../../artifacts/sandbox-wall-rebuild-v1/RESULT.md)
+records the replay checks and the separate native and head search patches.
+
+#### Motion and frame accounting
+
+[Motion](../nativeCorticalMotion.ts) can reuse offsets when the ordered
+cell ids repeat. Values come from the current field. A cut invalidates
+the affected stencils. Sheet packets merge with the vertices around the
+opening in vertex order. The [pose worker](../nativeBandPose.ts) caches
+the links between vertices and ray blocks after a sheet binding repeats.
+It recomputes every margin from the current positions and transfers a
+separate copy of the vertex ids.
+
+[Vertex normals](../incrementalVertexUpdate.ts) still sum faces in order,
+rounding to float32 after each addition. The [atlas](../nativeDisplacement.ts)
+can combine adjacent dirty texels within one texture row. A moved cell
+can skip follower binding only while the same surface set retains its
+bindings. Adding a surface or clearing the field starts a fresh pass.
+For differential checks, set `RESECTIONLAB_REFERENCE_PATHS=native-full-reductions,native-temporary-buffers`
+before launch. The [field](../nativeWorld.test.mjs),
+[normal](../incrementalVertexUpdate.test.mjs) and [wall](../nativeRim.test.mjs)
+tests cover cuts, reordered columns, worker transfers and pending uploads.
+
 Frame evidence visits all current geometries on every frame. The
 resource counter tags each WebGL upload by read generation in a weak
 map. Views of different attributes still count separately, shared

@@ -14,7 +14,7 @@ export class VectorRows {
   constructor(keys:Int32Array,values:Float64Array,prior?:VectorRows){
     this.keys=keys;
     this.values=values;
-    if(prior&&prior.keys.length===keys.length&&keys.every((id,i)=>id===prior.keys[i])){
+    if(prior&&prior.matches(keys)){
       this.slots=prior.slots;
       return;
     }
@@ -27,6 +27,13 @@ export class VectorRows {
       slots[at]=i+1;
     }
   }
+  private matches(keys:Int32Array){
+    if(keys.length!==this.keys.length)return false;
+    for(let i=0;i<keys.length;i++)if(keys[i]!==this.keys[i])return false;
+    return true;
+  }
+  /** Slots are shared only after comparing every key of the detached snapshots. */
+  sameLayout(prior?:VectorRows){return this.slots===prior?.slots;}
   private hash(id:number){return Math.imul(id^(id>>>16),0x45d9f3b)&(this.slots.length-1);}
   offset(id:number){
     const {slots,keys}=this;

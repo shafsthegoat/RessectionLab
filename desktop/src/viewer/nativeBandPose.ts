@@ -71,6 +71,48 @@ export class NativeBandPose {
     this.tiles.forEach(visit);
     return floor;
   }
+  // A vertex usually has several incident faces in the same ray block.
+  // Compile the distinct block ids only after the binding repeats. Use the
+  // original adjacency directly when every packet has different vertices.
+  private probeIndices?:Uint32Array;
+  private probeRuns?:{starts:Uint32Array;runs:Uint32Array};
+  private sheetMargins({indices,positions}:Sheet){
+    const {rest,triangles}=this.init,{offsets,faces}=this.adjacency!;
+    const margins=new Float64Array(Math.ceil(triangles.length/runSize));
+    if(this.probeIndices!==indices){
+      this.probeIndices=indices;
+      this.probeRuns=undefined;
+    }else if(this.init.persistent&&!this.probeRuns){
+      const starts=new Uint32Array(indices.length+1),runs:number[]=[];
+      for(let i=0;i<indices.length;i++){
+        const v=indices[i];
+        let previous=-1;
+        for(let j=offsets[v];j<offsets[v+1];j++){
+          const run=Math.floor(3*faces[j]/runSize);
+          if(previous!==run){runs.push(run);previous=run;}
+        }
+        starts[i+1]=runs.length;
+      }
+      this.probeRuns={starts,runs:Uint32Array.from(runs)};
+    }
+    const lookup=this.probeRuns;
+    for(let i=0;i<indices.length;i++){
+      const v=indices[i];
+      let moved=0;
+      for(let a=0;a<3;a++)moved=Math.max(moved,Math.abs(positions[3*i+a]-rest[3*v+a]));
+      if(!moved)continue;
+      if(lookup){
+        for(let j=lookup.starts[i];j<lookup.starts[i+1];j++){
+          const run=lookup.runs[j];
+          if(moved>margins[run])margins[run]=moved;
+        }
+      }else for(let j=offsets[v];j<offsets[v+1];j++){
+        const run=Math.floor(3*faces[j]/runSize);
+        if(moved>margins[run])margins[run]=moved;
+      }
+    }
+    return margins;
+  }
   prepare(input:PoseInput,packed?:VectorRows):PoseReply{
     const start=performance.now();
     const {seq,keys,values,tiles,removed,packet}=input;
@@ -101,32 +143,18 @@ export class NativeBandPose {
       const q=field.projection(d)!;
       fixes.push(x,y,z,d.x,d.y,d.z,q[0],q[1],q[2],q[3],q[4],q[5],q[6]);
     });
-    let sheet:Sheet|undefined;
+    let sheet:Sheet|undefined,sheetBoxes:Float32Array|undefined,sheetMargins:Float64Array|undefined;
     if(this.hidden?.length){
       const {rest,triangles}=this.init;
       this.adjacency??=vertexFaceAdjacency(triangles,rest.length/3);
       const posed=field.sheet(rest,triangles,this.adjacency,this.hidden,packet);
       sheet={indices:posed.indices.slice(),positions:posed.positions};
-    }
-    let sheetBoxes:Float32Array|undefined,sheetMargins:Float64Array|undefined;
-    if(sheet){
-      const {rest,triangles}=this.init;
       if(!this.sentBounds||input.reset){
         sheetBoxes=nativeRayBlocks(rest,triangles);
         this.sentBounds=true;
       }
       // Each run of faces by its own largest motion: one retracted fold does not widen the ray test of the whole sheet.
-      sheetMargins=new Float64Array(Math.ceil(triangles.length/runSize));
-      const {offsets,faces}=this.adjacency!;
-      for(let i=0;i<sheet.indices.length;i++){
-        const v=sheet.indices[i];
-        let moved=0;
-        for(let a=0;a<3;a++)moved=Math.max(moved,Math.abs(sheet.positions[3*i+a]-rest[3*v+a]));
-        for(let j=offsets[v];j<offsets[v+1];j++){
-          const run=Math.floor(3*faces[j]/runSize);
-          if(moved>sheetMargins[run])sheetMargins[run]=moved;
-        }
-      }
+      sheetMargins=this.sheetMargins(posed);
     }
     const prior=this.activeFilm;
     const changed=input.film&&(!prior||input.film.spacing!==prior.spacing||

@@ -1,7 +1,8 @@
 /** Persistent native cut. A cube belongs to the tile containing its low sample.
  * Only cubes meeting the pia participate in the pial clip and weld. Keeping
  * these together lets a rim cross a tile seam without splitting its loops. */
-import {NativeSampleSurface} from './nativeSampleSurface.ts';
+import {NativeRimGrid} from './nativeRimGrid.ts';
+import {NativeSampleSurface,TileCrossings} from './nativeSampleSurface.ts';
 import {NativeCrossings, bandSurface, decodeBase64, emptyBand, openingSteps, Lattice, type BandBase, type BandLattice, type BandSurface, type RimWalkCache, type RimWalk,
   type MaterialBoundaryRow} from './materialBoundarySurface.ts';
 import type {MaterialBandEdit, MaterialBandResult} from './materialBoundaryCore.ts';
@@ -11,7 +12,7 @@ import type {HeadCut} from './nativeHeadBand.ts';
 import type {PialDepthIndex} from './pialDepthIndex.ts';
 
 type Point = [number,number,number];
-type Cell = {pia:Int8Array|null; front:Int8Array|null; sampled:boolean};
+type Cell = {pia:Int8Array|null; front:Int8Array|null; sampled:boolean; limited:boolean};
 export type NativeUpdate = {
   reset:boolean;
   tiles: Map<number,MaterialBandResult|null>;
@@ -33,34 +34,62 @@ const point=(c:number,[,ny,nz]:readonly number[]):Point=>[Math.floor(c/(ny*nz)),
  * the wall. Interpolating them against deep negative samples pins a crossing
  * to the retained corner. Reconstruct magnitudes only beside such plateaux.
  * The 8³ stencil is one 4³ row with a two-sample halo on each side. */
-function clampedFront(front:Int8Array, stencil:Int8Array){
-  const near=new Uint8Array(512);
-  let plateau=false;
-  for(let x=1;x<=6;x++)for(let y=1;y<=6;y++)for(let z=1;z<=6;z++){
-    const i=x*64+y*8+z;
-    // A single planar layer of quantized distances is not a plateau.
-    if(stencil[i]!==1||(stencil[i-1]!==1&&stencil[i+1]!==1)||
-      (stencil[i-8]!==1&&stencil[i+8]!==1)||(stencil[i-64]!==1&&stencil[i+64]!==1))continue;
-    plateau=true;
-    for(let a=i-64;a<=i+64;a+=64)for(let b=a-8;b<=a+8;b+=8)near.fill(1,b-1,b+2);
-  }
-  if(!plateau)return front;
-  const out=front.slice(),w=[1,4,6,4,1];
-  for(let s=0;s<64;s++){
-    const i=(2+(s>>4))*64+(2+((s>>2)&3))*8+2+(s&3);
-    if(!near[i]||!front[s])continue;
-    // Binomial average of the signed occupancy. At a plane the slope of
-    // the Gaussian-smoothed sign is sqrt(2/pi) per sample (63.5 bytes).
-    let sum=0;
-    for(let x=0;x<5;x++)for(let y=0;y<5;y++){
-      const j=i+(x-2)*64+(y-2)*8;
-      sum+=w[x]*w[y]*(Math.sign(stencil[j-2])+4*Math.sign(stencil[j-1])+6*Math.sign(stencil[j])+
-        4*Math.sign(stencil[j+1])+Math.sign(stencil[j+2]));
+class FrontStencil {
+  private limited=new Uint8Array(8*8);
+  private near=new Uint8Array(8*8);
+  private signs=new Int8Array(8**3);
+  private alongZ=new Int8Array(8*8*4);
+  private alongY=new Int16Array(8*4*4);
+
+  restore(front:Int8Array,neighbours:readonly (Int8Array|null|undefined)[]){
+    const {limited,near,signs,alongZ,alongY}=this;
+    // Two halo samples, four central samples, two halo samples.
+    for(let x=0;x<8;x++)for(let y=0;y<8;y++){
+      const j=((x+2)>>2)*9+((y+2)>>2)*3,k=16*((x+2)&3)+4*((y+2)&3);
+      const lo=neighbours[j],mid=neighbours[j+1],hi=neighbours[j+2];
+      const i=8*x+y,o=i*8;
+      signs[o]=lo?.[k+2]??127;signs[o+1]=lo?.[k+3]??127;
+      signs[o+2]=mid?.[k]??127;signs[o+3]=mid?.[k+1]??127;
+      signs[o+4]=mid?.[k+2]??127;signs[o+5]=mid?.[k+3]??127;
+      signs[o+6]=hi?.[k]??127;signs[o+7]=hi?.[k+1]??127;
+      let mask=0;
+      for(let z=0;z<8;z++)if(signs[o+z]===1)mask|=1<<z;
+      limited[i]=mask;
     }
-    const d=Math.round(sum*(127/2*Math.sqrt(Math.PI/2)/4096));
-    out[s]=front[s]>0?Math.max(1,d):Math.min(-1,d);
+    // A plateau needs another +1 along every axis. Mark all samples
+    // within one of it. One byte holds a whole row along z.
+    near.fill(0);
+    let any=false;
+    for(let x=1;x<=6;x++)for(let y=1;y<=6;y++){
+      const i=8*x+y,m=limited[i];
+      const centres=m&((m>>1)|(m<<1))&(limited[i-1]|limited[i+1])&(limited[i-8]|limited[i+8])&0x7e;
+      if(!centres)continue;
+      any=true;
+      const mask=centres|(centres>>1)|(centres<<1);
+      for(let a=i-8;a<=i+8;a+=8){near[a-1]|=mask;near[a]|=mask;near[a+1]|=mask;}
+    }
+    if(!any)return front;
+    // The 5³ binomial kernel separates into three exact integer passes.
+    // Maximum magnitudes are 16, 256 and 4096. Round only the final result.
+    for(let i=0;i<signs.length;i++)signs[i]=Math.sign(signs[i]);
+    for(let i=0;i<64;i++)for(let z=0;z<4;z++){
+      const j=i*8+z;
+      alongZ[i*4+z]=signs[j]+4*signs[j+1]+6*signs[j+2]+4*signs[j+3]+signs[j+4];
+    }
+    for(let x=0;x<8;x++)for(let k=0;k<16;k++){
+      const j=x*32+k;
+      alongY[x*16+k]=alongZ[j]+4*alongZ[j+4]+6*alongZ[j+8]+4*alongZ[j+12]+alongZ[j+16];
+    }
+    const out=front.slice();
+    for(let i=0;i<64;i++){
+      if(!(near[(2+(i>>4))*8+2+((i>>2)&3)]&(4<<(i&3)))||!front[i])continue;
+      const sum=alongY[i]+4*alongY[i+16]+6*alongY[i+32]+4*alongY[i+48]+alongY[i+64];
+      // At a plane the slope of the smoothed sign is sqrt(2/pi) per sample.
+      const d=Math.round(sum*(127/2*Math.sqrt(Math.PI/2)/4096));
+      out[i]=front[i]>0?Math.max(1,d):Math.min(-1,d);
+    }
+    return out;
   }
-  return out;
 }
 
 export class NativeFrontTiles {
@@ -68,6 +97,7 @@ export class NativeFrontTiles {
   // Keep the scratch local to this builder and bound it to one tile.
   private normals=new TileNormals();
   private direct?:NativeSampleSurface;
+  private signs?:TileCrossings;
   // Fixed-size interior tiles are consumed synchronously. Only the two
   // distance fields are retained by crossings and the gradient stencil.
   private readonly tile:Pick<Required<BandLattice>,'uncut'|'pia'|'nodeOwner'|'known'|'sampled'>={
@@ -95,13 +125,15 @@ export class NativeFrontTiles {
   private q:number;
   private readonly reference:boolean;
   private readonly persistent:boolean;
-  // Rim extraction is synchronous. The crossing table needs both signed
-  // arrays through the next comparison. The other three never escape.
+  // Rim extraction is synchronous. A clip retains the signed fields.
+  // Only the most recently sampled opening can own the other columns.
   private rimScratch?:ArrayBuffer;
+  private grid?:NativeRimGrid;
   private spare?:{uncut:Float32Array;pia:Float32Array};
   constructor(base:BandBase,q:number,index?:PialDepthIndex,gapRows=false,reference=false,direct=false,persistent=false){
     this.persistent=persistent&&!reference;
     if(direct&&!reference&&base.pial)this.direct=new NativeSampleSurface();
+    if(this.persistent&&this.direct&&Math.fround(q)>0)this.signs=new TileCrossings();
     this.gapRows=gapRows;
     this.reference=reference;
     this.base=base;this.index=index;this.q=q;
@@ -124,19 +156,33 @@ export class NativeFrontTiles {
   depths(positions:Float32Array){
     const depth=new Float32Array(positions.length/3),[,ny,nz]=this.base.shape;
     const spacing=this.base.spacingMm,reach=8/spacing;
+    const corners=new Float64Array(8);
+    let lastX=NaN,lastY=NaN,lastZ=NaN;
     for(let v=0;v<depth.length;v++){
       const x=positions[3*v],y=positions[3*v+1],z=positions[3*v+2];
       const i=Math.floor(x),j=Math.floor(y),k=Math.floor(z);
-      let d=0;
-      for(let a=i;a<=i+1;a++)for(let b=j;b<=j+1;b++)for(let c=k;c<=k+1;c++){
-        const key=(a*(ny+2)+b)*(nz+2)+c;
-        let h=this.depthCache.get(key);
-        if(h===undefined){
-          h=this.index?.depth(a,b,c,reach)??reach;
-          this.depthCache.set(key,h);
+      // Consecutive vertices often share a cell. Interpolate its eight
+      // distances in the same order, looking them up only upon entry.
+      if(i!==lastX||j!==lastY||k!==lastZ){
+        let t=0;
+        for(let a=i;a<=i+1;a++)for(let b=j;b<=j+1;b++)for(let c=k;c<=k+1;c++){
+          const key=(a*(ny+2)+b)*(nz+2)+c;
+          let h=this.depthCache.get(key);
+          if(h===undefined){
+            h=this.index?.depth(a,b,c,reach)??reach;
+            this.depthCache.set(key,h);
+          }
+          corners[t++]=h;
         }
-        d+=h*(1-Math.abs(x-a))*(1-Math.abs(y-b))*(1-Math.abs(z-c));
+        lastX=i;lastY=j;lastZ=k;
       }
+      const x0=1-Math.abs(x-i),y0=1-Math.abs(y-j),z0=1-Math.abs(z-k);
+      const x1=1-Math.abs(x-(i+1)),y1=1-Math.abs(y-(j+1)),z1=1-Math.abs(z-(k+1));
+      let d=0;
+      d+=corners[0]*x0*y0*z0;d+=corners[1]*x0*y0*z1;
+      d+=corners[2]*x0*y1*z0;d+=corners[3]*x0*y1*z1;
+      d+=corners[4]*x1*y0*z0;d+=corners[5]*x1*y0*z1;
+      d+=corners[6]*x1*y1*z0;d+=corners[7]*x1*y1*z1;
       depth[v]=Math.max(0,d*spacing);
     }
     return depth;
@@ -147,6 +193,7 @@ export class NativeFrontTiles {
       // An actual brain sample always wins, even when a neighbouring
       // cortical label contributed a distance in the same cell.
       if(this.base.brainLabels?.has(this.base.labels[target]))return;
+      this.grid?.touch(target);
       let sources=this.gaps.get(target);
       // A vessel may cross dura without opening pia. Its own physical row
       // still cuts the vessel, but it cannot donate a pial extension.
@@ -158,6 +205,7 @@ export class NativeFrontTiles {
       this.affected.add(target);
       return;
     }
+    this.grid?.touch(cell);
     const old=this.cells.get(cell);
     let front:Int8Array|null=null,pia:Int8Array|null=null;
     if(row&&this.base.brainLabels?.has(row[1])){
@@ -169,29 +217,26 @@ export class NativeFrontTiles {
           (front??=new Int8Array(64).fill(127))[k]=-127;
         }
       }
-      this.cells.set(cell,{pia,front,sampled:!!row[4]});
+      this.cells.set(cell,{pia,front,sampled:!!row[4],limited:!!front?.includes(1)});
     }else this.cells.delete(cell);
     // A row with no stored front can still own a projected one. When
     // its pia restriction goes away retire that projection and its tiles.
     if(!front&&!old?.front&&!this.projected.has(cell))return;
     this.affected.add(cell);
   }
+  private readonly neighbours:(Int8Array|null|undefined)[]=new Array(27);
+  private readonly stencil=new FrontStencil();
   private interiorFront(cell:number,front:Int8Array){
     const [x,y,z]=point(cell,this.base.shape),[nx,ny,nz]=this.base.shape;
-    const neighbours=[];
+    const neighbours=this.neighbours;
+    let at=0;
     let limited=false;
     for(let a=x-1;a<=x+1;a++)for(let b=y-1;b<=y+1;b++)for(let c=z-1;c<=z+1;c++){
       const row=a>=0&&a<nx&&b>=0&&b<ny&&c>=0&&c<nz?this.cells.get((a*ny+b)*nz+c):undefined;
-      if(row?.front?.includes(1))limited=true;
-      neighbours.push(row?.front);
+      if(row?.limited)limited=true;
+      neighbours[at++]=row?.front;
     }
-    if(!limited)return front;
-    const stencil=new Int8Array(512);
-    for(let a=0;a<8;a++)for(let b=0;b<8;b++)for(let c=0;c<8;c++){
-      const row=neighbours[((a+2)>>2)*9+((b+2)>>2)*3+((c+2)>>2)];
-      stencil[64*a+8*b+c]=row?.[((a+2)&3)*16+((b+2)&3)*4+((c+2)&3)]??127;
-    }
-    return clampedFront(front,stencil);
+    return limited?this.stencil.restore(front,neighbours):front;
   }
   private mark(cell:number,front:Int8Array|null){
     const [,ny,nz]=this.base.shape;
@@ -206,6 +251,12 @@ export class NativeFrontTiles {
       xmin=Math.min(xmin,a);xmax=Math.max(xmax,a);
       ymin=Math.min(ymin,b);ymax=Math.max(ymax,b);
       zmin=Math.min(zmin,c);zmax=Math.max(zmax,c);
+    }
+    // A new or retired front can also change which adjacent, unlabelled
+    // cells supply the registered pia, even when every byte is +127.
+    if(this.grid){
+      if(Boolean(old)!==Boolean(front))this.grid.touch(cell,this.gapRows&&!!this.index);
+      else if(xmax>=0)this.grid.touch(cell);
     }
     if(xmax<0)return;
     this.clip.set(cell,front);
@@ -355,10 +406,12 @@ export class NativeFrontTiles {
     if(!tile&&this.persistent&&count<=2**20){
       // At most 6 MiB of scratch plus one retired pair (8 MiB). Very
       // large openings take the original unbounded path without caching.
-      if(!this.rimScratch||this.rimScratch.byteLength<6*count)this.rimScratch=new ArrayBuffer(6*count);
+      const bytes=6*count;
+      if(!this.rimScratch||this.rimScratch.byteLength<bytes||this.rimScratch.byteLength>4*bytes)
+        this.rimScratch=new ArrayBuffer(bytes);
       const b=this.rimScratch;
       const pair=this.spare?.uncut.length===count?this.spare:undefined;
-      if(pair)this.spare=undefined;
+      this.spare=undefined;
       tile={uncut:pair?.uncut??new Float32Array(count),pia:pair?.pia??new Float32Array(count),
         nodeOwner:new Int32Array(b,0,count),known:new Uint8Array(b,4*count,count).fill(1),sampled:new Uint8Array(b,5*count,count)};
     }
@@ -370,24 +423,51 @@ export class NativeFrontTiles {
       for(let y=Math.max(0,lo[1]-1);y<Math.min(ny,hi[1]+1);y++)
         for(let z=Math.max(0,lo[2]-1);z<Math.min(nz,hi[2]+1);z++){
           const cell=(x*ny+y)*nz+z,row=this.cells.get(cell);
-          const inside=this.drawn(cell),d=this.projected.get(cell);
+          const inside=row||this.base.brainLabels?.has(this.base.labels[cell]),d=this.projected.get(cell);
           if(!inside&&!d&&!(this.gapRows&&this.index&&this.besideFront(x,y,z)))continue;
           const measured=row?.sampled||this.gaps.has(cell);
           const p=this.restPia(cell);
-          for(let a=0;a<N;a++)for(let b=0;b<N;b++){
-            let i=lattice.index(N*x-g0[0]+a,N*y-g0[1]+b,N*z-g0[2]);
-            for(let k=(a*N+b)*N,c=0;c<N;c++,k++,i++){
-              nodeOwner[i]=cell;
-              if(measured)sampled[i]=1;
-              pia[i]=p?p[k]*this.q:half;
-              // Unlike binary occupancy, the distance is defined across the
-              // restriction, including samples outside the registered pia.
-              if(d){uncut[i]=d[k]*this.q;if(d[k]<=0&&pia[i]>0)carvedSamples++;}
+          // A row of one cell occupies exactly four contiguous samples.
+          // The arrays already hold the clamped uncut value and no measurement.
+          const start=lattice.index(N*x-g0[0],N*y-g0[1],N*z-g0[2]);
+          const plane=size[1]*size[2],q=this.q;
+          for(let a=0,k=0;a<N;a++)for(let b=0;b<N;b++,k+=N){
+            const i=start+a*plane+b*size[2];
+            nodeOwner[i]=nodeOwner[i+1]=nodeOwner[i+2]=nodeOwner[i+3]=cell;
+            if(measured)sampled[i]=sampled[i+1]=sampled[i+2]=sampled[i+3]=1;
+            if(p){
+              pia[i]=p[k]*q;pia[i+1]=p[k+1]*q;pia[i+2]=p[k+2]*q;pia[i+3]=p[k+3]*q;
+            }else pia[i]=pia[i+1]=pia[i+2]=pia[i+3]=half;
+            if(d){
+              uncut[i]=d[k]*q;uncut[i+1]=d[k+1]*q;uncut[i+2]=d[k+2]*q;uncut[i+3]=d[k+3]*q;
+              if(d[k]<=0&&pia[i]>0)carvedSamples++;
+              if(d[k+1]<=0&&pia[i+1]>0)carvedSamples++;
+              if(d[k+2]<=0&&pia[i+2]>0)carvedSamples++;
+              if(d[k+3]<=0&&pia[i+3]>0)carvedSamples++;
             }
           }
         }
     return {lattice,half,pia,uncut,known,sampled,crease:this.gapRows,shade:uncut,nodeOwner,rowOf:new Map(),material:new Uint8Array(0),
       carved:new Float32Array(0),depthQueries:0,carvedSamples,shellCells:0};
+  }
+  private rimLattice(id:string,lo:Point,hi:Point){
+    const grid=this.grid;
+    if(grid?.matches(id,lo,hi)){
+      for(const cell of grid.pending){
+        const [x,y,z]=point(cell,this.base.shape);
+        const d=this.projected.get(cell);
+        const present=!!(d||this.drawn(cell)||this.gapRows&&this.index&&this.besideFront(x,y,z));
+        grid.write(x,y,z,present?cell:-1,d,present?this.restPia(cell):undefined,
+          present&&(!!this.cells.get(cell)?.sampled||this.gaps.has(cell)));
+      }
+      return grid.finish();
+    }
+    // The full build also takes ownership of the shared scratch. A move,
+    // split, merge or different opening must not patch the previous box.
+    grid?.retire();
+    const L=this.lattice(lo,hi);
+    this.grid=this.persistent&&Math.fround(this.q)>0&&L.uncut.length<=2**20?new NativeRimGrid(id,L,this.base.shape,this.q):undefined;
+    return L;
   }
   private surface(L:BandLattice,cubes:number[],rim:boolean,walks?:RimWalkCache){
     if(this.direct&&!rim){
@@ -398,8 +478,9 @@ export class NativeFrontTiles {
     L.cubes=Int32Array.from(cubes);
     if(this.reference)L.nativeCrossings=undefined;
     if(!rim)L.tileGradient=this.normals.begin(L.shade);
+    else if(this.grid&&L.nativeCrossings)L.tileGradient=rimGradient(L,this.grid);
     const {lattice}=L;
-    if(rim&&this.index)L.pialInBox=this.index.inBox(lattice.g0.map(v=>v/N-.5),lattice.g0.map((v,a)=>(v+lattice.size[a])/N-.5));
+    if(rim&&this.index)L.pialInBox??=this.index.inBox(lattice.g0.map(v=>v/N-.5),lattice.g0.map((v,a)=>(v+lattice.size[a])/N-.5));
     const now=performance.now();
     return bandSurface({...this.base,walks,nativeFront:true,pial:rim?this.base.pial:undefined,law:'pia-clipped-v2',quantumMm:this.q,rows:[]},L,now,now);
   }
@@ -407,6 +488,7 @@ export class NativeFrontTiles {
   // face clips only in the same lattice coordinates. Enlarge the dirty
   // box for the two outer samples of a crease edge.
   private prepareClip(L:BandLattice,held?:BandSurface){
+    if(L.refreshRim)return; // The grid recorded changes before overwriting the rows.
     const prev=held&&this.clips.get(held),{size,g0}=L.lattice;
     if(!prev?.pialClip||size.some((n,i)=>n!==prev.lattice.size[i]||g0[i]!==prev.lattice.g0[i])){
       L.nativeCrossings=new NativeCrossings();
@@ -431,12 +513,27 @@ export class NativeFrontTiles {
     let rim=this.reset,points=0;
     for(const key of this.dirty){
       const lo=point(key,shape).map(v=>v*SIDE) as Point,hi=lo.map(v=>v+SIDE) as Point;
+      const mixed=this.signs?.find(lo,shape,this.projected);
+      if(mixed&&!mixed.length){
+        points+=TILE_POINTS;
+        if(this.boundary.delete(key))rim=true;
+        if(this.live.delete(key))tiles.set(key,null);
+        continue;
+      }
       const L=this.lattice(lo,hi,this.reference?undefined:this.tile),{lattice,pia,uncut}=L;
       points+=uncut.length;
       const cubes:number[]=[],boundary:number[]=[];
       const [,sy,sz]=lattice.size,dx=sy*sz,offsets=[1,sz,sz+1,dx,dx+1,dx+sz,dx+sz+1];
       const limit=(SIDE+1)*N;
-      for(let x=N;x<limit;x++)for(let y=N;y<limit;y++)for(let z=N;z<limit;z++){
+      if(mixed){
+        for(const i of mixed){
+          let inside=pia[i]>0,outside=!inside;
+          for(let k=0;k<7&&!(inside&&outside);k++)if(pia[i+offsets[k]]>0)inside=true;else outside=true;
+          if(!inside)continue;
+          if(!outside)cubes.push(i);
+          else boundary.push(lattice.g0[0]+(i>>8),lattice.g0[1]+((i>>4)&15),lattice.g0[2]+(i&15));
+        }
+      }else for(let x=N;x<limit;x++)for(let y=N;y<limit;y++)for(let z=N;z<limit;z++){
         const i=lattice.index(x,y,z),sign=uncut[i]>0;
         let j=0;
         while(j<7&&(uncut[i+offsets[j]]>0)===sign)j++;
@@ -487,7 +584,7 @@ export class NativeFrontTiles {
             lo[a]=Math.min(lo[a],c-1);hi[a]=Math.max(hi[a],c+3);
           }
         }
-        const L=this.lattice(lo,hi),{lattice}=L,[x,y,z]=lattice.g0;
+        const L=this.rimLattice(id,lo,hi),{lattice}=L,[x,y,z]=lattice.g0;
         const cubes:number[]=[];
         for(const key of region.keys){
           const list=this.boundary.get(key)!;
@@ -501,8 +598,12 @@ export class NativeFrontTiles {
         const walks:RimWalkCache={previous:held?this.walks.get(held)??[]:previous!,next:[],hits:0};
         this.prepareClip(L,held);
         const part=this.surface(L,cubes,true,walks);
+        // The next march supplies its own cubes and gradient function.
+        L.cubes=undefined;L.tileGradient=undefined;
         const prior=held&&this.clips.get(held);
-        if(this.persistent&&prior?.pia&&prior.uncut.length<=2**20)
+        // Equal-sized grids can alternate these columns after eviction.
+        // A resize would leave an unusable distance pair in the worker.
+        if(this.persistent&&prior?.pia&&prior.uncut!==L.uncut&&prior.uncut.length===L.uncut.length&&L.uncut.length<=2**20)
           this.spare={uncut:prior.uncut,pia:prior.pia};
         const clip={lattice,uncut:L.uncut,pia:this.persistent?L.pia:undefined,pialClip:L.pialClip,nativeCrossings:L.nativeCrossings};
         this.walks.set(part,walks.next);
@@ -517,6 +618,14 @@ export class NativeFrontTiles {
       // without changing any drawable row of that opening.
       rim=this.reset||rebuiltRims>0||next.size!==this.rims.size;
       this.rims=next;
+      if(!next.size){
+        this.spare=undefined;
+        this.rimScratch=undefined;
+      }
+      if(this.grid&&!next.has(this.grid.id)){
+        this.grid.retire();
+        this.grid=undefined;
+      }
     }
     const parts=rim?[...this.rims.values()]:[];
     const rimOrder=compact&&rim?(this.writer??=new RimWriter()).order(parts):undefined;
@@ -551,33 +660,52 @@ export class NativeFrontTiles {
   }
 }
 
-/** Same central differences and ordered Float32 Sobel additions as
- * bandSurface. The 4-sample halo contains all 2-sample neighbours of
- * every marched corner. Even the exterior clamp has known=1. */
-class TileNormals {
-  private side=(SIDE+2)*N;
-  private values=new Float32Array(3*this.side**3);
-  private valid=new Uint8Array(this.side**3);
-  private offsets:{step:number;weight:number}[]=[];
-  constructor(){
-    const n=this.side;
-    for(let x=-1;x<=1;x++)for(let y=-1;y<=1;y++)for(let z=-1;z<=1;z++)
-      this.offsets.push({step:(x*n+y)*n+z,weight:(2-Math.abs(x))*(2-Math.abs(y))*(2-Math.abs(z))});
+// Both grids have a full 4-sample halo. At every marched corner all
+// 27 neighbours and their central differences are inside and known.
+// Preserve the z-fastest walk and both float32 roundings in bandSurface.
+function sobel(shade:Float32Array,i:number,row:number,plane:number,values:Float32Array,at:number){
+  let x=0,y=0,z=0;
+  for(let a=-plane;a<=plane;a+=plane)for(let b=-row;b<=row;b+=row){
+    const mid=i+a+b,w=(a?1:2)*(b?1:2);
+    for(let j=mid-1;j<=mid+1;j++){
+      const weight=j===mid?2*w:w;
+      x=Math.fround(x+weight*Math.fround((shade[j+plane]-shade[j-plane])/2));
+      y=Math.fround(y+weight*Math.fround((shade[j+row]-shade[j-row])/2));
+      z=Math.fround(z+weight*Math.fround((shade[j+1]-shade[j-1])/2));
+    }
   }
+  values[at]=x;values[at+1]=y;values[at+2]=z;
+}
+
+// The opening can span a large box but needs gradients only on
+// crossing edges. The grid invalidates their two-sample halo.
+function rimGradient({shade,lattice}:BandLattice,{gradients}:NativeRimGrid){
+  const [,ny,row]=lattice.size,plane=ny*row;
+  // A sweep across a large opening must not retain a vector for every node.
+  const temporary=new Float32Array(3);
+  return (i:number,out:number[])=>{
+    let g=gradients.get(i);
+    if(!g){
+      g=gradients.size<16384?new Float32Array(3):temporary;
+      sobel(shade,i,row,plane,g,0);
+      if(g!==temporary)gradients.set(i,g);
+    }
+    out[0]=g[0];out[1]=g[1];out[2]=g[2];
+    return out;
+  };
+}
+
+class TileNormals {
+  private values=new Float32Array(3*TILE_POINTS);
+  private valid=new Uint8Array(TILE_POINTS);
   begin(shade:Float32Array){
-    const {valid,values,offsets,side}=this,plane=side*side;
+    const {valid,values}=this;
     valid.fill(0);
     return (i:number,out:number[])=>{
       const k=3*i;
       if(!valid[i]){
-        let x=0,y=0,z=0;
-        for(const {step,weight} of offsets){
-          const j=i+step;
-          x=Math.fround(x+weight*Math.fround((shade[j+plane]-shade[j-plane])/2));
-          y=Math.fround(y+weight*Math.fround((shade[j+side]-shade[j-side])/2));
-          z=Math.fround(z+weight*Math.fround((shade[j+1]-shade[j-1])/2));
-        }
-        values[k]=x;values[k+1]=y;values[k+2]=z;valid[i]=1;
+        sobel(shade,i,TILE_SIDE,TILE_SIDE*TILE_SIDE,values,k);
+        valid[i]=1;
       }
       out[0]=values[k];out[1]=values[k+1];out[2]=values[k+2];
       return out;

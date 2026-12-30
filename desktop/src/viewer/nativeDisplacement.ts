@@ -290,13 +290,34 @@ export class NativeDisplacement {
   sheetMargin=0;
   sheetRows(g:THREE.BufferGeometry,changed?:ArrayLike<number>){
     const p=g.getAttribute('position'),n=g.getAttribute('normal'),rest=g.getAttribute('nativeBase'),lookup=g.getAttribute('nativeLookup');
+    let margin=this.sheetMargin;
+    const a=this.pixels;
     for(let j=0;j<(changed?.length??p.count);j++){
       const i=changed?changed[j]:j,at=lookup.getZ(i)-1;
       const x=p.getX(i)-rest.getX(i),y=p.getY(i)-rest.getY(i),z=p.getZ(i)-rest.getZ(i);
-      this.sheetMargin=Math.max(this.sheetMargin,Math.abs(x),Math.abs(y),Math.abs(z));
-      this.write(at,x,y,z,1);
-      this.write(at+1,n.getX(i),n.getY(i),n.getZ(i),1);
+      margin=Math.max(margin,Math.abs(x),Math.abs(y),Math.abs(z));
+      const nx=n.getX(i),ny=n.getY(i),nz=n.getZ(i);
+      if(!this.reuseSpans){
+        this.write(at,x,y,z,1);
+        this.write(at+1,nx,ny,nz,1);
+        continue;
+      }
+      // Adjacent texels encode a sheet vertex and its normal. Compare each
+      // in storage precision, and mark one span unless the pair straddles a row.
+      const k=4*at,dx=Math.fround(x),dy=Math.fround(y),dz=Math.fround(z);
+      const u=Math.fround(nx),v=Math.fround(ny),w=Math.fround(nz);
+      const moved=a[k]!==dx||a[k+1]!==dy||a[k+2]!==dz||a[k+3]!==1;
+      const turned=a[k+4]!==u||a[k+5]!==v||a[k+6]!==w||a[k+7]!==1;
+      if(moved){a[k]=dx;a[k+1]=dy;a[k+2]=dz;a[k+3]=1;}
+      if(turned){a[k+4]=u;a[k+5]=v;a[k+6]=w;a[k+7]=1;}
+      if(this.first)continue;
+      if(moved&&turned&&at%width!==width-1)this.markDirty(k,8);
+      else{
+        if(moved)this.markDirty(k,4);
+        if(turned)this.markDirty(k+4,4);
+      }
     }
+    this.sheetMargin=margin;
   }
   private cubeKey(x:number,y:number,z:number){
     return ((x+1)*(this.shape[1]+2)+y+1)*(this.shape[2]+2)+z+1;
@@ -304,6 +325,11 @@ export class NativeDisplacement {
   private followers=new Map<THREE.Mesh,Follower>();
   // Two-cell bins whose moved cells have already bound the followers' vertices around them.
   private movedBins=new Uint8Array(0);
+  private visitToken={};
+  private resetMovedBins(){
+    this.movedBins.fill(0);
+    this.visitToken={};
+  }
   private blocks?:number[];
   private get blockShape(){return this.blocks??=this.shape.map(n=>Math.ceil(n/followBlock)+2);}
   private blockOf(x:number,y:number,z:number){
@@ -343,7 +369,7 @@ export class NativeDisplacement {
     g.addEventListener('dispose',f.release);
     this.followers.set(mesh,f);
     this.listFollower(f);
-    this.movedBins.fill(0);
+    this.resetMovedBins();
     if(this.field)this.publish(this.field);
   }
   /** Vertices not bound yet, by block. */
@@ -363,7 +389,7 @@ export class NativeDisplacement {
         (f.lookup.array as Float32Array).fill(0);f.lookup.clearUpdateRanges();f.lookup.needsUpdate=true;
         this.listFollower(f);
       }
-      this.movedBins.fill(0);
+      this.resetMovedBins();
       return;
     }
     const [nx,ny,nz]=this.shape,mx=(nx>>1)+1,my=(ny>>1)+1,mz=(nz>>1)+1;
@@ -378,7 +404,7 @@ export class NativeDisplacement {
       // from any cell of the bin.
       const a=x&~1,b=y&~1,c=z&~1;
       for(const i of [a-2,a+3])for(const j of [b-2,b+3])for(const k of [c-2,c+3])blocks.add(this.blockOf(i,j,k));
-    });
+    },this.reuseSpans?this.visitToken:undefined);
     if(!blocks.size)return;
     for(const f of this.followers.values()){
       const p=f.rest,a=f.lookup.array as Float32Array;

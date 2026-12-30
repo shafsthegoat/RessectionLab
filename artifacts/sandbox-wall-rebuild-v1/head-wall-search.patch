@@ -1,0 +1,140 @@
+diff --git a/desktop/src/viewer/cutGap.ts b/desktop/src/viewer/cutGap.ts
+index 74a5efb163ffe5795b70367dbcc78dcea265b49f..ab48e660bca71cf991d4d0f8e15d1a9d2f7277a9 100644
+--- a/desktop/src/viewer/cutGap.ts
++++ b/desktop/src/viewer/cutGap.ts
+@@ -4,8 +4,8 @@ const CELL_MM = 1, REACH_MM = 3;
+
+ /** Per vertex of a piece of wall the vertex it faces (-1: none within reach) and, where the wall is in several pieces, which of `keys` holds it. */
+ export interface Facing {vertex: Int32Array; piece?: Uint16Array; keys?: string[]}
+-interface Wall {key: string; at: ArrayLike<number>; to: ArrayLike<number>; mate: Int32Array; of: (Wall | null)[]; far: Float32Array; lo: number[]; hi: number[]; cells: number[]}
+-interface Run {wall: Wall; vertices: number[]; box: number[]}
++interface Wall {key: string; at: ArrayLike<number>; to: ArrayLike<number>; mate: Int32Array; of: (Wall | null)[]; far: Float32Array; reverse: Float64Array; lo: number[]; hi: number[]; cells: number[]}
++interface Run {wall: Wall; vertices: number[]; box: number[]; facing: number[]; radius: number; i: number; j: number; k: number}
+ interface Box {lo: number[]; hi: number[]}
+
+ /** The vertices of a wall by place and normal; of two that are the same the last. */
+@@ -73,7 +73,7 @@ export class FacingWalls {
+       let wall: Wall | null = null;
+       if (part) {
+         const {positions: at, normals: to} = part, count = at.length / 3;
+-        wall = {key, at, to, mate: new Int32Array(count).fill(-1), of: Array(count).fill(null), far: new Float32Array(count).fill(REACH_MM),
++        wall = {key, at, to, mate: new Int32Array(count).fill(-1), of: Array(count).fill(null), far: new Float32Array(count).fill(REACH_MM), reverse: new Float64Array(count),
+           lo: [Infinity, Infinity, Infinity], hi: [-Infinity, -Infinity, -Infinity], cells: []};
+         this.walls.set(key, wall); fresh.push(wall);
+         const runs = new Map<number, Run>();
+@@ -81,12 +81,25 @@ export class FacingWalls {
+           grow(wall, at, v);
+           const c = this.cell(at[3 * v], at[3 * v + 1], at[3 * v + 2]);
+           let run = runs.get(c);
+-          if (!run) runs.set(c, run = {wall, vertices: [], box: [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity]});
++          if (!run) {
++            const s = this.mm / CELL_MM;
++            runs.set(c, run = {wall, vertices: [], box: [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity],
++              facing: [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity, -Infinity], radius: 0,
++              i: Math.floor(at[3 * v] * s), j: Math.floor(at[3 * v + 1] * s), k: Math.floor(at[3 * v + 2] * s)});
++          }
+           run.vertices.push(v);
++          const threshold = wall.reverse[v] = -.3 * Math.hypot(to[3 * v], to[3 * v + 1], to[3 * v + 2]);
++          run.facing[6] = Math.max(run.facing[6], threshold);
++          for (let a = 0; a < 3; a++) {
++            run.facing[a] = Math.min(run.facing[a], to[3 * v + a]);
++            run.facing[a + 3] = Math.max(run.facing[a + 3], to[3 * v + a]);
++          }
+           for (let a = 0; a < 3; a++) { run.box[a] = Math.min(run.box[a], at[3 * v + a]); run.box[a + 3] = Math.max(run.box[a + 3], at[3 * v + a]); }
+         }
+         for (const [c, run] of runs) {
+           run.vertices.reverse();
++          const b = run.box;
++          run.radius = Math.sqrt((b[3] - b[0]) ** 2 + (b[4] - b[1]) ** 2 + (b[5] - b[2]) ** 2) * this.mm / 2;
+           const held = this.cells.get(c) ?? [];
+           held.push(run); held.sort((a, b) => a.wall.key < b.wall.key ? -1 : 1);
+           this.cells.set(c, held); wall.cells.push(c);
+@@ -114,6 +127,9 @@ export class FacingWalls {
+       }
+       if (box.lo[0] <= box.hi[0]) changed.push({...box, parts: [...boxes.values()]});
+     }
++    // Runs do not change while resolving this delta. Discard the neighbourhoods
++    // at its end, including those visited only by the last ray of a retired piece.
++    const neighbours = new Map<number, Run[]>();
+     const apart = (p: number, lo: number, hi: number) => p < lo ? lo - p : p > hi ? p - hi : 0, reach = REACH_MM / this.mm;
+     for (const wall of this.walls.values()) {
+       const near = changed.filter(b => b.lo.every((x, a) => x - reach <= wall.hi[a] && b.hi[a] + reach >= wall.lo[a]));
+@@ -136,7 +152,7 @@ export class FacingWalls {
+         };
+         for (const b of near) if (within(b) && b.parts.some(within)) { ask.add(v); break; }
+       }
+-      if (ask.size) this.search(wall, ask, touched);
++      if (ask.size) this.search(wall, ask, touched, neighbours);
+     }
+     for (const wall of fresh) touched.add(wall);
+     const out = new Map<string, Facing>();
+@@ -153,8 +169,8 @@ export class FacingWalls {
+     return out;
+   }
+   /** Outward along the normal of each vertex, a cell at a time, until nothing nearer can follow. */
+-  private search(wall: Wall, vertices: Iterable<number>, touched: Set<Wall>) {
+-    const {at, to} = wall, mm = this.mm, scale = mm / CELL_MM, runs: Run[] = [];
++  private search(wall: Wall, vertices: Iterable<number>, touched: Set<Wall>, neighbours: Map<number, Run[]>) {
++    const {at, to} = wall, mm = this.mm, scale = mm / CELL_MM;
+     const apart = (p: number, lo: number, hi: number) => p < lo ? lo - p : p > hi ? p - hi : 0;
+     let last: Wall | null = null, lastV = -1;
+     for (const v of vertices) {
+@@ -167,37 +183,47 @@ export class FacingWalls {
+         if (last) {
+           const x = (last.at[3 * lastV] - px) * mm, y = (last.at[3 * lastV + 1] - py) * mm, z = (last.at[3 * lastV + 2] - pz) * mm;
+           const d = Math.hypot(x, y, z), tx = last.to[3 * lastV], ty = last.to[3 * lastV + 1], tz = last.to[3 * lastV + 2];
+-          if (d > 0 && d < bound && !(x * nx + y * ny + z * nz < .7 * d) && !(tx * nx + ty * ny + tz * nz > -.3 * Math.hypot(tx, ty, tz))) bound = d;
++          if (d > 0 && d < bound && !(x * nx + y * ny + z * nz < .7 * d) && !(tx * nx + ty * ny + tz * nz > last.reverse[lastV])) bound = d;
+         }
+         let limit = bound * bound * (1 + 1e-9);
+         for (let step = 0; step * CELL_MM - CELL_MM < best; step++) {
+           const s = step * CELL_MM / mm, a = Math.floor((px + s * nx) * scale), b = Math.floor((py + s * ny) * scale), c = Math.floor((pz + s * nz) * scale);
+-          runs.length = 0;
+-          for (let i = a - 1; i <= a + 1; i++) for (let j = b - 1; j <= b + 1; j++) for (let k = c - 1; k <= c + 1; k++) {
+-            // What the step before went through holds nothing nearer any more.
+-            if (i <= a0 + 1 && i >= a0 - 1 && j <= b0 + 1 && j >= b0 - 1 && k <= c0 + 1 && k >= c0 - 1) continue;
+-            const held = this.cells.get(((i + 1024) * 65536 + j + 1024) * 65536 + k + 1024);
+-            if (held) for (const run of held) runs.push(run);
++          const key = ((a + 1024) * 65536 + b + 1024) * 65536 + c + 1024;
++          let runs = neighbours.get(key);
++          if (!runs) {
++            if (neighbours.size >= 2048) neighbours.clear();
++            neighbours.set(key, runs = []);
++            for (let i = a - 1; i <= a + 1; i++) for (let j = b - 1; j <= b + 1; j++) for (let k = c - 1; k <= c + 1; k++) {
++              const held = this.cells.get(((i + 1024) * 65536 + j + 1024) * 65536 + k + 1024);
++              if (held) for (const run of held) runs.push(run);
++            }
+           }
+-          a0 = a; b0 = b; c0 = c;
+-          for (const {wall: other, vertices: list, box: [x0, y0, z0, x1, y1, z1]} of runs) {
++          for (const run of runs) {
++            const {i, j, k} = run;
++            if (i <= a0 + 1 && i >= a0 - 1 && j <= b0 + 1 && j >= b0 - 1 && k <= c0 + 1 && k >= c0 - 1) continue;
++            // The smallest possible dot product over the component bounds
++            // cannot beat any vertex's threshold. Preserve candidate order.
++            const f = run.facing;
++            if (f[nx < 0 ? 3 : 0] * nx + f[ny < 0 ? 4 : 1] * ny + f[nz < 0 ? 5 : 2] * nz > f[6]) continue;
++            const {wall: other, vertices: list, box, radius} = run;
++            const x0 = box[0], y0 = box[1], z0 = box[2], x1 = box[3], y1 = box[4], z1 = box[5];
+             // A bucket wholly farther than the nearest so far, or wholly beside the way out, is passed over.
+             const ex = apart(px, x0, x1) * mm, ey = apart(py, y0, y1) * mm, ez = apart(pz, z0, z1) * mm;
+             if (ex * ex + ey * ey + ez * ez > limit) continue;
+             const cx = ((x0 + x1) / 2 - px) * mm, cy = ((y0 + y1) / 2 - py) * mm, cz = ((z0 + z1) / 2 - pz) * mm;
+-            const radius = Math.sqrt((x1 - x0) ** 2 + (y1 - y0) ** 2 + (z1 - z0) ** 2) * mm / 2;
+             if (cx * nx + cy * ny + cz * nz - .7 * Math.sqrt(cx * cx + cy * cy + cz * cz) + 1.7 * radius < -1e-9) continue;
+             const p = other.at, n = other.to;
+             for (let q = 0; q < list.length; q++) {
+               const w = list[q], x = (p[3 * w] - px) * mm, y = (p[3 * w + 1] - py) * mm, z = (p[3 * w + 2] - pz) * mm;
+               const along = x * nx + y * ny + z * nz, d2 = x * x + y * y + z * z;
+               if (!(along > 0) || d2 > limit || along * along < .49 * d2 * (1 - 1e-9)) continue;
++              if (n[3 * w] * nx + n[3 * w + 1] * ny + n[3 * w + 2] * nz > other.reverse[w]) continue;
+               const d = Math.hypot(x, y, z);
+               if (!(d > 0 && d < best) || along < .7 * d) continue;
+-              if (n[3 * w] * nx + n[3 * w + 1] * ny + n[3 * w + 2] * nz > -.3 * Math.hypot(n[3 * w], n[3 * w + 1], n[3 * w + 2])) continue;
+               best = d; mate = w; of = other; limit = d * d * (1 + 1e-9);
+             }
+           }
++          a0 = a; b0 = b; c0 = c;
+         }
+       }
+       if (of) { last = of; lastV = mate; }

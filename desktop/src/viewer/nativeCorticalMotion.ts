@@ -6,10 +6,7 @@ import type {MaterialBandResult} from './materialBoundaryCore.ts';
 import type {MaterialWallPose} from './materialBoundaryDisplay.ts';
 
 // Topology is static until the worker supplies a new set of clipped faces.
-const neighbourhoods=new WeakMap<Uint32Array,Map<number,number>>();
 function neighbours(hidden:Uint32Array,triangles:Uint32Array,{offsets,faces}:VertexAdjacency){
-  const prior=neighbourhoods.get(hidden);
-  if(prior)return prior;
   const rings=new Map<number,number>();
   let next:number[]=[];
   const visit=(f:number,ring:number)=>{
@@ -24,10 +21,67 @@ function neighbours(hidden:Uint32Array,triangles:Uint32Array,{offsets,faces}:Ver
     next=[];
     for(const v of current)for(let j=offsets[v];j<offsets[v+1];j++)visit(faces[j],ring);
   }
-  neighbourhoods.set(hidden,rings);
-  return rings;
+  const ids=Uint32Array.from(rings.keys()).sort();
+  const weights=Float64Array.from(ids,id=>{
+    const t=Math.max(0,(rings.get(id)!-6)/7);
+    return t*t*(3-2*t);
+  });
+  return {ids,weights};
 }
 
+type Rings=ReturnType<typeof neighbours>;
+/** Union of the weld and the packet, in vertex order. Episode packets
+ * already arrive sorted. A stable ordering of other packets preserves
+ * the original last-row-wins rule for repeated vertices. */
+function sheetRows(rings:Rings,packet:Uint32Array){
+  let order:Uint32Array|undefined;
+  for(let i=1;i<packet.length;i++)if(packet[i]<packet[i-1]){
+    order=Uint32Array.from({length:packet.length},(_,i)=>i).sort((a,b)=>packet[a]-packet[b]);
+    break;
+  }
+  const capacity=rings.ids.length+packet.length;
+  const indices=new Uint32Array(capacity),source=new Int32Array(capacity),weight=new Float64Array(capacity);
+  let i=0,j=0,n=0;
+  while(i<rings.ids.length||j<packet.length){
+    const ringId=i<rings.ids.length?rings.ids[i]:Infinity;
+    const packetId=j<packet.length?packet[order?order[j]:j]:Infinity;
+    const id=Math.min(ringId,packetId);
+    indices[n]=id;
+    weight[n]=id===ringId?rings.weights[i++]:-1;
+    source[n]=-1;
+    while(j<packet.length&&packet[order?order[j]:j]===id){
+      source[n]=order?order[j]:j;
+      j++;
+    }
+    n++;
+  }
+  return {indices:indices.subarray(0,n),source:source.subarray(0,n),weight:weight.subarray(0,n)};
+}
+
+function sameIds(a:Uint32Array,b?:Uint32Array){
+  if(!b)return !a.length;
+  if(a.length!==b.length)return false;
+  for(let i=0;i<a.length;i++)if(a[i]!==b[i])return false;
+  return true;
+}
+
+// The guard and the pial sheet need only the offset. Adjacent z corners
+// share the first two factors. Keep sampleIn's order of products and sums.
+function sampleOffset(corners:Vector3[],u:number,v:number,w:number,out:Vector3){
+  let x=0,y=0,z=0;
+  for(let i=0;i<8;i+=2){
+    const pq=(i&4?u:1-u)*(i&2?v:1-v),lo=pq*(1-w),hi=pq*w;
+    const l=corners[i],h=corners[i+1];
+    x+=l.x*lo;y+=l.y*lo;z+=l.z*lo;
+    x+=h.x*hi;y+=h.y*hi;z+=h.z*hi;
+  }
+  out.set(x,y,z);
+}
+
+// Each entry holds a cell id, weight and offset into the current packed
+// values. A negative offset distinguishes an unchecked cell from an absent one.
+const unbound=-2,absent=-1;
+type Stencil={value:Vector3;weights:number[];total:number};
 type Wall=Pick<MaterialBandResult,'positions'|'wall'>;
 // Sample each corner once per protect call. A tile can survive replacement
 // of the motion field, so use a pass id shared across fields.
@@ -39,10 +93,10 @@ class Corner extends Vector3 {
   clampDelta?:Vector3;
   pins=0;
   next?:Corner;
-  // The same rest position as an array: sampling and correction lookups read it inside the callee, because doubles
-  // passed as arguments to a call that is not inlined are boxed (A12).
-  readonly at=new Float64Array(3);
-  place(point:Vector3){this.copy(point);this.at[0]=this.x;this.at[1]=this.y;this.at[2]=this.z;return this;}
+  // Only the independent tile path needs this array. Its corners are immutable.
+  // Pooled corners read their current coordinates directly after every rebind.
+  private xyz?:Float64Array;
+  get at(){return this.xyz??=Float64Array.of(this.x,this.y,this.z);}
 }
 type Sliver={a:Corner;b:Corner;c:Corner;t:number;limit:number;normal?:Vector3};
 const constraints=new WeakMap<Float32Array,Sliver[]>();
@@ -63,7 +117,7 @@ class GuardBlocks {
   pin(p:Vector3,field:NativeCorticalMotion){
     const key=this.key(p),head=this.points.get(key);
     for(let q=head;q;q=q.next)if(q.equals(p)){q.pins++;return q;}
-    const c=(this.spare.pop()??new Corner()).place(p);
+    const c=(this.spare.pop()??new Corner()).copy(p);
     c.cube=field.cube(Math.floor(p.x),Math.floor(p.y),Math.floor(p.z));
     c.pins=1;c.next=head;c.pass=0;c.clampDelta=undefined;
     this.points.set(key,c);
@@ -120,7 +174,7 @@ function slivers({positions:p,wall}:Wall,blocks?:GuardBlocks,field?:NativeCortic
   const corner=(index:number,point:Vector3)=>{
     if(blocks)return blocks.pin(point,field!);
     let value=corners.get(index);
-    if(!value){value=new Corner().place(point);corners.set(index,value);}
+    if(!value){value=new Corner().copy(point);corners.set(index,value);}
     return value;
   };
   const e=new Vector3(),f=new Vector3();
@@ -225,7 +279,7 @@ export class NativeCorticalMotion {
   private readonly inverse:Matrix3;
   private readonly shape:readonly number[];
   private retained:(cell:number)=>boolean;
-  private readonly stencilAt=new Map<number,{value:Vector3;weights:number[];total:number}>();
+  private readonly stencilAt=new Map<number,Stencil>();
   private rows:Record<string,readonly number[]>;
   private packed?:VectorRows;
   private readonly readRow:[number,number,number]=[0,0,0];
@@ -246,15 +300,21 @@ export class NativeCorticalMotion {
   // permutation or Reset. Match the current key before reading it.
   // Page of 256 cells to its block of `pageRows` (0: never moved). A sparse array of pages is a hash table in V8.
   private readonly pages?:Int32Array;
+  private indexed=false;
   private pageRows=new Int32Array(256);
   private pageCount=0;
-  private readonly stencils:{value:Vector3;weights:number[];total:number}[]=[];
+  private readonly stencils:Stencil[]=[];
   update(rows:Record<string,readonly number[]>){
     this.pass=++nextPass;
+    const prior=this.packed;
     this.rows=rows;this.packed=vectorRows(rows);
+    if(this.visits&&!this.packed?.sameLayout(prior))this.visits=undefined;
     if(this.packed&&this.pages){
       const {keys,values}=this.packed,pages=this.pages,limit=this.shape[0]*this.shape[1]*this.shape[2];
-      for(let row=0;row<keys.length;row++){
+      // The constructor does not populate the pages. After the first update a shared
+      // column index proves every page address is still valid, even if all values moved.
+      const reindex=!this.indexed||!this.packed.sameLayout(prior);
+      if(reindex)for(let row=0;row<keys.length;row++){
         const id=keys[row];
         if(id<0||id>=limit)continue;
         let page=pages[id>>>8];
@@ -264,15 +324,23 @@ export class NativeCorticalMotion {
         }
         this.pageRows[256*page+(id&255)]=row;
       }
+      this.indexed=true;
       const rowOf=this.pageRows;
       for(const {value,weights,total} of this.stencils){
         let x=0,y=0,z=0;
-        for(let i=0;i<weights.length;i+=2){
-          const id=weights[i],page=pages[id>>>8];
-          if(!page)continue;
-          const row=rowOf[256*page+(id&255)];
-          if(keys[row]!==id)continue;
-          const w=weights[i+1],k=3*row;
+        // A cut replaces the entire stencil, so its first offset is
+        // enough to tell whether all rows need binding.
+        if(reindex||weights[2]===unbound){
+          for(let i=0;i<weights.length;i+=3){
+            const id=weights[i],page=pages[id>>>8];
+            const row=page?rowOf[256*page+(id&255)]:-1;
+            weights[i+2]=row>=0&&keys[row]===id?3*row:absent;
+          }
+        }
+        for(let i=0;i<weights.length;i+=3){
+          const k=weights[i+2];
+          if(k===absent)continue;
+          const w=weights[i+1];
           x+=w*values[k];y+=w*values[k+1];z+=w*values[k+2];
         }
         value.set(x,y,z);
@@ -282,7 +350,7 @@ export class NativeCorticalMotion {
     }
     for(const {value,weights,total} of this.stencils){
       value.set(0,0,0);
-      for(let i=0;i<weights.length;i+=2){
+      for(let i=0;i<weights.length;i+=3){
         const d=this.packed?this.packed.read(weights[i],this.readRow):rows[weights[i]];
         if(d){
           const w=weights[i+1];
@@ -293,12 +361,25 @@ export class NativeCorticalMotion {
     }
     return this;
   }
-  /** Cells the engine has moved by more than a hundredth of a millimetre. */
-  eachMoved(visit:(cell:number)=>void){
+  private visits?:{token:object;seen:Uint8Array};
+  /** Cells the engine has moved by more than a hundredth of a millimetre.
+   * The atlas can supply a token while its bound bins only grow. Skip
+   * already visited rows until the token or the ordered cell ids change.
+   * Always retest rows that have yet to cross the threshold. */
+  eachMoved(visit:(cell:number)=>void,token?:object){
     const far=(x:number,y:number,z:number)=>x*x+y*y+z*z>1e-4;
     if(this.packed){
       const {keys,values:v}=this.packed;
-      for(let i=0;i<keys.length;i++)if(far(v[3*i],v[3*i+1],v[3*i+2]))visit(keys[i]);
+      let seen:Uint8Array|undefined;
+      if(token){
+        if(this.visits?.token!==token)this.visits={token,seen:new Uint8Array(keys.length)};
+        seen=this.visits.seen;
+      }
+      for(let i=0;i<keys.length;i++){
+        if(seen?.[i]||!far(v[3*i],v[3*i+1],v[3*i+2]))continue;
+        visit(keys[i]);
+        if(seen)seen[i]=1;
+      }
     }else for(const key in this.rows){const [x,y,z]=this.rows[key];if(far(x,y,z))visit(+key);}
   }
   /** Tent and trilinear weights are nonnegative and sum to one or zero; a
@@ -332,12 +413,12 @@ export class NativeCorticalMotion {
    * the edges of a cut, and a thin strap pushed by a tool was drawn inside the tool. Another centre continues in a straight
    * line every pair of retained cells that leads to it (2a-b, nearer directions weighing more), and without a pair it
    * is the normalized tent average of the retained cells around it. */
-  private weigh(stencil:{value:Vector3;weights:number[];total:number},x:number,y:number,z:number){
+  private weigh(stencil:Stencil,x:number,y:number,z:number){
     const [nx,ny,nz]=this.shape,{value}=stencil,weights:number[]=[];
     value.set(0,0,0);
     let total=0;
     const add=(cell:number,w:number)=>{
-      weights.push(cell,w);
+      weights.push(cell,w,unbound);
       const d=this.packed?this.packed.read(cell,this.readRow):this.rows[cell];
       if(d){value.x+=w*d[0];value.y+=w*d[1];value.z+=w*d[2];}
     };
@@ -361,7 +442,9 @@ export class NativeCorticalMotion {
       total+=w;add(cell,w);
     }
     if(total)value.multiplyScalar(1/total).applyMatrix3(this.inverse);
-    stencil.weights=weights;stencil.total=total;
+    // Long sessions retain many one-cell stencils. Trim the spare
+    // capacity left by push before keeping the weights with the field.
+    stencil.weights=weights.slice();stencil.total=total;
   }
   /** A cut changed the retained cells: rebuild only the stencils within two cells of a changed cell, their support (A12). Every other
    * stencil has the same support and weights; values follow the next `update`. */
@@ -387,13 +470,17 @@ export class NativeCorticalMotion {
     this.sampleIn(point,0,offset,J);
   }
   /** `sample` at the position a[at..at+2]. */
-  private sampleIn(a:ArrayLike<number>,at:number,offset:Vector3,J?:Matrix3,bound?:Vector3[]){
+  private sampleIn(a:ArrayLike<number>,at:number,offset:Vector3,J?:Matrix3){
     const x=a[at],y=a[at+1],z=a[at+2];
     const i=Math.floor(x),j=Math.floor(y),k=Math.floor(z);
     const u=x-i,v=y-j,w=z-k;
     // Accumulate in locals and store once: the same sums as addScaledVector, without a boxed store per corner (A12).
     let ox=0,oy=0,oz=0;
-    const m=J?.identity().elements,corners=bound??this.cube(i,j,k);
+    const m=J?.identity().elements,corners=this.cube(i,j,k);
+    if(!m&&this.pages){
+      sampleOffset(corners,u,v,w,offset);
+      return;
+    }
     for(let a=0;a<2;a++)for(let b=0;b<2;b++)for(let c=0;c<2;c++){
       const d=corners[a*4+b*2+c],p=a?u:1-u,q=b?v:1-v,r=c?w:1-w,s=p*q*r;
       ox+=d.x*s;oy+=d.y*s;oz+=d.z*s;
@@ -451,7 +538,9 @@ export class NativeCorticalMotion {
     if(p.cube){
       if(p.pass!==this.pass){
         p.pass=this.pass;p.clampDelta=undefined;
-        this.sampleIn(p.at,0,p.delta,undefined,p.cube);
+        const x=p.x,y=p.y,z=p.z,corners=p.cube;
+        const u=x-Math.floor(x),v=y-Math.floor(y),w=z-Math.floor(z);
+        sampleOffset(corners,u,v,w,p.delta);
       }
       return p.clampDelta??p.delta;
     }
@@ -519,12 +608,10 @@ export class NativeCorticalMotion {
         let bx=rc.x-fx,by=rc.y-fy,bz=rc.z-fz;
         if(bx*bx+by*by+bz*bz<=limit*limit)continue;
         if(normal){
-          const eb=this.read(b),ea=this.read(a);
           let ex=b.x-a.x,ey=b.y-a.y,ez=b.z-a.z;
-          ex+=eb.x;ey+=eb.y;ez+=eb.z;ex-=ea.x;ey-=ea.y;ez-=ea.z;
-          const sc=this.read(c),sa=this.read(a);
+          ex+=rb.x;ey+=rb.y;ez+=rb.z;ex-=ra.x;ey-=ra.y;ez-=ra.z;
           let sx=c.x-a.x,sy=c.y-a.y,sz=c.z-a.z;
-          sx+=sc.x;sy+=sc.y;sz+=sc.z;sx-=sa.x;sy-=sa.y;sz-=sa.z;
+          sx+=rc.x;sy+=rc.y;sz+=rc.z;sx-=ra.x;sy-=ra.y;sz-=ra.z;
           const cx=ey*sz-ez*sy,cy=ez*sx-ex*sz,cz=ex*sy-ey*sx;
           if(cx*normal.x+cy*normal.y+cz*normal.z>0)continue;
         }
@@ -562,7 +649,10 @@ export class NativeCorticalMotion {
       for(let a=0;a<3;a++)out[3*v+a]=p[3*i+a]+d.getComponent(a);
     });
   }
-  private sheetBinding?:{hidden:Uint32Array;packet:Uint32Array;indices:Uint32Array;source:Int32Array;weight:Float64Array};
+  private sheetBinding?:{
+    triangles:Uint32Array;hidden:Uint32Array;rings:Rings;
+    packet:Uint32Array;indices:Uint32Array;source:Int32Array;weight:Float64Array;
+  };
   /** Replace the packet in and around the opening, including vertices
    * with no packet row. Taper back to the original surface over six rings. */
   sheet(rest:Float32Array,triangles:Uint32Array,adjacency:VertexAdjacency,hidden:Uint32Array,
@@ -570,30 +660,21 @@ export class NativeCorticalMotion {
     this.source={rest,triangles};
     let binding=this.sheetBinding;
     const ids=packet?.indices;
-    // A packet may reuse its typed buffer. Compare to our private copy
-    // before reusing the weld neighbourhood and its packet addresses.
-    if(!binding||binding.hidden!==hidden||binding.packet.length!==(ids?.length??0)||
-      ids?.some((v,i)=>v!==binding!.packet[i])){
-      const rings=neighbours(hidden,triangles,adjacency),rows=new Map<number,number>();
-      ids?.forEach((id,i)=>rows.set(id,i));
-      for(const id of rings.keys())if(!rows.has(id))rows.set(id,-1);
-      const indices=Uint32Array.from(rows.keys()).sort(),source=new Int32Array(indices.length),weight=new Float64Array(indices.length);
-      indices.forEach((id,i)=>{
-        source[i]=rows.get(id)!;
-        const ring=rings.get(id);
-        if(ring===undefined){weight[i]=-1;return;}
-        const t=Math.max(0,(ring-6)/7);
-        weight[i]=t*t*(3-2*t);
-      });
-      binding=this.sheetBinding={hidden,packet:ids?.slice()??new Uint32Array(),indices,source,weight};
+    // Wall edits may supply copies of the same faces, or reuse a buffer.
+    // Keep private id snapshots. Packet changes alone leave the rings intact.
+    const sameFaces=binding?.triangles===triangles&&sameIds(binding.hidden,hidden);
+    if(!binding||!sameFaces||!sameIds(binding.packet,ids)){
+      const rings=binding&&sameFaces?binding.rings:neighbours(hidden,triangles,adjacency);
+      const packetIds=ids?.slice()??new Uint32Array();
+      binding=this.sheetBinding={triangles,hidden:hidden.slice(),rings,packet:packetIds,...sheetRows(rings,packetIds)};
     }
     const {indices,source,weight}=binding,positions=new Float32Array(3*indices.length);
     const offset=new Vector3();
-    indices.forEach((id,i)=>{
-      const w=weight[i],j=source[i];
+    for(let i=0;i<indices.length;i++){
+      const id=indices[i],w=weight[i],j=source[i];
       if(w<0){
         for(let a=0;a<3;a++)positions[3*i+a]=packet!.positions[3*j+a];
-        return;
+        continue;
       }
       const at=3*id;
       this.sampleIn(rest,at,offset);
@@ -601,7 +682,7 @@ export class NativeCorticalMotion {
         const target=j<0?rest[at+a]:packet!.positions[3*j+a];
         positions[3*i+a]=(rest[at+a]+offset.getComponent(a))*(1-w)+target*w;
       }
-    });
+    }
     return {indices,positions};
   }
   /** The wet floor uses immutable owner normals. Sample only its positions,

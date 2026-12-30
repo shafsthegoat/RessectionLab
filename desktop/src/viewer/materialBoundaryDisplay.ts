@@ -253,16 +253,28 @@ export function poseMaterialWallInPlace(wall: THREE.BufferGeometry, result: Mate
 /** Native cut geometry already needs its axis-aligned box. Use it for the
  * same sphere center and farthest-vertex radius that Three computes. */
 function nativeCutBounds(geometry: THREE.BufferGeometry) {
-  geometry.computeBoundingBox();
   const position = geometry.getAttribute('position');
   if (!(position instanceof THREE.BufferAttribute) || !(position.array instanceof Float32Array) ||
       position.itemSize !== 3 || position.normalized || geometry.morphAttributes.position) {
+    geometry.computeBoundingBox();
     geometry.computeBoundingSphere();
     return;
   }
-  const sphere = geometry.boundingSphere ??= new THREE.Sphere();
-  const {x, y, z} = geometry.boundingBox!.getCenter(sphere.center);
+  // Wall and patch columns are tightly packed. Follow Box3's min/max
+  // order, including vertices that do not belong to a triangle.
   const values = position.array;
+  let x0=Infinity,y0=Infinity,z0=Infinity,x1=-Infinity,y1=-Infinity,z1=-Infinity;
+  for(let i=0;i<values.length;i+=3){
+    const x=values[i],y=values[i+1],z=values[i+2];
+    x0=Math.min(x0,x);y0=Math.min(y0,y);z0=Math.min(z0,z);
+    x1=Math.max(x1,x);y1=Math.max(y1,y);z1=Math.max(z1,z);
+  }
+  const box = geometry.boundingBox ??= new THREE.Box3();
+  box.min.set(x0,y0,z0);
+  box.max.set(x1,y1,z1);
+  if(Number.isNaN(x0)||Number.isNaN(y0)||Number.isNaN(z0))geometry.computeBoundingBox();
+  const sphere = geometry.boundingSphere ??= new THREE.Sphere();
+  const {x, y, z} = box.getCenter(sphere.center);
   let maxRadiusSq = 0;
   for (let i = 0; i < values.length; i += 3) {
     const dx = x - values[i], dy = y - values[i + 1], dz = z - values[i + 2];
@@ -285,16 +297,25 @@ export function materialWallGeometry(result: MaterialBandResult, transport: CutB
     indices=new Uint32Array(result.wall.length+result.skin.length);
     indices.set(result.wall);indices.set(result.skin,result.wall.length);
   }
-  const inward = new Float32Array(rest.length);
-  for (let i = 0; i < inward.length; i++) inward[i] = -normals[i];
+  // The derived columns retire with this geometry. Give each a separate
+  // view on one allocation. No worker or engine buffer is reused here.
+  const columns = new Float32Array(7 * count);
+  const inward = columns.subarray(0, 3 * count), open = columns.subarray(3 * count, 4 * count);
+  const keep = columns.subarray(4 * count, 5 * count).fill(4);
+  const blood = columns.subarray(5 * count, 6 * count), clot = columns.subarray(6 * count);
   const ol = Math.hypot(outward[0], outward[1], outward[2]) || 1, o = outward.map(v => v / ol);
   let top = -Infinity;
   for (let i = 0; i < indices.length; i++) {
     const v = indices[i];
+    // Only indexed vertices contribute to the mouth. The still-empty
+    // opening column doubles as a visited mask until the loop below.
+    if (open[v]) continue;
+    open[v] = 1;
     top = Math.max(top, rest[3 * v] * o[0] + rest[3 * v + 1] * o[1] + rest[3 * v + 2] * o[2]);
   }
-  const depth = result.depthMm ?? new Float32Array(count), open = new Float32Array(count);
+  const depth = result.depthMm ?? new Float32Array(count);
   for (let v = 0; v < count; v++) {
+    inward[3*v]=-normals[3*v];inward[3*v+1]=-normals[3*v+1];inward[3*v+2]=-normals[3*v+2];
     if (!result.depthMm) depth[v] = Number.isFinite(top) ? (top - (rest[3 * v] * o[0] + rest[3 * v + 1] * o[1] + rest[3 * v + 2] * o[2])) * spacing : 0;
     open[v] = normals[3 * v] * o[0] + normals[3 * v + 1] * o[1] + normals[3 * v + 2] * o[2];
   }
@@ -305,11 +326,11 @@ export function materialWallGeometry(result: MaterialBandResult, transport: CutB
   wall.setAttribute('cavityDepth', new THREE.BufferAttribute(depth, 1));
   wall.setAttribute('cavityOpen', new THREE.BufferAttribute(open, 1));
   // No cavity-depth clipping: the wall is the material's own surface and ends on the weld.
-  wall.setAttribute('cavityKeep', new THREE.BufferAttribute(new Float32Array(count).fill(4), 1));
+  wall.setAttribute('cavityKeep', new THREE.BufferAttribute(keep, 1));
   wall.setAttribute('wallTint', new THREE.BufferAttribute(result.tint, 3));
   wall.setAttribute('wallTissue', new THREE.BufferAttribute(result.tissue, 4));
-  wall.setAttribute('bloodFilm', new THREE.BufferAttribute(new Float32Array(count), 1));
-  wall.setAttribute('clotFilm', new THREE.BufferAttribute(new Float32Array(count), 1));
+  wall.setAttribute('bloodFilm', new THREE.BufferAttribute(blood, 1));
+  wall.setAttribute('clotFilm', new THREE.BufferAttribute(clot, 1));
   wall.setAttribute(CUT_WALL_MOTION, new THREE.BufferAttribute(motion, 4));
   wall.setAttribute(CUT_WALL_NORMAL, new THREE.BufferAttribute(posedNormal, 3));
   wall.setIndex(new THREE.BufferAttribute(indices, 1));
@@ -341,8 +362,8 @@ export function reuseNativeWallBuffers(previous:THREE.BufferGeometry,next:THREE.
     }
     return true;
   };
-  for(const [name,b] of Object.entries(next.attributes)){
-    const a=previous.getAttribute(name);
+  for(const name in next.attributes){
+    const a=previous.getAttribute(name),b=next.attributes[name];
     if(a instanceof THREE.BufferAttribute&&b instanceof THREE.BufferAttribute&&
         a.array instanceof Float32Array&&adopt(a,b)){
       previous.deleteAttribute(name);
@@ -376,7 +397,16 @@ export function posePialPatch(result: Pick<MaterialBandResult, 'patch' | 'native
         for (let c=0;c<3;c++) out[3*v+c]=wallCurrent[3*wallVertex+c];
         continue;
       }
-      for (let c = 0; c < size; c++) {
+      if(size===3){
+        // A position, normal or voxel triple shares one triangle. Keep
+        // the three additions in source order, including the initial +0.
+        const i=3*v,j=3*f,tri=pial.triangles;
+        const a=3*tri[j],b=3*tri[j+1],c=3*tri[j+2];
+        const x=bary[i],y=bary[i+1],z=bary[i+2];
+        out[i]=0+x*from[a]+y*from[b]+z*from[c];
+        out[i+1]=0+x*from[a+1]+y*from[b+1]+z*from[c+1];
+        out[i+2]=0+x*from[a+2]+y*from[b+2]+z*from[c+2];
+      }else for (let c = 0; c < size; c++) {
         let value = 0;
         for (let k = 0; k < 3; k++) value += bary[3 * v + k] * from[size * pial.triangles[3 * f + k] + c];
         out[size * v + c] = value;
@@ -400,19 +430,39 @@ export function posePialPatch(result: Pick<MaterialBandResult, 'patch' | 'native
  * upload only the touched runs. Returns the triangles touched. */
 export function hidePialTriangles(index: THREE.BufferAttribute, pristine: Uint32Array, previous: Uint32Array | undefined, next: Uint32Array) {
   const array = index.array as Uint32Array, touched: number[] = [];
-  const old = new Set(previous);
-  for (const t of next) {
-    if (old.delete(t)) continue;
-    const from = 3 * t;
-    array[from] = array[from + 1] = array[from + 2] = pristine[from];
+  const sorted = (list:Uint32Array) => {
+    for(let i=1;i<list.length;i++)if(list[i]<=list[i-1])return false;
+    return true;
+  };
+  const hide = (t:number) => {
+    const from=3*t;
+    array[from]=array[from+1]=array[from+2]=pristine[from];
     touched.push(t);
-  }
-  for (const t of old) {
-    array.set(pristine.subarray(3 * t, 3 * t + 3), 3 * t);
+  };
+  const restore = (t:number) => {
+    const from=3*t;
+    array[from]=pristine[from];array[from+1]=pristine[from+1];array[from+2]=pristine[from+2];
     touched.push(t);
+  };
+  if(previous && sorted(previous) && sorted(next)){
+    // A single opening lists hidden faces in source order. Merge it
+    // directly with the last list, producing ordered upload ranges.
+    let i=0,j=0;
+    while(i<previous.length&&j<next.length){
+      if(previous[i]<next[j])restore(previous[i++]);
+      else if(previous[i]>next[j])hide(next[j++]);
+      else{i++;j++;}
+    }
+    while(i<previous.length)restore(previous[i++]);
+    while(j<next.length)hide(next[j++]);
+  }else{
+    // Separate rim pieces may concatenate disjoint runs in any order.
+    const old=new Set(previous);
+    for(const t of next)if(!old.delete(t))hide(t);
+    for(const t of old)restore(t);
+    touched.sort((a,b)=>a-b);
   }
   if (!touched.length) return 0;
-  touched.sort((a, b) => a - b);
   // Ranges not yet uploaded are kept (Three clears them after each upload).
   for (const [start, end] of updateRuns(touched)) index.addUpdateRange(3 * start, 3 * (end - start));
   if (index.updateRanges.length > 512) { index.clearUpdateRanges(); index.addUpdateRange(0, array.length); }

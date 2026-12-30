@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {BufferAttribute,BufferGeometry,Matrix3,Vector3} from 'three';
 import {CUT_WALL_MOTION, CUT_WALL_NORMAL, CutBoundaryTransport} from './cutBoundaryTransport.ts';
-import {labelWallOffset,materialWallGeometry, materialWallPose, poseMaterialWallInPlace, posePialPatch,prepareEpisodeWallPose,reuseNativeWallBuffers} from './materialBoundaryDisplay.ts';
+import {hidePialTriangles,labelWallOffset,materialWallGeometry, materialWallPose, poseMaterialWallInPlace, posePialPatch,prepareEpisodeWallPose,reuseNativeWallBuffers} from './materialBoundaryDisplay.ts';
 
 // A generated two-element transport (as in cutBoundaryTransport.test.mjs) and a small wall whose lattice nodes lie in
 // both elements' cells; one vertex is welded to nothing (no pia), the rest follow their nodes.
@@ -160,6 +160,77 @@ test('native wall and pial patch bounds equal the Three bounds at every pose', (
   compare(posePialPatch({nativeFront:true,patch:{face:new Int32Array(),bary:new Float32Array(),triangles:new Uint32Array()}},pial));
 });
 
+test('the mouth uses referenced vertices while bounds include every native vertex',()=>{
+  const positions=Float32Array.of(-0,0,0,.25,0,0,.5,.1,0,11,17,20);
+  const outward=[.6,.8,0],normals=result.normals.slice(),stored=normals.slice();
+  const wall=Uint32Array.of(1,2,0,2,0,1);
+  const mesh={...result,nativeFront:true,positions,wall,normals};
+  const draw=indices=>materialWallGeometry({...mesh,wall:indices},undefined,null,outward,.5,shape);
+  const height=(points,v)=>points[3*v]*.6+points[3*v+1]*.8+points[3*v+2]*0;
+  const {wall:g,top}=draw(wall);
+  assert.equal(top,height(positions,2));
+  assert.deepEqual(g.boundingBox.max.toArray(),[11,17,20]);
+  const column=name=>g.getAttribute(name).array;
+  column('clotFilm')[0]=7;
+  column('bloodFilm')[1]=3;
+  assert.deepEqual(column('clotFilm'),Float32Array.of(7,0,0,0));
+  assert.deepEqual(column('bloodFilm'),Float32Array.of(0,3,0,0));
+  assert.deepEqual(column('cavityKeep'),Float32Array.of(4,4,4,4));
+  assert.deepEqual(column('ownerNormal'),normals.map(x=>-x));
+  assert.deepEqual(column('cavityOpen'),Float32Array.from([0,1,2,3],v=>height(normals,v)));
+  assert.deepEqual(column('cavityDepth'),Float32Array.from([0,1,2,3],v=>(top-height(positions,v))*.5));
+  assert.deepEqual(normals,stored);
+  const empty=draw(new Uint32Array());
+  assert.equal(empty.top,-Infinity);
+  assert.deepEqual(empty.wall.getAttribute('cavityDepth').array,new Float32Array(4));
+});
+
+test('pial patch triples keep the scalar interpolation order through signed zero and a weld',()=>{
+  const geometry=new BufferGeometry(),triangles=Uint32Array.of(2,0,1);
+  const source=Float32Array.of(-0,-3.25,10,-0,1.25,17,-0,11.125,-.5);
+  for(const name of ['position','normal','sourcePialVoxel'])geometry.setAttribute(name,new BufferAttribute(source.slice(),3));
+  geometry.setAttribute('uv',new BufferAttribute(source.slice(0,6),2));
+  const patch={face:Int32Array.of(0,0),wallVertex:Int32Array.of(-1,0),
+    bary:Float32Array.of(.3,.125,.575,.2,.15,.65),triangles:new Uint32Array()};
+  const wall=Float32Array.of(-0,17,33);
+  const clipped=posePialPatch({nativeFront:true,patch},{geometry,triangles},undefined,wall);
+  for(const [name,{array,itemSize:n}] of Object.entries(geometry.attributes)){
+    const expected=new Float32Array(2*n);
+    for(let v=0;v<2;v++){
+      for(let c=0;c<n;c++){
+        let value=0;
+        for(let k=0;k<3;k++)value+=patch.bary[3*v+k]*array[n*triangles[k]+c];
+        expected[v*n+c]=value;
+      }
+      if(name==='normal'){
+        const length=Math.hypot(...expected.subarray(v*n,v*n+3))||1;
+        for(let c=0;c<3;c++)expected[3*v+c]/=length;
+      }
+    }
+    if(name==='position')expected.set(wall,3);
+    assert.deepEqual(clipped.getAttribute(name).array,expected,name);
+  }
+});
+
+test('hidden faces merge sorted edits and retain pending uploads across reordered openings',()=>{
+  const pristine=Uint32Array.from({length:3*1024},(_,i)=>7+i);
+  const index=new BufferAttribute(pristine.slice(),1);
+  let previous;
+  for(const values of [[2,100,201,801],[2,200,201,500],[2,200,201,500],[900,500,2],[500,900],[7,8,9],[]]){
+    const next=Uint32Array.from(values),pending=index.updateRanges.length;
+    const touched=hidePialTriangles(index,pristine,previous,next);
+    const expected=pristine.slice();
+    for(const t of next)expected.fill(pristine[3*t],3*t,3*t+3);
+    assert.deepEqual(index.array,expected);
+    const changed=[...new Set([...(previous??[]),...next])].filter(t=>!!previous?.includes(t)!==next.includes(t));
+    assert.equal(touched,changed.length);
+    const ranges=index.updateRanges.slice(pending);
+    for(const t of changed)assert.ok(ranges.some(r=>r.start<=3*t&&r.start+r.count>=3*t+3));
+    if(!changed.length)assert.equal(ranges.length,0);
+    previous=next;
+  }
+});
+
 test('same-buffer native adoption preserves already queued position and index uploads', () => {
   const position = result.positions, index = result.wall;
   const previous = new BufferGeometry().setAttribute('position', new BufferAttribute(position,3)).setIndex(new BufferAttribute(index,1));
@@ -174,6 +245,52 @@ test('same-buffer native adoption preserves already queued position and index up
   assert.deepEqual(oldIndex.updateRanges,[{start:3,count:3}]);
   assert.equal(oldPosition.version,1);
   assert.equal(oldIndex.version,1);
+});
+
+test('the native clip keeps all signed samples and updates only the changed texture box', async () => {
+  const {CavityClip, setTextureBoxUpload, releaseTextureBoxUpload} = await import('./cavityClip.ts');
+  const {DataUtils} = await import('three');
+  const clip = new CavityClip(), shape = [24, 22, 20];
+  const id = (x, y, z) => (x * shape[1] + y) * shape[2] + z;
+  const rows = [0, 1, 2, 3].map(x => [id(6+x, 8, 9), Int8Array.from({length:64}, (_,i) => 64*x+i-128)]);
+  const full = () => new Map(rows.map(([key]) => [key, new Int8Array(64).fill(127)]));
+  const boxes = [], upload = (texture, lo, hi) => { boxes.push([lo,hi]); return true; };
+  const verify = clamp => {
+    const {values, size:[,sy,sz], origin} = clip.field, data = clip.uniforms.uCavity.value.image.data;
+    const [x,y,z] = [6,8,9].map((v,a) => 4*(v-origin[a]-.375));
+    for (let i = 0; i < 256; i++) {
+      const at = ((x+(i>>4))*sy+y+((i>>2)&3))*sz+z+(i&3);
+      const v = Math.fround(.5 - (i-128)/254);
+      assert.equal(values[at], v);
+      assert.equal(data[at], DataUtils.toHalfFloat(clamp ? Math.min(1,v) : v));
+    }
+  };
+  setTextureBoxUpload(upload);
+  try {
+    assert.equal(clip.patchNative(new Map(rows), shape, true).upload, 'new');
+    verify(true);
+    clip.patchNative(full(), shape, false);
+    assert.equal(clip.patchNative(new Map(rows), shape, false).upload, 'box');
+    verify(false);
+    assert.equal(clip.patchNative(new Map(rows), shape, false).texels, 0);
+    assert.equal(boxes.length, 2);
+    // The fourth cell and a distant tombstone are unchanged. Touch one
+    // sample at a different offset along each axis of the second cell.
+    const edit = new Map(rows), row = rows[1][1].slice();
+    row[16 + 2*4 + 3] = 100;
+    edit.set(rows[1][0],row);
+    edit.set(id(14, 12, 10),null);
+    const update = clip.patchNative(edit, shape, false);
+    assert.deepEqual(update,{compared:320,changed:1,upload:'box',texels:1});
+    assert.deepEqual(boxes.at(-1),[[51,50,53],[52,51,54]]);
+    const texture = clip.uniforms.uCavity.value;
+    assert.equal(texture.version, 1);
+    releaseTextureBoxUpload(upload);
+    assert.equal(clip.patchNative(new Map(rows), shape, false).upload, 'whole');
+    assert.equal(texture.version, 2);
+    verify(false);
+    assert.equal(clip.patchNative(new Map([[rows[1][0],null]]), shape, false).changed,64);
+  } finally { releaseTextureBoxUpload(upload); clip.dispose(); }
 });
 
 test('the cavity clip compares only the reported region and uploads the box of the texels that changed', async () => {

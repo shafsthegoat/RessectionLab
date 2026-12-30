@@ -479,3 +479,331 @@ test('native sheet stencils share row lookups only within one publication and ti
       for (const p of points) check(p,rule);
   }
 });
+
+test('cortical offsets track fresh values, changed support and missing or reordered columns',async()=>{
+  const {NativeCorticalMotion}=await import('./nativeCorticalMotion.ts');
+  const {VectorRows}=await import('./nativeFieldRows.ts');
+  const frame=[[0,-.75,0],[2,0,.1],[0,0,1]],centre=(8*N+8)*N+8;
+  const ids=[centre-2,centre-1,centre,centre+1,centre+2,centre+N,centre+N*N];
+  const probes=Float32Array.of(8,8,8, 8.1,8.35,7.9, 7.6,8.1,8.2, 8,8,9);
+  for(const tent of [false,true]){
+    const gone=new Set(),retained=i=>!gone.has(i);
+    let rows=new VectorRows(Int32Array.from(ids),new Float64Array(3*ids.length));
+    const field=new NativeCorticalMotion(shape,frame,rows.record(),retained,false,tent);
+    const offsets=new Float32Array(probes.length/3*4);
+    field.offsets(probes,offsets); // Stencils made before the first update.
+    const layouts=[ids,ids,ids,ids,ids,ids.slice().reverse(),[],ids.slice(1),ids,ids,ids];
+    for(const [step,keys] of layouts.entries()){
+      const values=Float64Array.from({length:3*keys.length},(_,i)=>Math.sin(3*i+step));
+      const next=new VectorRows(Int32Array.from(keys),values,rows);
+      if(step===2||step===9){
+        if(!gone.delete(centre))gone.add(centre);
+        field.retain(retained,[centre]);
+      }
+      const record=next.record();
+      field.update(record).offsets(probes,offsets);
+      const fresh=new NativeCorticalMotion(shape,frame,record,retained,true,tent);
+      const expected=new Float32Array(offsets.length);
+      fresh.offsets(probes,expected);
+      assert.deepEqual(offsets,expected);
+      // Compare the unrounded centre vectors too, including a newly used cube.
+      for(const z of (step<3?[7,8,9]:[6,7,8,9]))assert.deepEqual(field.cube(8,8,z),fresh.cube(8,8,z));
+      rows=next;
+    }
+  }
+});
+
+test('native sheet picks keep exact ray block margins after transfer, rebinding and Reset',async()=>{
+  const {NativeBandPose}=await import('./nativeBandPose.ts');
+  const {runSize}=await import('./nativeRayBlocks.ts');
+  const rest=Float32Array.of(7,7,7, 8,7,7, 7,8,7, 8,8,7, 10,10,10, 11,10,10, 10,11,10);
+  // Adjacent triangles in the first two blocks share vertices. The third
+  // block is disconnected, so a change in the packet alone can move it.
+  const triangles=Uint32Array.from({length:3*runSize},(_,i)=>[[0,1,2],[1,2,3],[4,5,6]][Math.floor(i/runSize)][i%3]);
+  const init={shape,affine,labels:new Uint16Array(N**3).fill(7),regions:[7],rest,triangles};
+  const fast=new NativeBandPose({...init,persistent:true,fullReductions:false});
+  const serial=new NativeBandPose({...init,persistent:false,fullReductions:true});
+  const rim={positions:new Float32Array(),wall:new Uint32Array()};
+  const packet={indices:Uint32Array.of(4),positions:Float32Array.of(10,10,11)};
+  const hidden=Uint32Array.of(0);
+  for(let seq=1;seq<=7;seq++){
+    if(seq===3)packet.indices[0]=5;
+    packet.positions[2]=10+seq;
+    hidden[0]=seq===4?2*runSize/3:0;
+    const input={seq,rim,reset:seq===1||seq===5,packet,hidden:seq===2?hidden.slice():hidden,
+      keys:Int32Array.of((7*N+7)*N+7),values:Float64Array.of(.25*seq,0,0)};
+    const a=fast.prepare(input),b=serial.prepare(input);
+    assert.deepEqual({...a,ms:0},{...b,ms:0});
+    if(seq!==4)assert.equal(a.sheetMargins[2],seq);
+    else assert.deepEqual(a.sheet.indices,Uint32Array.of(4,5,6));
+    const buffers=[a.sheet.indices,a.sheet.positions,a.sheetMargins,a.sheetBoxes].filter(Boolean).map(c=>c.buffer);
+    structuredClone(a,{transfer:buffers});
+  }
+});
+
+test('native interior tiles match the full tetrahedron walk for all corner signs and exact zeros',async()=>{
+  const {bandSurface,Lattice,NativeCrossings}=await import('./materialBoundarySurface.ts');
+  const {NativeSampleSurface}=await import('./nativeSampleSurface.ts');
+  const lattice=new Lattice([4,8,12],[16,16,16],4),base=lattice.index(6,6,6),count=16**3;
+  const direct=new NativeSampleSurface(),uncut=new Float32Array(count),cubes=Int32Array.of(base);
+  const input={shape,n:4,rows:[],spacingMm:1,nativeFront:true,law:'pia-clipped-v2'};
+  const L={lattice,uncut,cubes,pia:new Float32Array(count).fill(1),half:.5,shade:uncut,
+    nodeOwner:Int32Array.from({length:count},(_,i)=>i),known:new Uint8Array(count).fill(1),
+    rowOf:new Map(),carved:new Float32Array(),tileGradient:(_,out)=>{out[0]=1;out[1]=out[2]=0;return out;}};
+  for(const exact of [false,true])for(let signs=0;signs<256;signs++){
+    for(let i=0;i<8;i++){
+      const at=base+(i>>2)*256+((i>>1)&1)*16+(i&1);
+      uncut[at]=signs&(1<<i)?(i+1)/32:exact?0:-(8-i)/32;
+    }
+    const actual=direct.build(L,cubes,N,N);
+    const expected=bandSurface(input,{...L,nativeCrossings:new NativeCrossings()},0,0);
+    for(const key of ['positions','normals','owners','wall','vertexWeights','vertexNodes','nodes'])
+      assert.deepEqual(actual[key],expected[key],key+' at '+signs+' exact='+exact);
+  }
+});
+
+test('sheet rows merge the weld with unsorted and repeated packet rows, keeping the last value',async()=>{
+  const {NativeCorticalMotion}=await import('./nativeCorticalMotion.ts');
+  const {vertexFaceAdjacency}=await import('./incrementalVertexUpdate.ts');
+  const motion=new NativeCorticalMotion(shape,affine,{},()=>true);
+  const rest=Float32Array.from({length:21},(_,i)=>i%6+3),triangles=Uint32Array.of(0,1,2, 2,1,3, 4,5,6);
+  const adjacency=vertexFaceAdjacency(triangles,7),hidden=Uint32Array.of(0);
+  const packet={indices:Uint32Array.of(6,1,4,6,5),positions:Float32Array.from({length:15},(_,i)=>50+i)};
+  const pose=()=>motion.sheet(rest,triangles,adjacency,hidden,packet);
+  const first=pose();
+  assert.deepEqual(first.indices,Uint32Array.of(0,1,2,3,4,5,6));
+  // Row 1 is inside the weld and uses the current field. The other
+  // component has no hidden face and takes its packet rows verbatim.
+  assert.deepEqual(first.positions,Float32Array.of(...rest.subarray(0,12),56,57,58,62,63,64,59,60,61));
+  packet.indices.set([0,0,4,4,6]);
+  const second=pose();
+  assert.deepEqual(second.indices,Uint32Array.of(0,1,2,3,4,6));
+  assert.deepEqual(second.positions,Float32Array.of(...rest.subarray(0,12),59,60,61,62,63,64));
+});
+
+test('surface bindings notice newly moving cells, reordered rows, later surfaces and reset',async()=>{
+  const THREE=await import('three');
+  const {NativeCorticalMotion}=await import('./nativeCorticalMotion.ts');
+  const {NativeDisplacement}=await import('./nativeDisplacement.ts');
+  const {VectorRows}=await import('./nativeFieldRows.ts');
+  const plane=x=>new THREE.Mesh(new THREE.PlaneGeometry(.5,.5).translate(x,x,x),new THREE.MeshStandardMaterial());
+  const pia=plane(8),near=plane(2),far=plane(13),later=plane(13);
+  pia.geometry.setAttribute('sourcePialVoxel',pia.geometry.getAttribute('position').clone());
+  const atlas=new NativeDisplacement(pia,shape,true),field=new NativeCorticalMotion(shape,affine,{},()=>true);
+  const lo=(2*N+2)*N+2,hi=(13*N+13)*N+13;
+  const bound=mesh=>mesh.geometry.getAttribute('nativeLookup').getX(0)>0;
+  let rows;
+  const step=(ids,x,y)=>{
+    rows=new VectorRows(Int32Array.from(ids),Float64Array.of(x,0,0,0,y,0),rows);
+    atlas.publish(field.update(rows.record()));
+  };
+  try{
+    atlas.follow(near);atlas.follow(far);
+    step([lo,hi],.2,.01);
+    assert.ok(bound(near)&&!bound(far));
+    step([hi,lo],.3,0);
+    assert.ok(bound(far));
+    atlas.follow(later);
+    assert.ok(bound(later));
+    atlas.publish(undefined);
+    assert.ok(!bound(near)&&!bound(far)&&!bound(later));
+    step([hi,lo],.3,0);
+    assert.ok(bound(far)&&bound(later)&&!bound(near));
+    step([hi,lo],.3,.011);
+    assert.ok(bound(near));
+    const moved=[];
+    field.eachMoved(id=>moved.push(id));
+    assert.deepEqual(moved,[hi,lo]);
+  }finally{
+    atlas.dispose();
+    for(const mesh of [pia,near,far,later]){mesh.material.dispose();mesh.geometry.dispose();}
+  }
+});
+
+test('the native tile mask visits exactly the mixed cubes in xyz order, including zeros and the outer halo',async()=>{
+  const {TileCrossings}=await import('./nativeSampleSurface.ts');
+  const finder=new TileCrossings(),size=[5,4,3],fronts=new Map();
+  const cut=(x,y,z)=>{
+    const a=x>>2,b=y>>2,c=z>>2;
+    if(a>=size[0]||b>=size[1]||c>=size[2])return false;
+    const row=fronts.get((a*size[1]+b)*size[2]+c);
+    return !!row&&row[16*(x&3)+4*(y&3)+(z&3)]<=0;
+  };
+  for(const seed of [0,1,2,11,0]){
+    fronts.clear();
+    if(seed)for(let c=0;c<60;c++)if((c+seed)%4){
+      fronts.set(c,Int8Array.from({length:64},(_,k)=>seed===1?0:((c*7+k*seed)%13)-4));
+    }
+    for(const lo of [[0,0,0],[2,2,0],[4,0,2],[4,2,2]]){
+      const expected=[];
+      for(let x=0;x<8;x++)for(let y=0;y<8;y++)for(let z=0;z<8;z++){
+        let count=0;
+        for(let k=0;k<8;k++)count+=Number(cut(4*lo[0]+x+(k>>2),4*lo[1]+y+((k>>1)&1),4*lo[2]+z+(k&1)));
+        if(count&&count<8)expected.push((x+4)*256+(y+4)*16+z+4);
+      }
+      assert.deepEqual(finder.find(lo,size,fronts),expected);
+    }
+  }
+});
+
+test('a resident rim follows staged edits, tile-only cuts, gap rows, separate openings and Reset',async()=>{
+  const {MaterialBandCore}=await import('./materialBoundaryCore.ts');
+  const {RimReader}=await import('./nativeRimSlots.ts');
+  const size=[30,9,10],labels=Uint16Array.from({length:2700},(_,i)=>i%10<=5?7:0);
+  const p=[],normals=[],triangles=[];
+  for(let x=0;x<=30;x++)for(let y=0;y<=9;y++){
+    const i=x*10+y;
+    p.push(x,y,5);normals.push(0,0,1);
+    if(x&&y)triangles.push(i-11,i-1,i,i-11,i,i-10);
+  }
+  const init={shape:size,n:4,spacingMm:1,labels,pialRegions:[7],regions:[{id:7,name:'brain',material:'soft_tissue'}],outward:[0,0,1],
+    pial:{positions:Float32Array.from(p),normals:Float32Array.from(normals),triangles:Uint32Array.from(triangles)}};
+  const id=(x,z)=>(x*9+4)*10+z,bytes=fn=>Buffer.from(Int8Array.from({length:64},(_,k)=>fn(k))).toString('base64');
+  const side=bytes(k=>[127,64,-64,-127][k&3]);
+  const row=(x,z,r)=>[z>5?-1-id(x,z):id(x,z),7,null,z===5?side:null,
+    bytes(k=>Math.min(127,Math.max(-127,24*((2*(k>>4)-3)**2+(2*((k>>2)&3)-3)**2-r))))];
+  const a=row(4,5,5),b=row(24,5,6),deep=row(4,2,5),gap=row(4,6,5);
+  const request={digest:'wall',nativeFront:true,nativeGapRows:true,law:'pia-clipped-v2',quantumMm:.125/127};
+  const builders=[false,true].map(persistent=>({core:new MaterialBandCore(init,true,false,false,persistent),reader:new RimReader()}));
+  const columns=['positions','normals','owners','wall','nodes','vertexNodes','vertexWeights','pialFace','pialBary','patch','hidden','tint','tissue','depthMm'];
+  let saved,original;
+  const step=(set,drop=[],reset=false,stage=[])=>{
+    const [slow,fast]=builders.map(({core,reader})=>{
+      if(stage.length)core.stage({...request,set:stage,drop:[]});
+      const result=reset?core.build({...request,rows:set}):core.apply({...request,set,drop});
+      // Transfer every geometry column just as the worker does. Clip rows stay resident.
+      const buffers=new Set();
+      const collect=value=>{
+        if(!value||typeof value!=='object')return;
+        if(ArrayBuffer.isView(value)){buffers.add(value.buffer);return;}
+        for(const [k,v] of value instanceof Map?value:Object.entries(value))if(k!=='clip')collect(v);
+      };
+      collect(result);
+      const moved=structuredClone(result,{transfer:[...buffers]});
+      const order=moved.nativeUpdate.rimOrder;
+      reader.install(moved);
+      return {moved,order};
+    });
+    assert.deepEqual(fast.order,slow.order);
+    const compare=(a,b)=>{for(const k of columns)assert.deepEqual(a?.[k],b?.[k],k);};
+    compare(fast.moved,slow.moved);
+    const x=fast.moved.nativeUpdate,y=slow.moved.nativeUpdate;
+    for(const key of ['reset','rim','rebuiltRims','clip'])assert.deepEqual(x[key],y[key]);
+    assert.deepEqual([...x.tiles.keys()],[...y.tiles.keys()]);
+    for(const [k,v] of x.tiles)compare(v,y.tiles.get(k));
+    if(!saved){saved=fast.moved;original=structuredClone(saved);}
+    return fast.moved;
+  };
+  assert.ok(step([a],[],true).wall.length);
+  step([row(4,5,7)]);
+  step([deep]);
+  step([gap],[],false,[row(4,5,3)]);
+  step([b]);
+  step([row(24,5,2)]);
+  step([row(4,5,6)],[gap[0]]);
+  const native=builders[1].core.native;
+  assert.ok(native.rimScratch);
+  const small=native.grid.field.uncut.length;
+  step([row(5,5,7)]);
+  const wide=native.grid.field.uncut.length;
+  assert.notEqual(small,wide);
+  assert.equal(native.spare,undefined);
+  step([],[b[0],id(5,5)]);
+  step([],[a[0],deep[0]]);
+  assert.equal(native.grid,undefined);
+  assert.equal(native.spare,undefined);
+  assert.equal(native.rimScratch,undefined);
+  assert.equal(step([]).nativeUpdate.tiles.size,0);
+  step([b],[],true);
+  assert.deepEqual(saved,original);
+});
+
+test('compact wall slots preserve duplicate owners and signed zero through reordering, shrink and reuse',async()=>{
+  const {RimWriter,RimReader,rimSlot}=await import('./nativeRimSlots.ts');
+  const writer=new RimWriter(),reader=new RimReader();
+  let saved,original;
+  const send=(ids,negative=false)=>{
+    const part={wall:Uint32Array.from(ids,(v,i)=>i)};
+    for(const [name,width] of Object.entries({positions:3,normals:3,owners:1,pialBary:3,pialFace:1,vertexWeights:4,tint:3,tissue:4,depthMm:1})){
+      const Column=['owners','pialFace'].includes(name)?Int32Array:Float32Array;
+      part[name]=Column.from(ids.flatMap(id=>Array.from({length:width},(_,i)=>id*8+i)));
+    }
+    if(negative)part.positions[0]=-0;
+    const order=writer.order([part]);
+    const result={nativeUpdate:{rimOrder:order,reset:order.sequence===1}};
+    // Section 33 columns can start partway through a larger packet.
+    for(const [key,input] of Object.entries(part)){
+      const face=key==='wall',indices=face?order.faces:order.vertices,width=face?3:input.length/ids.length||1;
+      const values=[];
+      for(let i=0;i<indices.length;i++)if(indices[i]<0)for(let k=0;k<width;k++){
+        const value=input[width*i+k];
+        values.push(face?rimSlot(order.vertices[value]):value);
+      }
+      result[key]=input.constructor.from([99,...values,88]).subarray(1,-1);
+    }
+    reader.install(result);
+    for(const key of Object.keys(part))assert.deepEqual(result[key],part[key],key);
+    if(!saved){saved=result;original=structuredClone(saved);}
+    return order;
+  };
+  assert.equal(send([0,0,1]).vertexWrites,3);
+  assert.equal(send([0,0,1]).vertexWrites,0);
+  assert.ok(send([0,0,1],true).vertexWrites>0);
+  send([0,1,0]);
+  send(Array.from({length:96},(_,i)=>i%13));
+  assert.equal(send([]).vertexLimit,0);
+  assert.equal(send([1,0,1]).vertexWrites,3);
+  assert.deepEqual(saved,original);
+});
+
+test('a tile keeps its own section 33 columns after the input record and a neighbouring tile are released',async()=>{
+  const {readNativeWall}=await import('./nativeWallRecord.ts');
+  const words=new Int32Array(26+36);
+  words[0]=1;words[25]=36;
+  // Two single-vertex tiles, no triangles, and one retirement.
+  const table=[4,1,1,0,5,0,0,0,6,1,1,0];
+  words.set([3,6,6,2,8,8,6,2,0,6,8,2],26);
+  const payload=Int32Array.from([...words,...table,...Array.from({length:54},(_,i)=>i+1)]);
+  const {tiles}=readNativeWall(payload.buffer,'packet').nativeUpdate;
+  assert.equal(tiles.get(5),null);
+  const a=tiles.get(4),b=tiles.get(6),prior=structuredClone(b);
+  assert.equal(a.owners[0],13);
+  assert.equal(b.owners[0],14);
+  assert.equal(b.pialFace[0],-1);
+  assert.deepEqual(new Int32Array(b.depthMm.buffer,b.depthMm.byteOffset,1),Int32Array.of(54));
+  const bad=payload.slice();
+  bad[words.length+1]=2147483647;
+  assert.throws(()=>readNativeWall(bad.buffer,'bad'),/tile columns/);
+  structuredClone(payload,{transfer:[payload.buffer,a.positions.buffer]});
+  assert.deepEqual(b,prior);
+});
+
+test('boundary loops keep the first eligible directed edge after shared and repeated edges cancel',async()=>{
+  const {directedLoops}=await import('./materialBoundarySurface.ts');
+  const edges=(triangles,on)=>{
+    const candidates=[];
+    for(let t=0;t<triangles.length;t+=3)for(let i=0;i<3;i++){
+      const a=triangles[t+i],b=triangles[t+(i+1)%3];
+      if(on(a)&&on(b))candidates.push([a,b]);
+    }
+    const next=new Map(),seen=new Set(),loops=[];
+    for(const [a,b] of candidates){
+      const shared=candidates.filter(([p,q])=>a===p&&b===q||a===q&&b===p);
+      if(shared.length===1&&!next.has(a))next.set(a,b);
+    }
+    for(const start of next.keys()){
+      if(seen.has(start))continue;
+      const loop=[];
+      let id=start;
+      while(id!==undefined&&!seen.has(id)){loop.push(id);seen.add(id);id=next.get(id);}
+      if(id===start&&loop.length>=3)loops.push(loop);
+    }
+    return loops;
+  };
+  const faces=[0,1,2, 2,1,3, 4,5,6, 4,7,8, 9,10,11, 10,11,9, 12,12,13];
+  for(let shift=0;shift<faces.length;shift+=3){
+    const rotated=Uint32Array.from([...faces.slice(shift),...faces.slice(0,shift)]);
+    for(const on of [()=>true,v=>v!==4,v=>v<6,v=>!(v%2)])
+      assert.deepEqual(directedLoops(rotated,on),edges(rotated,on));
+  }
+});

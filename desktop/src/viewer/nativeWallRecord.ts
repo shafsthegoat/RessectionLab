@@ -1,7 +1,7 @@
 /** The cavity wall as the engine built it (`wall_record` in src/resectionlab/physics/wall.cpp), read as the result the
  * band worker would have posted for the same rows. What the page keeps past the next build is copied out of the record;
  * the rims' new slots are views on it, which `RimReader` copies into its own arrays. */
-import {emptyBand,type MaterialBoundaryView} from './materialBoundarySurface.ts';
+import {emptyBand,emptyBandDetails,type MaterialBoundaryView} from './materialBoundarySurface.ts';
 import type {MaterialBandResult} from './materialBoundaryCore.ts';
 
 const VERSION=1, COLUMNS=36;
@@ -43,7 +43,8 @@ export function readNativeWall(record:ArrayBuffer,digest:string):MaterialBandRes
     // RimWriter clears the old map at 4x the new size, then binds at most one new slot per entry.
     if(limit<0||limit>5*indices.length)throw Error('NATIVE_WALL_RECORD: slot limit');
     let changed=0;
-    for(const slot of indices){
+    for(let i=0;i<indices.length;i++){
+      const slot=indices[i];
       if((slot<0?~slot:slot)>=limit)throw Error('NATIVE_WALL_RECORD: slot');
       if(slot<0)changed++;
     }
@@ -55,23 +56,37 @@ export function readNativeWall(record:ArrayBuffer,digest:string):MaterialBandRes
   const tiles=new Map<number,MaterialBandResult|null>();
   let v=0,n=0,w=0;
   for(let t=0;t<table.length;t+=4){
-    const [key,vertexCount,nodeCount,triangles]=table.subarray(t,t+4);
+    const key=table[t],vertexCount=table[t+1],nodeCount=table[t+2],triangles=table[t+3];
     // A tile can hold a vertex and no triangle; only an emptied one has neither.
     if(vertexCount<0||nodeCount<0||triangles<0||!vertexCount&&(nodeCount||triangles))
       throw Error('NATIVE_WALL_RECORD: tile');
     if(!vertexCount){tiles.set(key,null);continue;}
-    const of=<T extends Float32Array|Int32Array>(a:T,width:number)=>a.slice(width*v,width*(v+vertexCount)) as T;
-    const tile=emptyBand(0);
-    tile.stats.vertices=vertexCount;tile.stats.wallTriangles=triangles;
-    tiles.set(key,Object.assign(tile,{nativeFront:true,digest,positions:of(all.positions,3),normals:of(all.normals,3),owners:of(all.owners,1),
-      vertexNodes:of(all.vertexNodes,4),vertexWeights:of(all.vertexWeights,4),tint:of(all.tint,3),tissue:of(all.tissue,4),depthMm:of(all.depthMm,1),
-      nodes:{positions:all.nodes.positions.slice(3*n,3*(n+nodeCount)),owners:all.nodes.owners.slice(n,n+nodeCount)},
-      wall:all.wall.slice(3*w,3*(w+triangles)),
-      pialFace:new Int32Array(vertexCount).fill(-1),pialBary:new Float32Array(3*vertexCount)}));
+    // Tiles retire independently. Copy each into one private allocation
+    // so holding a single tile never pins the record or another tile.
+    if(v+vertexCount>all.owners.length||n+nodeCount>all.nodes.owners.length||3*(w+triangles)>all.wall.length)
+      throw Error('NATIVE_WALL_RECORD: tile columns');
+    // Each vertex has 23 transmitted words, one pial face and three weights.
+    const data=new ArrayBuffer(4*(27*vertexCount+4*nodeCount+3*triangles));
+    let offset=0;
+    const copy=<T extends Float32Array|Int32Array|Uint32Array>(a:T,width:number,start=v,count=vertexCount)=>{
+      const C=a.constructor as {new(buffer:ArrayBuffer,offset:number,n:number):T};
+      const target=new C(data,offset,width*count);
+      target.set(a.subarray(width*start,width*(start+count)));
+      offset+=target.byteLength;
+      return target;
+    };
+    const more=emptyBandDetails(0);
+    more.stats.vertices=vertexCount;more.stats.wallTriangles=triangles;
+    tiles.set(key,{...more,nativeFront:true,digest,positions:copy(all.positions,3),normals:copy(all.normals,3),owners:copy(all.owners,1),
+      vertexNodes:copy(all.vertexNodes,4),vertexWeights:copy(all.vertexWeights,4),tint:copy(all.tint,3),tissue:copy(all.tissue,4),depthMm:copy(all.depthMm,1),
+      nodes:{positions:copy(all.nodes.positions,3,n,nodeCount),owners:copy(all.nodes.owners,1,n,nodeCount)},
+      wall:copy(all.wall,3,w,triangles),
+      pialFace:new Int32Array(data,offset,vertexCount).fill(-1),pialBary:new Float32Array(data,offset+4*vertexCount,3*vertexCount)});
     v+=vertexCount;n+=nodeCount;w+=triangles;
   }
   if(v!==all.owners.length||n!==all.nodes.owners.length||3*w!==all.wall.length||all.positions.length!==3*v||
-     all.normals.length!==3*v||all.nodes.positions.length!==3*n||all.vertexWeights.length!==4*v||all.vertexNodes.length!==4*v)
+     all.normals.length!==3*v||all.tint.length!==3*v||all.tissue.length!==4*v||all.depthMm.length!==v||
+     all.nodes.positions.length!==3*n||all.vertexWeights.length!==4*v||all.vertexNodes.length!==4*v)
     throw Error('NATIVE_WALL_RECORD: tile columns');
   const clip=new Map<number,Int8Array|null>();
   for(let i=0;i<cells.length;i++)clip.set(cells[i],held[i]?samples.subarray(64*i,64*(i+1)):null);

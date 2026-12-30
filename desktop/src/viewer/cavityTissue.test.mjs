@@ -196,3 +196,39 @@ test('native tissue cache matches full lighting across reuse, permutations, grow
     assert.ok(table.bytes<2048);
   }
 });
+
+test('native tissue probes retain the separable float32 sums across block seams and grid edges',async()=>{
+  const {TISSUE_SIGMA_CELLS:sigma}=await import('./cavityTissue.ts');
+  const shape=[17,12,10],classes=[8,7,19,20,21],labels=[...classes,0,6];
+  const owner=Uint16Array.from({length:17*12*10},(_,i)=>labels[(i*i+Math.floor(i/11))%labels.length]);
+  const field=new TissueClassField(owner,shape,regions);
+  const radius=Math.ceil(3*sigma),kernel=Float32Array.from({length:2*radius+1},(_,i)=>Math.exp(-((i-radius)**2)/(2*sigma**2)));
+  // Independent unblocked convolution. Each complete z or y pass rounds
+  // once, including when only part of a kernel overlaps the original grid.
+  function expected(x,y,z,id){
+    let sx=0;
+    for(let i=0;i<kernel.length;i++){
+      const a=x+i-radius;
+      if(a<0||a>=shape[0])continue;
+      let sy=0;
+      for(let j=0;j<kernel.length;j++){
+        const b=y+j-radius;
+        if(b<0||b>=shape[1])continue;
+        let sz=0;
+        for(let k=0;k<kernel.length;k++){
+          const c=z+k-radius;
+          if(c>=0&&c<shape[2]&&owner[(a*shape[1]+b)*shape[2]+c]===id)sz+=kernel[k];
+        }
+        sy+=kernel[j]*Math.fround(sz);
+      }
+      sx+=kernel[i]*Math.fround(sy);
+    }
+    return Math.fround(sx);
+  }
+  const a=new Float32Array(5),b=new Float32Array(5);
+  for(const x of [0,6,7,8,15,16])for(const y of [0,4,7,8,11])for(const z of [0,5,7,8,9]){
+    assert.deepEqual(field.sample(x,y,z,a,true),Float32Array.from(classes,id=>expected(x,y,z,id)));
+    for(const d of [-.25,.125,.625])
+      assert.deepEqual(field.sample(x+d,y+d,z-d,a,true),field.sample(x+d,y+d,z-d,b));
+  }
+});

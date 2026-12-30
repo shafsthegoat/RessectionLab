@@ -21,8 +21,11 @@ export class LayeredChanges implements ReadonlyMap<number, number> {
     this.base = base; this.extra = extra; this.size = base.size + extra.size;
   }
   static add(changes: ReadonlyMap<number, number>, added: readonly (readonly [number, number])[]) {
-    const [base, extra] = changes instanceof LayeredChanges ? [changes.base, changes.extra] : [changes, []];
-    return new LayeredChanges(base, new Map([...extra, ...added]));
+    if (!added.length && changes instanceof LayeredChanges) return changes;
+    const base = changes instanceof LayeredChanges ? changes.base : changes;
+    const extra = new Map(changes instanceof LayeredChanges ? changes.extra : undefined);
+    for (const [key, value] of added) extra.set(key, value);
+    return new LayeredChanges(base, extra);
   }
   get(key: number) { return this.extra.get(key) ?? this.base.get(key); }
   has(key: number) { return this.extra.has(key) || this.base.has(key); }
