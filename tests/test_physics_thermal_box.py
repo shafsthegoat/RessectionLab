@@ -51,7 +51,7 @@ def test_thermal_sweep_matches_both_orders_across_edits_and_restore(monkeypatch,
     result = run('')
     assert result[0][1]
     assert result == run('cutting-map-rows') == run('cutting-stream-heat') == run('cutting-map-heat')
-    assert result == run('cutting-refit-deposits')
+    assert result == run('cutting-refit-deposits') == run('cutting-full-box')
 
 
 def test_hot_wall_moves_inside_and_beyond_the_cached_halo(monkeypatch):
@@ -69,4 +69,41 @@ def test_hot_wall_moves_inside_and_beyond_the_cached_halo(monkeypatch):
         assert w.cutting.heat()['peakC'] > 37.
         return trace
 
-    assert run('') == run('cutting-refit-deposits')
+    assert run('') == run('cutting-refit-deposits') == run('cutting-full-box')
+
+
+def test_liquid_cooling_crosses_the_box_boundary_in_both_directions(monkeypatch):
+    n = 16
+    scene = bone.specimen(bone.tool(), [(n, {**bone.SYNTH, 'liquidCoolingPerS': 2.})],
+                          spacing=1., extent=(n, n))
+
+    def cell(x, y, z):
+        return (x*n+y)*n+z
+
+    def run(path, flooded=True):
+        monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', path)
+        world = bone.start(scene, [0., 0., 30.], on=False)
+        world.fluid.declare([0, n-1, 0, n-1, 0, n-1])
+        for i in range(5, 11):
+            for j in range(5, 11):
+                for k in range(5, 11):
+                    world.heat_pulse(cell(i, j, k), .025)
+        # One cold, open cell on each side of a conducting face. The far
+        # pocket starts outside the initial heat box, against its last halo.
+        pockets = [cell(4, 8, 8), cell(8, 13, 8), cell(8, 8, 4)]
+        for pos in pockets:
+            world.grid.clear(pos, 2**64 - 1)
+        if flooded:
+            world.fluid.add(world, pockets, [.5] * len(pockets), 'irrigant')
+        history = []
+        for i in range(10):
+            if i == 4:
+                world.restore(world.snapshot())
+            world.tick()
+            heat = world.cutting.heat()
+            history.append((world.digest(), heat['cooledJ'], heat['storedJ']))
+        return history
+
+    observed = run('')
+    assert observed == run('cutting-full-box') == run('cutting-stream-heat')
+    assert observed[-1][1] > run('', flooded=False)[-1][1]

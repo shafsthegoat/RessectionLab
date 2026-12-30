@@ -167,19 +167,31 @@ Coupling coupling_of(const InstrumentEntry* entry) {
 }
 
 // --- solids ---------------------------------------------------------------------------------------------------------
-double clearance(const ToolSolid& s, Vec3 p, Vec3* normal) {
+namespace {
+// Only the working pose is shared across samples. A swept test constructs
+// intermediate poses, so it still computes its own axis at each station.
+struct SolidAxis {
+    Vec3 d, unit;
+    double dd, length;
+
+    explicit SolidAxis(const ToolSolid& s) : d(s.b - s.a), dd(dot(d, d)), length(norm(d)) {
+        if (s.tube) unit = d * (1. / length);
+    }
+};
+
+inline double clearance_at(const ToolSolid& s, Vec3 p, Vec3* normal, const SolidAxis* axis) {
     if (!s.tube) {
-        const Vec3 d = s.b - s.a;
-        const double dd = dot(d, d);
+        const Vec3 d = axis ? axis->d : s.b - s.a;
+        const double dd = axis ? axis->dd : dot(d, d);
         const double t = dd > 0. ? std::clamp(dot(p - s.a, d) / dd, 0., 1.) : 0.;
         const Vec3 v = p - (s.a + t * d);
         const double dist = norm(v);
         if (normal) *normal = dist > 1e-12 ? v * (1. / dist) : (dd > 0. ? perpendicular(d * (1. / std::sqrt(dd))) : Vec3{0., 0., 1.});
         return dist - s.radius;
     }
-    const Vec3 axis = s.b - s.a;
-    const double L = norm(axis);
-    const Vec3 u = axis * (1. / L);
+    const Vec3 d = axis ? axis->d : s.b - s.a;
+    const double L = axis ? axis->length : norm(d);
+    const Vec3 u = axis ? axis->unit : d * (1. / L);
     const Vec3 w = p - s.a;
     const double t = dot(w, u);
     const Vec3 radial = w - t * u;
@@ -212,6 +224,12 @@ double clearance(const ToolSolid& s, Vec3 p, Vec3* normal) {
     }
     if (normal) *normal = n;
     return out;
+}
+
+}  // namespace
+
+double clearance(const ToolSolid& s, Vec3 p, Vec3* normal) {
+    return clearance_at(s, p, normal, nullptr);
 }
 
 std::vector<ToolSolid> tool_solids(const ToolShape& shape, const Pose& pose, double aperture) {
@@ -311,6 +329,7 @@ Contact::Contact(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) 
         freshSweep_ = names.find(",contact-fresh-sweep,") != std::string::npos;
         fullScan_ = names.find(",contact-full-scan,") != std::string::npos;
         fixedScan_ = names.find(",contact-fixed-scan,") != std::string::npos;
+        repeatAxes_ = names.find(",contact-repeat-axes,") != std::string::npos;
         copySamples_ = names.find(",contact-copy-samples,") != std::string::npos;
         fullAdmissible_ = names.find(",contact-full-admissible,") != std::string::npos;
         longCover_ = names.find(",contact-long-cover,") != std::string::npos;
@@ -1612,6 +1631,11 @@ void Contact::soft_rows(World& world, int slot, int region, std::vector<ContactR
             soft.deform_into(region, src, dst, count);
         }
     };
+    std::vector<SolidAxis> axes;
+    if (!repeatAxes_) {
+        axes.reserve(solids.size());
+        for (const auto& s : solids) axes.emplace_back(s);
+    }
     std::vector<std::uint64_t> take(cells.size(), 0);
     pool.run(tasks(cells.size()), [&](std::size_t t) {
         const std::size_t b = t * CHUNK, e = std::min(cells.size(), b + CHUNK);
@@ -1619,7 +1643,13 @@ void Contact::soft_rows(World& world, int slot, int region, std::vector<ContactR
         deform(centres.data() + b, moved, e - b);
         for (std::size_t n = b; n < e; ++n) {
             double best = INF;
-            for (const auto& s : solids) best = std::min(best, clearance(s, moved[n - b], nullptr));
+            if (repeatAxes_) {
+                for (const auto& s : solids) best = std::min(best, clearance(s, moved[n - b], nullptr));
+            } else for (std::size_t k = 0; k < solids.size(); ++k) {
+                best = std::min(best, clearance_at(solids[k], moved[n - b], nullptr, &axes[k]));
+                // No later minimum can change either decision for this cell.
+                if (best <= reach && best < cell_reach + .5) break;
+            }
             if (best > reach) continue;
             std::uint64_t bits;
             if (coherent) {
@@ -1679,36 +1709,32 @@ void Contact::soft_rows(World& world, int slot, int region, std::vector<ContactR
     for (std::size_t n = 0; n < cells.size(); ++n) {
         const std::uint64_t bits = take[n];
         if (!bits) continue;
-        for (int sub = 0; sub < GRID_SAMPLES; ++sub)
-            if (bits >> sub & 1u) {
-                if (surfaceRevision >= 2) {
-                    // An embedded solid still excludes material in a cell with no exposed face.
-                    // Interior samples are eligible only while inside (the S5 anti-tunnelling rule).
-                    if (!surface[n]) {
-                        rest.push_back(grid.sample_centre(cells[n], sub));
-                        owner.push_back(cells[n]);
-                        subs.push_back(6 * sub);
-                        areas.push_back(ds * ds);
-                        inward.push_back({});
-                        inner.push_back(true);
-                        continue;
-                    }
-                    for (int f = 0; f < 6; ++f) {
-                        if (!(scan.faces[n][f] >> sub & 1u)) continue;
-                        rest.push_back(grid.sample_centre(cells[n], sub) + edge[f / 2] * (f % 2 ? .5 : -.5));
-                        owner.push_back(cells[n]);
-                        subs.push_back(6 * sub + f);
-                        areas.push_back(area[f / 2]);
-                        inward.push_back(faceNormal[f / 2] * (f % 2 ? -1. : 1.));
-                        inner.push_back(false);
-                    }
-                    continue;
+        grid.for_each_sample(cells[n], bits, [&](int sub, Vec3 centre) {
+            if (surfaceRevision >= 2 && surface[n]) {
+                for (int f = 0; f < 6; ++f) {
+                    if (!(scan.faces[n][f] >> sub & 1u)) continue;
+                    rest.push_back(centre + edge[f / 2] * (f % 2 ? .5 : -.5));
+                    owner.push_back(cells[n]);
+                    subs.push_back(6 * sub + f);
+                    areas.push_back(area[f / 2]);
+                    inward.push_back(faceNormal[f / 2] * (f % 2 ? -1. : 1.));
+                    inner.push_back(false);
                 }
-                rest.push_back(grid.sample_centre(cells[n], sub));
-                owner.push_back(cells[n]);
+                return;
+            }
+            // Interior samples are eligible only while inside (S5 anti-tunnelling).
+            rest.push_back(centre);
+            owner.push_back(cells[n]);
+            if (surfaceRevision >= 2) {
+                subs.push_back(6 * sub);
+                areas.push_back(ds * ds);
+                inward.push_back({});
+                inner.push_back(true);
+            } else {
                 subs.push_back(sub);
                 inner.push_back(!(surface[n] >> sub & 1u));
             }
+        });
     }
     c.candidates += static_cast<std::int64_t>(rest.size());
     if (rest.empty()) return;
@@ -1734,7 +1760,9 @@ void Contact::soft_rows(World& world, int slot, int region, std::vector<ContactR
                 // Revision 3 bounds this projection at the other end of the
                 // solid. A reversed handle segment can share the footprint
                 // while lying entirely behind the working tip.
-                if (!inward.empty() && !inner[n] && dot(inward[n], s.b - s.a) > (1. - 1e-12) * norm(s.b - s.a) &&
+                const auto* axis = repeatAxes_ ? nullptr : &axes[&s - solids.data()];
+                if (!inward.empty() && !inner[n] && dot(inward[n], axis ? axis->d : s.b - s.a) >
+                    (1. - 1e-12) * (axis ? axis->length : norm(s.b - s.a)) &&
                     (surfaceRevision == 2 || dot(deformed[n] - s.a, inward[n]) >= 0.)) {
                     nn = inward[n];
                     const auto d = rest[n] - s.b;
@@ -1742,7 +1770,7 @@ void Contact::soft_rows(World& world, int slot, int region, std::vector<ContactR
                     const auto disc = s.radius * s.radius - dot(radial, radial);
                     if (disc < 0.) continue;
                     cl = dot(deformed[n] - s.b, nn) - (s.tube ? 0. : std::sqrt(disc));
-                } else cl = clearance(s, deformed[n], &nn);
+                } else cl = clearance_at(s, deformed[n], &nn, axis);
                 if (!prior.empty() && !s.tube && cl < sweptMm) {
                     const auto& old = prior[&s - solids.data()];
                     const Vec3 a = s.a - old.a, b = s.b - old.b;

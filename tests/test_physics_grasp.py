@@ -308,6 +308,33 @@ def test_a_grasp_reaches_ahead_with_open_jaws_and_closes_at_the_end_of_its_strok
     assert opening(w) == 3. and not grasp(w)['holding']
 
 
+@pytest.mark.parametrize('sever', [False, True])
+def test_grip_sample_order_matches_the_original_scan(monkeypatch, sever):
+    """Compare a free piece and the transfer of an attached piece to a new body."""
+    def start(flags):
+        monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', flags)
+        if sever:
+            w = held_block(parts=True)
+            undercut(w)
+        else:
+            w = free_piece()
+            move(w, 'right', FREE + [2., 3., 2.])
+        return w
+
+    original = start('grid-scan-samples,grid-search-masks,attach-hash-window,attach-repeat-faces')
+    fast = start('')
+    assert fast.snapshot() == original.snapshot()
+    for tick in range(8):
+        if tick == 4:
+            for w in (original, fast):
+                w.restore(w.snapshot())
+        original.tick()
+        fast.tick()
+        assert fast.snapshot() == original.snapshot()
+        if tick == 0:
+            assert grasp(fast)['body']
+
+
 def test_a_held_piece_that_comes_free_is_handed_to_its_body_in_that_tick():
     w = held_block(parts=True)
     move(w, 'right', CENTRE + [0, 0, 1.5])

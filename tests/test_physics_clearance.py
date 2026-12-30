@@ -35,6 +35,51 @@ def test_orientation_points_the_shaft_along_the_axis_and_keeps_the_roll():
     assert np.allclose(pc.quaternion_about(pc.shaft_axis(q0), q0), q0, atol=1e-9)
 
 
+def test_surface_direction_order_and_projected_distances_match_the_scalar_tests(monkeypatch):
+    n = np.array([0., 0., 1.])
+    rng = np.random.default_rng(87)
+    for tilt in [0., .5 - 1.e-12, .5, .5 + 1.e-12, 6., 81.]:
+        a = math.radians(tilt)
+        previous = np.array([math.sin(a), 0., -math.cos(a)])
+        outward = rng.normal(size=3)
+        answers = []
+        for flags in (frozenset(), frozenset({'bring-repeated-dots', 'bring-scalar-clip'})):
+            monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', flags)
+            directions = [(axis.tobytes(), angle, source) for axis, angle, source in pc.surface_axes(n, outward, previous)]
+            clipped = [pc._segment_fraction(x) for x in np.array([-1.e-15, 0., 1.e-15, .3, 1., 1. + 1.e-15])]
+            answers.append((directions, clipped))
+        assert answers[0] == answers[1]
+
+
+def test_standing_grid_skips_only_regions_that_cannot_reach_the_displacement_threshold(monkeypatch):
+    geometry = SimpleNamespace(labels=np.arange(60).reshape(3, 4, 5) % 3, affine=np.eye(4))
+    for distance in [0., .5 * pc.STANDING_MOVED_MM, .6 * pc.STANDING_MOVED_MM, 1.]:
+        step = np.full((1, 3), distance)
+        calls = []
+
+        def displace(name, rest):
+            calls.append(len(rest))
+            return np.broadcast_to(step, rest.shape)
+
+        soft = SimpleNamespace(regions=['sheet'], nodes=lambda name: {'u': step},
+                               region_input=lambda name: {'labels': [1, 2]}, displacement_at=displace,
+                               deformed=lambda name, points: points + step)
+        world = SimpleNamespace(grid=object(), soft=soft)
+        monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', frozenset())
+        result = pc.StandingGrid.about(world, geometry, np.ones(3))
+        assert bool(calls) == (distance > .5 * pc.STANDING_MOVED_MM)
+        monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', frozenset({'bring-standing-scan'}))
+        expected = pc.StandingGrid.about(world, geometry, np.ones(3))
+        if expected is None:
+            assert result is None
+        else:
+            assert np.array_equal(result.moved, expected.moved)
+            assert np.array_equal(result.posed, expected.posed)
+            assert result.fine.keys() == expected.fine.keys()
+            for cell in expected.fine:
+                assert np.array_equal(result.fine[cell], expected.fine[cell])
+
+
 def test_approaches_start_with_the_corridor_axis_then_cones_leaning_away_first():
     outward = np.array([0., 0., 1.])
     ordered = pc.approaches(outward, away_from=np.array([1., 0., 0.]))

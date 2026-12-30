@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <iterator>
 #include <map>
@@ -81,6 +82,12 @@ public:
 
     // Fold ``newer`` (later in time) into this store and leave it empty.
     void merge(Publication& newer) {
+        // A reader took the previous tick. Transfer the ordered store intact
+        // while holding the runner's field lock.
+        if (!copyRows_ && fields_.empty()) {
+            fields_.swap(newer.fields_);
+            return;
+        }
         for (auto& entry : newer.fields_) merge_field(std::move(entry.second));
         newer.fields_.clear();
     }
@@ -119,6 +126,16 @@ private:
             if (keys[i - 1] >= keys[i]) throw std::invalid_argument("PUBLICATION_INVALID: keys must ascend");
     }
 
+    static bool disjoint(const std::vector<std::int64_t>& keys, const std::vector<std::int64_t>& erased) {
+        auto next = keys.begin();
+        for (auto key : erased) {
+            while (next != keys.end() && *next < key) ++next;
+            if (next == keys.end()) break;
+            if (*next == key) return false;
+        }
+        return true;
+    }
+
     void merge_field(FieldDelta&& incoming) {
         auto found = fields_.find(incoming.name);
         if (found == fields_.end() || found->second.empty() || incoming.full) {
@@ -131,6 +148,22 @@ private:
         FieldDelta& held = found->second;
         if (held.type != incoming.type || held.width != incoming.width)
             throw std::invalid_argument("PUBLICATION_INVALID: field layout changed: " + incoming.name);
+        if (!copyRows_) {
+            // The same set of keys moved again. Existing deletions remain
+            // disjoint, and a pending full must remain a full.
+            if (incoming.deleted.empty() && held.keys == incoming.keys) {
+                held.rows.swap(incoming.rows);
+                held.revision = std::max(held.revision, incoming.revision);
+                return;
+            }
+            // Families often send upserts followed by disjoint erasures.
+            // There is then no row to remove or copy, even for wide fields.
+            if (incoming.keys.empty() && held.deleted.empty() && disjoint(held.keys, incoming.deleted)) {
+                if (!held.full) held.deleted.swap(incoming.deleted);
+                held.revision = std::max(held.revision, incoming.revision);
+                return;
+            }
+        }
         const std::size_t bytes = held.row_bytes();
         // Rows: union by key, the newer row wins; a newer deletion removes a held row.
         std::vector<std::int64_t> keys;
@@ -171,6 +204,13 @@ private:
         held.revision = std::max(held.revision, incoming.revision);
     }
 
+    bool copyRows_ = [] {
+        const char* paths = std::getenv("RESECTIONLAB_REFERENCE_PATHS");
+        if (!paths) return false;
+        std::string names = "," + std::string(paths) + ",";
+        names.erase(std::remove(names.begin(), names.end(), ' '), names.end());
+        return names.find(",publication-copy-rows,") != std::string::npos;
+    }();
     std::map<std::string, FieldDelta> fields_;
 };
 

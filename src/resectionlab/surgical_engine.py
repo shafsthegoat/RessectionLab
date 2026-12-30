@@ -728,6 +728,17 @@ def rotation(q):
 # distance has rounding error near 1e-12 mm; 1e-6 mm leaves a wide margin.
 _SEPARATION_SLACK_MM = 1e-6
 
+# Six face diagonals and four body diagonals. Leave the projections
+# unnormalised so each one is just a signed sum of coordinates.
+_SEPARATION_DIAGONALS = np.array([
+    [1., 1., 0.], [1., -1., 0.], [1., 0., 1.], [1., 0., -1.],
+    [0., 1., 1.], [0., 1., -1.], [1., 1., 1.], [1., 1., -1.],
+    [1., -1., 1.], [1., -1., -1.],
+]).T
+_SEPARATION_LENGTHS = np.linalg.norm(_SEPARATION_DIAGONALS, axis=0)
+_SEPARATION_DIAGONALS.setflags(write=False)
+_SEPARATION_LENGTHS.setflags(write=False)
+
 
 def _capsules_separated(first, second, predicate):
     """True only when every capsule pair is provably clear of ``pair_conflict``.
@@ -757,7 +768,22 @@ def _capsules_separated(first, second, predicate):
         return False
     gap = np.maximum(b.min(axis=1)[None] - a.max(axis=1)[:, None],
                      a.min(axis=1)[:, None] - b.max(axis=1)[None]).max(axis=-1)
-    return bool((gap > ra[:, None] + rb[None] + (1e-9 + _SEPARATION_SLACK_MM)).all())
+    threshold = ra[:, None] + rb[None] + (1e-9 + _SEPARATION_SLACK_MM)
+    clear = gap > threshold
+    if clear.all():
+        return True
+    if reference_paths.use_reference('action-axis-boxes'):
+        return False
+    # Long oblique tools can have overlapping boxes for an entire stroke.
+    # A gap between their projections onto d is bounded by |d| times
+    # their separation. Each pair needs one strict separating direction.
+    # Keep roundoff well below the slack and defer atypical scales.
+    if np.abs(a).max() > 1e6 or np.abs(b).max() > 1e6 or ra.max() > 1e6 or rb.max() > 1e6:
+        return False
+    x, y = a @ _SEPARATION_DIAGONALS, b @ _SEPARATION_DIAGONALS
+    diagonal_gap = np.maximum(y.min(axis=1)[None] - x.max(axis=1)[:, None],
+                              x.min(axis=1)[:, None] - y.max(axis=1)[None])
+    return bool((clear | (diagonal_gap > threshold[..., None] * _SEPARATION_LENGTHS).any(axis=-1)).all())
 
 
 def _flat_scalar_map(value):

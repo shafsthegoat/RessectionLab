@@ -137,6 +137,28 @@ def test_ordered_field_adapters_share_one_fork_and_export_builtin_rows(factory, 
     assert all(type(words) is list for words in other.json_view()['cells'].values())
 
 
+def test_optional_row_probes_keep_missing_distinct_from_stored_zero(factory, monkeypatch):
+    monkeypatch.setattr(material, '_new_field_store', factory)
+    default = object()
+    for flags in (frozenset({'material-lookup-errors'}), frozenset()):
+        monkeypatch.setattr(material.reference_paths, 'REFERENCE_PATHS', flags)
+        field = material.MaterialField({'cells': {}, 'uncutDistance': {}, 'emptied': [],
+                                        'declaration': {'subSamplesPerAxis': 2}}, 10)
+        for kind, row in [('cells', [0]), ('uncutDistance', [0, 0])]:
+            rows = field[kind]
+            for key in ('4', '04', 4, '-1', '10', None, 'invalid'):
+                assert rows.get(key, default) is default
+                assert rows.get(key) is None
+                with pytest.raises(KeyError):
+                    rows[key]
+            rows['4'] = row
+            assert rows.get('4', default) is rows['4']
+            assert rows['4'] == row
+            del rows['4']
+            assert rows.get('4', default) is default
+        assert field.json_view()['cells'] == {} and field.json_view()['uncutDistance'] == {}
+
+
 def test_missing_front_keeps_its_insertion_position_only_when_present(factory, monkeypatch):
     monkeypatch.setattr(material, '_new_field_store', factory)
     field = material.MaterialField({'cells': {}, 'emptied': [], 'declaration': {'subSamplesPerAxis': 2}}, 10)

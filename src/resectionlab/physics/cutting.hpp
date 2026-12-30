@@ -222,8 +222,9 @@ private:
     std::vector<bool> parting_;   // by label: it comes off some other one
     bool scrapes_ = false;            // the scene declares a layer that a pressed blunt edge strips off the bone
     bool globalPad_ = false;          // RESECTIONLAB_REFERENCE_PATHS=cutting-global-pad: the gather's former global pad
+    bool fullStrainViews_ = false;
     bool allStrains_ = false;   // reference (S8): the failure test computes every piece's strain
-    bool serialFront_ = false;
+    bool serialFront_ = false, serialGather_ = false;
     bool fineBuckets_ = false;    // cutting-fine-buckets: original 5 x 5 x 5 moving-sample search
     bool kerfRescan_ = false;     // cutting-kerf-rescan: every step measures every reachable sample; hashed sample search
     bool wholeGather_ = false;    // cutting-whole-gather: a blunt edge asks every sample around it, not only those at a parting layer

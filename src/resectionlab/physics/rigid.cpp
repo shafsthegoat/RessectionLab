@@ -1933,10 +1933,10 @@ void Rigid::press(Soft& soft, int region, double dt, std::vector<ContactRow>& ro
             const auto interior = ((m>>16)|(retained(i+1,j,k)<<48)) & ((m<<16)|(retained(i-1,j,k)>>48)) &
                 (((m>>4)&~B3)|((retained(i,j+1,k)&B0)<<12)) & (((m<<4)&~B0)|((retained(i,j-1,k)&B3)>>12)) &
                 (((m>>1)&~C3)|((retained(i,j,k+1)&C0)<<3)) & (((m<<1)&~C0)|((retained(i,j,k-1)&C3)>>3));
-            for (auto bits=m&~interior; bits; bits&=bits-1) {
-                rest.push_back(grid.sample_centre(c,__builtin_ctzll(bits)));
+            grid.for_each_sample<true>(c, m & ~interior, [&](int, Vec3 centre) {
+                rest.push_back(centre);
                 if (guarded()) sites.push_back(c);
-            }
+            });
         }
         if (rest.empty()) continue;
         auto metric = std::make_shared<ImpactMetric>();

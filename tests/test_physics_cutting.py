@@ -277,9 +277,10 @@ def test_draw_on_deformed_sheet_replays_every_tick_with_the_original_edge_search
                              cellsPerElement=2, tiedLabels=[2], tiedPenaltyRatio=100., tensileTearStrain=.183)]}
     scene = coupon_scene(params('scalp'), soft=soft, support=params('bone'), tools=[scalpel_entry()])
 
-    def run(paths):
+    def run(paths, workers=1):
         monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', paths)
         world = native.World(scene, hands(right=('scalpel', (3., 5., 2.6), scalpel_pose(45))))
+        world.soft.set_parameters({'workers': workers, 'permuteTasks': workers > 1})
         states = []
         for i in range(80):
             p = world.contact.hand('right')['position']
@@ -289,7 +290,8 @@ def test_draw_on_deformed_sheet_replays_every_tick_with_the_original_edge_search
         assert world.cutting.ledger()['removedByLabel'].get(1, 0) > 0
         return states
 
-    assert run('') == run('cutting-fine-buckets')
+    expected = run('cutting-serial-gather,soft-repeat-ranges,cutting-full-strain-views')
+    assert run('', 4) == run('cutting-fine-buckets') == expected
 
 
 def test_b2_outcome_flips_only_through_the_material_parameters():
@@ -1128,7 +1130,7 @@ def test_puncture_front_matches_serial_samples_after_restore(monkeypatch):
         assert any(c & 4 for c in world.cutting.ledger()['lacerated'].values())
         return digests
 
-    assert run('', 4, True) == run('cutting-serial-front', 1, False)
+    assert run('', 4, True) == run('cutting-serial-front,cutting-full-strain-views', 1, False)
 
 
 def test_puncture_and_tear_exist_and_are_monotonic_in_their_thresholds():

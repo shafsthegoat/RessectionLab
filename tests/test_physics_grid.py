@@ -854,3 +854,42 @@ def test_runner_publishes_the_grid_fields_and_ticks_without_python():
         runner.step(2)
         assert runner.take_fields() == []                   # an idle grid publishes nothing
         assert runner.stats()['pythonEntries'] == 0
+
+
+def test_mask_index_matches_search_across_sparse_pages_edits_and_owner_restore(monkeypatch):
+    labels = np.ones((17, 32, 32), np.uint16)
+    cells = np.arange(labels.size)
+    pia = np.asarray([0, 1, 63, 64, 65, 127, 819, 4032, 4095, 4096, 8191, 12288, labels.size-1], np.int64)
+    values = np.random.default_rng(14).integers(-127, 128, size=(len(pia), 64)).astype(np.int8)
+    material = _material(piaCells=pia, piaValues=values, startCells=np.asarray([66, 8200], np.int64),
+                         startMasks=np.asarray([5, 93], np.uint64), startEmptied=np.asarray([4033, 10001], np.int64))
+    scene = native.Scene(labels, np.eye(4), [{'id': 1, 'material': 'soft_tissue'}], [], material)
+
+    def sample(paths):
+        monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', paths)
+        world = native.World(scene)
+        grid = world.grid
+        start = world.snapshot()
+        frames = []
+
+        def capture():
+            frames.append((grid.rest_mask(cells).tobytes(), grid.mask(cells).tobytes(),
+                           grid.wall_rows(cells)[1].tobytes(), [grid.owner(i) for i in (64, 65, 8192)], world.snapshot()))
+
+        capture()
+        grid.clear_cells(np.asarray([63, 4096, 4097, 8192, 12287, 12288]), np.full(6, 255, np.uint64))
+        grid.set_owner(64, 5)
+        grid.set_owner(65, 7)
+        grid.set_owner(8192, 8)
+        grid.set_owner(64, 0)
+        capture()
+        saved = world.snapshot()
+        world.restore(start)
+        capture()
+        world.restore(saved)
+        capture()
+        assert frames[0] == frames[2] and frames[1] == frames[3]
+        assert frames[1][3] == [0, 7, 8]
+        return frames
+
+    assert sample('') == sample('grid-search-masks')

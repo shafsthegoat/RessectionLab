@@ -539,7 +539,7 @@ def test_incremental_edits_equal_full_rebuild_and_fresh_restore(monkeypatch, see
     shape = tuple(x + 8 for x in size)
 
     def make(reference, workers):
-        monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', 'soft-full-rebuild' if reference else '')
+        monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', 'soft-full-rebuild,soft-repeat-ranges,soft-reproject-fields,soft-cover-cells' if reference else '')
 
         def floor(labels):
             labels[4:16, 4:12, 3] = 2
@@ -553,6 +553,10 @@ def test_incremental_edits_equal_full_rebuild_and_fresh_restore(monkeypatch, see
         return world
 
     worlds = [make(False, 4), make(True, 1)]
+    # Repeated elements, split samples on both sides of a cut, a face,
+    # removed material and points outside the interpolated domain.
+    query = np.array([[x, y, z] for x in (-2., 3.5, 5.375, 5.5, 5.625, 7., 8., 15.)
+                      for y, z in ((4., 4.), (5., 5.), (5.125, 5.125), (5., 5.))])
     cells = np.arange(np.prod(shape)).reshape(shape)
     for step in range(129):
         if step == 40:
@@ -595,7 +599,9 @@ def test_incremental_edits_equal_full_rebuild_and_fresh_restore(monkeypatch, see
         rows = _published_soft(baseline, step, step == 0)
         if step == 0:
             assert all(rows[k][1] for k in ('sourcePialBoundaryV1', 'deformation'))
+        displacement = baseline.soft.displacement_at('brain', query).tobytes()
         for w in worlds[1:]:
+            assert w.soft.displacement_at('brain', query).tobytes() == displacement, step
             assert w.snapshot() == baseline.snapshot(), step
             assert w.digest() == baseline.digest(), step
             assert _published_soft(w, step, step == 0) == rows, step
@@ -675,6 +681,43 @@ def test_worker_count_and_task_order_do_not_change_the_bytes(monkeypatch):
             assert other_digest == digest and np.array_equal(other_u, u), (reference, workers, permute)
             for key in ('initialResidual', 'residual', 'roundIterations', 'converged', 'activeContacts'):
                 assert [r[key] for r in other_reports] == [r[key] for r in reports], (key, reference, workers, permute)
+
+
+def test_independent_pcg_components_stop_and_wake_with_identical_histories(monkeypatch):
+    """A complete cut leaves two clamped regions with different loads and convergence times."""
+    def run(paths, workers, reverse):
+        monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', paths)
+        size = (12, 8, 8)
+        world, soft = coupon(size, cells_per_element=1, nu=.495)
+        soft.set_parameters({'workers': workers, 'permuteTasks': reverse})
+        declare_all(soft, size)
+        for side in (0, 1):
+            centre, half = face_box(size, 0, side)
+            soft.set_dirichlet('brain', side + 1, centre, half, (0., 0., 0.))
+        _slab(world, 4.)
+        history = []
+        simultaneous = False
+        for step in range(8):
+            if step == 4:
+                world.restore(world.snapshot())
+            # First the right side alone. Wake the left during relaxation,
+            # then load the other side again after the mid-run restore.
+            soft.set_load('brain', 3, (10., 4., 5.), (0., 0., -1e-4 if step < 3 or step > 5 else 0.))
+            if step >= 2:
+                soft.set_load('brain', 4, (2., 4., 5.), (0., 3e-5 if step < 6 else 0., 0.))
+            world.tick()
+            r = soft.report('brain')
+            assert r['converged'] and r['levels'] > 1
+            simultaneous |= r['totalIterations'] > sum(r['roundIterations'])
+            history.append((world.snapshot(), r['roundIterations'], r['totalIterations'],
+                            r['initialResidual'], r['residual'], r['activeContacts']))
+        assert simultaneous
+        return history
+
+    reference = run('soft-all-components,soft-dense-projection,soft-single-blocks', 1, False)
+    assert run('soft-dense-projection', 4, False) == reference
+    assert run('', 4, True) == reference
+    assert run('', 1, False) == reference
 
 
 def test_mass_is_off_without_a_declared_density_and_gravity_is_the_worlds():
@@ -2195,7 +2238,8 @@ def test_regions_solved_at_the_same_time_give_the_bytes_of_one_after_another(mon
         return out
 
     expected = run('soft-serial-regions,soft-serial-anatomy', 1)
-    for paths, workers, reverse in (('', 2, False), ('', 4, True), ('', 6, False), ('soft-serial-regions', 4, False)):
+    for paths, workers, reverse in (('', 2, False), ('', 4, True), ('', 6, False),
+                                    ('soft-size-order', 4, True), ('soft-serial-regions', 4, False)):
         assert run(paths, workers, reverse) == expected
 
 

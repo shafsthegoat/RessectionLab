@@ -475,6 +475,13 @@ class _FieldRows(MutableMapping):
             self._exports[key] = _PackedWords(self.store.row(self.kind, cell))
         return self._exports[key]
 
+    def get(self, key, default=None):
+        # Sparse probes usually miss. Avoid constructing a native KeyError
+        # across the extension boundary for each absent mask or front.
+        if not reference_paths.use_reference('material-lookup-errors') and key not in self:
+            return default
+        return super().get(key, default)
+
     def __contains__(self, key):
         try:
             cell = _checked_cell(key, self.store.limit, string=True)

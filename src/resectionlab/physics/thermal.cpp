@@ -54,7 +54,7 @@ void Thermal::deposit(const Scene& scene, const MaterialGrid& grid, std::int64_t
         const auto& hi = box.hi;
         if (p[0] <= lo[0] || p[0] >= hi[0] || p[1] <= lo[1] || p[1] >= hi[1] || p[2] <= lo[2] || p[2] >= hi[2]) continue;
         const auto index = ((p[0]-lo[0])*(hi[1]-lo[1]+1) + p[1]-lo[1])*(hi[2]-lo[2]+1) + p[2]-lo[2];
-        box.rows[index] = &row;
+        box.insert(index, &row);
         box.covered = cells.size();
     }
 }

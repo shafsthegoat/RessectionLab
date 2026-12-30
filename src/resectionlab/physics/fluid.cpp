@@ -23,6 +23,7 @@
 #include "rigid.hpp"
 #include "soft.hpp"
 #include "tools.hpp"
+#include "wall_table.hpp"
 
 namespace resectionlab::physics {
 namespace {
@@ -315,7 +316,7 @@ struct Fluid::System {
         int count = 0;
     };
     bool reuse = true;
-    bool scalarPressure = false;
+    bool scalarPressure = false, separateResidual = false, separateProduct = false;
     // Working rows of the pressure operator, never archived. At most six
     // open faces meet a voxel. Most rows fit three terms on each side of
     // the diagonal. Move the split for a node with more than three on one
@@ -324,9 +325,18 @@ struct Fluid::System {
         double k[6];
         std::int32_t col[6], node, split;
     };
-    std::vector<PressureRow> pressure;
+    std::vector<PressureRow> pressure, ordered;
     std::vector<Row> rows;
+    // The index is only queried by key. The append order in cell, not the
+    // order of hash slots, determines every face, pressure row and reduction.
+    bool referenceLookups = false;
+    wall::Table<std::uint64_t> slots;
     std::unordered_map<std::int64_t, std::int32_t> index;
+    std::int32_t find_node(std::int64_t cell) const {
+        if (!referenceLookups) return slots.get(static_cast<std::uint64_t>(cell));
+        auto it = index.find(cell);
+        return it == index.end() ? -1 : it->second;
+    }
     std::vector<std::int64_t> cell, cap;
     std::vector<std::uint64_t> open;
     std::vector<double> floor, ceil, warm;
@@ -351,6 +361,16 @@ struct Fluid::System {
     // The deformation pass's faces between liquid cells and soft tissue, per soft region (kept while the grid and the
     // liquid are unchanged; only the displacements are queried again).
     struct Contact { std::int64_t liquid, tissue; int axis, sign; double area; };
+    // During flow, volumes change even when almost every wet face stays
+    // put. Keep the six paired-sample counts in sorted liquid-cell order.
+    // Geometry only: no displacement, head, capacity or force is cached.
+    struct WetFaces {
+        std::int64_t cell;
+        std::uint64_t open;
+        std::uint8_t pairs[6]{};
+    };
+    std::vector<WetFaces> wetFaces, nextFaces;
+    bool rescanFaces = false;
     std::vector<std::vector<Contact>> contactBy;
     std::vector<std::vector<Vec3>> contactAt;
     std::vector<std::vector<double>> restingField;   // exact nodal inputs of the last resting deformation
@@ -381,6 +401,7 @@ struct Fluid::System {
     void clear() {
         rows.clear();
         index.clear();
+        slots.clear();
         for (auto* v : {&cell, &cap}) v->clear();
         open.clear();
         for (auto* v : {&floor, &ceil, &warm}) v->clear();
@@ -442,7 +463,11 @@ Fluid::Fluid(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)), inp
         std::string names = "," + std::string(paths) + ",";
         names.erase(std::remove(names.begin(), names.end(), ' '), names.end());
         sys_->reuse = names.find(",fluid-rebuild,") == std::string::npos;
+        sys_->referenceLookups = !sys_->reuse || names.find(",fluid-node-lookups,") != std::string::npos;
+        sys_->rescanFaces = !sys_->reuse || names.find(",fluid-rescan-faces,") != std::string::npos;
         sys_->scalarPressure = names.find(",fluid-scalar-pressure,") != std::string::npos;
+        sys_->separateProduct = names.find(",fluid-separate-product,") != std::string::npos;
+        sys_->separateResidual = names.find(",fluid-separate-residual,") != std::string::npos;
         sys_->cacheSources = names.find(",fluid-source-bfs,") == std::string::npos;
         damageLookup_ = names.find(",fluid-damage-lookup,") != std::string::npos;
         supplyRebuild_ = names.find(",fluid-supply-rebuild,") != std::string::npos;
@@ -1181,26 +1206,32 @@ double Fluid::submerged_fraction(World& world, int soft_region) const {
 // --- publication --------------------------------------------------------------------------------------------------------
 void Fluid::publish(World&, Publication& out, std::uint64_t revision, bool full) {
     const double start = now_ms();
-    auto rows_for = [&](const std::vector<std::int64_t>& keys, std::vector<double>* vol, std::vector<double>* sp) {
-        for (auto cell : keys) {
-            const auto& q = liquid_.at(cell);
-            vol->push_back(double(sum(q)) * quantum_mm3_);
-            for (int s = 0; s < SPECIES; ++s) sp->push_back(double(q[s]) * quantum_mm3_);
-        }
+    std::vector<std::int64_t> keys;
+    std::vector<double> vol, sp;
+    if (!sys_->referenceLookups) {
+        const auto count = full || !published_ ? liquid_.size() : std::min(dirty_.size(), liquid_.size());
+        keys.reserve(count);
+        vol.reserve(count);
+        sp.reserve(SPECIES * count);
+    }
+    const auto emit = [&](std::int64_t cell, const Quanta& current) {
+        const auto& q = sys_->referenceLookups ? liquid_.at(cell) : current;
+        keys.push_back(cell);
+        vol.push_back(double(sum(q)) * quantum_mm3_);
+        for (int s = 0; s < SPECIES; ++s) sp.push_back(double(q[s]) * quantum_mm3_);
     };
     if (full || !published_) {
-        std::vector<std::int64_t> keys;
-        for (const auto& [cell, q] : liquid_) keys.push_back(cell);
-        std::vector<double> vol, sp;
-        rows_for(keys, &vol, &sp);
+        for (const auto& [cell, q] : liquid_) emit(cell, q);
         out.replace(FIELD_FLUID, RowType::F64, 1, keys.data(), vol.data(), keys.size(), revision);
         out.replace(FIELD_FLUID_SPECIES, RowType::F64, 3, keys.data(), sp.data(), keys.size(), revision);
         dirty_.clear();
     } else if (!dirty_.empty()) {
-        std::vector<std::int64_t> keys, gone;
-        for (auto cell : dirty_) (liquid_.count(cell) ? keys : gone).push_back(cell);
-        std::vector<double> vol, sp;
-        rows_for(keys, &vol, &sp);
+        std::vector<std::int64_t> gone;
+        for (auto cell : dirty_) {
+            const auto held = liquid_.find(cell);
+            if (held == liquid_.end()) gone.push_back(cell);
+            else emit(cell, held->second);
+        }
         out.upsert(FIELD_FLUID, RowType::F64, 1, keys.data(), vol.data(), keys.size(), revision);
         out.upsert(FIELD_FLUID_SPECIES, RowType::F64, 3, keys.data(), sp.data(), keys.size(), revision);
         out.erase(FIELD_FLUID, RowType::F64, 1, gone.data(), gone.size(), revision);

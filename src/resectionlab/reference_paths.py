@@ -62,6 +62,31 @@ for separate smoother and reduction passes and the old sparse row partitions,
 ``pool-locked-dispatch`` for the worker mutex and unconditional wake, and
 ``cutting-serial-front`` for the original cut sampling, which also works out the rows beyond reach of the tool. Use ``fluid-scalar-pressure`` for the original
 ordered sparse pressure sweeps and ``fluid-source-bfs`` for a fresh search per deposit.
+``soft-copy-points`` copies NumPy coordinates and results through vectors. ``soft-face-search`` walks
+all candidate neighbours of a missing element even when the point lies strictly between faces.
+``material-lookup-errors`` requests the row and catches a missing key in optional field lookups.
+``bring-repeated-dots`` checks each candidate direction against earlier directions with scalar dot products.
+``bring-standing-scan`` visits every tissue region, including ones whose nodal displacements cannot
+reach the movement threshold. ``bring-scalar-clip`` calls NumPy for each scalar segment projection.
+``contact-repeat-axes`` repeats tool axis calculations and checks every solid in the cell pass.
+``soft-single-blocks`` issues one task per balanced block of rows.
+``way-cell-samples`` collects each soft sample before testing membership in the swept tool query.
+``soft-cover-cells`` scans the complete element box for the following mesh.
+``cutting-full-strain-views`` computes and copies strain data for all pieces before filtering by tool loads.
+``fluid-separate-product`` uses the original indirect pressure matrix reads.
+``grid-search-masks`` uses binary search for pia and always queries the edit and owner maps.
+``soft-size-order`` assigns independent regions by element count. ``soft-all-components`` applies each
+solver pass to converged components too. ``soft-dense-projection`` multiplies all trilinear weights.
+``soft-search-elements`` keeps the batch hint alone. ``soft-repeat-ranges`` also disables the hint and
+searches for the pieces at every sample. ``soft-reproject-fields`` reconstructs pial and displacement
+rows even when their inputs match the last publication. ``publication-copy-rows`` merges every keyed
+update in row order, including disjoint erasures and updates to an identical set of keys.
+``grid-scan-samples`` decodes the cell for every retained sample in contact, grip, attachment and impact. ``cutting-serial-gather`` visits cutting samples on
+the caller. ``cutting-full-box`` sweeps the full heat box and checks wet neighbours at each cell.
+``attach-hash-window`` builds the local support window with a set. ``attach-repeat-faces`` repeats
+the support and parted-face lookups on the global walk.
+``fluid-node-lookups`` uses the original node map and binary searches for heads. ``fluid-rescan-faces`` recomputes wet face
+counts. ``fluid-separate-residual`` allocates the alternate pressure start and scans residuals serially.
 ``contact-fixed-scan`` restores the original pose-specific contact scan and cached material masks.
 ``runner-four-workers`` keeps paced Sandbox episodes at four solve workers on Apple Silicon
 machines with at least six performance cores. Unpaced worlds and explicit replay sizes are unchanged.
@@ -209,6 +234,9 @@ Native stiff contact (physics/contact.cpp): ``contact-repeated-cover-cells`` sca
 station box before sorting the labelled cells, including those already read by the previous box.
 ``contact-all-cell-samples`` expands every stiff cell in the cover before testing its samples against
 the swept solids, including cells whose nearest sample cannot reach any solid.
+``action-axis-boxes`` leaves angled tool pairs whose axis-aligned boxes overlap to the full
+capsule predicates. The fast path also tests fixed diagonal axes with a physical guard band.
+
 Replay scope of the engine (surgical_engine.replaying): ``resident-scopes`` keeps the Python actor used before
 live scopes qualified for resident execution, with individually available C++ kernels still enabled.
 ``state-id-memo`` hashes a committed state at every

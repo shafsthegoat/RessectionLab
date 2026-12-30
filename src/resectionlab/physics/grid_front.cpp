@@ -95,7 +95,23 @@ MaterialGrid::Front MaterialGrid::tool_front(World& world, int slot, std::uint32
             const auto& in = soft->region_input(r);
             if (!(in.tensileTearStrain > 0.)) continue;
             const std::int64_t s = in.cellsPerElement, nj = (nj_ + s - 1) / s, nk = (nk_ + s - 1) / s;
-            for (const auto& e : soft->strains(r)) {
+            // Only edited cells can receive a slab below. Invert that
+            // predicate once, before measuring strain and finding the axes.
+            // Include every piece sharing an edited element, in anchor order.
+            const bool compact = !serial && !fullStrainViews_;
+            std::vector<std::int64_t> touched;
+            std::vector<Soft::StrainPiece> selected;
+            if (compact) {
+                for (const auto& edit : taken) {
+                    if (!std::binary_search(in.labels.begin(), in.labels.end(), label(edit.first))) continue;
+                    const auto ijk = index(edit.first);
+                    touched.push_back((ijk[0] / s * nj + ijk[1] / s) * nk + ijk[2] / s);
+                }
+                if (touched.empty()) continue;
+                std::sort(touched.begin(), touched.end());
+            }
+            const auto strains = compact ? soft->strains(r, &touched, &selected) : soft->strains(r);
+            for (const auto& e : strains) {
                 if (!(e.tensile > in.tensileTearStrain)) continue;
                 const auto i = e.gid / (nj * nk), j = (e.gid / nk) % nj, k = e.gid % nk;
                 const Vec3 centre = scene_->to_ras({i*s + .5*(s-1), j*s + .5*(s-1), k*s + .5*(s-1)});

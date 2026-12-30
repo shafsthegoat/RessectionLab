@@ -63,6 +63,40 @@ void project(const Mat24& A, const std::array<double, 64>& W, Mat24& Q) {
             }
 }
 
+// Each half-size child has 27 nonzero weights. At fine corner b the
+// midpoint axes are exactly the bits of b ^ Child. A coarse corner d
+// gets weight 1/2 per midpoint axis if every other axis matches the
+// child. Reuse that product, keeping b ascending in each of the sums.
+template <int Child, int Stride, bool Add>
+inline void transfer_corners(const double* src, double* dst) {
+    constexpr double weight[8] = {1., .5, .5, .25, .5, .25, .25, .125};
+    double sums[8] = {};
+#if defined(__clang__)
+#pragma clang loop unroll(full)
+#endif
+    for (int b = 0; b < 8; ++b) {
+        const double value = src[b * Stride] * weight[b ^ Child];
+#if defined(__clang__)
+#pragma clang loop unroll(full)
+#endif
+        for (int d = 0; d < 8; ++d)
+            if (!((d ^ Child) & ~(b ^ Child))) sums[d] += value;
+    }
+    for (int d = 0; d < 8; ++d) {
+        if constexpr (Add) dst[d * Stride] += sums[d];
+        else dst[d * Stride] = sums[d];
+    }
+}
+
+template <int Child>
+void project_child(const Mat24& A, Mat24& Q) {
+    double T[576];
+    for (int r = 0; r < 24; ++r)
+        for (int j = 0; j < 3; ++j)
+            transfer_corners<Child, 3, false>(&A[24 * r + j], &T[24 * r + j]);
+    for (int k = 0; k < 72; ++k) transfer_corners<Child, 72, true>(T + k, Q.data() + k);
+}
+
 // Block (a, b) of R U R^T.
 void rotate_block(const M3& r, const double u[9], double out[9]) {
     double t[9];
@@ -557,7 +591,8 @@ struct Solver::Impl {
     // out = A x (rows of fixed dofs zeroed when ``mask``), or out = b - A x when ``b``.
     // Emit one finished row directly to its consumer. The consumer must not write x (other rows read it).
     template <class Emit>
-    void product(const Level& L, const double* b, const std::vector<double>& x, bool mask, Pool& pool, Emit emit) const {
+    void product(const Level& L, const double* b, const std::vector<double>& x, bool mask, Pool& pool, Emit emit,
+                 const std::uint8_t* active = nullptr) const {
         const bool use = mask && !freeMask.empty() && &L == &levels[0];
         // Each V-cycle streams the same block rows four times per nonterminal level.
         // The first coarse level often has fewer than 600 nodes but thousands of
@@ -567,20 +602,21 @@ struct Solver::Impl {
                            (L.col.size() >= 4096 || (!values.separatePasses && !L.splitRows.empty()));
         const std::size_t chunk = split ? 64 : NODE_CHUNK;
         if (inCycle && !L.valf.empty()) {
-            product_of(L, L.valf.data(), b, x, use, chunk, split, pool, emit);
+            product_of(L, L.valf.data(), b, x, use, chunk, split, pool, emit, active);
             return;
         }
-        product_of(L, L.val.data(), b, x, use, chunk, split, pool, emit);
+        product_of(L, L.val.data(), b, x, use, chunk, split, pool, emit, active);
     }
 
     // The rows of A x (or b - A x) from block values of type T, summed in double in the same order for either type.
     template <class T, class Emit>
     void product_of(const Level& L, const T* val, const double* b, const std::vector<double>& x, bool use,
-                    std::size_t chunk, bool split, Pool& pool, Emit& emit) const {
+                    std::size_t chunk, bool split, Pool& pool, Emit& emit, const std::uint8_t* active) const {
         const bool balanced = split && !values.separatePasses && !L.splitRows.empty();
         const auto rows = [&](std::size_t t) {
             const std::size_t end = balanced ? L.splitRows[t + 1] : std::min(L.N, (t + 1) * chunk);
             for (std::size_t n = balanced ? L.splitRows[t] : t * chunk; n < end; ++n) {
+                if (active && !active[L.comp[n]]) continue;
                 double s0 = 0., s1 = 0., s2 = 0.;
                 auto k = L.ptr[n];
 #if defined(__aarch64__) && defined(__ARM_NEON)
@@ -612,17 +648,26 @@ struct Solver::Impl {
                 emit(n, s0, s1, s2);
             }
         };
-        if (split) pool.run(balanced ? L.splitRows.size() - 1 : ntasks(L.N, chunk), rows);
-        else run_level(L, pool, ntasks(L.N, chunk), rows);
+        const auto tasks = balanced ? L.splitRows.size() - 1 : ntasks(L.N, chunk);
+        if (balanced && !values.singleBlocks && tasks >= 2u * pool.workers() && tasks % 2 == 0) {
+            // Adjacent blocks need one queue claim. Keep the original rows
+            // and their order within a block, including on a reverse walk.
+            const auto reverse = pool.permuted() ? 1u : 0u;
+            pool.run(tasks / 2, [&](std::size_t t) {
+                rows(2 * t + reverse);
+                rows(2 * t + 1 - reverse);
+            });
+        } else if (split) pool.run(tasks, rows);
+        else run_level(L, pool, tasks, rows);
     }
 
     void spmv(const Level& L, const double* b, const std::vector<double>& x, std::vector<double>& out, bool mask,
-              Pool& pool) const {
+              Pool& pool, const std::uint8_t* active = nullptr) const {
         product(L, b, x, mask, pool, [&](std::size_t n, double a, double b1, double c) {
             out[3 * n] = a;
             out[3 * n + 1] = b1;
             out[3 * n + 2] = c;
-        });
+        }, active);
         if (!inCycle && &L == &levels[0]) for (const auto& pair : values.pairs) {
             for (int side = 0; side < 2; ++side) {
                 const auto& a = pair[side];
@@ -647,9 +692,10 @@ struct Solver::Impl {
 
     // Apply a row-local operation to b - A x. The reference writes a temporary and takes a second pass.
     template <class Emit>
-    void residual(Level& L, const std::vector<double>& b, const std::vector<double>* x, Pool& pool, Emit emit) {
+    void residual(Level& L, const std::vector<double>& b, const std::vector<double>* x, Pool& pool, Emit emit,
+                  const std::uint8_t* active) {
         if (x && !values.reference) {
-            product(L, b.data(), *x, true, pool, emit);
+            product(L, b.data(), *x, true, pool, emit, active);
             return;
         }
         if (x) spmv(L, b.data(), *x, L.r, true, pool);
@@ -690,7 +736,8 @@ struct Solver::Impl {
     }
 
     // Chebyshev smoothing of level l: x += S (b - A x); ``zero``: x is zero on entry (one product saved).
-    void smooth(Level& L, std::vector<double>& x, bool zero, Pool& pool, bool firstReady, double* rz) {
+    void smooth(Level& L, std::vector<double>& x, bool zero, Pool& pool, bool firstReady, double* rz,
+                const std::uint8_t* active = nullptr) {
         const double theta = (L.hi + L.lo) / 2., delta = (L.hi - L.lo) / 2., sigma = theta / delta;
         const double rho0 = 1. / sigma, rho1 = 1. / (2. * sigma - rho0);
         const double c1 = rho1 * rho0, c2 = 2. * rho1 / delta;
@@ -703,7 +750,7 @@ struct Solver::Impl {
                 L.r[3 * n + 2] = c;
             }
             first_increment(L, n, a, b, c, theta);
-        });
+        }, active);
         residual(L, zero ? L.b : L.r, &L.d, pool, [&](std::size_t n, double a, double b, double c) {
             const auto& m = L.dinv[n];
             const double z[3] = {m[0] * a + m[1] * b + m[2] * c, m[3] * a + m[4] * b + m[5] * c,
@@ -716,25 +763,27 @@ struct Solver::Impl {
             // Only the last fine smoother emits these PCG partials. They
             // are still reduced in node order after the product barrier.
             if (rz) rz[n] = L.b[3 * n] * x[3 * n] + L.b[3 * n + 1] * x[3 * n + 1] + L.b[3 * n + 2] * x[3 * n + 2];
-        });
+        }, active);
     }
 
     // z = V-cycle(level l) applied to levels[l].b, result in levels[l].x.
-    void vcycle(std::size_t l, Pool& pool, bool firstReady, double* rz = nullptr) {
+    void vcycle(std::size_t l, Pool& pool, bool firstReady, double* rz = nullptr,
+                const std::uint8_t* active = nullptr) {
         Level& L = levels[l];
         if (l + 1 == levels.size()) {
-            coarsest(L, pool);
+            coarsest(L, pool, active);
             return;
         }
         Level& C = levels[l + 1];
-        smooth(L, L.x, true, pool, firstReady, nullptr);
-        spmv(L, L.b.data(), L.x, L.r, true, pool);
+        smooth(L, L.x, true, pool, firstReady, nullptr, active);
+        spmv(L, L.b.data(), L.x, L.r, true, pool, active);
         // The terminal level uses a dense solve and has no smoother.
         const bool seedCoarse = firstReady && l + 2 < levels.size();
         const double theta = (C.hi + C.lo) / 2.;
         run_level(C, pool, ntasks(C.N, NODE_CHUNK), [&](std::size_t t) {
             const std::size_t end = std::min(C.N, (t + 1) * NODE_CHUNK);
             for (std::size_t c = t * NODE_CHUNK; c < end; ++c) {
+                if (active && !active[C.comp[c]]) continue;
                 double s0 = 0., s1 = 0., s2 = 0.;
                 for (auto k = L.rPtr[c]; k < L.rPtr[c + 1]; ++k) {
                     const std::size_t n = 3 * static_cast<std::size_t>(L.rCol[static_cast<std::size_t>(k)]);
@@ -745,11 +794,12 @@ struct Solver::Impl {
                 if (seedCoarse) first_increment(C, c, s0, s1, s2, theta);
             }
         });
-        vcycle(l + 1, pool, seedCoarse);
+        vcycle(l + 1, pool, seedCoarse, nullptr, active);
         const bool masked = l == 0 && !freeMask.empty();
         run_level(L, pool, ntasks(L.N, NODE_CHUNK), [&](std::size_t t) {
             const std::size_t end = std::min(L.N, (t + 1) * NODE_CHUNK);
             for (std::size_t n = t * NODE_CHUNK; n < end; ++n) {
+                if (active && !active[L.comp[n]]) continue;
                 double s0 = 0., s1 = 0., s2 = 0.;
                 for (auto k = L.pPtr[n]; k < L.pPtr[n + 1]; ++k) {
                     const std::size_t c = 3 * static_cast<std::size_t>(L.pCol[static_cast<std::size_t>(k)]);
@@ -762,12 +812,13 @@ struct Solver::Impl {
                 L.x[3 * n] += s0; L.x[3 * n + 1] += s1; L.x[3 * n + 2] += s2;
             }
         });
-        smooth(L, L.x, false, pool, false, rz);
+        smooth(L, L.x, false, pool, false, rz, active);
     }
 
-    void coarsest(Level& L, Pool& pool) {
+    void coarsest(Level& L, Pool& pool, const std::uint8_t* active = nullptr) {
         run_level(L, pool, L.dense.size(), [&](std::size_t c) {
             const auto& D = L.dense[c];
+            if (active && !active[L.comp[D.dofs.front() / 3]]) return;
             const std::size_t n = D.dofs.size();
             std::vector<double> scratch;
             const bool scalar = values.scalarKernels || values.reference;
@@ -945,6 +996,17 @@ struct Solver::Impl {
 
     // Level 1 from level 0: reference projections of the unrotated tangents rotated by the first child's rotation,
     // exact projections of the node terms, the rank terms and of every piece with a fixed dof.
+    void project_piece(const Level& F, std::size_t p, const Mat24& A, Mat24& Q) const {
+        // Do not skip a zero product if its other factor could be nonfinite
+        // (including overflow in the first pass). Both sums start at +0.
+        bool safe = !values.denseProjection && !values.reference && !values.scalarKernels;
+        for (double v : A) safe &= std::abs(v) <= std::numeric_limits<double>::max() / 8.;
+        if (!safe) return project(A, F.W[p], Q);
+        constexpr std::array run{project_child<0>, project_child<1>, project_child<2>, project_child<3>,
+                                 project_child<4>, project_child<5>, project_child<6>, project_child<7>};
+        run[color_of(F.elem[p])](A, Q);
+    }
+
     void galerkin1(Pool& pool) {
         Level& F = levels[0];
         Level& C = levels[1];
@@ -996,7 +1058,7 @@ struct Solver::Impl {
                     for (int a = 0; a < 24; ++a)
                         if (fixed[3 * static_cast<std::size_t>(F.pieces[p][static_cast<std::size_t>(a / 3)]) + static_cast<std::size_t>(a % 3)])
                             for (int b = 0; b < 24; ++b) E[static_cast<std::size_t>(24 * a + b)] = E[static_cast<std::size_t>(24 * b + a)] = 0.;
-                    project(E, F.W[p], Q);
+                    project_piece(F, p, E, Q);
                 }
                 for (auto k = F.qnPtr[q]; k < F.qnPtr[q + 1]; ++k) {
                     const auto n = static_cast<std::size_t>(F.qn[static_cast<std::size_t>(k)]);
@@ -1103,7 +1165,7 @@ struct Solver::Impl {
                 std::fill(Q.begin(), Q.end(), 0.);
                 for (auto k = F.grpPtr[q]; k < F.grpPtr[q + 1]; ++k) {
                     const auto p = static_cast<std::size_t>(F.grp[static_cast<std::size_t>(k)]);
-                    project(F.A[p], F.W[p], Q);
+                    project_piece(F, p, F.A[p], Q);
                 }
             }
         });
@@ -1799,6 +1861,11 @@ SolveReport Solver::solve(const std::vector<double>& b, std::vector<double>& x,
     if (milestoned)
         while (milestone < milestones->size() && !(out.initialResidual < (*milestones)[milestone])) ++milestone;
     double ask = restart && !predict ? falling * out.initialResidual : 0.;
+    // Coarsening, restriction and prolongation never join components. Once the
+    // unprojected PCG recurrence stops a component its step stays zero for the
+    // rest of this solve. No other component can read its scratch rows. Keep
+    // the full passes for coupled bodies, paired constraints and factor solves.
+    const std::uint8_t* live = fused && C > 1 && !I.values.allComponents ? active.data() : nullptr;
     const auto precondition = [&](std::vector<double>& sums) {
         if (I.factor) {
             if (I.values.synchronous && !I.local.changes.empty()) {
@@ -1813,7 +1880,7 @@ SolveReport Solver::solve(const std::vector<double>& b, std::vector<double>& x,
         // The V-cycle reads the fine RHS without modifying it.
         r.swap(L0.b);
         I.inCycle = true;
-        I.vcycle(0, pool, fused, fused ? nodePart : nullptr);
+        I.vcycle(0, pool, fused, fused ? nodePart : nullptr, live);
         I.inCycle = false;
         r.swap(L0.b);
         if (fused) reduce(sums);
@@ -1833,7 +1900,7 @@ SolveReport Solver::solve(const std::vector<double>& b, std::vector<double>& x,
                     q[3 * n + 1] = b1;
                     q[3 * n + 2] = c;
                     nodePart[n] = p[3 * n] * a + p[3 * n + 1] * b1 + p[3 * n + 2] * c;
-                });
+                }, live);
                 reduce(curv);
             }
             for (std::size_t c = 0; c < C; ++c) {
@@ -1859,7 +1926,8 @@ SolveReport Solver::solve(const std::vector<double>& b, std::vector<double>& x,
                         }
                     if (!I.values.reference)
                         nodePart[n] = r[3 * n] * r[3 * n] + r[3 * n + 1] * r[3 * n + 1] + r[3 * n + 2] * r[3 * n + 2];
-                    if (fused) Impl::first_increment(L0, n, r[3 * n], r[3 * n + 1], r[3 * n + 2], fineTheta);
+                    if (fused && (!live || live[comp[n]]))
+                        Impl::first_increment(L0, n, r[3 * n], r[3 * n + 1], r[3 * n + 2], fineTheta);
                 }
             });
             if (I.values.reference) comp_sums(r, r, rr);

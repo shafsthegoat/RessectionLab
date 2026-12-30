@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <stdexcept>
@@ -130,9 +131,29 @@ MaterialGrid::MaterialGrid(std::shared_ptr<const Scene> scene) : scene_(std::mov
     cells_ = ni_ * nj_ * nk_;
     const auto& m = *material_;
     rest_.assign(m.piaCells.size(), 0);
-    for (std::size_t i = 0; i < m.piaCells.size(); ++i)
+    bool searchMasks = false;
+    if (const char* paths = std::getenv("RESECTIONLAB_REFERENCE_PATHS")) {
+        std::string names = "," + std::string(paths) + ",";
+        names.erase(std::remove(names.begin(), names.end(), ' '), names.end());
+        searchMasks = names.find(",grid-search-masks,") != std::string::npos;
+        fullStrainViews_ = names.find(",cutting-full-strain-views,") != std::string::npos;
+        scanSamples_ = names.find(",grid-scan-samples,") != std::string::npos;
+    }
+    if (!searchMasks) maskPages_.resize((cells_ + 4095) / 4096);
+    for (std::size_t i = 0; i < m.piaCells.size(); ++i) {
         for (int s = 0; s < GRID_SAMPLES; ++s)
             if (m.piaValues[i * GRID_SAMPLES + s] > 0) rest_[i] |= std::uint64_t(1) << s;
+        if (searchMasks) continue;
+        const auto cell = m.piaCells[i];
+        auto& page = maskPages_[cell >> 12];
+        if (!page.pia) page.first = piaWords_.size();
+        const auto group = group_bit(cell);
+        if (!(page.pia & group)) {
+            page.pia |= group;
+            piaWords_.push_back({0, i});
+        }
+        piaWords_.back().bits |= std::uint64_t(1) << (cell & 63);
+    }
 
     for (const auto& entry : scene_->label_table())
         if (std::find(classes_.begin(), classes_.end(), entry.material) == classes_.end()) classes_.push_back(entry.material);
@@ -182,6 +203,7 @@ MaterialGrid::MaterialGrid(std::shared_ptr<const Scene> scene) : scene_(std::mov
         emptied_at_[emptied_[i]] = static_cast<std::uint32_t>(i);
         if (rest_mask(emptied_[i])) edits_[emptied_[i]] = 0;
     }
+    index_changes();
     removed_by_label_.assign(labels, 0);
     for (const auto& [label, count] : m.startRemovedByLabel) removed_by_label_[label] = count;
 }
@@ -190,14 +212,35 @@ std::array<std::int64_t, 3> MaterialGrid::index(std::int64_t cell) const {
     return {cell / (nj_ * nk_), (cell / nk_) % nj_, cell % nk_};
 }
 
+void MaterialGrid::index_changes() {
+    if (maskPages_.empty()) return;
+    for (auto& page : maskPages_) page.edits = page.owners = 0;
+    for (const auto& entry : edits_) maskPages_[entry.first >> 12].edits |= group_bit(entry.first);
+    for (const auto& entry : owners_) maskPages_[entry.first >> 12].owners |= group_bit(entry.first);
+}
+
+std::size_t MaterialGrid::pia_index(std::int64_t cell) const {
+    if (maskPages_.empty()) {
+        const auto& pia = material_->piaCells;
+        const auto at = std::lower_bound(pia.begin(), pia.end(), cell);
+        return at != pia.end() && *at == cell ? static_cast<std::size_t>(at - pia.begin()) : rest_.size();
+    }
+    const auto& page = maskPages_[cell >> 12];
+    const auto group = group_bit(cell);
+    if (!(page.pia & group)) return rest_.size();
+    const auto& word = piaWords_[page.first + popcount(page.pia & (group - 1))];
+    const auto bit = std::uint64_t(1) << (cell & 63);
+    return (word.bits & bit) ? word.first + popcount(word.bits & (bit - 1)) : rest_.size();
+}
+
 std::uint64_t MaterialGrid::rest_mask(std::int64_t cell) const {
     if (!label(cell)) return 0;
-    const auto& pia = material_->piaCells;
-    const auto at = std::lower_bound(pia.begin(), pia.end(), cell);
-    return at != pia.end() && *at == cell ? rest_[static_cast<std::size_t>(at - pia.begin())] : GRID_FULL;
+    const auto index = pia_index(cell);
+    return index == rest_.size() ? GRID_FULL : rest_[index];
 }
 
 std::uint64_t MaterialGrid::mask(std::int64_t cell) const {
+    if (!maskPages_.empty() && !(maskPages_[cell >> 12].edits & group_bit(cell))) return rest_mask(cell);
     const auto found = edits_.find(cell);
     return found != edits_.end() ? found->second : rest_mask(cell);
 }
@@ -222,10 +265,7 @@ std::uint32_t MaterialGrid::classes_mask(const std::vector<std::string>& names) 
 }
 
 Vec3 MaterialGrid::sample_centre(std::int64_t cell, int sub) const {
-    const auto ijk = index(cell);
-    const Vec3& o = offsets_[sub];
-    return scene_->to_ras({static_cast<double>(ijk[0]) + o.x, static_cast<double>(ijk[1]) + o.y,
-                           static_cast<double>(ijk[2]) + o.z});
+    return sample_centre_at(index(cell), sub);
 }
 
 std::array<std::int64_t, 6> MaterialGrid::index_box(Vec3 lo, Vec3 hi) const {
@@ -378,6 +418,7 @@ LabelCounts MaterialGrid::apply(std::vector<CellBits> edits) {
         }
         const auto next = current & ~take;
         edits_[cell] = next;
+        if (!maskPages_.empty()) maskPages_[cell >> 12].edits |= group_bit(cell);
         // A subsequent mask-only edit of a cell already carrying a distance
         // must also clear its field. Analytic edits lower this to their distance.
         auto held = fronts_.find(cell);
@@ -521,12 +562,15 @@ void MaterialGrid::set_owner(std::int64_t cell, std::uint32_t body) {
     if (!valid(cell)) throw std::invalid_argument("MATERIAL_EDIT_INVALID: cell");
     if (owner(cell) == body) return;
     begin_edit();
-    if (body) owners_[cell] = body;
-    else owners_.erase(cell);
+    if (body) {
+        owners_[cell] = body;
+        if (!maskPages_.empty()) maskPages_[cell >> 12].owners |= group_bit(cell);
+    } else owners_.erase(cell);  // other owners in this group may still need the bit
     touch(cell);
 }
 
 std::uint32_t MaterialGrid::owner(std::int64_t cell) const {
+    if (!maskPages_.empty() && (!valid(cell) || !(maskPages_[cell >> 12].owners & group_bit(cell)))) return 0;
     const auto found = owners_.find(cell);
     return found == owners_.end() ? 0u : found->second;
 }
@@ -760,6 +804,7 @@ void MaterialGrid::load(Reader& r, std::uint32_t version) {
     emptied_at_ = std::move(emptied_at);
     removed_by_label_ = std::move(by_label);
     owners_ = std::move(owners);
+    index_changes();
 }
 
 void MaterialGrid::reset_derived() {
@@ -830,7 +875,6 @@ std::vector<std::int64_t> MaterialGrid::wall_keys() const {
 }
 
 void MaterialGrid::wall_rows(const std::int64_t* cells, std::size_t count, std::uint32_t* out) const {
-    const auto& pia = material_->piaCells;
     for (std::size_t row = 0; row < count; ++row) {
         const auto cell = cells[row];
         std::uint32_t* w = out + row * WALL_WIDTH;
@@ -854,9 +898,9 @@ void MaterialGrid::wall_rows(const std::int64_t* cells, std::size_t count, std::
             w[1] = static_cast<std::uint32_t>(m);
             w[2] = static_cast<std::uint32_t>(m >> 32);
         }
-        const auto at = std::lower_bound(pia.begin(), pia.end(), cell);
-        if (at != pia.end() && *at == cell) {
-            const std::int8_t* v = material_->piaValues.data() + (at - pia.begin()) * GRID_SAMPLES;
+        const auto at = pia_index(cell);
+        if (at != rest_.size()) {
+            const std::int8_t* v = material_->piaValues.data() + at * GRID_SAMPLES;
             pack_samples(w + 3, v);
         } else {
             w[0] |= WALL_NO_PIA;

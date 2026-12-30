@@ -707,6 +707,30 @@ def test_publication_coalesces_rows_per_key_and_keeps_a_pending_full():
         held.upsert('wall', 'f64', [1], [[0., 0.]])
 
 
+@pytest.mark.parametrize('full', [False, True])
+def test_publication_repeated_keys_and_erases_match_the_row_merge(monkeypatch, full):
+    def run(flags):
+        monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', flags)
+        held, tick = native.Publication(), native.Publication()
+        writer = tick.replace if full else tick.upsert
+        writer('surface', 'f64', [1, 4, 7], [[1.], [2.], [3.]], 1)
+        tick.erase('surface', 'f64', 1, [0, 3, 9], 2)
+        held.merge(tick)
+        assert tick.take() == []
+        tick.upsert('surface', 'f64', [1, 4, 7], [[-0.], [6.], [7.]], 3)
+        held.merge(tick)
+        tick.erase('surface', 'f64', 1, [4, 8], 4)
+        tick.upsert('surface', 'f64', [3], [[5.]], 5)
+        held.merge(tick)
+        (row,) = held.take()
+        assert row['full'] == full and row['revision'] == 5
+        assert row['keys'].tolist() == [1, 3, 7]
+        assert row['deleted'].tolist() == ([] if full else [0, 4, 8, 9])
+        return tuple(row[key].tobytes() for key in ('keys', 'rows', 'deleted'))
+
+    assert run('') == run('publication-copy-rows')
+
+
 def test_a_runner_without_families_publishes_no_fields():
     runner = native.Runner(_scene(), real_time=False)
     runner.step(3)

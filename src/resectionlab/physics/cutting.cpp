@@ -11,6 +11,7 @@
 
 #include "contact.hpp"
 #include "grasp.hpp"
+#include "pool.hpp"
 #include "rigid.hpp"
 #include "soft.hpp"
 #include "tools.hpp"
@@ -238,13 +239,16 @@ Cutting::Cutting(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) 
         fineBuckets_ = names.find(",cutting-fine-buckets,") != std::string::npos;
         kerfRescan_ = names.find(",cutting-kerf-rescan,") != std::string::npos;
         wholeGather_ = names.find(",cutting-whole-gather,") != std::string::npos;
+        serialGather_ = names.find(",cutting-serial-gather,") != std::string::npos;
         serialFront_ = names.find(",cutting-serial-front,") != std::string::npos;
+        fullStrainViews_ = names.find(",cutting-full-strain-views,") != std::string::npos;
         perRowPuncture_ = names.find(",cutting-per-row-puncture,") != std::string::npos;
         fullBridgeFlood_ = names.find(",bridge-full-flood,") != std::string::npos;
         thermal_.streamHeat = names.find(",cutting-stream-heat,") != std::string::npos ||
                               names.find(",cutting-scan-heat,") != std::string::npos;
         thermal_.mapHeat = names.find(",cutting-map-heat,") != std::string::npos;
         thermal_.scanFaces = names.find(",cutting-scan-heat,") != std::string::npos;
+        thermal_.fullBox = names.find(",cutting-full-box,") != std::string::npos;
         thermal_.mapRows = names.find(",cutting-map-rows,") != std::string::npos;
         thermal_.refitDeposits = names.find(",cutting-refit-deposits,") != std::string::npos;
     }
@@ -468,6 +472,7 @@ void Cutting::load(Reader& r, std::uint32_t version) {
     thermal.mapHeat = thermal_.mapHeat;   // an execution choice of this world, not archived
     thermal.scanFaces = thermal_.scanFaces;
     thermal.mapRows = thermal_.mapRows;
+    thermal.fullBox = thermal_.fullBox;
     thermal.refitDeposits = thermal_.refitDeposits;
     thermal.wetRate = thermal_.wetRate;   // scene-derived (LIQUID COOLING), not archived
     thermal_ = std::move(thermal);
@@ -586,24 +591,61 @@ std::vector<Cutting::Point> Cutting::gather(World& world, const std::vector<std:
             }
         }
     std::vector<Point> out;
-    std::vector<std::vector<std::size_t>> softIndex(gids.size());
-    std::vector<std::vector<Vec3>> softRest(gids.size());
-    for (std::size_t n = 0; n < cells.size(); ++n) {
-        const auto bits = grid.mask(cells[n]);
-        for (int sub = 0; sub < GRID_SAMPLES; ++sub) {
-            if (!(bits >> sub & 1u)) continue;
-            const Vec3 p = grid.sample_centre(cells[n], sub);
-            if (regionOf[n] >= 0) {
-                softIndex[static_cast<std::size_t>(regionOf[n])].push_back(out.size());
-                softRest[static_cast<std::size_t>(regionOf[n])].push_back(p);
-            }
-            out.push_back({cells[n], sub, p, regionOf[n] >= 0});
+    if (!serialGather_) {
+        // A cell owns a disjoint output interval. A prefix sum fixes the
+        // original (cell, sub-sample) order regardless of task completion.
+        struct Slice { std::uint64_t mask; std::size_t start; };
+        std::vector<Slice> slices;
+        slices.reserve(cells.size());
+        std::size_t count = 0;
+        for (auto cell : cells) {
+            const auto mask = grid.mask(cell);
+            slices.push_back({mask, count});
+            count += __builtin_popcountll(mask);
         }
-    }
-    for (std::size_t r = 0; r < softIndex.size(); ++r) {
-        if (softIndex[r].empty()) continue;
-        const auto deformed = soft->deformed(static_cast<int>(r), softRest[r]);
-        for (std::size_t i = 0; i < softIndex[r].size(); ++i) out[softIndex[r][i]].p = deformed[i];
+        out.resize(count);
+        constexpr std::size_t chunk = 8;
+        const auto gatherCells = [&](std::size_t task) {
+            Vec3 row[GRID_SAMPLES];
+            const auto end = std::min(cells.size(), (task + 1) * chunk);
+            for (auto n = task * chunk; n < end; ++n) {
+                const auto ijk = grid.index(cells[n]);
+                const auto r = regionOf[n];
+                auto at = slices[n].start;
+                for (auto bits = slices[n].mask; bits; bits &= bits - 1) {
+                    const int sub = __builtin_ctzll(bits);
+                    const auto rest = grid.sample_centre_at(ijk, sub);
+                    if (r >= 0) row[at - slices[n].start] = rest;
+                    out[at++] = {cells[n], sub, rest, r >= 0};
+                }
+                if (r < 0) continue;
+                soft->deform_into(r, row, row, at - slices[n].start);
+                for (auto i = slices[n].start; i < at; ++i) out[i].p = row[i - slices[n].start];
+            }
+        };
+        const auto tasks = (cells.size() + chunk - 1) / chunk;
+        if (soft && tasks > 1) soft->pool().run(tasks, gatherCells);
+        else for (std::size_t t = 0; t < tasks; ++t) gatherCells(t);
+    } else {
+        std::vector<std::vector<std::size_t>> softIndex(gids.size());
+        std::vector<std::vector<Vec3>> softRest(gids.size());
+        for (std::size_t n = 0; n < cells.size(); ++n) {
+            const auto bits = grid.mask(cells[n]);
+            for (int sub = 0; sub < GRID_SAMPLES; ++sub) {
+                if (!(bits >> sub & 1u)) continue;
+                const Vec3 p = grid.sample_centre(cells[n], sub);
+                if (regionOf[n] >= 0) {
+                    softIndex[static_cast<std::size_t>(regionOf[n])].push_back(out.size());
+                    softRest[static_cast<std::size_t>(regionOf[n])].push_back(p);
+                }
+                out.push_back({cells[n], sub, p, regionOf[n] >= 0});
+            }
+        }
+        for (std::size_t r = 0; r < softIndex.size(); ++r) {
+            if (softIndex[r].empty()) continue;
+            const auto deformed = soft->deformed(static_cast<int>(r), softRest[r]);
+            for (std::size_t i = 0; i < softIndex[r].size(); ++i) out[softIndex[r][i]].p = deformed[i];
+        }
     }
     if (smooth)
         for (auto& p : out) p.p = p.p + smooth->shift(grid, p.cell, p.sub);
@@ -2404,7 +2446,10 @@ void Cutting::failure(World& world) {
         under.erase(std::unique(under.begin(), under.end()), under.end());
         if (under.empty()) continue;
         // S8: only the pieces under a row are read below (``cutting-all-strains``: every piece, as before).
-        auto strains = soft->strains(region, allStrains_ ? nullptr : &under);
+        const bool compact = !allStrains_ && !fullStrainViews_;
+        std::vector<Soft::StrainPiece> selected;
+        auto strains = soft->strains(region, allStrains_ ? nullptr : &under, compact ? &selected : nullptr);
+        const auto piece_index = [&](std::size_t p) { return compact ? selected[p].index : p; };
         std::vector<Vec3> origins(strains.size());
         if (revision_ >= 6) {
             // A small indenter bends a piece. Opposite stretches can cancel in the centre
@@ -2415,25 +2460,26 @@ void Cutting::failure(World& world) {
                 for (int j = 0; j < 3; ++j) edges[3*i+j] = scene_->affine()[4*i+j] * s;
             auto ref = hex8::make_reference(edges);
             const auto& field = soft->field(region);
-            const auto pieces = soft->pieces(region);
+            const auto pieces = compact ? std::vector<Soft::PieceView>{} : soft->pieces(region);
             const auto* grip = revision_ >= 8 ? world.find<Grasp>() : nullptr;
             // The quadrature points are the corners scaled about the centre by 1/sqrt(3).
             const int lo = static_cast<int>(.5 * GRID_N * s * (1. - 1. / std::sqrt(3.)));
             const int hi = GRID_N * s - 1 - lo;
-            for (std::size_t p = 0; p < pieces.size(); ++p) {
+            for (std::size_t p = 0; p < strains.size(); ++p) {
                 auto& e = strains[p];
-                if (!std::binary_search(under.begin(), under.end(), e.gid)) continue;
+                if (!compact && !std::binary_search(under.begin(), under.end(), e.gid)) continue;
                 // A distributed hold already has a tensile gauge in Grasp. Use that
                 // same centre strain for damage, not a second point-indenter test.
                 if (grip && grip->loaded(region, e.gid)) continue;
                 const bool local = indent.count(e.gid);
                 double u[24];
+                const auto& nodes = compact ? selected[p].nodes : pieces[p].nodes;
                 for (int i = 0; i < 8; ++i)
-                    std::copy_n(field.data() + 3 * pieces[p].nodes[i], 3, u + 3*i);
+                    std::copy_n(field.data() + 3 * nodes[i], 3, u + 3*i);
                 for (int point = 0; point < 8; ++point) {
                     // Virtual corners extend the interpolation through a cut or beyond
                     // the pia. An extrapolated maximum there cannot initiate a tear.
-                    if (local && !soft->contains_sample(region, p, point & 4 ? hi : lo,
+                    if (local && !soft->contains_sample(region, piece_index(p), point & 4 ? hi : lo,
                                                          point & 2 ? hi : lo, point & 1 ? hi : lo)) continue;
                     ref.div = ref.gauss[point];
                     const auto strain = hex8::strain(ref, hex8::rotation(ref, u), u);
@@ -2475,7 +2521,7 @@ void Cutting::failure(World& world) {
                         for (int sub = 0; sub < GRID_SAMPLES; ++sub) {
                             if (!(bits >> sub & 1u) ||
                                 std::fabs(dot(grid.sample_centre(cell, sub) - centre, n)) > .5 * hs + 1e-9) continue;
-                            if (local && !soft->contains_sample(region, p, (i - ea*s)*GRID_N + (sub >> 4),
+                            if (local && !soft->contains_sample(region, piece_index(p), (i - ea*s)*GRID_N + (sub >> 4),
                                 (j - eb*s)*GRID_N + ((sub >> 2) & 3), (k - ec*s)*GRID_N + (sub & 3))) continue;
                             torn.emplace_back(cell, sub);
                         }

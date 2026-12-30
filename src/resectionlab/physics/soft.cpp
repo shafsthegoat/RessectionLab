@@ -15,6 +15,7 @@
 #include <utility>
 
 #include "archive.hpp"
+#include "wall_table.hpp"
 #include "attach.hpp"
 #include "contact.hpp"
 #include "grasp.hpp"
@@ -185,6 +186,8 @@ struct Soft::Impl {
         bool declared = false, automatic = false;
         Vec3 centre, half;
         std::vector<Piece> pieces;           // canonical (gid, anchor)
+        wall::Table<std::uint64_t> groupByElement{};
+        std::vector<std::pair<std::int32_t, std::int32_t>> pieceGroups;
         std::vector<std::int64_t> nodeLattice;
         std::vector<std::int64_t> nodeRep;   // the lowest slot (piece * 8 + corner) of the node
         std::vector<double> u, v;            // 3 per node
@@ -270,6 +273,8 @@ struct Soft::Impl {
         std::vector<std::int64_t> defCell;      // ascending
         std::vector<Embedding> defEmb;
         // published (never state)
+        bool publishedBasis = false;   // current embedding and node numbering were last published together
+        std::vector<double> publishedField;
         std::vector<std::int64_t> pubPialKeys;
         std::vector<std::array<std::uint32_t, 4>> pubPialRows;
         std::vector<std::int64_t> pubDefKeys;
@@ -293,7 +298,7 @@ struct Soft::Impl {
     std::shared_ptr<const Scene> scene;
     std::vector<Region> regions;
     bool traceContacts = false;
-    bool publicationMap = false;
+    bool publicationMap = false, reprojectFields = false;
     static constexpr std::size_t HISTORY = 4;
     static constexpr std::size_t PIECE_CHUNK = 64;   // pieces per task (fixed: never derived from the worker count)
     static constexpr std::size_t ANATOMY_CHUNK = 16;
@@ -494,19 +499,29 @@ Soft::Soft(std::shared_ptr<const Scene> scene, const MaterialGrid* grid)
         impl_->anatomyRings = names.find(",soft-anatomy-rings,") != std::string::npos;
         impl_->rebuildNecks = names.find(",soft-rebuild-necks,") != std::string::npos;
         impl_->serialAnatomy = names.find(",soft-serial-anatomy,") != std::string::npos;
+        impl_->coverCells = names.find(",soft-cover-cells,") != std::string::npos;
+        impl_->sizeOrder = names.find(",soft-size-order,") != std::string::npos;
         impl_->serialRegions = names.find(",soft-serial-regions,") != std::string::npos;
         impl_->restoreScanOnly = names.find(",soft-restore-scan-only,") != std::string::npos;
         impl_->fullRebuild = names.find(",soft-full-rebuild,") != std::string::npos;
         impl_->serialCoarseProducts = names.find(",soft-serial-coarse-products,") != std::string::npos;
+        impl_->singleBlocks = names.find(",soft-single-blocks,") != std::string::npos;
+        impl_->allComponents = names.find(",soft-all-components,") != std::string::npos;
         impl_->separatePasses = names.find(",soft-cycle-passes,") != std::string::npos;
+        impl_->denseProjection = names.find(",soft-dense-projection,") != std::string::npos;
         impl_->scalarKernels = names.find(",soft-scalar-kernels,") != std::string::npos;
         impl_->serialRanks = names.find(",soft-serial-ranks,") != std::string::npos;
         impl_->singleGramSchmidt = names.find(",soft-single-gram-schmidt,") != std::string::npos;
+        impl_->reprojectFields = names.find(",soft-reproject-fields,") != std::string::npos;
         impl_->publicationMap = names.find(",soft-publication-map,") != std::string::npos;
         impl_->wakeRows = names.find(",soft-wake-rows,") != std::string::npos;
         impl_->rowsAct = names.find(",soft-unheld-rest,") == std::string::npos && !impl_->wakeRows;
         impl_->unrelaxedSettle = names.find(",soft-unrelaxed-settle,") != std::string::npos;
         impl_->auditResidual = names.find(",soft-audit-residual,") != std::string::npos;
+        impl_->copyPoints = names.find(",soft-copy-points,") != std::string::npos;
+        impl_->faceSearch = names.find(",soft-face-search,") != std::string::npos;
+        impl_->repeatRanges = names.find(",soft-repeat-ranges,") != std::string::npos;
+        impl_->searchElements = impl_->repeatRanges || names.find(",soft-search-elements,") != std::string::npos;
         impl_->searchSinglePiece = names.find(",soft-search-single-piece,") != std::string::npos;
         impl_->exactRounds2 = names.find(",soft-solver2-exact-rounds,") != std::string::npos;
         impl_->doubleCycle2 = names.find(",soft-solver2-double-cycle,") != std::string::npos;
@@ -1096,8 +1111,8 @@ void Soft::after_hands(World& world, double dt) {
         impl_->step(R, dt, params_, g);
         impl_->finish_anatomy(R, external);
     };
-    // Such regions are solved at the same time: the largest on its own threads, the others in turn on two more. Only
-    // the first may have been edited: fragments that a later one frees could be what an earlier one rests against.
+    // Solve independent regions together. Only the first may have been edited:
+    // fragments a later region frees could be what an earlier one rests against.
     std::vector<std::uint8_t> solvedHere(impl_->regions.size(), 0);
     bool together = !paired && !coupled && params_.couplingRevision == 1 && impl_->rowsAct && !impl_->serialRegions &&
                     impl_->launch->workers() > 1;
@@ -1116,7 +1131,20 @@ void Soft::after_hands(World& world, double dt) {
             if (!R.pieces.empty() && !(stays(R, flags.back()) && undisturbed(R))) busy.push_back(&R);
         }
         if (together && busy.size() > 1) {
-            std::stable_sort(busy.begin(), busy.end(), [](auto* a, auto* b) { return a->elements > b->elements; });
+            // A small sheet can take many more iterations than a large volume.
+            // Give the wider lane to the most work, estimated from the previous
+            // solve. Per round the pass count is the longest component's, not
+            // their sum. Allow for setup and for regions waking without history.
+            // This only selects the pool: identical fixed chunks and reductions
+            // also cover a cold restore, where the reports can be empty.
+            const auto work = [](const Impl::Region& R) {
+                const auto& rounds = R.report.roundIterations;
+                return R.nodeLattice.size() * std::accumulate(rounds.begin(), rounds.end(), 8.);
+            };
+            std::stable_sort(busy.begin(), busy.end(), [&](auto* a, auto* b) {
+                if (impl_->sizeOrder) return a->elements > b->elements;
+                return work(*a) > work(*b);
+            });
             std::exception_ptr failed[2];
             for (auto* R : busy) R->lane = (R == busy[0] ? impl_->large : impl_->small).get();
             impl_->launch->run(2, [&](std::size_t t) {

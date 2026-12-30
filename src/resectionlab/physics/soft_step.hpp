@@ -584,8 +584,11 @@
                 values.reference = fullRebuild;
                 if (auditResidual) values.stats=&rep.factor;
                 values.serialCoarseProducts = serialCoarseProducts;
+                values.denseProjection = denseProjection;
                 values.scalarKernels = scalarKernels;
                 values.serialRanks = serialRanks;
+                values.singleBlocks = singleBlocks;
+                values.allComponents = allComponents;
                 values.separatePasses = separatePasses;
                 values.powerBounds = powerBounds;
                 values.singleGramSchmidt = singleGramSchmidt;

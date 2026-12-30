@@ -856,7 +856,8 @@ def test_attachment_flood_rows_match_the_reference_path(monkeypatch, below):
         world.tick()
         return [held, torn, sample(world, 3)]
 
-    assert trace('') == trace('attach-materialize-supported')
+    expected = trace('attach-hash-window,attach-repeat-faces,attach-materialize-supported')
+    assert trace('') == trace('attach-hash-window') == trace('attach-repeat-faces') == expected
 
 
 def test_an_island_on_dura_rests_and_is_state():

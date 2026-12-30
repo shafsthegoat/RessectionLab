@@ -270,6 +270,8 @@ private:
     std::map<std::uint16_t, std::int64_t> aspirated_;
     // derived
     bool checkedValid_ = false;
+    bool hashWindow_ = false;    // build the local support window through a set of cells
+    bool repeatFaces_ = false;   // look up support and closed faces on each sample
     bool hashFlood_ = false;     // RESECTIONLAB_REFERENCE_PATHS=attach-hash-flood: global floods with per-sample lookups (before S9)
     bool sampleFlood_ = false;   // RESECTIONLAB_REFERENCE_PATHS=attach-sample-flood: the local flood sample by sample (before S5)
     bool materializeSupported_ = false;  // RESECTIONLAB_REFERENCE_PATHS=attach-materialize-supported

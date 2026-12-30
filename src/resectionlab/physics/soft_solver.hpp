@@ -96,7 +96,10 @@ struct Values {
     bool powerBounds = false;  // reference: six power steps from a fixed start
     bool reference = false;   // separate sparse products and row updates for differential tests
     bool serialCoarseProducts = false;  // S5 sparse product scheduling
+    bool singleBlocks = false;  // dispatch each nonzero-balanced block separately
+    bool allComponents = false;  // keep evaluating converged components in the V-cycle
     bool separatePasses = false;  // separate smoother and reduction passes, original warm start
+    bool denseProjection = false; // multiply every entry of the trilinear transfer matrix
     bool scalarKernels = false;   // differential path for sparse products, component reductions and coarse solves
     bool serialRanks = false;     // ordered serial fine and coarse constraint assembly
     bool singleGramSchmidt = false;   // reference: the warm start's former single Gram-Schmidt pass
