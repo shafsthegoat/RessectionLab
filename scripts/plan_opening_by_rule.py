@@ -425,7 +425,14 @@ def evaluate(host, axis, radius, pilot, **grid):
     frame = TableFrame(scene)
     table = TableScene(scene, frame)
     check_pilot_sweep(table)
-    course = anatomical_course(table, kerf_radius(built[2]))
+    try:
+        course = anatomical_course(table, kerf_radius(built[2]))
+    except ValueError as error:
+        if grid.get('surface_revision', 1) == 1:
+            raise
+        # The dura lies against the bone: no guarded path is clear of it until the operation frees it.
+        built[2]['kerfCourseRefusal'] = str(error)
+        return built, 0, None
     built[2]['kerfCourseRadiusMm'] = math.hypot(*course[-1][:2])
     return built, len(course), [frame.ras_point(point) for point in course]
 
@@ -541,7 +548,7 @@ def write_opening(directory, built, host, provenance):
 
 
 def choose_scalp_hinge(host, roles, axis, radius, pilot, reach, dural_margin, rule_meta, *, check=lambda: None,
-                       log=lambda message: None):
+                       log=lambda message: None, **anatomy):
     """The scalp hinge of an intact opening by rule: bearings ranked low side first (``scalp_hinge_azimuths``), each
     built and its whole fold, attached to the retaining-stay angle, tested by the engine's carried-body check
     (``fold_sweep_refusal``) before anything is written. The first admitted bearing is kept; every candidate is
@@ -556,7 +563,8 @@ def choose_scalp_hinge(host, roles, axis, radius, pilot, reach, dural_margin, ru
         row = {'rank': rank, **row}
         try:
             _, scene, _ = _intact_build(host, axis, radius, pilot, above_mm=reach, dural_margin_mm=dural_margin,
-                                        intact_opening=dict(rule_meta), scalp_hinge_azimuth_deg=row['azimuthDeg'])
+                                        intact_opening=dict(rule_meta), scalp_hinge_azimuth_deg=row['azimuthDeg'],
+                                        **anatomy)
             refusal = fold_sweep_refusal(SurgicalEngine(scene), 'scalp', math.radians(REFLECTED_DEG))
         except ValueError as error:
             refusal = (str(error), None)
@@ -582,12 +590,23 @@ def choose_scalp_hinge(host, roles, axis, radius, pilot, reach, dural_margin, ru
 
 
 def plan_intact_opening(host_path, directory, prepared_rule, *, check=lambda: None,
-                        log=lambda message: print(message, flush=True)):
+                        log=lambda message: print(message, flush=True), vein_estimate=None,
+                        surface_revision=1, brain_surface=None, scalp_layers=False):
     """Author the attached opening of a prepared rule's corridor on the intact head; perform nothing.
 
     The axis, bone radius and dural margin are those the prepared rule chose, on the prepared start's working grid.
     Pilot bearings are ranked as in the burr route and the first whose pilot sweep and guarded kerf course pass is
     kept. The case is marked ``intact_opening_planned`` with the rule and ranks (``assumed-research``).
+
+    ``vein_estimate`` is the path of a ``resectionlab.vein-estimate.v1`` file for this host; its branches join the
+    scene as estimated veins before any of those checks, so the plan is checked with them in place.
+
+    ``surface_revision=2`` builds the corrected surfaces (``surgical_brain_surface``), with the brain edge read on the
+    scan from ``brain_surface`` when given. There the dura lies against the bone, so a guarded kerf path is published
+    only if one is clear of it; otherwise the row records why not (``kerfCourseRefusal``).
+
+    ``scalp_layers`` (part of surface revision 2) leaves the scalp on the bone and labels its two inner cells as assumed
+    loose areolar tissue and pericranium (``surgical_scalp_layers``) instead of emptying a plane under the flap.
     """
     from host_rehearsal_actions import OPENING_RULE_SCHEMA
     from resectionlab.imaging import load_case
@@ -602,6 +621,17 @@ def plan_intact_opening(host_path, directory, prepared_rule, *, check=lambda: No
     chosen = prior.get('chosen')
     if not chosen or prior.get('hostCaseHash') != host.semantic_hash:
         raise ValueError('--intact-from-rule requires a chosen opening from the same host')
+    if vein_estimate is not None:
+        from resectionlab.surgical_vein_estimate import load
+        vein_estimate = load(vein_estimate, host_case_hash=host.semantic_hash)
+    if brain_surface is not None:
+        from resectionlab.surgical_brain_surface import load as load_surface
+        brain_surface = load_surface(brain_surface, host_case_hash=host.semantic_hash)
+    anatomy = {'vein_estimate': vein_estimate}
+    if surface_revision != 1:
+        anatomy.update(surface_revision=surface_revision, brain_surface=brain_surface)
+    if scalp_layers:
+        anatomy.update(scalp_layers=True)
     axis = unit(chosen['outwardRasUnit'])
     radius = float(chosen['boneRadiusMm'])
     dural_margin = float(chosen.get('duralMarginMm', 7.))
@@ -619,7 +649,7 @@ def plan_intact_opening(host_path, directory, prepared_rule, *, check=lambda: No
     receipt = directory / 'opening-rule.json'
     pilots = pilot_bearings(host, roles, axis, radius)
     scalp_flap = choose_scalp_hinge(host, roles, axis, radius, pilots[0][2] if pilots else 0., reach, dural_margin,
-                                    rule_meta, check=check, log=log)
+                                    rule_meta, check=check, log=log, **anatomy)
     record['scalpFlap'] = scalp_flap
     receipt.write_text(json.dumps(record, indent=1) + '\n')
     if scalp_flap['hingeAzimuthDeg'] is None:
@@ -636,15 +666,15 @@ def plan_intact_opening(host_path, directory, prepared_rule, *, check=lambda: No
         try:
             built, count, course = evaluate(host, axis, radius, pilot, above_mm=reach, dural_margin_mm=dural_margin,
                                             intact_opening={**rule_meta, 'pilotRank': len(tried)},
-                                            scalp_hinge_azimuth_deg=hinge_azimuth, dural_fold_search=True)
+                                            scalp_hinge_azimuth_deg=hinge_azimuth, dural_fold_search=True, **anatomy)
             # The same build again, now publishing the guarded kerf course the first build planned (the course
             # needs the scene; the case's metadata is fixed when it is built).
             built, count, _ = evaluate(host, axis, radius, pilot, above_mm=reach, dural_margin_mm=dural_margin,
                                        intact_opening={**rule_meta, 'pilotRank': len(tried),
-                                                       'guardedKerfCourseRasMm': course},
-                                       scalp_hinge_azimuth_deg=hinge_azimuth, dural_fold_search=True)
+                                                       **({'guardedKerfCourseRasMm': course} if course else {})},
+                                       scalp_hinge_azimuth_deg=hinge_azimuth, dural_fold_search=True, **anatomy)
             row.update(status='feasible', kerfPoints=count, workingGridShape=list(built[1].shape),
-                       kerfCourseRadiusMm=built[2]['kerfCourseRadiusMm'])
+                       **{key: built[2][key] for key in ('kerfCourseRadiusMm', 'kerfCourseRefusal') if key in built[2]})
         except ValueError as error:
             built = None
             row.update(status='refused', reason=str(error))
@@ -688,10 +718,27 @@ def main():
                         help='With --prepared-exposure: keep the chosen axis from an existing opening-rule.json and try its radius ladder')
     parser.add_argument('--intact-from-rule', type=Path,
                         help='Author the attached (unopened) opening of a prepared opening-rule.json on the same host')
+    parser.add_argument('--vein-estimate', type=Path,
+                        help='With --intact-from-rule: cortical veins traced on the scan (resectionlab.vein-estimate.v1)')
+    parser.add_argument('--surface-revision', type=int, choices=(1, 2, 3, 4), default=1,
+                        help='With --intact-from-rule: 2 lays the assumed dura against the bone over the whole head '
+                             'and strips no epidural plane in advance; 3 also lifts the pia with the brain, which changes contact; 4 extracts '
+                             'that pia anew and evens out the raise')
+    parser.add_argument('--brain-surface', type=Path,
+                        help='With --surface-revision 2 or later: the brain edge read on the scan (resectionlab.brain-surface-estimate.v1)')
+    parser.add_argument('--scalp-layers', action='store_true',
+                        help='With --intact-from-rule: label loose areolar tissue and pericranium (assumed) and elevate no '
+                             'subgaleal plane in advance; part of --surface-revision 2')
     args = parser.parse_args()
+    if args.intact_from_rule is None and (args.vein_estimate is not None or args.surface_revision != 1 or args.scalp_layers):
+        parser.error('--vein-estimate, --surface-revision and --scalp-layers require --intact-from-rule')
+    if args.brain_surface is not None and args.surface_revision < 2:
+        parser.error('--brain-surface requires --surface-revision 2 or later')
     try:
         if args.intact_from_rule is not None:
-            plan_intact_opening(args.host, args.directory, args.intact_from_rule)
+            plan_intact_opening(args.host, args.directory, args.intact_from_rule, vein_estimate=args.vein_estimate,
+                                surface_revision=args.surface_revision, brain_surface=args.brain_surface,
+                                scalp_layers=args.scalp_layers)
             return
         plan_opening(args)
     except ValueError as error:

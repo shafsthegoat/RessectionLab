@@ -359,6 +359,10 @@ def prepare(engine, action, check):
         # request's integer type. The resident actor would store a double.
         detach(engine)
         return NotImplemented
+    # Only the Python actor validates the declared opening and seals the start.
+    if 'startEditsV1' in engine.state or (isinstance(action, dict) and 'startEdits' in action):
+        detach(engine)
+        return NotImplemented
     # The resident actor predates clinician assessments. Use one reference
     # contract for recording them and rejecting malformed/nonoperative requests.
     if isinstance(action, dict) and (action.get('operation') in ('assessResection', 'assessClosure')

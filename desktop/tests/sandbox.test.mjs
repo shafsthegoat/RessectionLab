@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
-import {isSandboxStart,plainReason,plannedOpeningSite,sandboxEntryWorld,sandboxStartInfo,sandboxWorldOptions,workingPoint,keepEngineFault,matchesResetBaseline,retryAfterEngineExit,sandboxEngineStopped,SandboxLifecycle,sandboxBaselineOf,sandboxHotkey,sandboxStatus,sandboxWorld,withinMs} from '../src/sandbox.ts';
+import {PREPARED_FIELD_OPENING,isSandboxStart,plainReason,preparedFieldNotice,startEditsOf,plannedOpeningSite,sandboxEntryWorld,sandboxStartInfo,sandboxWorldOptions,workingPoint,keepEngineFault,matchesResetBaseline,retryAfterEngineExit,sandboxEngineStopped,SandboxLifecycle,sandboxBaselineOf,sandboxHotkey,sandboxStatus,sandboxWorld,withinMs} from '../src/sandbox.ts';
 
 const world=patch=>sandboxWorld({hasCase:true,viewingPrepared:false,studyBound:false,opening:false,notCached:false,savedPackage:false,...patch});
 
@@ -292,6 +292,21 @@ test('both starts are Sandbox starts; an intact head names what is planned and n
   assert.equal(sandboxStartInfo({}),null);
 });
 
+test('a prepared field declared on an intact start never reads as an intact head or as surgery',()=>{
+  const edits=startEditsOf({startEdits:{revision:1,solids:3,digest:'sha256:1'}});
+  assert.equal(startEditsOf({}),null);assert.equal(startEditsOf(undefined),null);
+  for(const plan of [true,false]){
+    const info=sandboxStartInfo(intactMetadata,plan,edits);
+    assert.equal(info.kind,'prepared');assert.equal(info.declared,true);
+    assert.match(info.label,/^Prepared exposure/);assert.match(info.planLine,/Straight box edges, no scalp flap\. Not an operated opening\./);
+    assert.doesNotMatch(info.label+' '+info.planLine,/intact|planned/i);
+  }
+  assert.equal(sandboxStartInfo(intactMetadata,true,null).kind,'intact');
+  assert.equal(preparedFieldNotice(edits,true),PREPARED_FIELD_OPENING);
+  assert.match(preparedFieldNotice(edits,false),/only in the Sandbox/);
+  assert.equal(preparedFieldNotice(null,true),undefined);
+});
+
 test('the World switch is offered only with a sibling, intact first, and entering opens the intact world',()=>{
   assert.deepEqual(sandboxWorldOptions('prepared',[]),[]);
   assert.deepEqual(sandboxWorldOptions(null,['intact']),[]);
@@ -334,6 +349,11 @@ test('sibling Sandbox worlds are found through their receipts beside the open st
   assert.equal(found.current,'prepared');assert.deepEqual(found.siblings.map(s=>[s.world,s.path.slice(root.length+1)]),[['intact',join('ptnt1-intact','intact-start.ressectionlab')]]);
   assert.equal((await findWorlds(join(root,'ptnt1-intact','intact-start.ressectionlab'))).siblings[0].path.endsWith(join('ptnt1-corridor','cusa-standoff.ressectionlab')),true);
   assert.equal(await findWorlds(join(root,'nowhere','x.ressectionlab')).catch(()=>null),null);
+  // Several builds of one patient side by side: the intact head of the same case comes last, which is the one the caller keeps.
+  make('ptnt1-prepared-field',{caseHash:'sha256:a',startFile:'prepared-field.ressectionlab'},['prepared-field.ressectionlab']);
+  make('ptnt1-a-intact',{caseHash:'sha256:a',kind:'intact'},['intact-start.ressectionlab']);
+  const of=(await findWorlds(join(root,'ptnt1-prepared-field','prepared-field.ressectionlab'))).siblings.filter(s=>s.world==='intact');
+  assert.equal(of.length,2);assert.equal(of.at(-1).path,join(root,'ptnt1-a-intact','intact-start.ressectionlab'));assert.deepEqual(Object.keys(of[0]),['world','path']);
 });
 
 test('the hand card says what the tissue pushes back whenever the tool touches something (POSE revision 2, O1)',async()=>{

@@ -56,6 +56,7 @@ from types import SimpleNamespace
 import numpy as np
 
 from . import physics_world, reference_paths
+from . import surgical_start_edits as prepared_field
 from . import surgical_state_stream as stream
 from .surgical_episode_loop import CATCH_UP_POLICY, CHECKPOINT_PERIOD_S, SCHEMA as LOOP_SCHEMA
 from .surgical_live_loop import (EPISODE_COMMANDS, EPISODE_MAX_WALL_S, EPISODE_RATE_WINDOW_S, EPISODE_STREAM,
@@ -437,25 +438,25 @@ def _moved_bodies(engine):
     return physics_clearance.displaced_bodies(engine) if current else None
 
 
-def _edited_start(native, scene, hands, rate, owned=None, moved=None, vessel_ties=None):
+def _edited_start(native, scene, hands, rate, owned=None, moved=None, vessel_ties=None, declared=None):
     """The baseline the Runner restores before retaining its own Reset snapshot (None: the built world as it is).
 
     ``owned`` ({body: cells}, ``physics_world.moved_body_cells``): the cells of exposure bodies moved off their rest
     pose (a folded dura or scalp flap, a parked bone flap) are owned by their body, so contact does not meet material
-    the grid still holds where the body lay; ``moved`` (``_moved_bodies``) poses them as its obstacles. Development only: the solids of ``RESECTIONLAB_NATIVE_START_EDITS``
-    cleared."""
+    the grid still holds where the body lay; ``moved`` (``_moved_bodies``) poses them as its obstacles. ``declared`` (surgical_start_edits.py): the prepared field
+    the start records. Development only: the solids of ``RESECTIONLAB_NATIVE_START_EDITS`` cleared."""
     edits = json.loads(os.environ.get('RESECTIONLAB_NATIVE_START_EDITS', '[]'))
     if not isinstance(edits, list) or not all(isinstance(e, dict) for e in edits):
         raise ValueError('MATERIAL_EDIT_INVALID: expected a JSON list of solids and scripted setups')
     body_soft = _body_soft_revision()
     support = int(os.environ.get('RESECTIONLAB_NATIVE_SUPPORT', '2'))
     grip, separation = _grip_revision(), _separation_revision()
-    if not edits and not owned and body_soft == 1 and support == 2 and grip == 1 and separation == 1:
+    if not edits and not declared and not owned and body_soft == 1 and support == 2 and grip == 1 and separation == 1:
         return None, 0
     world = native.World(scene, hands, rate)
     world.rigid.set_body_soft_revision(body_soft)
     if world.grid is None:   # nor a grip, nor anything to part
-        if not edits:
+        if not edits and not declared:
             return world.snapshot(), 0
         raise ValueError('MATERIAL_EDIT_INVALID: start has no native material grid')
     if grip != 1:
@@ -472,6 +473,8 @@ def _edited_start(native, scene, hands, rate, owned=None, moved=None, vessel_tie
             world.grid.set_owner(int(cell), int(body))
     if owned and moved is not None:
         world.contact.set_moved_bodies(moved.centres, moved.cells, int(os.environ.get(MOVED_BODIES_ENV, '3')))
+    if declared:
+        prepared_field.clear(world, *declared)
     for edit in edits:
         if edit.get('kind') in ('capsule', 'box'):
             world.grid.clear_solid(edit, edit.get('classes'))
@@ -588,13 +591,15 @@ def _native_world_display(engine, scene):
 class _Recording:
     """Optional local replay. Keep a prefix of completed ticks even if the process never gets to stop()."""
 
-    def __init__(self, directory, episode_id, runner, inputs, hands, rate, scene_digest, admission_revision):
+    def __init__(self, directory, episode_id, runner, inputs, hands, rate, scene_digest, admission_revision, start_edits=None):
         stamp = time.strftime('%Y%m%dT%H%M%S')
         name = re.sub(r'[^A-Za-z0-9_.-]', '_', episode_id)[:64]
         self.out = os.path.join(directory, f'{stamp}-{name}')
         self.runner, self.inputs = runner, inputs
         self.admission_revision = admission_revision
         self.meta = {'episodeId': episode_id, 'rateHz': rate, 'hands': hands, 'sceneDigest': scene_digest}
+        if start_edits:
+            self.meta[prepared_field.PROPERTY] = start_edits
         self.done = threading.Event()
         self.writer = threading.Thread(target=self._journal, name='native-episode-recorder', daemon=True)
         self.writer.start()
@@ -1177,6 +1182,8 @@ class NativeEpisodeRunner:
         engine = committed.fork()
         engine.__dict__.pop('_verified_writer', None)
         engine.tools = physics_world.instrument_table(engine)
+        opened = prepared_field.declared(engine)
+        cleared = opened and (engine.scene.regions, opened[1])
         start_actions = len(engine.actions)
         state_id = args.get('expectedStateId')
         trace = _CallCounter() if os.environ.get(TRACE) == '1' else None
@@ -1259,7 +1266,7 @@ class NativeEpisodeRunner:
             baseline, start_edits = kept['baseline'], kept['startEdits']
         elif snapshot is None:
             owned = physics_world.moved_body_cells(engine)
-            baseline, start_edits = _edited_start(native, scene, hands, rate, owned, _moved_bodies(engine), vessel_ties)
+            baseline, start_edits = _edited_start(native, scene, hands, rate, owned, _moved_bodies(engine), vessel_ties, cleared)
         else:
             baseline, start_edits = snapshot, 0
         timings['startMs'] = (self.clock() - mark) * 1e3
@@ -1278,7 +1285,7 @@ class NativeEpisodeRunner:
                 starts.pop(identity, None)
                 kept = None
                 baseline, start_edits = _edited_start(native, scene, hands, rate, physics_world.moved_body_cells(engine),
-                                                        _moved_bodies(engine), vessel_ties)
+                                                        _moved_bodies(engine), vessel_ties, cleared)
                 runner = native.Runner(scene, hands, rate, self.real_time, baseline, self._measure_latency)
             started_event['nativeWorld']['bodySoftRevision'] = runner.body_soft_revision
             # A steer goal may carry a light press (pressN, contact.cpp PRESS): a Bring that ends on soft tissue rests the tool on it at a declared touch force (sandbox.ts pressOffer).
@@ -1310,6 +1317,8 @@ class NativeEpisodeRunner:
                 self._post_stop(self._stop_seq, self._stop)
         if start_edits:
             started_event['startEdits'] = start_edits
+        if opened:
+            started_event[prepared_field.PROPERTY] = opened[0]
         emit({'schema': EPISODE_STREAM, 'episodeId': self.episode_id, 'kind': 'started', **started_event,
               'preparationMs': preparation_ms, 'continuesWorld': self.continued, 'keptStart': kept is not None,
               'startTimings': timings})
@@ -1318,7 +1327,7 @@ class NativeEpisodeRunner:
                            scene=scene, hands=hands)
         self._publication = out
         recording = _Recording(record, self.episode_id, runner, inputs, hands, rate, scene.digest,
-                               started_event['nativeWorld']['inputAdmissionRevision']) if record else None
+                               started_event['nativeWorld']['inputAdmissionRevision'], opened[0] if opened else None) if record else None
         failure = None
         try:
             out.serve(started_wall)

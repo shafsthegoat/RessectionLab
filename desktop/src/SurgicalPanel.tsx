@@ -417,7 +417,7 @@ export function SurgicalPanel({c,preparedEntry=false,sandbox=false,studyRecordin
           <p role="status" className="surgical-warning" aria-label="View-only opening"><strong>View only.</strong> {cusaAccessMessage(r.preparedViewOnlyReason)} Choose another corridor in Plan to use instruments.</p>
         </>:<SandboxControls c={c} params={params} world={!assisted&&world?.start?{...world,start:unassistedStart(world.start)}:world} onLeave={onLeaveSandbox} onRestartEngine={onRestartSandboxEngine} blocked={position<steps||c.pending||readOnly||!!c.preview||!!view.planarBladeManeuver}/>}
         {/* The body list of an intact head counts and locates the planned opening. */}
-        {displayed?.operativeExposureV1&&(!assisted&&start?.kind==='intact'?<section className="exposure-controls" aria-label="Operative exposure">
+        {displayed?.operativeExposureV1&&((!assisted&&start?.kind==='intact')||start?.declared?<section className="exposure-controls" aria-label="Operative exposure">
             <header><h3>Operative exposure</h3><span>{unassistedStart(start).label}</span></header><p className="surgical-note">{unassistedStart(start).planLine}</p></section>
           :<ExposureControls exposure={displayed.operativeExposureV1} preparedEntry start={start}/>)}
         <details className="sandbox-tool-settings"><summary>Tool settings</summary>

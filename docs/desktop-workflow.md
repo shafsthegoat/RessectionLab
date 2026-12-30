@@ -160,6 +160,7 @@ then **Prepare for rehearsal**. Open saved practice packages in **Rehearse**.
 - **Opening the intact head.** The **External scalp overview** frames the whole head in Unassisted.
   Assisted also shows the planned incision and marks it as unperformed. When a tool stops, the hand’s card
   explains why. For example, it may say *This flap is still attached*.
+- **Prepared field declared on an intact start** (`startEdits`, December 28). `scripts/rehearse_host_glioma.py intact-start SOURCE --landmarks … --position-declaration … --start-edits BOXES.json --output DIR` records the intact start with one more action, a `configure` that declares boxes of scalp, skull bone and dura taken out before the session, and saves `prepared-field.ressectionlab`. The Sandbox opens it like any other start and offers it in **World** beside the intact head of the same case. The native world clears the boxes when it starts, so nothing else is built and the surface files are the intact start's. The state holds the revision, a digest of the list and what it takes by region; the `started` event and every native recording repeat them (`startEditsV1`). The engine refuses a list that would take anything but scalp, skull cortical bone and assumed dura ([rules](../src/resectionlab/surgical_start_edits.py), [test](../tests/test_surgical_start_edits.py)). Provenance `assumed-research`: straight box edges, no scalp or dural flap, no bleeding, not an operated opening; the card says so. The opening exists only in the native world. Until that world is on screen the 3-D field is covered, and **Rehearse** refuses the start with the reason. When several intact starts of one patient lie side by side, **World** offers the one of the same case.
 - **Tissue labels: Unassisted or Assisted** (December 27). *Field and anatomy display* has one choice, and the interactive Sandbox defaults to **Unassisted**. Nothing in the window then comes from a tumour label or from which parenchymal label a cell carries: cut tissue, held pieces and free pieces are coloured from the brightness of the registered scan, the slices show the scan alone, a removal gives its volume, contacts and refusals say *brain*, and the pointer gives a position. The Sandbox does not read the authored opening plan in Unassisted. F without a pointer on the field goes only to where a tool has already worked. With both tools still outside, the card asks you to point. Alt (Option) leaves movement free, as it does off a marked line in Assisted. Bone, dura, scalp, vessels, instruments, loose pieces and liquid keep their names. **Assisted** is the labelled display with its tints, outlines, legend, layers and planned opening. The choice changes the display, F's unpointed targets and nothing in the engine, whose stream and recordings carry the labels in both. The page records changes in `window.__rlFieldDisplay`. In `verify-live-practice.cjs`, use `--field-display unassisted|assisted` to override the default. The live operator defaults to Unassisted and the scripted checks default to Assisted ([rules](../desktop/src/field-display.ts), [tests](../desktop/tests/field-display.test.mjs)).
 - **What was done is drawn** (December 13). The episode stream carries the exposure bodies (`operativeExposureV1`, [item 7](episode-stream-contract.md#7-derived-and-direct-view-fields)), and the displayed view takes them like every other field: a scalpel stroke opens the scalp along the cut part of the planned line (the engine's cut seam edges, the existing incision drawing), a held or folding flap is drawn at its current pose, kerf and burr removal appear in the bone. The hand card's *N of M mm cut* and *Holding the dural flap* read the same field, with no polling.
 - **Status.** The line under the title names the actual **C++ engine** or **Python engine** once the start is confirmed, shows Running or Paused, the Sandbox clock and, when it is true, *slower than real time*. The engine confirms a pause before the line shows it. What a hand just did is on the hand's own card.
@@ -503,6 +504,55 @@ procedure policy or closure readiness is declared. The scalp has no vascular por
 attachments, because neither is supported by evidence; those tools have no effect there. The exposure declares
 `accessFootprintRevision: 1`, so the closed-access depth footprint is centred on the planned craniotomy axis rather than
 the dura's rest centre ([shared guards](shared-surgical-guards.md#closed-intracranial-access-and-its-footprint)).
+
+Two optional inputs make a different start; without them the start is unchanged. `plan_opening_by_rule.py …
+--intact-from-rule … --vein-estimate FILE` adds cortical veins one reader traced on the contrast scan
+(`resectionlab.vein-estimate.v1`: stations with diameters, resolution, uncertainty, what was not traced). Each branch
+is its own vessel region with provenance *estimated venous anatomy*. It lies directly under the modelled dura, crosses
+it only where it meets the sinus, and never replaces bone, scalp or a vessel already there. The trace, the inward
+shift at every station and the count of every displaced tissue are recorded in `corticalVeinEstimateV1`, and the
+surface builder draws each branch bound to its own cells
+([module](../src/resectionlab/surgical_vein_estimate.py), [test](../tests/test_vein_estimate.py)).
+
+`--scalp-layers` (opt-in, with `--intact-from-rule`) leaves the scalp on the bone instead of emptying a one-cell plane
+under the planned flap, and labels its two inner cells over the vault as assumed loose areolar tissue and pericranium.
+One cell each is the grid's smallest thickness, not a measured one; the record is `scalpLayersV1`
+([module](../src/resectionlab/surgical_scalp_layers.py), [test](../tests/test_scalp_layers.py)).
+
+`--surface-revision 2 [--brain-surface FILE]` (opt-in, includes the scalp layers) corrects the other surfaces: the
+assumed dura lies against the bone over the whole head and is drawn only where the engine holds it, no epidural plane is
+stripped in advance, gaps in the skull estimate are repaired over the whole vault, the venous sinus gets a one-cell dural roof with its own
+region where its label touched the bone (taken from the label, or from the bone where the lumen would not survive it), and with a `resectionlab.brain-surface-estimate.v1` file the brain rises to the edge one reader read
+on the scan (gaps wider than its `maximumRaiseMm` stay open as sulci; brain is never lowered). The change is recorded as
+`surfaceEstimateV1`. The guarded kerf course then has no plane to run in and is recorded as refused; freeing the dura
+from the bone is part of the operation, and the native bone tools have not been checked against such a dura yet
+([module](../src/resectionlab/surgical_brain_surface.py), [test](../tests/test_brain_surface.py)).
+
+`--surface-revision 3` is revision 2 with three additions. The world holds brain only inside the registered pia, so the
+pia now lies on the top face of the raised cells; under revision 2 about half of them held no tissue. It also goes over
+labelled tumour that stands above the head model's pia, which ran underneath it. A sulcus of the source's own pia (over
+1.5 mm under its cells before the raise, no tumour there) stays open. Stray
+flecks of up to 30 cells of bone, scalp, dura or brain join the tissue round them. `surfaceEstimateV1.vesselTies`
+declares which tissues a vessel is assumed to be attached to; the engine does not use it yet. Contact differs from
+revision 2, so actions recorded on one start do not replay on the other. In both revisions the sheet builder takes
+inside and outside of the skull from the tissue's declared role and refuses a role it does not know
+([test](../tests/test_surgical_source_surfaces.py)).
+
+`--surface-revision 4` replaces how revision 3 lifts the pia, which copied the 1 mm cell steps into it and left loose
+slivers of cortex. The brain may now be raised by at most three cells more than its neighbour, sulci apart, and the pia
+is extracted as one closed surface round the head model's brain, the raised cells and the tumour. Free cells under that
+pia become cortex, a model estimate recorded as `surfaceEstimateV1.cortexUnderPia` and not a reading of the scan. This
+needs the sheets twice: build them, run `python -m resectionlab.surgical_brain_surface CASE SHEETS OUT --landmarks FILE`,
+then build them again for the filled case before binding the pia. The pia is kept out of the dura over it. Where a loose
+vessel or tumour label lies on the bone of the vault, the innermost bone cell becomes assumed dura (`duraClosed` in the
+declaration); whether a vein really passes the dura there is unknown. For drawing only, a hole in the drawn dura is closed
+where dura cells lie beneath all of it, and the skin, both skull tables and the
+dura are held to 0.1 mm of a smooth face through their cells, not 0.5; the dura is fitted to the whole space inside the
+skull, so that it covers the sinus; and a declared vein is drawn along a smoothed line. A smooth sheet still leaves the
+steps of the 1 mm cells, about half a millimetre either way
+([sheet tests](../tests/test_surgical_source_surfaces.py), [brain tests](../tests/test_brain_surface.py)).
+`rehearse_host_glioma.py intact-start … --position-declaration FILE` records a declared patient position instead of
+turning the planned craniotomy uppermost.
 
 `openingPlan` also publishes what a free hand aims each opening tool at, in RAS millimetres, read from the authored
 cells (`targetsSchema: resectionlab.opening-targets.v1`). The receipt carries the same plan with `patientId` and
