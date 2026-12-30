@@ -199,8 +199,9 @@ std::vector<Vec3> Soft::deformed(int region, const std::vector<Vec3>& rest) cons
 
 void Soft::deform_into(int region, const Vec3* rest, Vec3* moved, std::size_t count) const {
     const auto& R = region_at(impl_->regions, region);
+    Impl::PieceRange last;
     for (std::size_t i = 0; i < count; ++i)
-        moved[i] = rest[i] + impl_->displacement(R, impl_->embed(R, rest[i]));
+        moved[i] = rest[i] + impl_->displacement(R, impl_->embed(R, rest[i], &last));
 }
 
 std::vector<Vec3> Soft::rest_of(int region, const std::vector<Vec3>& world, std::vector<std::uint8_t>* ok, int iterations,

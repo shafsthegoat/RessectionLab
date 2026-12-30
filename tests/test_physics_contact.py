@@ -1067,7 +1067,8 @@ def test_moving_contact_scan_matches_fixed_scan_through_cut_and_restore(monkeypa
         w.contact.set_parameters({'regionHalfMm': (6.,) * 3, 'recentreMm': 1.5})
         return w
 
-    worlds = [make('', 6), make('contact-fixed-scan', 1), make('contact-full-scan', 2)]
+    worlds = [make('', 6), make('contact-fixed-scan', 1), make('contact-full-scan', 2),
+              make('contact-repeat-axes,contact-scan-samples,soft-repeat-ranges,soft-cover-cells', 4)]
     loaded = edited = False
     for i in range(24):
         for w in worlds:
@@ -1086,7 +1087,40 @@ def test_moving_contact_scan_matches_fixed_scan_through_cut_and_restore(monkeypa
         loaded |= report['activeContacts'] > 0
         edited |= i == 8 and report['topologyChanged']
         assert len({w.digest() for w in worlds}) == 1, i
+        assert worlds[0].contact.row_origins(0) == worlds[-1].contact.row_origins(0), i
+        np.testing.assert_array_equal(report['contactForces'], worlds[-1].soft.report('brain')['contactForces'])
+        assert worlds[0].contact.hand('right')['softCandidates'] == worlds[-1].contact.hand('right')['softCandidates']
     assert loaded and edited
+
+
+def test_sparse_tool_cover_crosses_multiple_label_words(monkeypatch):
+    # Rows of 147 cells start on different bit offsets. Two separated tools
+    # span complete and partial words, with thin disconnected layers in between.
+    def labels(lab, margin):
+        lab.fill(0)
+        for z in (1, 2, 61, 62, 63, 64, 65, 123, 124, 126, 127, 128, 141, 142):
+            lab[margin:-margin, margin:-margin, margin + z] = 1
+
+    scene = scene_of((6, 7, 143), cpe=1, tools=[dict(id='probe', toolShape=sphere(.7))], shape_labels=labels)
+    worlds = []
+    for path in ('', 'soft-cover-cells'):
+        monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', path)
+        w = native.World(scene, hands(right=('probe', (3., 3., 3.1)), left=('probe', (3., 3., 129.1))))
+        w.contact.set_parameters({'regionHalfMm': (4., 4., 5.), 'recentreMm': 1.})
+        worlds.append(w)
+    for i in range(12):
+        for w in worlds:
+            if i == 1:
+                move(w, 'right', (3., 3., 2.5))
+            if i == 4:
+                w.grid.clear_solid({'kind': 'capsule', 'a': [3., 3., 1.], 'b': [3., 3., 3.], 'radius': .7}, None)
+            if i == 6:
+                place(w, 'right', (3., 3., 66.1))
+            if i == 8:
+                w.restore(w.snapshot())
+            w.tick()
+        assert worlds[0].soft.report('brain')['elements'] > 0
+        assert worlds[0].snapshot() == worlds[1].snapshot(), i
 
 
 @pytest.mark.parametrize('h,half,elements', [(1., 8., 2048), (1., 12., 6912), (.5, 6., 6912), (.5, 8., 16384)])

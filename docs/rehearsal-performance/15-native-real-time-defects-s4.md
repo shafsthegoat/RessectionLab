@@ -434,13 +434,16 @@ of the **entire** run, including stalls and catch-up. It includes the cost of
 replay bookkeeping. For the native target, check 39.6–40.4 Hz and a tick p95
 of at most 25 ms. This does not measure desktop interaction or rendering.
 
-The [soft tissue tests](../../tests/test_physics_soft.py) compare the
+The [contact tests](../../tests/test_physics_contact.py) exercise thin layers
+across 64-bit mask boundaries and check candidate counts, sample origins and
+forces through movement, cuts and restores. The [soft tissue tests](../../tests/test_physics_soft.py) compare the
 per-tick archive, contact forces, iteration counts and residuals as the
 load crosses a slit. They also check all pressure set changes and CG
 coefficients through an edit and a restore.
 
 ```sh
 .venv/bin/python -m pytest tests/test_physics_soft.py -q -k 'converged_pieces or contact_changes_replay or dense_contact_rank or worker_count_and_task_order or regions_solved_at'
+.venv/bin/python -m pytest tests/test_physics_contact.py -q -k 'moving_contact_scan or sparse_tool_cover'
 ```
 
 Use these comma-separated names in `RESECTIONLAB_REFERENCE_PATHS` to
@@ -448,6 +451,11 @@ select the earlier computations independently.
 
 | Name | Earlier computation |
 | --- | --- |
+| `contact-repeat-axes` | Recompute each tool segment's axis at every sample and evaluate every segment at cell centres. Swept intermediate poses always use their own axes. |
+| `contact-scan-samples` | Walk every bit of the retained 64-sample mask and decode the cell index separately for every retained sample. |
+| `soft-cover-cells` | Scan the tool window one cell at a time with a byte per mark. Sort and deduplicate after every pass. |
+| `soft-repeat-ranges` | Search the mesh's sorted element ids at every sample, even within a batch of points in one element. Split pieces and shape weights are always resolved individually. |
+| `soft-serial-gaps` | Interpolate each row's normal displacement serially. Pressure decisions, line-search reductions and reaction sums always use the original order. |
 | `soft-all-components` | Visit every disconnected component even after its own conjugate gradient recurrence stops. Paired and rigid projections always keep the joint solve. |
 | `soft-single-blocks` | Schedule each group of balanced sparse rows separately. |
 | `soft-dense-projection` | Multiply all entries of the trilinear interpolation matrix, including exact zeros, in the coarse element projection. |

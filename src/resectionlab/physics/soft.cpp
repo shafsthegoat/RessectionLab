@@ -466,12 +466,14 @@ Soft::Soft(std::shared_ptr<const Scene> scene, const MaterialGrid* grid)
         impl_->anatomyRings = names.find(",soft-anatomy-rings,") != std::string::npos;
         impl_->serialAnatomy = names.find(",soft-serial-anatomy,") != std::string::npos;
         impl_->serialRegions = names.find(",soft-serial-regions,") != std::string::npos;
+        impl_->coverCells = names.find(",soft-cover-cells,") != std::string::npos;
         impl_->sizeLanes = names.find(",soft-size-lanes,") != std::string::npos;
         impl_->restoreScanOnly = names.find(",soft-restore-scan-only,") != std::string::npos;
         impl_->fullRebuild = names.find(",soft-full-rebuild,") != std::string::npos;
         impl_->serialCoarseProducts = names.find(",soft-serial-coarse-products,") != std::string::npos;
         impl_->separatePasses = names.find(",soft-cycle-passes,") != std::string::npos;
         impl_->scalarKernels = names.find(",soft-scalar-kernels,") != std::string::npos;
+        impl_->serialGaps = names.find(",soft-serial-gaps,") != std::string::npos;
         impl_->serialRanks = names.find(",soft-serial-ranks,") != std::string::npos;
         impl_->fullContactAssembly = names.find(",soft-full-contact-assembly,") != std::string::npos;
         impl_->columnSolve = names.find(",soft-column-solve,") != std::string::npos;
@@ -484,6 +486,7 @@ Soft::Soft(std::shared_ptr<const Scene> scene, const MaterialGrid* grid)
         impl_->rowsAct = names.find(",soft-unheld-rest,") == std::string::npos && !impl_->wakeRows;
         impl_->unrelaxedSettle = names.find(",soft-unrelaxed-settle,") != std::string::npos;
         impl_->auditResidual = names.find(",soft-audit-residual,") != std::string::npos;
+        impl_->repeatRanges = names.find(",soft-repeat-ranges,") != std::string::npos;
         impl_->searchSinglePiece = names.find(",soft-search-single-piece,") != std::string::npos;
         impl_->exactRounds2 = names.find(",soft-solver2-exact-rounds,") != std::string::npos;
         impl_->doubleCycle2 = names.find(",soft-solver2-double-cycle,") != std::string::npos;

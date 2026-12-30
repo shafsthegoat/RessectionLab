@@ -230,6 +230,29 @@
         return R.labelBits[static_cast<std::size_t>(gid >> 6)] >> (gid & 63) & 1u;
     }
 
+    // The element ids along k are contiguous. A thin sheet can occupy
+    // just a few positions in a long tool window. Clip the first and last
+    // words before visiting set bits, still in increasing element order.
+    template <class F>
+    void cover_row(const Region& R, std::int64_t i, std::int64_t j, std::int64_t first, std::int64_t end,
+                   bool labelledOnly, F visit) const {
+        const auto base = gid_of(R, i, j, 0);
+        if (coverCells || !labelledOnly) {
+            for (auto k = first; k < end; ++k)
+                if (!labelledOnly || labelled(R, base + k)) visit(k, base + k);
+            return;
+        }
+        for (auto gid = base + first; gid < base + end; gid += 64 - (gid & 63)) {
+            auto mask = R.labelBits[static_cast<std::size_t>(gid >> 6)] >> (gid & 63);
+            const auto left = base + end - gid;
+            if (left < 64) mask &= (std::uint64_t(1) << left) - 1;
+            for (; mask; mask &= mask - 1) {
+                const auto id = gid + __builtin_ctzll(mask);
+                visit(id - base, id);
+            }
+        }
+    }
+
     void candidates_of(Region& R, bool labelledOnly = false) const {
         R.candidates.clear();
         if (!R.declared) return;
@@ -252,13 +275,12 @@
         }
         for (std::int64_t a = from[0]; a <= to[0]; ++a)
             for (std::int64_t b = from[1]; b <= to[1]; ++b)
-                for (std::int64_t c = from[2]; c <= to[2]; ++c) {
-                    if (labelledOnly && !labelled(R, gid_of(R, a, b, c))) continue;
+                cover_row(R, a, b, from[2], to[2] + 1, labelledOnly, [&](auto c, auto gid) {
                     const Vec3 centre = scene->to_ras({(a + .5) * R.s - .5, (b + .5) * R.s - .5, (c + .5) * R.s - .5});
                     if (std::fabs(centre.x - R.centre.x) <= R.half.x && std::fabs(centre.y - R.centre.y) <= R.half.y &&
                         std::fabs(centre.z - R.centre.z) <= R.half.z)
-                        R.candidates.push_back(gid_of(R, a, b, c));
-                }
+                        R.candidates.push_back(gid);
+                });
     }
 
     Vec3 element_centre(const Region& R, std::int64_t gid) const {
@@ -384,10 +406,10 @@
             }
             for (auto i = lo[0]; i < hi[0]; ++i)
                 for (auto j = lo[1]; j < hi[1]; ++j)
-                    for (auto k = lo[2]; k < hi[2]; ++k) {
-                        const auto gid = gid_of(R, i, j, k);
-                        if (labelled(R, gid) && distance(element_centre(R, gid), tool) <= margin + radius) R.candidates.push_back(gid);
-                    }
+                    cover_row(R, i, j, lo[2], hi[2], true, [&](auto k, auto gid) {
+                        const auto p = scene->to_ras({(i + .5) * R.s - .5, (j + .5) * R.s - .5, (k + .5) * R.s - .5});
+                        if (distance(p, tool) <= margin + radius) R.candidates.push_back(gid);
+                    });
         };
         // S5: the tools' elements are marked in a window of the element lattice (box and tool ranges), each tested once
         // and emitted in gid order, instead of pushed per tool and sorted: the same sorted, unique candidates.
@@ -423,29 +445,55 @@
             }
             if (wlo[0] < whi[0] && wlo[1] < whi[1] && wlo[2] < whi[2]) {
                 const std::int64_t W[3] = {whi[0] - wlo[0], whi[1] - wlo[1], whi[2] - wlo[2]};
-                std::vector<std::uint8_t> mark(static_cast<std::size_t>(W[0] * W[1] * W[2]), 0);
-                const auto at = [&](std::int64_t i, std::int64_t j, std::int64_t k) {
-                    return static_cast<std::size_t>(((i - wlo[0]) * W[1] + (j - wlo[1])) * W[2] + (k - wlo[2]));
-                };
-                for (auto gid : R.candidates) {
-                    const auto e = eijk(R, gid);
-                    mark[at(e[0], e[1], e[2])] = 1;
-                }
-                for (std::size_t t = 0; t < tools.size(); ++t) {
-                    const auto& rg = ranges[t];
-                    for (auto i = rg[0]; i < rg[3]; ++i)
-                        for (auto j = rg[1]; j < rg[4]; ++j)
-                            for (auto k = rg[2]; k < rg[5]; ++k) {
-                                auto& m = mark[at(i, j, k)];
-                                if (!m && labelled(R, gid_of(R, i, j, k)) &&
-                                    distance(element_centre(R, gid_of(R, i, j, k)), tools[t]) <= margin + radius) m = 1;
+                // Label masks and windows can both be sparse on a thin
+                // sheet. Store one bit per element, or one byte and a
+                // full row walk for the reference implementation.
+                const auto gather = [&](auto zero) {
+                    using Word = decltype(zero);
+                    constexpr int width = std::is_same_v<Word, std::uint64_t> ? 64 : 1;
+                    const auto stride = (W[2] + width - 1) / width;
+                    std::vector<Word> marks(static_cast<std::size_t>(W[0] * W[1] * stride), zero);
+                    const auto row = [&](std::int64_t i, std::int64_t j) {
+                        return marks.data() + ((i - wlo[0]) * W[1] + j - wlo[1]) * stride;
+                    };
+                    for (auto gid : R.candidates) {
+                        const auto e = eijk(R, gid);
+                        const auto k = e[2] - wlo[2];
+                        row(e[0], e[1])[k / width] |= Word(1) << (k % width);
+                    }
+                    for (std::size_t t = 0; t < tools.size(); ++t) {
+                        const auto& rg = ranges[t];
+                        for (auto i = rg[0]; i < rg[3]; ++i)
+                            for (auto j = rg[1]; j < rg[4]; ++j) {
+                                auto* marked = row(i, j);
+                                cover_row(R, i, j, rg[2], rg[5], true, [&](auto k, auto gid) {
+                                    const auto z = k - wlo[2];
+                                    auto& word = marked[z / width];
+                                    const auto bit = Word(1) << (z % width);
+                                    if (word & bit) return;
+                                    const auto p = width == 1 ? element_centre(R, gid) :
+                                        scene->to_ras({(i + .5) * R.s - .5, (j + .5) * R.s - .5, (k + .5) * R.s - .5});
+                                    if (distance(p, tools[t]) <= margin + radius) word |= bit;
+                                });
                             }
-                }
-                R.candidates.clear();
-                for (auto i = wlo[0]; i < whi[0]; ++i)
-                    for (auto j = wlo[1]; j < whi[1]; ++j)
-                        for (auto k = wlo[2]; k < whi[2]; ++k)
-                            if (mark[at(i, j, k)]) R.candidates.push_back(gid_of(R, i, j, k));
+                    }
+                    R.candidates.clear();
+                    for (auto i = wlo[0]; i < whi[0]; ++i)
+                        for (auto j = wlo[1]; j < whi[1]; ++j) {
+                            const auto* marked = row(i, j);
+                            const auto base = gid_of(R, i, j, wlo[2]);
+                            for (std::int64_t q = 0; q < stride; ++q) {
+                                if constexpr (width == 1) {
+                                    if (marked[q]) R.candidates.push_back(base + q);
+                                } else {
+                                    for (auto m = marked[q]; m; m &= m - 1)
+                                        R.candidates.push_back(base + q * width + __builtin_ctzll(m));
+                                }
+                            }
+                        }
+                };
+                if (coverCells) gather(std::uint8_t{});
+                else gather(std::uint64_t{});
             }
         }
         auto& ids = R.candidates;
@@ -485,7 +533,9 @@
             ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
             ids.erase(std::remove_if(ids.begin(), ids.end(), empty), ids.end());
         };
-        compact();
+        // The box and the marked union are already sorted and unique.
+        if (coverCells) compact();
+        else ids.erase(std::remove_if(ids.begin(), ids.end(), empty), ids.end());
         if (ids == old && ids.size() <= static_cast<std::size_t>(maxElements)) return;
         // Hysteresis: keep old elements within one more edge of the shafts or support box.
         // Refill ahead only on a change, so the prediction itself does not chase the tool.
@@ -519,6 +569,7 @@
         };
         const bool collect = tick % COLLECT <= LEAD;
         std::vector<Leaving> added;
+        const auto initial = ids.size();
         for (auto gid : trailing) {
             if (covered(gid)) {
                 ids.push_back(gid);
@@ -540,7 +591,13 @@
             std::sort(R.leaving.begin(), R.leaving.end(), [](const Leaving& a, const Leaving& b) { return a.gid < b.gid; });
         };
         if (!trailing.empty()) {
-            compact();
+            if (coverCells) compact();
+            else {
+                // Trailing ids were taken from the sorted set difference,
+                // so only the appended suffix needs the empty-element filter.
+                ids.erase(std::remove_if(ids.begin() + initial, ids.end(), empty), ids.end());
+                std::inplace_merge(ids.begin(), ids.begin() + initial, ids.end());
+            }
             if (ids == old && ids.size() <= static_cast<std::size_t>(maxElements)) return keep_entries();
         }
         if (!ahead.empty()) {
@@ -641,14 +698,14 @@
 
     std::int64_t maxElements = 8000;
     bool anatomyRings = false, serialAnatomy = false, serialRegions = false;
-    bool sizeLanes = false;
+    bool sizeLanes = false, coverCells = false;
     bool restoreScanOnly = false;
     bool fullRebuild = false, fullRounds = false, powerBounds = false, singleGramSchmidt = false, wakeRows = false, unrelaxedSettle = false;
     bool auditResidual = false;
-    bool searchSinglePiece = false;
+    bool searchSinglePiece = false, repeatRanges = false;
     bool serialCoarseProducts = false;
     bool scalarKernels = false;
-    bool serialRanks = false;
+    bool serialRanks = false, serialGaps = false;
     bool fullContactAssembly = false;
     bool columnSolve = false;
     bool singleBlocks = false, allComponents = false, denseProjection = false;

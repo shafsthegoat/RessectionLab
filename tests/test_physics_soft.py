@@ -665,7 +665,8 @@ def test_contact_changes_replay_shared_rows_in_order(monkeypatch):
         soft.set_parameters({'workers': workers, 'permuteTasks': workers > 1})
         declare_all(soft, size)
         soft.set_dirichlet('brain', 1, *face_box(size, 2, 0), (0., 0., 0.))
-        points = np.array([(x / 2, y / 2, 8.) for x in range(1, 16) for y in range(1, 16)])
+        # 529 rows span four full projection chunks and one partial chunk.
+        points = np.array([(x / 3, y / 3, 8.) for x in range(1, 24) for y in range(1, 24)])
         normals = np.array([[0., 0., -1.]] * len(points))
         soft.trace_contacts(True)
         results = []
@@ -689,7 +690,7 @@ def test_contact_changes_replay_shared_rows_in_order(monkeypatch):
         assert entered and released
         return results
 
-    expected = run('soft-full-contact-assembly', 1)
+    expected = run('soft-full-contact-assembly,soft-serial-gaps,soft-repeat-ranges', 1)
     assert run('', 1) == expected
     assert run('', 4) == expected
 

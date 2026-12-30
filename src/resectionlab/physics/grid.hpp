@@ -139,6 +139,12 @@ public:
     // A bit per material class; ``classes_mask({"tumor"})``; ~0u is every class.
     std::uint32_t classes_mask(const std::vector<std::string>& names) const;
     Vec3 sample_centre(std::int64_t cell, int sub) const;
+    // Keep the voxel-space sum before transforming to RAS for oblique grids.
+    Vec3 sample_centre_at(const std::array<std::int64_t, 3>& ijk, int sub) const {
+        const Vec3& o = offsets_[sub];
+        return scene_->to_ras({static_cast<double>(ijk[0]) + o.x, static_cast<double>(ijk[1]) + o.y,
+                               static_cast<double>(ijk[2]) + o.z});
+    }
     // The same sample of a cell whose centre stands at ``centre`` (a moved body's cell; its own turn is not followed).
     Vec3 posed_sample(std::int64_t cell, int sub, Vec3 centre) const {
         const auto at = index(cell);

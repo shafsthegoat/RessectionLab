@@ -222,10 +222,7 @@ std::uint32_t MaterialGrid::classes_mask(const std::vector<std::string>& names) 
 }
 
 Vec3 MaterialGrid::sample_centre(std::int64_t cell, int sub) const {
-    const auto ijk = index(cell);
-    const Vec3& o = offsets_[sub];
-    return scene_->to_ras({static_cast<double>(ijk[0]) + o.x, static_cast<double>(ijk[1]) + o.y,
-                           static_cast<double>(ijk[2]) + o.z});
+    return sample_centre_at(index(cell), sub);
 }
 
 std::array<std::int64_t, 6> MaterialGrid::index_box(Vec3 lo, Vec3 hi) const {

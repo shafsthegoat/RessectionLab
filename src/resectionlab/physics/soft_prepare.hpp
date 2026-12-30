@@ -304,14 +304,22 @@
 
     // ------------------------------------------------------------------------------------------------ embedding
 
+    // Neighbouring samples of a contact batch often share an element.
+    // Only the range is common. Resolve split pieces and trilinear weights
+    // afresh at every position. A hint never outlives the current read batch.
+    struct PieceRange {
+        using Iterator = std::vector<Piece>::const_iterator;
+        std::int64_t gid = -1;
+        std::pair<Iterator, Iterator> pieces;
+    };
+
     // The piece holding rest point ``x`` (voxel ``vox``) and its corner weights, or piece -1.
-    Embedding embed(const Region& R, Vec3 rest) const {
-        const Vec3 vox = scene->to_voxel(rest);
-        return embed_voxel(R, vox);
+    Embedding embed(const Region& R, Vec3 rest, PieceRange* hint = nullptr) const {
+        return embed_voxel(R, scene->to_voxel(rest), repeatRanges ? nullptr : hint);
     }
 
     // A point on an element face belongs to the element below it on that axis when the one above holds no piece.
-    Embedding embed_voxel(const Region& R, Vec3 vox) const {
+    Embedding embed_voxel(const Region& R, Vec3 vox, PieceRange* hint = nullptr) const {
         Embedding out;
         const double q[3] = {(vox.x + .5) / R.s, (vox.y + .5) / R.s, (vox.z + .5) / R.s};
         std::int64_t base[3];
@@ -320,6 +328,13 @@
             if (!std::isfinite(q[a])) return out;
             base[a] = static_cast<std::int64_t>(std::floor(q[a]));
             frac[a] = q[a] - static_cast<double>(base[a]);
+        }
+        // Away from a face only option zero can succeed, whether or not
+        // this point falls inside the current (usually much smaller) mesh.
+        if (hint && frac[0] != 0. && frac[1] != 0. && frac[2] != 0.) {
+            for (int a = 0; a < 3; ++a)
+                if (base[a] < 0 || base[a] >= R.E[a]) return out;
+            return embed_in(R, base, frac, hint);
         }
         for (int option = 0; option < 8; ++option) {
             std::int64_t e[3];
@@ -333,16 +348,17 @@
                 ok = ok && e[a] >= 0 && e[a] < R.E[static_cast<std::size_t>(a)];
             }
             if (!ok) continue;
-            out = embed_in(R, e, t);
+            out = embed_in(R, e, t, hint);
             if (out.piece >= 0) return out;
         }
         return out;
     }
 
-    Embedding embed_in(const Region& R, const std::int64_t e[3], const double t[3]) const {
+    Embedding embed_in(const Region& R, const std::int64_t e[3], const double t[3], PieceRange* hint = nullptr) const {
         Embedding out;
         const auto gid = gid_of(R, e[0], e[1], e[2]);
-        const auto range = by_gid(R.pieces, gid);
+        const auto range = hint && hint->gid == gid ? hint->pieces : by_gid(R.pieces, gid);
+        if (hint) *hint = {gid, range};
         if (range.first == range.second) return out;
         // The containing sample and the nearest retained sample necessarily choose
         // the same piece here, including in a cut element with a vacant query point.
