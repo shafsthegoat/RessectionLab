@@ -109,7 +109,9 @@ is a motion constraint without a force of its own, so it is given only where the
 when nothing stiff is met or the tool got where hand and tissue balance, and the hand's force less the soft reaction when it is
 held short of that at rest (it moved less than 0.001 mm and the soft reaction changed by at most 5 mN in the tick). NaN,
 decoded as null, is UNKNOWN: a tool moving along what it touches, an edge that cuts, jaws stopped short, a free piece pushing
-too, or a placed tool, whose arm shares the load. `stopForceN` stays the hand's whole force.
+too, a placed tool, whose arm shares the load, or a shaft held by its turn: the force that answers the hand's torque acts at a
+lever the engine does not solve for (`stopForceN` then shows only the small stretch of the hand's spring). `stopForceN` stays
+the hand's whole force.
 
 **POSE layout revision 5: what the drawing of an instrument needs (December 26).** The POSE flag `2048`
 (`POSE_INSTRUMENT`, always with `POSE_STOP`) declares three things. Bytes 14–15 of each slot are `jawOpeningMm`, a
@@ -177,9 +179,9 @@ precision reads *<0.001 N*. A vein, artery or vessel with any force, or an unkno
 tolerance: no blunt injury to a vessel is modelled. A name and its force are written with the frame that draws the pose they
 come from.
 
-9 and 13 have no place on the tool: they come as `stopTip`, only when nothing else is named. The card says 9 as *held at the
-contact limit* and 13 as *touching a loose piece · force unknown*. The codes are a report, not state: no
-archive holds them, and a restored world names nothing, its force UNKNOWN, until its next tick.
+Code 9 appears as `stopTip` when nothing else is named. Code 13 appears at the tip, shaft or both where a loose piece
+pushed the tool. A piece that stopped the tool takes precedence over anatomy at that end. A piece pushed along by the
+tool gives precedence to the anatomy it touches. These reports reset on restore. The force reads UNKNOWN until the next tick.
 
 The flags come from slot-attributed control outcomes on the current tick. Stationary contact and contacts without a slot-attributed outcome have no per-hand flag. The global CONTACT flag is retained and also set when the current tick reports per-hand contact.
 
