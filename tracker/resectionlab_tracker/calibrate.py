@@ -58,9 +58,9 @@ def on_tray(position, center):
 
 
 class Calibration:
-    def __init__(self, directory, serial, size):
+    def __init__(self, directory, serial, size, *, identity=None):
         self.size = tuple(size)
-        self.identity = {"version": 1, "cameraSerial": serial, "resolution": list(self.size)}
+        self.identity = identity or {"version": 1, "cameraSerial": serial, "resolution": list(self.size)}
         key = sha256(json.dumps(self.identity).encode()).hexdigest()[:16]
         self.directory = Path(directory) / "calibration" / key
         self.directory.mkdir(parents=True, exist_ok=True)
@@ -73,6 +73,9 @@ class Calibration:
         self.finish("Camera selected. Start intrinsics with the board in view.")
         # Intrinsics belong to a camera and capture mode. A new session always
         # re-registers the board and verifies both physical tips before use.
+        self.restore_intrinsics()
+
+    def restore_intrinsics(self):
         saved = self.load("intrinsics")
         if saved:
             try:

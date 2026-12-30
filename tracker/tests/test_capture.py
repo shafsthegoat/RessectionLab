@@ -34,3 +34,19 @@ def test_capture_clock_and_padded_buffer():
     frame = capture._bgr(b)
     assert frame.shape == (3, 9, 3)
     assert list(frame[1, 0]) == [1, 2, 3]
+
+
+@pytest.mark.skipif(sys.platform != 'darwin', reason='Core Video is macOS only')
+def test_padded_monochrome_pixels_convert_to_owned_bgr():
+    cv = capture.cv
+    status, buffer = cv.CVPixelBufferCreate(None, 9, 3, cv.kCVPixelFormatType_OneComponent8, None, None)
+    assert status == 0
+    cv.CVPixelBufferLockBaseAddress(buffer, 0)
+    stride = cv.CVPixelBufferGetBytesPerRow(buffer)
+    raw = cv.CVPixelBufferGetBaseAddress(buffer).as_buffer(stride * 3)
+    raw[stride:stride+2] = bytes([32, 201])
+    cv.CVPixelBufferUnlockBaseAddress(buffer, 0)
+    frame = capture._bgr(buffer)
+    assert frame.shape == (3, 9, 3)
+    assert frame[1, :2].tolist() == [[32] * 3, [201] * 3]
+    assert frame.flags.owndata

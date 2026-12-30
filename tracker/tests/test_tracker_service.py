@@ -1,12 +1,14 @@
 from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
+import signal
 import socket
 import sys
 from tempfile import TemporaryDirectory
 from threading import Event
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 from resectionlab_tracker import service
@@ -17,7 +19,7 @@ from resectionlab_tracker.service import Service, Writers, encode
 def options(path):
     return SimpleNamespace(sockets=path, output=path / "out", camera=None, width=1280,
                            height=720, fps=30, model=None, backend="vision", record_frames=False,
-                           steering_revision=1)
+                           steering_revision=1, second_camera=None)
 
 
 def listener(path):
@@ -36,6 +38,169 @@ def test_cli_forwards_steering_opt_in_without_opening_a_camera(monkeypatch, args
                                       "--output", "out", *args])
     main()
     assert received[0].steering_revision == revision
+
+
+def test_cli_stereo_and_measurements_are_opt_in(monkeypatch):
+    from resectionlab_tracker import vision
+    received = []
+    monkeypatch.setattr(vision, "StereoVision", object, raising=False)
+    monkeypatch.setattr(service, "run", lambda *args: received.append(args))
+    argv = ["rl-tracker", "--backend", "vision", "--sockets", "sockets", "--output", "out",
+            "--second-camera", "Desk B", "--measurements", "capture.jsonl"]
+    monkeypatch.setattr(sys, "argv", argv)
+    main()
+    assert received[0][0].camera is None
+    assert received[0][0].second_camera == "Desk B"
+    assert received[0][0].measurements == Path("capture.jsonl")
+    assert received[0][-1] is object
+    argv.extend(["--camera", "Desk B"])
+    with pytest.raises(SystemExit):
+        main()
+    assert len(received) == 1
+
+
+def test_termination_unwinds_service_and_restores_previous_handler(monkeypatch):
+    previous = signal.getsignal(signal.SIGTERM)
+    closed = []
+
+    def run(*args):
+        try:
+            signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
+        finally:
+            closed.append(True)
+
+    monkeypatch.setattr(service, "run", run)
+    monkeypatch.setattr(sys, "argv", ["rl-tracker", "--backend", "vision", "--sockets", "sockets",
+                                      "--output", "out"])
+    main()
+    assert closed == [True]
+    assert signal.getsignal(signal.SIGTERM) == previous
+
+
+def test_stereo_consumes_only_the_pair_and_records_secondary_brackets_once(tmp_path, monkeypatch):
+    from resectionlab_tracker.stereo import StereoFrames
+
+    settings = options(tmp_path)
+    settings.second_camera = "Desk B"
+    settings.record_frames = True
+    settings.measurements = tmp_path / "trace.jsonl"
+    clock = [2000]
+    monkeypatch.setattr(service, "epoch_ms", lambda: clock[0])
+    closed = []
+    opened = []
+
+    class Camera:
+        def __init__(self, name, size, fps):
+            self.name, self.serial, self.size, self.fps = name, name, size, fps
+            opened.append(name)
+            self.times = iter([1970, None, 2000, None, 2020, 2040] if name == "Desk A"
+                              else [1960, 1980, 1990, 2010, 2030, 2050])
+
+        def latest(self):
+            at = next(self.times)
+            if at is None:
+                return None
+            return at, np.full((2, 3, 3), 10 if self.name == "Desk A" else 20, dtype=np.uint8)
+
+        def close(self):
+            closed.append(self.name)
+
+    class Stereo:
+        def __init__(self, directory, first, second, model, backend):
+            assert first.name == "Desk A" and second.name == "Desk B"
+            self.calibration = dict(step="check", state="passed", message="Ready")
+            self.frames = StereoFrames(first, second)
+
+        def latest(self):
+            return self.frames.latest()
+
+        def process(self, at, pair):
+            pen = dict(pen="A", position=[1, 2, 3], quaternion=[0, 0, 0, 1])
+            return dict(hands=[], pens={"right": pen}, calibration=self.calibration,
+                        stereo=dict(skewMs=1, triangulated=["A"], pairedHands=[]))
+
+        def close(self):
+            closed.append("vision")
+
+    tracker = Service(settings, lambda: ["Desk A", "Desk B"], Camera, None, Stereo)
+    assert tracker.tick()["cameras"] == ["Desk A"]
+    assert not opened
+    tracker.control(dict(kind="camera", name="Desk A"), 1900)
+    assert opened == ["Desk A", "Desk B"]
+    tracker.control(dict(kind="clutch", enabled=False), 1900)
+    tracker.control(dict(kind="record", enabled=True), 1900)
+    directory = tracker.writers.recording.frames
+    sent = []
+    tracker.adapter.send = lambda slot, row: sent.append(row) or "anchored"
+    for at in (1970, 2000, 2020):
+        if at < 2020:
+            clock[0] = at
+            assert tracker.tick() is None
+        clock[0] = at + 10
+        status = tracker.tick()
+        assert status["epochMs"] == at
+        assert status["camera"] == "Desk A"
+        assert "stereo" not in status
+    assert sent[0]["epochMs"] == 1970 and sent[0]["kind"] == "take"
+    clock[0] = 2200
+    stopped = tracker.tick()
+    assert stopped["epochMs"] == 2200 and not stopped["pens"]
+    assert sent[-1]["kind"] == "end"
+    tracker.close()
+    assert closed == ["vision", "Desk B", "Desk A"]
+    assert sorted(p.name for p in directory.glob("*.npy")) == [
+        "1970.000.npy", "2000.000.npy", "2020.000.npy", "second-1960.000.npy",
+        "second-1980.000.npy", "second-1990.000.npy", "second-2010.000.npy", "second-2030.000.npy"]
+    assert np.load(directory / "second-2010.000.npy")[0, 0, 0] == 20
+    trace = [json.loads(line) for line in settings.measurements.read_text().splitlines()]
+    assert [row["epochMs"] for row in trace] == [1970, 2000, 2020]
+    assert all(row["skewMs"] == 1 for row in trace)
+
+
+@pytest.mark.parametrize("failure", ["duplicate", "serial", "size", "rate", "open", "vision", "process"])
+def test_stereo_setup_and_processing_errors_close_all_open_cameras(tmp_path, failure):
+    settings = options(tmp_path)
+    settings.second_camera = "Desk B"
+    opened, closed = [], []
+
+    class Camera:
+        def __init__(self, name, size, fps):
+            if name == "Desk B" and failure == "open":
+                raise ValueError("Device unavailable")
+            self.name = name
+            self.serial = "same" if failure == "serial" else name
+            self.size = (640, 480) if name == "Desk B" and failure == "size" else size
+            self.fps = 60 if name == "Desk B" and failure == "rate" else fps
+            opened.append(name)
+
+        def close(self):
+            closed.append(self.name)
+
+    class Stereo:
+        def __init__(self, *args):
+            if failure == "vision":
+                raise ValueError("Bad calibration")
+            self.calibration = dict(step="camera", state="passed", message="Ready")
+
+        def latest(self):
+            raise RuntimeError("Second camera lost")
+
+        def close(self):
+            closed.append("vision")
+
+    tracker = Service(settings, lambda: ["Desk A", "Desk B"], Camera, None, Stereo)
+    command = dict(kind="camera", name="Desk B" if failure == "duplicate" else "Desk A")
+    if failure == "process":
+        tracker.control(command, 1000)
+        assert tracker.tick()["error"] == "Second camera lost"
+        assert closed.pop(0) == "vision"
+    else:
+        with pytest.raises(ValueError):
+            tracker.control(command, 1000)
+    assert tracker.camera is None and tracker.secondary is None and tracker.vision is None
+    assert closed == opened[::-1]
+    assert tracker.calibration["state"] == "failed"
+    tracker.close()
 
 
 @pytest.fixture

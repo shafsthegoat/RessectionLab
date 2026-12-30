@@ -96,12 +96,15 @@ class Pens:
         self.previous = {}
         self.filters = {pen: (OneEuro(1.5), OneEuro(1.5, quaternion=True)) for pen in PEN_IDS}
 
-    def detect(self, epoch_ms, gray, k, distortion, camera_to_desk):
+    def markers(self, gray):
         corners, ids, _ = self.detector.detectMarkers(gray)
         if ids is None:
             return {}
         ids = ids.ravel().tolist()
-        detections = {i: pts for i, pts in zip(ids, corners) if ids.count(i) == 1}
+        return {i: pts for i, pts in zip(ids, corners) if ids.count(i) == 1}
+
+    def detect(self, epoch_ms, gray, k, distortion, camera_to_desk):
+        detections = self.markers(gray)
         poses = {}
         for pen in PEN_IDS:
             at, last = self.previous.get(pen, (-np.inf, None))

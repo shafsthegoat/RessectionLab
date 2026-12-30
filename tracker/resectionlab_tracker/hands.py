@@ -108,6 +108,26 @@ class Hands:
             raise ValueError("Choose mediapipe or vision")
         self.filters = {side: OneEuro() for side in ("left", "right")}
 
+    def image_points(self, epoch_ms, bgr):
+        """Unfiltered pixels for stereo. Do not match ambiguous handedness."""
+        found, seen = {}, set()
+        for hand in self.backend.detect(epoch_ms, bgr):
+            slot, confidence = hand["slot"], float(hand["confidence"])
+            points = np.asarray(hand["landmarks"], float)
+            if (slot not in self.filters or not 0 < confidence <= 1 or points.shape != (21, 3)
+                    or not np.isfinite(points).all()):
+                continue
+            if slot in seen:
+                found.pop(slot, None)
+                continue
+            seen.add(slot)
+            found[slot] = confidence, points[:, :2] * bgr.shape[1::-1]
+        return found
+
+    def filtered(self, epoch_ms, found):
+        return [dict(slot=slot, confidence=confidence, landmarks=self.filters[slot](epoch_ms, points).tolist())
+                for slot, (confidence, points) in found.items()]
+
     def process(self, epoch_ms, bgr, calibration):
         found = {}
         for hand in self.backend.detect(epoch_ms, bgr):
@@ -118,8 +138,7 @@ class Hands:
                                     calibration.distortion, calibration.to_desk)
             if points is not None and (slot not in found or confidence > found[slot][0]):
                 found[slot] = confidence, points
-        return [dict(slot=slot, confidence=confidence, landmarks=self.filters[slot](epoch_ms, points).tolist())
-                for slot, (confidence, points) in found.items()]
+        return self.filtered(epoch_ms, found)
 
     def close(self):
         self.backend.close()

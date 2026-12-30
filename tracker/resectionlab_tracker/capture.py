@@ -65,11 +65,15 @@ def _bgr(buffer):
     if cv.CVPixelBufferLockBaseAddress(buffer, cv.kCVPixelBufferLock_ReadOnly):
         raise RuntimeError("Could not read the capture buffer")
     try:
-        if cv.CVPixelBufferGetPixelFormatType(buffer) != cv.kCVPixelFormatType_32BGRA:
+        pixel_format = cv.CVPixelBufferGetPixelFormatType(buffer)
+        if pixel_format not in (cv.kCVPixelFormatType_32BGRA, cv.kCVPixelFormatType_OneComponent8):
             raise RuntimeError("Unexpected camera pixel format")
         width, height = cv.CVPixelBufferGetWidth(buffer), cv.CVPixelBufferGetHeight(buffer)
         stride = cv.CVPixelBufferGetBytesPerRow(buffer)
         raw = cv.CVPixelBufferGetBaseAddress(buffer).as_buffer(height * stride)
+        if pixel_format == cv.kCVPixelFormatType_OneComponent8:
+            gray = np.ndarray((height, width), np.uint8, raw, strides=(stride, 1))
+            return cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
         pixels = np.ndarray((height, width, 4), np.uint8, raw, strides=(stride, 4, 1))
         return cv2.cvtColor(pixels, cv2.COLOR_BGRA2BGR)  # own the copy after unlocking
     finally:
@@ -121,7 +125,7 @@ class Camera(AbstractContextManager):
         device = _devices().get(name)
         if device is None:
             raise ValueError(f"Camera not connected: {name}")
-        self.name, self.serial, self.size = name, str(device.uniqueID()), tuple(size)
+        self.name, self.serial, self.size, self.fps = name, str(device.uniqueID()), tuple(size), fps
         fmt = _choose_format(device, size, fps)
         source, error = av.AVCaptureDeviceInput.deviceInputWithDevice_error_(device, None)
         if source is None:
@@ -129,7 +133,10 @@ class Camera(AbstractContextManager):
         self.session = av.AVCaptureSession.alloc().init()
         self.output = av.AVCaptureVideoDataOutput.alloc().init()
         self.output.setAlwaysDiscardsLateVideoFrames_(True)
-        self.output.setVideoSettings_({cv.kCVPixelBufferPixelFormatTypeKey: cv.kCVPixelFormatType_32BGRA})
+        encoding = cm.CMFormatDescriptionGetMediaSubType(fmt.formatDescription())
+        pixel_format = (cv.kCVPixelFormatType_OneComponent8 if encoding == cv.kCVPixelFormatType_OneComponent8
+                        else cv.kCVPixelFormatType_32BGRA)
+        self.output.setVideoSettings_({cv.kCVPixelBufferPixelFormatTypeKey: pixel_format})
         self.session.beginConfiguration()
         try:
             if not self.session.canAddInput_(source):

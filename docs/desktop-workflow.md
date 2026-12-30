@@ -151,6 +151,9 @@ Choose **Hands** in the rail to use the current Sandbox episode with tracked
 pens. For device input, launch with `--hands --hand-sources DIR` and connect
 the [external tracker](../tracker/README.md#install-and-run). Use the
 [calibration steps](../tracker/README.md#print-and-calibrate) before operating.
+For [stereo](../tracker/README.md#stereo-calibration-and-measurement),
+supply the second camera when launching the tracker. Pick the first in Hands
+and keep the board in both views during calibration.
 Choose the intended hand and instrument, Bring it into view and start with
 power off. At 3:1, 30 mm across the desk requests 10 mm across the view.
 The tracker defaults to the original 15 mm/s command cap. For the opt-in

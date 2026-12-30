@@ -18,6 +18,7 @@ class Recording:
         self.queue = []
         self.count = 0
         self.frames = directory / name if frames else None
+        self.last_second_at = None
         if self.frames:
             self.frames.mkdir()
 
@@ -41,9 +42,16 @@ class Recording:
         while self.queue and self.queue[0][0] < before:
             self.file.write(heappop(self.queue)[2] + "\n")
 
-    def frame(self, epoch_ms, bgr):
-        if self.frames:
-            np.save(self.frames / f"{epoch_ms:.3f}.npy", bgr, allow_pickle=False)
+    def frame(self, epoch_ms, bgr, *, second=False):
+        if not self.frames:
+            return
+        # Consecutive stereo pairs can reuse one secondary bracket.
+        if second:
+            if self.last_second_at is not None and epoch_ms <= self.last_second_at:
+                return
+            self.last_second_at = epoch_ms
+        prefix = "second-" if second else ""
+        np.save(self.frames / f"{prefix}{epoch_ms:.3f}.npy", bgr, allow_pickle=False)
 
     def close(self):
         self._flush(float("inf"))

@@ -23,7 +23,9 @@ here is clinical validation.
 
 [Phase 3](../episode-stream-contract.md#two-local-hand-sources) · The 1:1 synthetic 100 mm/s stroke over 20 mm ended 8.00 mm behind on the GPU-completed frame. Two passes of one tracker file produced the same 204 ordered native commands, with input-to-drawn p95 of 45.2 and 45.6 ms on matched observations. Three and four commands respectively failed the directed-response accounting check. No lost inputs. See `phase3/fast1/` and `phase3/replay-{a,b}/`. Camera-to-screen latency remains unmeasured.
 
-The 24 ordinary frozen results in `phase3/{baseline,after}/` matched field for field except runtime (12 pass, 6 fail, 5 unmeasured, 1 not gateable). Direct B2 sampled contact checks and the 1 mm plate sweep passed. The extra December 14 Q2 B recordings differ from their saved fluid expectations. No expectation was changed.
+The 24 ordinary frozen results in `phase3/{baseline,after}/` matched field for field except runtime (12 pass, 6 fail, 5 unmeasured, 1 not gateable). Direct B2 sampled contact checks and the 1 mm plate sweep passed. The extra December 14 Q2 B recordings differ from their saved fluid expectations. Their resulting digests were identical before and after the steering change (see `phase3/historical-comparison.json`). All 63 action IDs checked across five packages matched. No expectation was changed.
+
+[Phase 4](../../tracker/README.md#stereo-calibration-and-measurement) · Synthetic distorted projections passed the nine-position, two-height survey with exact marker corners. See `phase4/synthetic.json` and `phase4/tracker.log`. Stereo hardware, synchronization, real distance error, drift and pinch depth remain unmeasured.
 
 ## Integration checks
 

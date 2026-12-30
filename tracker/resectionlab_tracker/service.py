@@ -1,4 +1,5 @@
 """Camera-independent control and transport for the local Sandbox sockets."""
+from contextlib import ExitStack
 import json
 from math import isfinite
 import select
@@ -6,6 +7,7 @@ import socket
 import time
 
 from .adapter import Adapter, LOSS_MS, SLOTS
+from .measurements import Measurements
 from .record import Recording
 from .replay import Replay
 
@@ -93,16 +95,20 @@ def validate(command):
 
 
 class Service:
-    def __init__(self, options, cameras, open_camera, vision):
+    def __init__(self, options, cameras, open_camera, vision, stereo_vision=None):
         self.options = options
         self.cameras, self.open_camera, self.vision_factory = cameras, open_camera, vision
+        self.stereo_factory = stereo_vision
+        self.second_name = getattr(options, "second_camera", None)
+        self.measurements = Measurements(getattr(options, "measurements", None))
+        self.resources = ExitStack()
         self.names = []
         self.last_discovery = 0
         self.directory = options.output / "recordings"
         self.writers = Writers(options.sockets)
         self.adapter = Adapter(self.writers.send, steering_revision=options.steering_revision)
         self.replay = None
-        self.camera = self.vision = None
+        self.camera = self.secondary = self.vision = None
         self.calibration = dict(step="camera", state="ready", message="Choose a camera.")
         self.hands, self.pens = [], {}
         self.last_frame = self.fps = self.inference_ms = self.last_status = 0
@@ -110,14 +116,35 @@ class Service:
 
     def _close_camera(self):
         try:
-            if self.vision:
-                self.vision.close()
+            self.resources.close()
         finally:
-            if self.camera:
-                self.camera.close()
-        self.camera = self.vision = None
-        self.hands, self.pens = [], {}
-        self.last_frame = self.fps = self.inference_ms = 0
+            self.camera = self.secondary = self.vision = None
+            self.hands, self.pens = [], {}
+            self.last_frame = self.fps = self.inference_ms = 0
+
+    def _open_camera(self, name):
+        if self.second_name is not None:
+            if not self.second_name.strip() or name == self.second_name:
+                raise ValueError("Choose a primary camera distinct from the second camera.")
+            if not self.stereo_factory:
+                raise ValueError("Stereo vision is unavailable.")
+        size = (self.options.width, self.options.height)
+        self.camera = self.open_camera(name, size=size, fps=self.options.fps)
+        self.resources.callback(self.camera.close)
+        if self.second_name:
+            self.secondary = self.open_camera(self.second_name, size=size, fps=self.options.fps)
+            self.resources.callback(self.secondary.close)
+            if self.camera.serial == self.secondary.serial:
+                raise ValueError("Stereo requires two distinct cameras.")
+            if self.camera.size != self.secondary.size or self.camera.fps != self.secondary.fps:
+                raise ValueError("Stereo cameras must use matching resolutions and frame rates.")
+            self.vision = self.stereo_factory(self.options.output, self.camera, self.secondary,
+                                              self.options.model, self.options.backend)
+        else:
+            self.vision = self.vision_factory(self.options.output, self.camera,
+                                              self.options.model, self.options.backend)
+        self.resources.callback(self.vision.close)
+        self.calibration = self.vision.calibration
 
     def _stop(self, now):
         try:
@@ -131,9 +158,12 @@ class Service:
 
     def close(self):
         try:
-            self._stop(epoch_ms())
+            try:
+                self._stop(epoch_ms())
+            finally:
+                self._close_camera()
         finally:
-            self._close_camera()
+            self.measurements.close()
 
     def ready(self):
         return self.calibration["step"] == "check" and self.calibration["state"] == "passed"
@@ -151,11 +181,7 @@ class Service:
             self._stop(now)
             self._close_camera()
             try:
-                self.camera = self.open_camera(cmd["name"], size=(self.options.width, self.options.height),
-                                               fps=self.options.fps)
-                self.vision = self.vision_factory(self.options.output, self.camera,
-                                                  self.options.model, self.options.backend)
-                self.calibration = self.vision.calibration
+                self._open_camera(cmd["name"])
             except Exception as exc:
                 self._close_camera()
                 self.calibration = dict(step="camera", state="failed", message=str(exc))
@@ -198,14 +224,21 @@ class Service:
         start = time.perf_counter()
         result = self.vision.process(at, bgr)
         self.inference_ms = (time.perf_counter() - start) * 1000
+        self.measurements.observe(at, self.inference_ms, result)
         if self.last_frame and at > self.last_frame:
             self.fps = 1000 / (at - self.last_frame)
         self.last_frame = at
         self.calibration = result["calibration"]
         self.hands = result["hands"]
         self.pens = result["pens"] if self.ready() else {}
-        if self.writers.recording:
-            self.writers.recording.frame(at, bgr)
+        recording = self.writers.recording
+        if recording and recording.frames:
+            if self.secondary:
+                recording.frame(at, bgr.first_bgr)
+                recording.frame(*bgr.before, second=True)
+                recording.frame(*bgr.after, second=True)
+            else:
+                recording.frame(at, bgr)
         now = epoch_ms()
         if not self.replay:
             self.adapter.frame(at, self.pens, now, hands=self.hands, center=self.calibration.get("center"))
@@ -218,7 +251,7 @@ class Service:
     def status(self, now):
         self.last_status = now
         if now - self.last_discovery >= 2000:
-            self.names = self.cameras()
+            self.names = [name for name in self.cameras() if name != self.second_name]
             self.last_discovery = now
         return dict(v=1, epochMs=now, cameras=self.names, camera=self.camera.name if self.camera else None,
                     fps=self.fps, inferenceMs=self.inference_ms, hands=self.hands, pens=self.pens,
@@ -227,6 +260,18 @@ class Service:
                     **({"error": self.error} if self.error else {}))
 
     def tick(self):
+        try:
+            return self._tick()
+        except Exception as exc:
+            try:
+                self._stop(epoch_ms())
+            finally:
+                self._close_camera()
+            self.error = str(exc)
+            self.calibration = dict(step="camera", state="failed", message=self.error)
+            return self.status(epoch_ms())
+
+    def _tick(self):
         now = epoch_ms()
         if self.replay:
             try:
@@ -238,8 +283,12 @@ class Service:
                 self._stop(now)
                 self.last_status = 0
         self.adapter.expire(now)
-        frame = self.camera.latest() if self.camera else None
-        if frame:
+        # StereoVision reads both latest-frame slots and brackets the primary
+        # acquisition with the secondary clock. Never read either camera twice.
+        source = self.vision if self.secondary else self.camera
+        frame = source.latest() if source else None
+        now = epoch_ms()
+        if frame and -1 <= now - frame[0] <= 120:
             return self.status(self._process(*frame))
         if self.last_frame and now - self.last_frame > LOSS_MS:
             self.hands, self.pens = [], {}
@@ -266,19 +315,12 @@ class Service:
                     self.last_status = 0
                 if len(pending) > 4096:
                     return
-            try:
-                status = self.tick()
-            except Exception as exc:
-                self._stop(epoch_ms())
-                self._close_camera()
-                self.error = str(exc)
-                self.calibration = dict(step="camera", state="failed", message=self.error)
-                status = self.status(epoch_ms())
+            status = self.tick()
             if status:
                 peer.sendall(encode(status))
 
 
-def run(options, cameras, open_camera, vision):
+def run(options, cameras, open_camera, vision, stereo_vision=None):
     options.output.mkdir(parents=True, exist_ok=True)
     path = options.sockets / "hands.sock"
     while True:
@@ -288,7 +330,7 @@ def run(options, cameras, open_camera, vision):
             except OSError:
                 time.sleep(.5)
                 continue
-            service = Service(options, cameras, open_camera, vision)
+            service = Service(options, cameras, open_camera, vision, stereo_vision)
             try:
                 if options.camera:
                     try:

@@ -5,6 +5,8 @@ import cv2 as cv
 from .calibrate import Calibration
 from .hands import Hands, held_pens
 from .pens import Pens
+from .stereo import PairedFrames, StereoFrames, alignment, fuse_hands, fuse_pens, interpolate
+from .stereo_calibrate import StereoCalibration
 
 
 class Vision:
@@ -46,3 +48,80 @@ class Vision:
 
     def close(self):
         self.hands.close()
+
+
+class StereoVision(Vision):
+    """Fuse measurements before filtering, always at the primary capture time."""
+
+    def __init__(self, directory, primary, secondary, model, backend="mediapipe"):
+        self.setup = StereoCalibration(directory, primary, secondary)
+        self.frames = StereoFrames(primary, secondary)
+        self.pens = Pens()
+        self.cache = {}
+        self.hands = Hands(model, backend)
+        try:
+            # Each video model maintains its own track history and timestamps.
+            self.other_hands = Hands(model, backend)
+        except BaseException:
+            self.hands.close()
+            raise
+
+    def latest(self):
+        return self.frames.latest()
+
+    def calibrate(self, step):
+        super().calibrate(step)
+        self.cache.clear()
+
+    def observations(self, epoch_ms, bgr, backend):
+        markers = self.pens.markers(cv.cvtColor(bgr, cv.COLOR_BGR2GRAY))
+        hands = backend.image_points(epoch_ms, bgr) if self.setup.passed else {}
+        return markers, hands
+
+    def process(self, epoch_ms, pair: PairedFrames):
+        setup = self.setup
+        first, (t0, before), (t1, after) = pair
+        if any(image.shape[:2] != setup.size[::-1] for image in (first, before, after)):
+            raise ValueError("Frame dimensions changed. Reselect both cameras and calibrate.")
+        alpha, skew = alignment(epoch_ms, t0, t1)
+        info = dict(skewMs=skew, triangulated=[], pairedHands=[])
+        hands, tips = [], {}
+        if setup.state == "busy" or setup.passed:
+            try:
+                if setup.step in ("intrinsics", "desk"):
+                    a = cv.cvtColor(before, cv.COLOR_BGR2GRAY)
+                    b = a if t0 == t1 else cv.cvtColor(after, cv.COLOR_BGR2GRAY)
+                    setup.observe_pair(epoch_ms, cv.cvtColor(first, cv.COLOR_BGR2GRAY), a, b, alpha)
+                else:
+                    markers, left = self.observations(epoch_ms, first, self.hands)
+                    # Most frames reuse the preceding secondary endpoint. Never
+                    # feed that image to a video landmarker a second time.
+                    self.cache = {ts: item for ts, item in self.cache.items() if ts in (t0, t1)}
+                    for ts, bgr in (pair.before, pair.after):
+                        if ts not in self.cache:
+                            self.cache[ts] = self.observations(ts, bgr, self.other_hands)
+                    (a, right0), (b, right1) = self.cache[t0], self.cache[t1]
+                    poses, info["triangulated"] = fuse_pens(
+                        self.pens, epoch_ms, setup, markers, interpolate(a, b, alpha))
+                    if setup.passed:
+                        fused = fuse_hands(setup, left, right0, right1, alpha)
+                        hands = self.hands.filtered(epoch_ms, fused)
+                        info["pairedHands"] = list(fused)
+                        tips = self.pens.tips(epoch_ms, poses, setup.offsets)
+                    else:
+                        setup.observe_pens(epoch_ms, poses)
+                        if setup.passed:
+                            self.cache.clear()
+            except (ValueError, cv.error) as exc:
+                if setup.passed:
+                    raise
+                setup.finish("Stereo solve failed. Check both cameras and retry."
+                             if isinstance(exc, cv.error) else str(exc), failed=True)
+        return {"hands": hands, "pens": held_pens(hands, tips), "calibration": setup.status,
+                "stereo": info, "tips": tips}
+
+    def close(self):
+        try:
+            self.other_hands.close()
+        finally:
+            self.hands.close()

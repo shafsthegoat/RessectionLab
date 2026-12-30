@@ -90,6 +90,66 @@ intrinsics can be reused. Repeat the desk step if the camera moves and
 recalibrate a tip if the pen changes. Use [Hands mode](../docs/desktop-workflow.md#hands-in-sandbox)
 to operate. The panel shows which camera, calibration and hands are available.
 
+## Stereo calibration and measurement
+
+Use the one-camera route for the first phone trial. The optional stereo
+route needs two synchronized views of the same desk, with the same resolution
+and nominal frame rate. Enumerate the exact names with `--list-cameras`.
+Identical models include a device identifier. Start the desktop with
+`--hands --hand-sources "$SOCKETS"`, then run
+
+```sh
+tracker/.venv/bin/rl-tracker --sockets "$SOCKETS" --output "$OUT" \
+  --model "$OUT/hand_landmarker.task" --second-camera "$SECOND" \
+  --width 1280 --height 800 --fps 60 --measurements "$OUT/stereo.jsonl"
+```
+
+Use a supported format for both devices. Choose the primary camera in Hands.
+The second device is reserved by name. Removing a camera stops the pair.
+Before committing to a monochrome pair, verify hand detection in grayscale
+and fixed exposure on the first unit. The proposed placement and 2–4 ms
+exposure in the [plan](../docs/hands-in-sandbox-plan.md)
+are estimates. Hardware compatibility and precision require measurements.
+
+Keep the whole printed board in both views during the intrinsics step.
+Hold still at each new distance and tilt. Keep the cameras fixed relative to
+each other throughout. The tracker collects 30 distinct views with at least
+12 common corners and may ask for 10 more twice. It estimates each camera
+matrix independently (below 0.5 px RMS), then fits the latest 30 pairs with
+those matrices fixed (below 1 px stereo RMS). Register the desk with at least
+20 common corners, then pivot and check each tip. Camera
+order matters. The first camera supplies the acquisition time. The tracker
+interpolates observations that bracket it in the second camera. A computed
+alignment residual below 3 ms does not establish hardware synchronization.
+When only one camera sees a cube its calibrated pose can still steer.
+Single-camera observations never count as triangulated survey points.
+
+**Check the pair before operating.** Use a fresh private measurements file.
+It records capture and processing times, process costs, hand counts, fused
+pinch distances and calibrated tip positions. No images are needed. With
+both simulated instruments withdrawn, place pen B in a fixed holder in view
+for a full 30 minutes. Use A for the survey. Mark nine surveyed points in a
+3 × 3 rectangle centred on the board, 100 mm apart across and 75 mm apart
+away, and use a measured spacer for a second height. The reference is the
+NEAR left outer corner in mm. Begin with A on the first point. Run in a
+second terminal with the measured second height in place of 40.
+
+```sh
+tracker/.venv/bin/python -m resectionlab_tracker.measurements "$OUT/windows.jsonl" --guide 40
+# Once the tracker has stopped and closed its log
+tracker/.venv/bin/python -m resectionlab_tracker.measurements "$OUT/stereo.jsonl" --survey "$OUT/windows.jsonl"
+```
+
+Press Return after seating the tip at each prompted position and hold still
+for one second. The report covers 18 means, all pairwise distance errors,
+and within-hold RMS in mm. A point with fewer than two triangulated readings
+leaves the survey unscored. A gap above 100 ms breaks the fixed-pen run.
+A missing or incomplete 30-minute interval leaves drift unknown. The recorded
+pinch distances still need comparison with a measured gap and the owner’s
+forceps hold. Use the same reporting command without `--survey` for process
+cost and frame timing on one camera. The measured frame rate is processed
+camera input. Display rate and motion-to-photon timing require their own checks.
+
 ## Pedals and pinch
 
 Map the three pedals to C, G and Space. Use the [Hands controls](../docs/desktop-workflow.md#hands-in-sandbox)
