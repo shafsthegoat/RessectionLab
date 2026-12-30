@@ -402,6 +402,106 @@ of 0.400 / 4.062 / 3.813 / 0.398 ms. Mean complete ticks were 108.49 /
 saving is repeatable. The whole-session effect is confounded. See
 local `testcases/outputs/sandbox-20261220/{candidate,heat-diff.log,sessions-a.log}`.
 
+##### Contact and multigrid replay checks
+
+Capture the same recording once with each build. Use the same number
+of workers and task order on both runs. Keep the receipts outside Git.
+
+```sh
+.venv/bin/python scripts/native_tick_trace.py RECORDING --replay --workers 4 --out BEFORE.json
+# After building the candidate, repeat with --out AFTER.json.
+.venv/bin/python scripts/native_replay_budget.py --against BEFORE.json AFTER.json
+.venv/bin/python scripts/native_replay_budget.py --against BEFORE.json AFTER.json --ticks 4661 4840
+```
+
+The [paired comparison](../../scripts/native_replay_budget.py) checks both
+original final digests and every tick's hand, removal and solve statistics,
+even when timing a shorter interval (one-based, inclusive). Traces,
+overrides, audits and restores belong in separate runs. Independent brain
+and dura work can overlap. Use the enclosing soft and contact wall times.
+The slowest and fastest ten-second windows model a 25 ms release schedule
+with backlog starting empty at the first selected tick. The upper rate
+captures catch-up, including after a slow first tick. A short interval may have no
+complete window. These unpaced measurements exclude display and input lag.
+
+For a wall-clock check, capture both receipts with
+[`--replay --pace`](../../scripts/native_tick_trace.py). Use the app's
+worker count on each build (`--workers 6` on a Mac with six performance
+cores). Tick one starts immediately. The driver releases successive ticks
+25 ms apart on a 40 Hz recording, runs overdue ticks back to back and
+timestamps each completion after taking its publication. The paired report's
+`observedFullReplay10s` counts completions over all full ten-second windows
+of the **entire** run, including stalls and catch-up. It includes the cost of
+replay bookkeeping. For the native target, check 39.6–40.4 Hz and a tick p95
+of at most 25 ms. This does not measure desktop interaction or rendering.
+
+```sh
+.venv/bin/python scripts/native_replay_budget.py --against PACED_BEFORE.json PACED_AFTER.json --require-40hz
+```
+
+The command prints the verdict for each build. Exit 0 means the candidate
+meets both limits, 1 means it misses at least one and 2 means the comparison
+is ineligible. The gate requires the full run, at least one complete
+ten-second window and matching recorded physics on both builds.
+
+For a separate accuracy run, add `--audit-states 4661 4840` to both
+unpaced capture commands and compare them with `--against`. The range
+uses one-based ticks and includes both endpoints. Each tick in the range
+gets two SHA-256 digests. One covers the full native archive. The other
+covers both hands' total and soft force and torque vectors, each region's
+anatomy and layer force totals and each reported contact normal force
+in row order, in double precision. The comparison reports the first
+disagreement, including one that disappears by the end of the session.
+It excludes timing because serializing a world can affect the next tick.
+
+The [contact tests](../../tests/test_physics_contact.py) exercise thin layers
+across 64-bit mask boundaries and check candidate counts, sample origins and
+forces through movement, cuts and restores. The [soft tissue tests](../../tests/test_physics_soft.py) compare the
+per-tick archive, contact forces, iteration counts and residuals as the
+load crosses a slit. They also check all pressure set changes and CG
+coefficients through an edit and a restore.
+
+```sh
+.venv/bin/python -m pytest tests/test_physics_soft.py -q -k 'converged_pieces or contact_changes_replay or dense_contact_rank or worker_count_and_task_order or regions_solved_at'
+.venv/bin/python -m pytest tests/test_physics_contact.py -q -k 'moving_contact_scan or sparse_tool_cover or independent_tool_windows'
+.venv/bin/python -m pytest tests/test_physics_loose_material.py -q -k 'start_islands or vessel_bed'
+```
+
+Use these comma-separated names in `RESECTIONLAB_REFERENCE_PATHS` to
+select the earlier computations independently.
+
+| Name | Earlier computation |
+| --- | --- |
+| `attach-cell-islands` | Look up the starting mask cell by cell, materialize each part list and finish scanning even after a component has enough support. |
+| `contact-repeat-axes` | Recompute each tool segment's axis at every sample and evaluate every segment at cell centres. Swept intermediate poses always use their own axes. |
+| `contact-scan-samples` | Alias for `grid-scan-samples`. Decode each retained sample separately in contact, attachment, grip and impact. |
+| `soft-cover-cells` | Scan the tool window one cell at a time with a byte per mark. Sort and deduplicate after every pass. |
+| `soft-serial-follow` | Update the independent regions' tool windows one at a time. Coupled regions always keep that order. |
+| `soft-repeat-ranges` | Search the mesh's sorted element ids at every sample, even within a batch of points in one element. Split pieces and shape weights are always resolved individually. |
+| `soft-serial-gaps` | Interpolate each row's normal displacement serially. Pressure decisions, line-search reductions and reaction sums always use the original order. |
+| `soft-all-components` | Visit every disconnected component even after its own conjugate gradient recurrence stops. Paired and rigid projections always keep the joint solve. |
+| `soft-single-blocks` | Restore the original sparse row partitions and the original multigrid transfer chunks. |
+| `soft-separate-history` | Apply each warm start correction and then compute the next dot product in a separate pass. Both paths use two passes of modified Gram-Schmidt and the same ordered 256-node partial sums. |
+| `soft-dense-projection` | Multiply all entries of the trilinear interpolation matrix, including exact zeros, in the coarse element projection. |
+| `soft-column-solve` | Read Cholesky columns directly during back substitution. The fast path mirrors large terminal factors into the unused upper triangle and skips trailing structural zeros when that leaves the result unchanged. |
+| `soft-full-contact-assembly` or `soft-round-rebuild` | Restore all contact blocks and assemble the full coarse hierarchy on every pressure round. |
+| `soft-size-lanes` | Give the larger worker pool to the region with the most elements and keep both pools fixed until both finish. |
+
+The incremental assembly lives for one linearization. Adding, moving
+or removing a constraint invalidates its eight fine node rows and the
+containing coarse element at each level. Each changed row starts from
+the matrix without the penalties, then receives **all** its contributions
+in their original order. This includes unchanged neighbours. Projection
+and factor paths that require provisional assemblies keep the full path.
+
+Independent regions use the previous number of shared CG passes and the
+current node count to choose between the existing worker pools. Each
+region also uses its own pool during a contact line search. When one lane
+finishes, the other can use the full pool starting at the next operation.
+Sparse products group adjacent whole rows by the number of 3 × 3 blocks,
+in multiples of twelve ranges for even dispatch on four or six workers.
+Restoring without a previous solve report only affects scheduling.
+
 ##### Held cut contact diagnosis (S15, December 20)
 
 Four-worker replay of `4c1647b9` with

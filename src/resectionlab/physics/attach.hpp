@@ -219,6 +219,7 @@ private:
     mutable std::unordered_map<std::int64_t, std::int32_t> startComponent_;
     mutable std::vector<std::int64_t> startComponentSamples_;
     mutable bool islandsBuilt_ = false;
+    bool cellIslands_ = false;
     mutable std::map<std::int64_t, Island> islands_;
     std::int64_t support_limit(const MaterialGrid& grid, std::int64_t cell) const;
     std::vector<Bond> bonds_;

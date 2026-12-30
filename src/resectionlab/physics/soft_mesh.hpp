@@ -663,31 +663,55 @@
             }
             if (wlo[0] < whi[0] && wlo[1] < whi[1] && wlo[2] < whi[2]) {
                 const std::int64_t W[3] = {whi[0] - wlo[0], whi[1] - wlo[1], whi[2] - wlo[2]};
-                std::vector<std::uint8_t> mark(static_cast<std::size_t>(W[0] * W[1] * W[2]), 0);
-                const auto at = [&](std::int64_t i, std::int64_t j, std::int64_t k) {
-                    return static_cast<std::size_t>(((i - wlo[0]) * W[1] + (j - wlo[1])) * W[2] + (k - wlo[2]));
+                // Label masks and windows can both be sparse on a thin
+                // sheet. Store one bit per element, or one byte and a
+                // full row walk for the reference implementation.
+                const auto gather = [&](auto zero) {
+                    using Word = decltype(zero);
+                    constexpr int width = std::is_same_v<Word, std::uint64_t> ? 64 : 1;
+                    const auto stride = (W[2] + width - 1) / width;
+                    std::vector<Word> marks(static_cast<std::size_t>(W[0] * W[1] * stride), zero);
+                    const auto row = [&](std::int64_t i, std::int64_t j) {
+                        return marks.data() + ((i - wlo[0]) * W[1] + j - wlo[1]) * stride;
+                    };
+                    for (auto gid : R.candidates) {
+                        const auto e = eijk(R, gid);
+                        const auto k = e[2] - wlo[2];
+                        row(e[0], e[1])[k / width] |= Word(1) << (k % width);
+                    }
+                    for (std::size_t t = 0; t < tools.size(); ++t) {
+                        const auto& rg = ranges[t];
+                        for (auto i = rg[0]; i < rg[3]; ++i)
+                            for (auto j = rg[1]; j < rg[4]; ++j) {
+                                auto* marked = row(i, j);
+                                cover_row(R, i, j, rg[2], rg[5], true, [&](auto k, auto gid) {
+                                    const auto z = k - wlo[2];
+                                    auto& word = marked[z / width];
+                                    const auto bit = Word(1) << (z % width);
+                                    if (word & bit) return;
+                                    const auto p = width == 1 ? element_centre(R, gid) :
+                                        scene->to_ras({(i + .5) * R.s - .5, (j + .5) * R.s - .5, (k + .5) * R.s - .5});
+                                    if (distance(p, tools[t]) <= margin + radius) word |= bit;
+                                });
+                            }
+                    }
+                    R.candidates.clear();
+                    for (auto i = wlo[0]; i < whi[0]; ++i)
+                        for (auto j = wlo[1]; j < whi[1]; ++j) {
+                            const auto* marked = row(i, j);
+                            const auto base = gid_of(R, i, j, wlo[2]);
+                            for (std::int64_t q = 0; q < stride; ++q) {
+                                if constexpr (width == 1) {
+                                    if (marked[q]) R.candidates.push_back(base + q);
+                                } else {
+                                    for (auto m = marked[q]; m; m &= m - 1)
+                                        R.candidates.push_back(base + q * width + __builtin_ctzll(m));
+                                }
+                            }
+                        }
                 };
-                for (auto gid : R.candidates) {
-                    const auto e = eijk(R, gid);
-                    mark[at(e[0], e[1], e[2])] = 1;
-                }
-                for (std::size_t t = 0; t < tools.size(); ++t) {
-                    const auto& rg = ranges[t];
-                    for (auto i = rg[0]; i < rg[3]; ++i)
-                        for (auto j = rg[1]; j < rg[4]; ++j)
-                            cover_row(R, i, j, rg[2], rg[5], true, [&](auto k, auto) {
-                                auto& m = mark[at(i, j, k)];
-                                if (m) return;
-                                const auto p = scene->to_ras({(i + .5) * R.s - .5, (j + .5) * R.s - .5, (k + .5) * R.s - .5});
-                                if (distance(p, tools[t]) <= margin + radius) m = 1;
-                            });
-                }
-                R.candidates.clear();
-                for (auto i = wlo[0]; i < whi[0]; ++i)
-                    for (auto j = wlo[1]; j < whi[1]; ++j)
-                        cover_row(R, i, j, wlo[2], whi[2], !coverCells, [&](auto k, auto gid) {
-                            if (mark[at(i, j, k)]) R.candidates.push_back(gid);
-                        });
+                if (coverCells) gather(std::uint8_t{});
+                else gather(std::uint64_t{});
             }
         }
         auto& ids = R.candidates;
@@ -728,7 +752,9 @@
             ids.erase(std::remove_if(ids.begin(), ids.end(), empty), ids.end());
         };
         include_held(R);
-        compact();
+        // Held elements can overlap the sorted union of the box and tool windows.
+        if (coverCells || R.heldOut) compact();
+        else ids.erase(std::remove_if(ids.begin(), ids.end(), empty), ids.end());
         if (ids == old && ids.size() <= static_cast<std::size_t>(maxElements)) return;
         // Hysteresis: keep old elements within one more edge of the shafts or support box.
         // Refill ahead only on a change, so the prediction itself does not chase the tool.
@@ -754,6 +780,7 @@
         };
         const bool collect = tick % COLLECT <= LEAD;
         std::vector<Leaving> added;
+        const auto initial = ids.size();
         for (auto gid : trailing) {
             if (covered(gid)) {
                 ids.push_back(gid);
@@ -780,7 +807,13 @@
             std::sort(R.leaving.begin(), R.leaving.end(), [](const Leaving& a, const Leaving& b) { return a.gid < b.gid; });
         };
         if (!trailing.empty()) {
-            compact();
+            if (coverCells) compact();
+            else {
+                // Trailing ids were taken from the sorted set difference,
+                // so only the appended suffix needs the empty-element filter.
+                ids.erase(std::remove_if(ids.begin() + initial, ids.end(), empty), ids.end());
+                std::inplace_merge(ids.begin(), ids.begin() + initial, ids.end());
+            }
             if (ids == old && ids.size() <= static_cast<std::size_t>(maxElements)) return keep_entries();
         }
         if (!ahead.empty()) {
@@ -933,16 +966,19 @@
         }
     }
     bool anatomyRings = false, serialAnatomy = false, serialRegions = false;
-    bool restoreScanOnly = false, sizeOrder = false, coverCells = false;
+    bool sizeLanes = false, sizeOrder = false, coverCells = false, serialFollow = false;
+    bool restoreScanOnly = false;
     bool fullRebuild = false, fullRounds = false, powerBounds = false, singleGramSchmidt = false, wakeRows = false, unrelaxedSettle = false;
     bool auditResidual = false;
     bool searchSinglePiece = false, repeatRanges = false, searchElements = false;
     bool copyPoints = false, faceSearch = false;
     bool serialCoarseProducts = false;
-    bool scalarKernels = false, denseProjection = false;
-    bool serialRanks = false;
-    bool allComponents = false, singleBlocks = false;
-    bool separatePasses = false;
+    bool scalarKernels = false;
+    bool serialRanks = false, serialGaps = false;
+    bool fullContactAssembly = false;
+    bool columnSolve = false;
+    bool singleBlocks = false, allComponents = false, denseProjection = false;
+    bool separatePasses = false, separateHistory = false;
     // Solver revision 2 without one of its parts (RESECTIONLAB_REFERENCE_PATHS=soft-solver2-exact-rounds: no deciding
     // rounds; soft-solver2-double-cycle: the V-cycle in double precision), to measure each part alone.
     bool exactRounds2 = false, doubleCycle2 = false;
@@ -951,7 +987,15 @@
     std::unique_ptr<Pool> pool = std::make_unique<Pool>(4);
     // Regions solved at the same time (soft.cpp): the largest on up to four threads, the others in turn on two.
     std::unique_ptr<Pool> launch = std::make_unique<Pool>(1), large = std::make_unique<Pool>(1), small = std::make_unique<Pool>(1);
-    Pool& lane(const Region& R) const { return R.lane ? *R.lane : *pool; }
+    // The region tasks initially have exclusive pools. Once either task
+    // has finished all its regions, the survivor can use the full pool
+    // from its next synchronous operation. Never move a running job.
+    std::atomic<bool> oneLaneDone{false};
+    Pool& lane(const Region& R) const {
+        if (!R.lane || (R.lane->workers() < pool->workers() && oneLaneDone.load(std::memory_order_acquire)))
+            return *pool;
+        return *R.lane;
+    }
     double sigmaMin = 0.;   // the smallest singular value of the voxel-to-RAS map (mm per voxel)
     using OpenFaces = std::set<std::pair<std::int64_t,std::int64_t>>;
     OpenFaces released;  // (dura cell, brain cell), permanently open in model 20

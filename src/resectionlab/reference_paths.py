@@ -69,7 +69,12 @@ all candidate neighbours of a missing element even when the point lies strictly 
 ``bring-standing-scan`` visits every tissue region, including ones whose nodal displacements cannot
 reach the movement threshold. ``bring-scalar-clip`` calls NumPy for each scalar segment projection.
 ``contact-repeat-axes`` repeats tool axis calculations and checks every solid in the cell pass.
-``soft-single-blocks`` issues one task per balanced block of rows.
+``soft-single-blocks`` restores the original row partitions and multigrid transfer chunks.
+``soft-separate-history`` applies each warm start correction before computing the next dot product.
+``soft-serial-follow`` follows the tools in one region at a time. ``soft-serial-gaps`` interpolates contact gaps serially.
+``soft-column-solve`` reads Cholesky columns directly in back substitution.
+``soft-full-contact-assembly`` (also ``soft-round-rebuild``) reassembles all contact rows and coarse levels each round.
+``soft-size-lanes`` assigns regions by element count and keeps each pool fixed until the solve finishes.
 ``way-cell-samples`` collects each soft sample before testing membership in the swept tool query.
 ``soft-cover-cells`` scans the complete element box for the following mesh.
 ``cutting-full-strain-views`` computes and copies strain data for all pieces before filtering by tool loads.
@@ -81,7 +86,7 @@ solver pass to converged components too. ``soft-dense-projection`` multiplies al
 searches for the pieces at every sample. ``soft-reproject-fields`` reconstructs pial and displacement
 rows even when their inputs match the last publication. ``publication-copy-rows`` merges every keyed
 update in row order, including disjoint erasures and updates to an identical set of keys.
-``grid-scan-samples`` decodes the cell for every retained sample in contact, grip, attachment and impact. ``cutting-serial-gather`` visits cutting samples on
+``grid-scan-samples`` (also ``contact-scan-samples``) decodes the cell for every retained sample in contact, grip, attachment and impact. ``cutting-serial-gather`` visits cutting samples on
 the caller. ``cutting-full-box`` sweeps the full heat box and checks wet neighbours at each cell.
 ``attach-hash-window`` builds the local support window with a set. ``attach-repeat-faces`` repeats
 the support and parted-face lookups on the global walk.

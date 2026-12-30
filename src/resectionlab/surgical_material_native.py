@@ -480,7 +480,7 @@ class _FieldRows(MutableMapping):
         # across the extension boundary for each absent mask or front.
         if not reference_paths.use_reference('material-lookup-errors') and key not in self:
             return default
-        return super().get(key, default)
+        return MutableMapping.get(self, key, default)
 
     def __contains__(self, key):
         try:

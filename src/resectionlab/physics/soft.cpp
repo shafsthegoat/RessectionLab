@@ -1,6 +1,7 @@
 #include "soft.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -499,18 +500,25 @@ Soft::Soft(std::shared_ptr<const Scene> scene, const MaterialGrid* grid)
         impl_->anatomyRings = names.find(",soft-anatomy-rings,") != std::string::npos;
         impl_->rebuildNecks = names.find(",soft-rebuild-necks,") != std::string::npos;
         impl_->serialAnatomy = names.find(",soft-serial-anatomy,") != std::string::npos;
-        impl_->coverCells = names.find(",soft-cover-cells,") != std::string::npos;
         impl_->sizeOrder = names.find(",soft-size-order,") != std::string::npos;
         impl_->serialRegions = names.find(",soft-serial-regions,") != std::string::npos;
+        impl_->serialFollow = names.find(",soft-serial-follow,") != std::string::npos;
+        impl_->coverCells = names.find(",soft-cover-cells,") != std::string::npos;
+        impl_->sizeLanes = names.find(",soft-size-lanes,") != std::string::npos;
         impl_->restoreScanOnly = names.find(",soft-restore-scan-only,") != std::string::npos;
         impl_->fullRebuild = names.find(",soft-full-rebuild,") != std::string::npos;
         impl_->serialCoarseProducts = names.find(",soft-serial-coarse-products,") != std::string::npos;
         impl_->singleBlocks = names.find(",soft-single-blocks,") != std::string::npos;
         impl_->allComponents = names.find(",soft-all-components,") != std::string::npos;
         impl_->separatePasses = names.find(",soft-cycle-passes,") != std::string::npos;
-        impl_->denseProjection = names.find(",soft-dense-projection,") != std::string::npos;
+        impl_->separateHistory = names.find(",soft-separate-history,") != std::string::npos;
         impl_->scalarKernels = names.find(",soft-scalar-kernels,") != std::string::npos;
+        impl_->serialGaps = names.find(",soft-serial-gaps,") != std::string::npos;
         impl_->serialRanks = names.find(",soft-serial-ranks,") != std::string::npos;
+        impl_->fullContactAssembly = names.find(",soft-full-contact-assembly,") != std::string::npos ||
+                                     names.find(",soft-round-rebuild,") != std::string::npos;
+        impl_->columnSolve = names.find(",soft-column-solve,") != std::string::npos;
+        impl_->denseProjection = names.find(",soft-dense-projection,") != std::string::npos;
         impl_->singleGramSchmidt = names.find(",soft-single-gram-schmidt,") != std::string::npos;
         impl_->reprojectFields = names.find(",soft-reproject-fields,") != std::string::npos;
         impl_->publicationMap = names.find(",soft-publication-map,") != std::string::npos;
@@ -832,9 +840,9 @@ void Soft::before_hands(World& world, double dt) {
 bool Soft::follow(const MaterialGrid& grid, Vec3 centre, Vec3 half, const std::vector<Capsule>& tools, bool moving,
                   const std::vector<Capsule>& ahead, bool placed, bool swept) {
     impl_->maxElements = params_.maxElements;
-    bool changed = false;
-    for (auto& R : impl_->regions) {
-        if (!moving && R.declared && !R.automatic) continue;
+    const auto follow = [&](Impl::Region& R) {
+        if (!moving && R.declared && !R.automatic) return false;
+        bool changed = false;
         const double start = now_ms();
         // Placement or exchange can jump arbitrarily far and has no previous moving cover.
         if (placed || swept) R.pending = {};
@@ -907,8 +915,26 @@ bool Soft::follow(const MaterialGrid& grid, Vec3 centre, Vec3 half, const std::v
         }
         if (impl_->sync_region(R, grid)) R.pendingTopologyChange = true;
         R.fringeMs += now_ms() - start;
+        return changed;
+    };
+    // The grid and tool paths are fixed for the entire sweep. Each task
+    // owns one region, including its mesh, cover cache and pending install.
+    // Background preparation has a separate queue and does not use run().
+    const auto count = impl_->regions.size();
+    if (impl_->serialFollow || impl_->serialRegions || params_.couplingRevision != 1 ||
+        count < 2 || impl_->pool->workers() < 2) {
+        bool changed = false;
+        for (auto& R : impl_->regions) changed |= follow(R);
+        return changed;
     }
-    return changed;
+    std::vector<std::uint8_t> changed(count);
+    std::vector<std::exception_ptr> errors(count);
+    impl_->pool->run(count, [&](std::size_t i) {
+        try { changed[i] = follow(impl_->regions[i]); }
+        catch (...) { errors[i] = std::current_exception(); }
+    });
+    for (const auto& error : errors) if (error) std::rethrow_exception(error);
+    return std::find(changed.begin(), changed.end(), 1) != changed.end();
 }
 
 void Soft::clear_active(int region) {
@@ -1131,27 +1157,27 @@ void Soft::after_hands(World& world, double dt) {
             if (!R.pieces.empty() && !(stays(R, flags.back()) && undisturbed(R))) busy.push_back(&R);
         }
         if (together && busy.size() > 1) {
-            // A small sheet can take many more iterations than a large volume.
-            // Give the wider lane to the most work, estimated from the previous
-            // solve. Per round the pass count is the longest component's, not
-            // their sum. Allow for setup and for regions waking without history.
-            // This only selects the pool: identical fixed chunks and reductions
-            // also cover a cold restore, where the reports can be empty.
-            const auto work = [](const Impl::Region& R) {
-                const auto& rounds = R.report.roundIterations;
-                return R.nodeLattice.size() * std::accumulate(rounds.begin(), rounds.end(), 8.);
+            // A small sheet changing its contact set can need many more products
+            // than the larger region next to it. Estimate the work from the last
+            // solve. Components share a matrix pass, so use the longest count in
+            // each round. A missing report after restore only affects scheduling.
+            const auto work = [&](const Impl::Region* r) {
+                if (impl_->sizeLanes || impl_->sizeOrder) return static_cast<std::size_t>(r->elements);
+                const auto& counts = r->report.roundIterations;
+                const auto passes = std::accumulate(counts.begin(), counts.end(), std::size_t{1});
+                return r->nodeLattice.size() * passes;
             };
-            std::stable_sort(busy.begin(), busy.end(), [&](auto* a, auto* b) {
-                if (impl_->sizeOrder) return a->elements > b->elements;
-                return work(*a) > work(*b);
-            });
+            std::stable_sort(busy.begin(), busy.end(), [&](auto* a, auto* b) { return work(a) > work(b); });
             std::exception_ptr failed[2];
+            impl_->oneLaneDone.store(false, std::memory_order_relaxed);
             for (auto* R : busy) R->lane = (R == busy[0] ? impl_->large : impl_->small).get();
             impl_->launch->run(2, [&](std::size_t t) {
                 try {
                     if (!t) solve(*busy[0]);
                     else for (std::size_t i = 1; i < busy.size(); ++i) solve(*busy[i]);
                 } catch (...) { failed[t] = std::current_exception(); }
+                // From here only the other lane can submit another job.
+                if (!impl_->sizeLanes) impl_->oneLaneDone.store(true, std::memory_order_release);
             });
             for (auto* R : busy) {
                 R->lane = nullptr;

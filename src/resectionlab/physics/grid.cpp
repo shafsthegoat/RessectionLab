@@ -137,7 +137,8 @@ MaterialGrid::MaterialGrid(std::shared_ptr<const Scene> scene) : scene_(std::mov
         names.erase(std::remove(names.begin(), names.end(), ' '), names.end());
         searchMasks = names.find(",grid-search-masks,") != std::string::npos;
         fullStrainViews_ = names.find(",cutting-full-strain-views,") != std::string::npos;
-        scanSamples_ = names.find(",grid-scan-samples,") != std::string::npos;
+        scanSamples_ = names.find(",grid-scan-samples,") != std::string::npos ||
+                       names.find(",contact-scan-samples,") != std::string::npos;
     }
     if (!searchMasks) maskPages_.resize((cells_ + 4095) / 4096);
     for (std::size_t i = 0; i < m.piaCells.size(); ++i) {
@@ -237,6 +238,20 @@ std::uint64_t MaterialGrid::rest_mask(std::int64_t cell) const {
     if (!label(cell)) return 0;
     const auto index = pia_index(cell);
     return index == rest_.size() ? GRID_FULL : rest_[index];
+}
+
+std::vector<std::uint64_t> MaterialGrid::start_masks(bool excludeExposure) const {
+    const auto& labels = scene_->labels();
+    std::vector<std::uint64_t> masks(labels.size());
+    for (std::size_t c = 0; c < labels.size(); ++c) masks[c] = labels[c] ? GRID_FULL : 0;
+    // These sparse overrides are validated against the rest grid on input.
+    for (std::size_t i = 0; i < rest_.size(); ++i) masks[material_->piaCells[i]] = rest_[i];
+    for (std::size_t i = 0; i < material_->startCells.size(); ++i)
+        masks[material_->startCells[i]] = material_->startMasks[i];
+    for (auto c : material_->startEmptied) masks[c] = 0;
+    if (excludeExposure)
+        for (const auto& [c, id] : owners_) if (id && id < LOOSE_BODY) masks[c] = 0;
+    return masks;
 }
 
 std::uint64_t MaterialGrid::mask(std::int64_t cell) const {

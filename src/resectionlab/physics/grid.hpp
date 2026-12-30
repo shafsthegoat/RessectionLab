@@ -130,6 +130,9 @@ public:
     std::int64_t cell_of(std::int64_t i, std::int64_t j, std::int64_t k) const { return (i * nj_ + j) * nk_ + k; }
     std::uint16_t label(std::int64_t cell) const { return scene_->labels()[static_cast<std::size_t>(cell)]; }
     std::uint64_t rest_mask(std::int64_t cell) const;
+    // Dense time-zero material for whole-scene support queries only. Ignore
+    // later edits and loose bodies, optionally excluding the exposure bed.
+    std::vector<std::uint64_t> start_masks(bool excludeExposure) const;
     std::uint64_t mask(std::int64_t cell) const;
     bool occupied(std::int64_t cell, int sub) const { return (mask(cell) >> sub) & 1u; }
     double solid_fraction(std::int64_t cell) const;

@@ -610,9 +610,10 @@ def test_incremental_edits_equal_full_rebuild_and_fresh_restore(monkeypatch, see
     print(f'[U2c] {seed=} {edge=} final {baseline.digest()}')
 
 
-def _threaded_run(workers, permute):
+def _threaded_run(workers, permute, waves=False):
     """A 16^3-element block (several multigrid levels, many row chunks) with a clamped base, a hold, a contact row and
-    Prony history, cut through by a slab mid-run; returns the digest, displacements and the last reports."""
+    Prony history, cut through by a slab mid-run; returns the digest, displacements and the last reports. ``waves``
+    replaces the hold and the row by a wavy plate of 361 rows whose sides change over several contact rounds a tick."""
     size = (16, 16, 16)
     world, soft = coupon(size, nu=.495, prony=PRONY, cells_per_element=1)
     soft.set_parameters({'workers': workers, 'permuteTasks': permute})
@@ -620,9 +621,15 @@ def _threaded_run(workers, permute):
     c, h = face_box(size, 2, 0)
     soft.set_dirichlet('brain', 1, c, h, (0., 0., 0.))
     soft.set_contacts('brain', np.array([[4., 4., 16.]]), np.array([[0., 0., -1.]]), [-.05], [.05])
+    if waves:
+        x, y = (g.ravel() for g in np.meshgrid(np.arange(1.25, 15., .75), np.arange(1.25, 15., .75), indexing='ij'))
     reports = []
     for i in range(12):
-        soft.set_hold('brain', 2, (8., 8., 16.), (8., 8. + .1 * i, 16. + .15 * i), .01)
+        if waves:
+            soft.set_contacts('brain', np.stack([x, y, np.full(len(x), 16.)], 1), np.tile([0., 0., -1.], (len(x), 1)),
+                              .05 * np.sin(.9 * x + .7 * i) * np.cos(.8 * y - .4 * i) - .02 * i, np.full(len(x), .05))
+        else:
+            soft.set_hold('brain', 2, (8., 8., 16.), (8., 8. + .1 * i, 16. + .15 * i), .01)
         if i == 6:
             _slab(world, 6.5, half_y=5., centre_y=8.)
         world.tick()
@@ -664,6 +671,76 @@ def test_dense_contact_rank_assembly_preserves_each_tick(monkeypatch):
         assert run('', workers, permute) == expected
 
 
+def test_contact_changes_replay_shared_rows_in_order(monkeypatch):
+    """Check every pressure decision, including rejected sets, across a cut and a restore."""
+    def run(paths, workers):
+        monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', paths)
+        size = (8, 8, 8)
+        world, soft = coupon(size, cells_per_element=1, prony=PRONY)
+        soft.set_parameters({'workers': workers, 'permuteTasks': workers > 1})
+        declare_all(soft, size)
+        soft.set_dirichlet('brain', 1, *face_box(size, 2, 0), (0., 0., 0.))
+        # 529 rows span four full projection chunks and one partial chunk.
+        points = np.array([(x / 3, y / 3, 8.) for x in range(1, 24) for y in range(1, 24)])
+        normals = np.array([[0., 0., -1.]] * len(points))
+        soft.trace_contacts(True)
+        results = []
+        entered = released = 0
+        for i, depth in enumerate((.08, .12, .04, .10, .01, .06)):
+            if i == 2:
+                _slab(world, 3.5, half_y=2.)
+            if i == 4:
+                world.restore(world.snapshot())
+                soft.trace_contacts(True)
+            soft.set_contacts('brain', points, normals, .01 * points[:, 1] - depth, np.full(len(points), .02))
+            soft.set_hold('brain', 2, (4., 4., 8.), (4., 4., 8. + .02 * i), .05)
+            world.tick()
+            r = soft.report('brain')
+            assert r['levels'] >= 3 and r['converged']
+            rounds = soft.contact_trace('brain')['rounds']
+            entered += sum(s['added'] for s in rounds)
+            released += sum(s['removed'] for s in rounds)
+            results.append((world.snapshot(), tuple(r['contactForces']),
+                            [(s['activeRows'], s['changedRows'], s['cgSteps'], s['residual']) for s in rounds]))
+        assert entered and released
+        return results
+
+    expected = run('soft-full-contact-assembly,soft-serial-gaps,soft-repeat-ranges', 1)
+    assert run('', 1) == expected
+    assert run('', 4) == expected
+
+
+def test_pcg_ignores_converged_pieces_only_until_the_next_solve(monkeypatch):
+    """Alternate the load across a complete slit, then press both sides and release one."""
+    def run(reference, workers):
+        monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', reference)
+        size = (12, 8, 8)
+        world, soft = coupon(size, cells_per_element=1)
+        soft.set_parameters({'workers': workers, 'permuteTasks': workers > 1})
+        declare_all(soft, size)
+        for side in (0, 1):
+            centre, half = face_box(size, 0, side)
+            soft.set_dirichlet('brain', side + 1, centre, half, (0., 0., 0.))
+        _slab(world, 4.)
+        points = np.array([[2., 2., 8.], [7., 3., 8.]])
+        normals = np.array([[0., 0., -1.], [0., .6, -.8]])
+        answers = []
+        for gaps in ((-.05, 1.), (1., -.1), (-.02, -.04), (-.01, 1.)):
+            soft.set_contacts('brain', points, normals, list(gaps), [.01, .05])
+            world.tick()
+            r = soft.report('brain')
+            assert r['converged'] and r['levels'] >= 3
+            answers.append((world.snapshot(), r['roundIterations'], r['totalIterations'],
+                            r['residual'], tuple(r['contactForces'])))
+        assert answers[0][-1][0] > 0. and answers[0][-1][1] == 0.
+        assert answers[1][-1][0] == 0. and answers[1][-1][1] > 0.
+        return answers
+
+    reference = run('soft-all-components,soft-single-blocks,soft-dense-projection,soft-column-solve', 1)
+    for workers in (1, 2, 4, 6, 8):
+        assert run('', workers) == reference
+
+
 def test_worker_count_and_task_order_do_not_change_the_bytes(monkeypatch):
     monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', '')
     digest, u, reports = _threaded_run(4, False)
@@ -671,7 +748,7 @@ def test_worker_count_and_task_order_do_not_change_the_bytes(monkeypatch):
     assert reports[-1]['levels'] >= 3 and reports[-1]['splitElements'] > 0
     assert max(r['iterations'] for r in reports[2:]) < 60          # multigrid: tens of iterations, not hundreds
     assert reports[-1]['historyUsed'] >= 2                        # the warm start uses the recent solutions
-    for reference in ('', 'soft-full-rebuild', 'soft-cycle-passes,pool-locked-dispatch',
+    for reference in ('', 'soft-full-rebuild', 'soft-separate-history', 'soft-cycle-passes,pool-locked-dispatch',
                       'soft-scalar-kernels,soft-search-single-piece,pool-per-task-completion'):
         monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', reference)
         for workers, permute in ((1, False), (2, False), (4, True), (3, True), (4, False)):
@@ -681,6 +758,19 @@ def test_worker_count_and_task_order_do_not_change_the_bytes(monkeypatch):
             assert other_digest == digest and np.array_equal(other_u, u), (reference, workers, permute)
             for key in ('initialResidual', 'residual', 'roundIterations', 'converged', 'activeContacts'):
                 assert [r[key] for r in other_reports] == [r[key] for r in reports], (key, reference, workers, permute)
+
+
+def test_contact_rounds_that_redo_only_changed_rows_equal_whole_rebuilds(monkeypatch):
+    monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', 'soft-round-rebuild')
+    digest, u, reports = _threaded_run(4, False, waves=True)
+    assert all(r['converged'] for r in reports) and reports[-1]['levels'] >= 4 and reports[-1]['splitElements'] > 0
+    assert min(r['rounds'] for r in reports) >= 4 and min(r['activeContacts'] for r in reports) >= 20
+    for reference, workers, permute in (('', 1, False), ('', 4, False), ('', 3, True), ('soft-cycle-passes', 2, False)):
+        monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', reference)
+        other_digest, other_u, other_reports = _threaded_run(workers, permute, waves=True)
+        assert other_digest == digest and np.array_equal(other_u, u), (reference, workers, permute)
+        for key in ('roundIterations', 'residual', 'activeContacts'):
+            assert [r[key] for r in other_reports] == [r[key] for r in reports], (key, reference, workers, permute)
 
 
 def test_independent_pcg_components_stop_and_wake_with_identical_histories(monkeypatch):
@@ -2238,8 +2328,9 @@ def test_regions_solved_at_the_same_time_give_the_bytes_of_one_after_another(mon
         return out
 
     expected = run('soft-serial-regions,soft-serial-anatomy', 1)
-    for paths, workers, reverse in (('', 2, False), ('', 4, True), ('', 6, False),
-                                    ('soft-size-order', 4, True), ('soft-serial-regions', 4, False)):
+    for paths, workers, reverse in (('', 2, False), ('', 4, True), ('', 6, False), ('soft-size-order', 4, True),
+                                    ('soft-size-lanes', 4, False), ('soft-size-lanes,soft-single-blocks', 6, True),
+                                    ('soft-serial-regions', 4, False)):
         assert run(paths, workers, reverse) == expected
 
 

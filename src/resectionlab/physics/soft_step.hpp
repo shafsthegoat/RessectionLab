@@ -188,9 +188,11 @@
         }
         auto jaws = statics ? std::vector<Slider>() : sliders(R, S, holds);
         bool slid = false;   // the solves after the first start from its answer, not from the last ticks'
+        PieceRange lastContactElement;
+        if (!repeatRanges) S.contactEmb.reserve(R.contacts.size());
         S.contactActive.assign(R.contacts.size(), 0);
         for (std::size_t r = 0; r < R.contacts.size(); ++r) {
-            S.contactEmb.push_back(witness(R, R.contacts[r].rest, R.contacts[r].source));
+            S.contactEmb.push_back(witness(R, R.contacts[r].rest, R.contacts[r].source, &lastContactElement));
             S.contactActive[r] = R.contacts[r].active && S.contactEmb.back().piece >= 0;
         }
         // Fixed dofs: Dirichlet rows, then components without any support (held where they are).
@@ -479,6 +481,7 @@
             constexpr int CHEAP_ROUNDS = 24;
             constexpr double FALLING = .03;
             const int rounds = std::max(1, params.contactRounds) + (sheet ? CHEAP_ROUNDS : 0);
+            std::vector<double> motion;
             for (int round = 0; round < rounds; ++round) {
                 ContactRound* trace = nullptr;
                 if (traceContacts) {
@@ -587,9 +590,12 @@
                 values.denseProjection = denseProjection;
                 values.scalarKernels = scalarKernels;
                 values.serialRanks = serialRanks;
+                values.fullContactAssembly = fullContactAssembly;
+                values.columnSolve = columnSolve;
                 values.singleBlocks = singleBlocks;
                 values.allComponents = allComponents;
                 values.separatePasses = separatePasses;
+                values.separateHistory = separateHistory;
                 values.powerBounds = powerBounds;
                 values.singleGramSchmidt = singleGramSchmidt;
                 values.singleCycle = params.solverRevision == 2 && !ogden && !doubleCycle2;
@@ -690,20 +696,16 @@
                     if (!commit && impact) projection.recover(x,bodyShift);
                     bool changed = false;
                     std::vector<std::size_t> flips;
-                    if (commit) rep.factor.violation=0.;
+                    if (commit) {
+                        rep.factor.violation = 0.;
+                        contact_motion(R, S, x, motion);
+                    }
                     for (std::size_t c = 0; c < R.contacts.size(); ++c) {
                         const auto& e = S.contactEmb[c];
                         if (e.piece < 0) continue;
                         const auto& row = R.contacts[c];
                         const auto& piece = R.pieces[static_cast<std::size_t>(e.piece)];
-                        double un = 0.;
-                        for (int k = 0; k < 8; ++k) {
-                            const auto n = static_cast<std::size_t>(piece.nodes[static_cast<std::size_t>(k)]);
-                            un += e.w[k] * (row.normal.x * x[3 * n] + row.normal.y * x[3 * n + 1] + row.normal.z * x[3 * n + 2]);
-                        }
-                        // A floating fragment can satisfy a row at exactly zero force by translation.
-                        // Keep its current side of the kink within the roundoff of the eight 3D products,
-                        // or releasing it restores the old translation and toggles the row forever.
+                        const double un = commit && !motion.empty() ? motion[c] : normal_motion(R, row, e, x);
                         const double gap = un + row.gap - opposite(R,row,x) - (bodyShift.empty() ? 0. : bodyShift[c]);
                         if (!supported[R.component[piece.nodes[0]]] &&
                             std::fabs(gap) <= 32 * std::numeric_limits<double>::epsilon() * (std::fabs(un) + std::fabs(row.gap)))
@@ -1069,12 +1071,7 @@
             ++rep.activeContacts;
             const auto& e = S.contactEmb[c];
             const auto& row = R.contacts[c];
-            const auto& piece = R.pieces[static_cast<std::size_t>(e.piece)];
-            double un = 0.;
-            for (int k = 0; k < 8; ++k) {
-                const auto n = static_cast<std::size_t>(piece.nodes[static_cast<std::size_t>(k)]);
-                un += e.w[k] * (row.normal.x * x[3 * n] + row.normal.y * x[3 * n + 1] + row.normal.z * x[3 * n + 2]);
-            }
+            const double un = normal_motion(R, row, e, x);
             rep.contactForces[c] = row.stiffness * std::max(0., -(un + row.gap) + opposite(R,row,x) + (bodyShift.empty() ? 0. : bodyShift[c]));
         }
         if (trial) {
