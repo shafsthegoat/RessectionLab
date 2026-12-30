@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <numeric>
 #include <limits>
 #include <type_traits>
@@ -177,6 +178,7 @@ struct Level {
     std::vector<float> valf;                            // S8: the blocks rounded to float for the V-cycle (revision 2)
     std::vector<M3> dinv;
     std::vector<Mat24> A;                               // levels >= 1
+    std::vector<std::uint8_t> changedPieces, changedNodes;  // contact changes on this coarse level
     double hi = 1., lo = .1;
     // towards the next coarser level
     std::vector<std::int32_t> pieceC;
@@ -870,14 +872,16 @@ struct Solver::Impl {
         for (int k = 0; k < 9; ++k) v[k] += blk[k];
     }
 
-    void scatter_matrix(Level& L, std::size_t p, const Mat24& A) {
-        for (int a = 0; a < 8; ++a)
+    void scatter_matrix(Level& L, std::size_t p, const Mat24& A, const std::uint8_t* dirty = nullptr) {
+        for (int a = 0; a < 8; ++a) {
+            if (dirty && !dirty[L.pieces[p][a]]) continue;
             for (int b = 0; b < 8; ++b) {
                 double blk[9];
                 for (int i = 0; i < 3; ++i)
                     for (int j = 0; j < 3; ++j) blk[3 * i + j] = A[static_cast<std::size_t>(24 * (3 * a + i) + 3 * b + j)];
                 add_block(L, p, a, b, blk);
             }
+        }
     }
 
     // Level 0: rotated piece tangents by colour, node terms, rank terms.
@@ -916,6 +920,79 @@ struct Solver::Impl {
     std::vector<std::pair<int, M3>> fineBase;
     std::vector<std::pair<int, Mat24>> coarseBase;
 
+    // During one linearization only the ordered rank list changes. A changed rank
+    // invalidates eight fine block rows (including contributions from neighbouring
+    // pieces) and one coarse element. Replay those destinations from the unmodified
+    // matrix in input order. Subtracting old penalties would lose low bits.
+    struct Destinations {
+        std::vector<std::size_t> base;
+        std::vector<std::uint8_t> dirty;
+        std::vector<int> touched;
+        static constexpr auto missing = std::numeric_limits<std::size_t>::max();
+
+        void begin(std::size_t size, bool reuse) {
+            if (!reuse) {
+                base.assign(size, missing);
+                dirty.assign(size, 0);
+            } else for (auto i : touched) dirty[i] = 0;
+            touched.clear();
+        }
+        void mark(int i) {
+            if (!dirty[i]) touched.push_back(i);
+            dirty[i] = 1;
+        }
+    } fine, coarse;
+    std::vector<double> rowBase;
+    std::vector<Rank> previousRanks;
+    bool incremental = false;
+
+    void changed_ranks(bool reuse) {
+        auto& L = levels[0];
+        const bool multi = levels.size() > 1;
+        fine.begin(L.N, reuse);
+        if (multi) coarse.begin(levels[1].pieces.size(), reuse);
+        if (!reuse) {
+            previousRanks.clear();
+            rowBase.clear();
+            coarseBase.clear();
+        }
+        const auto mark = [&](const Rank& r) {
+            if (r.piece < 0) return;
+            for (int n : L.pieces[r.piece]) fine.mark(n);
+            if (multi) coarse.mark(L.pieceC[r.piece]);
+        };
+        // Match an ordered subsequence. Repeated indices (bilateral and paired
+        // rows) are safe even if the match is incomplete: mark both differences.
+        const auto& next = *values.ranks;
+        std::size_t i = 0, j = 0;
+        while (i < previousRanks.size() && j < next.size()) {
+            const auto& a = previousRanks[i];
+            const auto& b = next[j];
+            if (a.row < b.row) { mark(a); ++i; continue; }
+            if (a.row > b.row) { mark(b); ++j; continue; }
+            if (a.piece != b.piece || a.directional != b.directional ||
+                std::memcmp(&a.k, &b.k, sizeof(a.k)) || std::memcmp(a.w, b.w, sizeof(a.w)) ||
+                std::memcmp(a.n, b.n, sizeof(a.n))) {
+                mark(a);
+                mark(b);
+            }
+            ++i;
+            ++j;
+        }
+        for (; i < previousRanks.size(); ++i) mark(previousRanks[i]);
+        for (; j < next.size(); ++j) mark(next[j]);
+        previousRanks = next;
+        for (auto n : fine.touched) {
+            auto& offset = fine.base[n];
+            auto* row = L.val.data() + 9 * static_cast<std::size_t>(L.ptr[n]);
+            const auto length = 9 * (L.ptr[n + 1] - L.ptr[n]);
+            if (offset == Destinations::missing) {
+                offset = rowBase.size();
+                rowBase.insert(rowBase.end(), row, row + length);
+            } else std::copy_n(rowBase.data() + offset, length, row);
+        }
+    }
+
     // A rank touches eight fine block rows. Two pieces may share nodes, so
     // partition by destination node, never by piece. Append in input order
     // to preserve every addition even with overlapping constraints.
@@ -929,7 +1006,7 @@ struct Solver::Impl {
                && !values.serialRanks && !values.scalarKernels && !values.reference;
     }
 
-    void ranks0(bool reuse, Pool& pool) {
+    void save_blocks(bool reuse) {
         Level& L = levels[0];
         if (reuse)
             for (const auto& [slot, block] : fineBase)
@@ -947,6 +1024,12 @@ struct Solver::Impl {
                 std::copy_n(L.val.data() + 9 * slot, 9, block.second.data());
             }
         }
+    }
+
+    void ranks0(bool reuse, Pool& pool) {
+        Level& L = levels[0];
+        if (incremental) changed_ranks(reuse);
+        else save_blocks(reuse);
         const auto scatter = [&](const Rank& rk, int a) {
             const auto p = static_cast<std::size_t>(rk.piece);
             for (int b = 0; b < 8; ++b) {
@@ -963,14 +1046,17 @@ struct Solver::Impl {
         };
         if (!parallel_ranks(pool)) {
             for (const auto& rk : *values.ranks)
-                if (rk.piece >= 0) for (int a = 0; a < 8; ++a) scatter(rk, a);
+                if (rk.piece >= 0) for (int a = 0; a < 8; ++a)
+                    if (!incremental || fine.dirty[L.pieces[rk.piece][a]]) scatter(rk, a);
             return;
         }
         for (auto& bin : fineRows) bin.clear();
         for (const auto& rk : *values.ranks) {
             if (rk.piece < 0) continue;
-            for (int a = 0; a < 8; ++a)
-                fineRows[L.pieces[rk.piece][a] % RANK_BINS].push_back({&rk, a});
+            for (int a = 0; a < 8; ++a) {
+                const int n = L.pieces[rk.piece][a];
+                if (!incremental || fine.dirty[n]) fineRows[n % RANK_BINS].push_back({&rk, a});
+            }
         }
         pool.run(RANK_BINS, [&](std::size_t t) {
             for (const auto& row : fineRows[t]) scatter(*row.rank, row.corner);
@@ -1074,12 +1160,22 @@ struct Solver::Impl {
         Level& F = levels[0];
         Level& C = levels[1];
         const auto& fixed = *values.fixed;
-        std::vector<std::uint8_t> saved(C.pieces.size());
-        for (const auto& rk : *values.ranks) {
-            if (rk.piece < 0) continue;
-            const auto q = F.pieceC[rk.piece];
-            if (!saved[q]) coarseBase.emplace_back(q, C.A[q]);
-            saved[q] = 1;
+        if (incremental) {
+            for (int q : coarse.touched) {
+                auto& offset = coarse.base[q];
+                if (offset == Destinations::missing) {
+                    offset = coarseBase.size();
+                    coarseBase.emplace_back(q, C.A[q]);
+                } else C.A[q] = coarseBase[offset].second;
+            }
+        } else {
+            std::vector<std::uint8_t> saved(C.pieces.size());
+            for (const auto& rk : *values.ranks) {
+                if (rk.piece < 0) continue;
+                const auto q = F.pieceC[rk.piece];
+                if (!saved[q]) coarseBase.emplace_back(q, C.A[q]);
+                saved[q] = 1;
+            }
         }
         // Each coarse piece owns a separate matrix, including where
         // neighbouring pieces share fine nodes. Group by that matrix.
@@ -1123,26 +1219,34 @@ struct Solver::Impl {
                         }
         };
         if (!parallel_ranks(pool)) {
-            for (const auto& rk : *values.ranks) if (rk.piece >= 0) scatter(rk);
+            for (const auto& rk : *values.ranks)
+                if (rk.piece >= 0 && (!incremental || coarse.dirty[F.pieceC[rk.piece]])) scatter(rk);
             return;
         }
         for (auto& bin : coarseRows) bin.clear();
         for (const auto& rk : *values.ranks)
-            if (rk.piece >= 0) coarseRows[F.pieceC[rk.piece] % RANK_BINS].push_back(&rk);
+            if (rk.piece >= 0 && (!incremental || coarse.dirty[F.pieceC[rk.piece]]))
+                coarseRows[F.pieceC[rk.piece] % RANK_BINS].push_back(&rk);
         pool.run(RANK_BINS, [&](std::size_t t) {
             for (const auto* rk : coarseRows[t]) scatter(*rk);
         });
     }
 
     // Level l + 1 from explicit level-l matrices: exact Galerkin products.
-    void galerkin(std::size_t l, Pool& pool) {
+    void galerkin(std::size_t l, Pool& pool, bool partial) {
         Level& F = levels[l];
         Level& C = levels[l + 1];
         const std::size_t PC = C.pieces.size();
         C.A.resize(PC);
+        if (partial) {
+            C.changedPieces.assign(PC, 0);
+            for (std::size_t p = 0; p < F.pieces.size(); ++p)
+                if (F.changedPieces[p]) C.changedPieces[F.pieceC[p]] = 1;
+        }
         pool.run(ntasks(PC, 16), [&](std::size_t t) {
             const std::size_t end = std::min(PC, (t + 1) * 16);
             for (std::size_t q = t * 16; q < end; ++q) {
+                if (partial && !C.changedPieces[q]) continue;
                 auto& Q = C.A[q];
                 std::fill(Q.begin(), Q.end(), 0.);
                 for (auto k = F.grpPtr[q]; k < F.grpPtr[q + 1]; ++k) {
@@ -1153,22 +1257,32 @@ struct Solver::Impl {
         });
     }
 
-    void assemble_explicit(Level& L, Pool& pool) {
-        zero_values(L, pool);
+    void assemble_explicit(Level& L, Pool& pool, bool partial) {
+        if (partial) {
+            // Revisit every incident piece of a dirty node in the original
+            // colour order, including neighbours whose own matrix is unchanged.
+            L.changedNodes.assign(L.N, 0);
+            for (std::size_t p = 0; p < L.pieces.size(); ++p)
+                if (L.changedPieces[p]) for (auto n : L.pieces[p]) L.changedNodes[n] = 1;
+            for (std::size_t n = 0; n < L.N; ++n)
+                if (L.changedNodes[n])
+                    std::fill_n(L.val.data() + 9 * static_cast<std::size_t>(L.ptr[n]), 9 * (L.ptr[n + 1] - L.ptr[n]), 0.);
+        } else zero_values(L, pool);
         for (int c = 0; c < 8; ++c)
             run_level(L, pool, L.tasks[c].size(), [&](std::size_t t) {
                 for (std::size_t i = L.tasks[c][t][0]; i < L.tasks[c][t][1]; ++i) {
                     const auto p = static_cast<std::size_t>(L.colorPieces[i]);
-                    scatter_matrix(L, p, L.A[p]);
+                    scatter_matrix(L, p, L.A[p], partial ? L.changedNodes.data() : nullptr);
                 }
             });
     }
 
     // Block-Jacobi inverses; rows of fixed (or empty) dofs are zero.
-    void jacobi(Level& L, bool level0, Pool& pool) {
+    void jacobi(Level& L, bool level0, Pool& pool, const std::uint8_t* dirty) {
         run_level(L, pool, ntasks(L.N, NODE_CHUNK), [&](std::size_t t) {
             const std::size_t end = std::min(L.N, (t + 1) * NODE_CHUNK);
             for (std::size_t n = t * NODE_CHUNK; n < end; ++n) {
+                if (dirty && !dirty[n]) continue;
                 M3 m;
                 const double* v = &L.val[9 * static_cast<std::size_t>(L.diagSlot[n])];
                 for (int k = 0; k < 9; ++k) m[static_cast<std::size_t>(k)] = v[k];
@@ -1522,8 +1636,13 @@ void Solver::setup(const Values& values, Pool& pool, bool ranksOnly, PatchInput*
         for (std::size_t p = 0; p < L0.pieces.size(); ++p)
             for (auto n : L0.pieces[p])
                 for (int i = 0; i < 3; ++i) I.pieceFixed[p] = I.pieceFixed[p] || fixed[3 * static_cast<std::size_t>(n) + static_cast<std::size_t>(i)];
+    // Keep the same storage scheme for the entire linearization. A projection
+    // or a factor may need a second assembly before the hierarchy is ready.
+    if (!ranksOnly)
+        I.incremental = !patch && !values.schedule && !values.synchronous && !values.reference &&
+                        !values.fullContactAssembly && !values.serialRanks && !values.scalarKernels;
     if (ranksOnly) {
-        for (const auto& [q, base] : I.coarseBase) I.levels[1].A[q] = base;
+        if (!I.incremental) for (const auto& [q, base] : I.coarseBase) I.levels[1].A[q] = base;
     } else {
         I.assemble0(pool);
     }
@@ -1544,14 +1663,17 @@ void Solver::setup(const Values& values, Pool& pool, bool ranksOnly, PatchInput*
         if (!I.factor) ranksOnly = false;
     } else if (I.local.base) I.local = {};
     if (I.factor) return;
-    I.jacobi(L0, true, pool);
+    const bool partial = ranksOnly && I.incremental;
+    I.jacobi(L0, true, pool, partial ? I.fine.dirty.data() : nullptr);
     for (std::size_t l = 1; l < I.levels.size(); ++l) {
+        Level& L = I.levels[l];
         if (l == 1) {
             if (!ranksOnly) I.galerkin1(pool);
             I.ranks1(pool);
-        } else I.galerkin(l - 1, pool);
-        I.assemble_explicit(I.levels[l], pool);
-        I.jacobi(I.levels[l], false, pool);
+            if (partial) L.changedPieces = I.coarse.dirty;
+        } else I.galerkin(l - 1, pool, partial);
+        I.assemble_explicit(L, pool, partial);
+        I.jacobi(L, false, pool, partial ? L.changedNodes.data() : nullptr);
     }
     for (std::size_t l = 0; l + 1 < I.levels.size(); ++l) I.bound(I.levels[l], pool);
     I.factor_coarsest(I.levels.back(), pool);

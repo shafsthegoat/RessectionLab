@@ -586,6 +586,7 @@
                 values.denseProjection = denseProjection;
                 values.scalarKernels = scalarKernels;
                 values.serialRanks = serialRanks;
+                values.fullContactAssembly = fullContactAssembly;
                 values.singleBlocks = singleBlocks;
                 values.allComponents = allComponents;
                 values.separatePasses = separatePasses;

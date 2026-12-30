@@ -656,6 +656,44 @@ def test_dense_contact_rank_assembly_preserves_each_tick(monkeypatch):
         assert run('', workers, permute) == expected
 
 
+def test_contact_changes_replay_shared_rows_in_order(monkeypatch):
+    """Check every pressure decision, including rejected sets, across a cut and a restore."""
+    def run(paths, workers):
+        monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', paths)
+        size = (8, 8, 8)
+        world, soft = coupon(size, cells_per_element=1, prony=PRONY)
+        soft.set_parameters({'workers': workers, 'permuteTasks': workers > 1})
+        declare_all(soft, size)
+        soft.set_dirichlet('brain', 1, *face_box(size, 2, 0), (0., 0., 0.))
+        points = np.array([(x / 2, y / 2, 8.) for x in range(1, 16) for y in range(1, 16)])
+        normals = np.array([[0., 0., -1.]] * len(points))
+        soft.trace_contacts(True)
+        results = []
+        entered = released = 0
+        for i, depth in enumerate((.08, .12, .04, .10, .01, .06)):
+            if i == 2:
+                _slab(world, 3.5, half_y=2.)
+            if i == 4:
+                world.restore(world.snapshot())
+                soft.trace_contacts(True)
+            soft.set_contacts('brain', points, normals, .01 * points[:, 1] - depth, np.full(len(points), .02))
+            soft.set_hold('brain', 2, (4., 4., 8.), (4., 4., 8. + .02 * i), .05)
+            world.tick()
+            r = soft.report('brain')
+            assert r['levels'] >= 3 and r['converged']
+            rounds = soft.contact_trace('brain')['rounds']
+            entered += sum(s['added'] for s in rounds)
+            released += sum(s['removed'] for s in rounds)
+            results.append((world.snapshot(), tuple(r['contactForces']),
+                            [(s['activeRows'], s['changedRows'], s['cgSteps'], s['residual']) for s in rounds]))
+        assert entered and released
+        return results
+
+    expected = run('soft-full-contact-assembly', 1)
+    assert run('', 1) == expected
+    assert run('', 4) == expected
+
+
 def test_pcg_ignores_converged_pieces_only_until_the_next_solve(monkeypatch):
     """Alternate the load across a complete slit, then press both sides and release one."""
     def run(reference, workers):
@@ -2131,7 +2169,8 @@ def test_regions_solved_at_the_same_time_give_the_bytes_of_one_after_another(mon
         return out
 
     expected = run('soft-serial-regions,soft-serial-anatomy', 1)
-    for paths, workers, reverse in (('', 2, False), ('', 4, True), ('', 6, False), ('soft-serial-regions', 4, False)):
+    for paths, workers, reverse in (('', 2, False), ('', 4, True), ('', 6, False), ('soft-size-lanes', 4, False),
+                                    ('soft-serial-regions', 4, False)):
         assert run(paths, workers, reverse) == expected
 
 

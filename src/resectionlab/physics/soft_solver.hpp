@@ -102,6 +102,7 @@ struct Values {
     bool denseProjection = false; // multiply every entry of the trilinear transfer matrix
     bool scalarKernels = false;   // differential path for sparse products, component reductions and coarse solves
     bool serialRanks = false;     // ordered serial fine and coarse constraint assembly
+    bool fullContactAssembly = false;  // reapply every contact, including unchanged rows
     bool singleGramSchmidt = false;   // reference: the warm start's former single Gram-Schmidt pass
     FactorSchedule* schedule = nullptr;
     FactorStats* stats = nullptr;

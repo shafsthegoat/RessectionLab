@@ -466,12 +466,14 @@ Soft::Soft(std::shared_ptr<const Scene> scene, const MaterialGrid* grid)
         impl_->anatomyRings = names.find(",soft-anatomy-rings,") != std::string::npos;
         impl_->serialAnatomy = names.find(",soft-serial-anatomy,") != std::string::npos;
         impl_->serialRegions = names.find(",soft-serial-regions,") != std::string::npos;
+        impl_->sizeLanes = names.find(",soft-size-lanes,") != std::string::npos;
         impl_->restoreScanOnly = names.find(",soft-restore-scan-only,") != std::string::npos;
         impl_->fullRebuild = names.find(",soft-full-rebuild,") != std::string::npos;
         impl_->serialCoarseProducts = names.find(",soft-serial-coarse-products,") != std::string::npos;
         impl_->separatePasses = names.find(",soft-cycle-passes,") != std::string::npos;
         impl_->scalarKernels = names.find(",soft-scalar-kernels,") != std::string::npos;
         impl_->serialRanks = names.find(",soft-serial-ranks,") != std::string::npos;
+        impl_->fullContactAssembly = names.find(",soft-full-contact-assembly,") != std::string::npos;
         impl_->singleBlocks = names.find(",soft-single-blocks,") != std::string::npos;
         impl_->allComponents = names.find(",soft-all-components,") != std::string::npos;
         impl_->denseProjection = names.find(",soft-dense-projection,") != std::string::npos;
@@ -1075,7 +1077,17 @@ void Soft::after_hands(World& world, double dt) {
             if (!R.pieces.empty() && !(stays(R, flags.back()) && undisturbed(R))) busy.push_back(&R);
         }
         if (together && busy.size() > 1) {
-            std::stable_sort(busy.begin(), busy.end(), [](auto* a, auto* b) { return a->elements > b->elements; });
+            // A small sheet changing its contact set can need many more products
+            // than the larger region next to it. Estimate the work from the last
+            // solve. Components share a matrix pass, so use the longest count in
+            // each round. A missing report after restore only affects scheduling.
+            const auto work = [&](const Impl::Region* r) {
+                if (impl_->sizeLanes) return static_cast<std::size_t>(r->elements);
+                const auto& counts = r->report.roundIterations;
+                const auto passes = std::accumulate(counts.begin(), counts.end(), std::size_t{1});
+                return r->nodeRest.size() * passes;
+            };
+            std::stable_sort(busy.begin(), busy.end(), [&](auto* a, auto* b) { return work(a) > work(b); });
             std::exception_ptr failed[2];
             for (auto* R : busy) R->lane = (R == busy[0] ? impl_->large : impl_->small).get();
             impl_->launch->run(2, [&](std::size_t t) {

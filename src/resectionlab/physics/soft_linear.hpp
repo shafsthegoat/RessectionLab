@@ -425,8 +425,10 @@
         if (crossings.empty()) return false;
         std::vector<double> d(x.size()), ad, ax;
         for (std::size_t i = 0; i < d.size(); ++i) d[i] = x[i] - from[i];
-        R.solver->apply(d, ad, *pool);
-        R.solver->apply(x, ax, *pool);
+        // Two independent regions may need a line search at the same time.
+        // Each Pool permits one caller, including for these extra products.
+        R.solver->apply(d, ad, lane(R));
+        R.solver->apply(x, ax, lane(R));
         for (std::size_t i = 0; i < ax.size(); ++i) ax[i] -= b[i];
         const double curvature = dot(d, ad) + extra, end = dot(d, ax);
         const auto derivative = [&](double alpha) {

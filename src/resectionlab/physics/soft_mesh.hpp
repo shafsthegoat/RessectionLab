@@ -641,6 +641,7 @@
 
     std::int64_t maxElements = 8000;
     bool anatomyRings = false, serialAnatomy = false, serialRegions = false;
+    bool sizeLanes = false;
     bool restoreScanOnly = false;
     bool fullRebuild = false, fullRounds = false, powerBounds = false, singleGramSchmidt = false, wakeRows = false, unrelaxedSettle = false;
     bool auditResidual = false;
@@ -648,6 +649,7 @@
     bool serialCoarseProducts = false;
     bool scalarKernels = false;
     bool serialRanks = false;
+    bool fullContactAssembly = false;
     bool singleBlocks = false, allComponents = false, denseProjection = false;
     bool separatePasses = false;
     // Solver revision 2 without one of its parts (RESECTIONLAB_REFERENCE_PATHS=soft-solver2-exact-rounds: no deciding

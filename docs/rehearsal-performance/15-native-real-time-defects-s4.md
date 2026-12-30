@@ -406,8 +406,12 @@ local `testcases/outputs/sandbox-20261220/{candidate,heat-diff.log,sessions-a.lo
 
 The [soft tissue tests](../../tests/test_physics_soft.py) compare the
 per-tick archive, contact forces, iteration counts and residuals as the
-load crosses a slit. Run `-k "converged_pieces or dense_contact_rank or
-worker_count_and_task_order"` for the targeted checks.
+load crosses a slit. They also check all pressure set changes and CG
+coefficients through an edit and a restore.
+
+```sh
+.venv/bin/python -m pytest tests/test_physics_soft.py -q -k 'converged_pieces or contact_changes_replay or dense_contact_rank or worker_count_and_task_order or regions_solved_at'
+```
 
 Use these comma-separated names in `RESECTIONLAB_REFERENCE_PATHS` to
 select the earlier computations independently.
@@ -417,6 +421,20 @@ select the earlier computations independently.
 | `soft-all-components` | Visit every disconnected component even after its own conjugate gradient recurrence stops. Paired and rigid projections always keep the joint solve. |
 | `soft-single-blocks` | Schedule each group of balanced sparse rows separately. |
 | `soft-dense-projection` | Multiply all entries of the trilinear interpolation matrix, including exact zeros, in the coarse element projection. |
+| `soft-full-contact-assembly` | Restore all contact blocks and assemble the full coarse hierarchy on every pressure round. |
+| `soft-size-lanes` | Give the larger worker pool to the region with the most elements. |
+
+The incremental assembly lives for one linearization. Adding, moving
+or removing a constraint invalidates its eight fine node rows and the
+containing coarse element at each level. Each changed row starts from
+the matrix without the penalties, then receives **all** its contributions
+in their original order. This includes unchanged neighbours. Projection
+and factor paths that require provisional assemblies keep the full path.
+
+Independent regions use the previous number of shared CG passes and the
+current node count to choose between the existing worker pools. Each
+region also uses its own pool during a contact line search. Restoring
+without a previous solve report only affects scheduling.
 
 ##### Held cut contact diagnosis (S15, December 20)
 
