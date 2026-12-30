@@ -45,6 +45,7 @@ struct Command {
     GoalSpec goal;      // SetGoal
     int slot = LEFT;    // CancelGoal
     std::string reason; // CancelGoal
+    std::int64_t expiredInputSeq = 0;  // internal sample expiry reuses its own input sequence
 };
 const char* command_name(Command::Kind kind);
 
@@ -247,6 +248,7 @@ private:
     struct Item {
         std::int64_t seq = 0;
         double input_wall = 0.;
+        std::optional<double> sample_deadline;  // live acquisition + 120 ms, independent of admission policy
         Command command;
         std::shared_ptr<std::promise<std::string>> snapshot;   // internal snapshot request (not logged)
         std::function<void(const World&)> read;                // internal read-only request (not logged)
@@ -257,6 +259,7 @@ private:
     void take_ready(std::vector<Item>& items);   // caller holds mail_mu_
     bool apply(std::vector<Item>& items);   // returns true on stop
     void run_tick();
+    void expire_samples(double now);
     void answer_read(Item& item);
     void timed_read(const std::function<void(const World&)>& read, bool paced);
     clock::time_point due() const;
@@ -298,6 +301,13 @@ private:
 
     mutable std::mutex log_mu_;   // command log and stats
     std::vector<LoggedCommand> log_;
+    struct LiveSample {
+        std::uint64_t revision;
+        std::int64_t seq;
+        int slot;
+        double deadline;
+    };
+    std::vector<LiveSample> live_samples_;  // tick thread only, including a queued sample
     Stats stats_;
     InputAdmission admission_;  // under log_mu_, updated on every tick and at mailbox entry
     std::optional<double> paused_at_;

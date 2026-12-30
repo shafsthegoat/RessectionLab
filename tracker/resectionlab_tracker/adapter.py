@@ -1,6 +1,7 @@
 """Two independent, acquisition-clocked streams of desk poses."""
 from dataclasses import dataclass, field
 from math import radians
+import os
 from typing import Callable
 
 import numpy as np
@@ -14,6 +15,15 @@ PERIOD_MS = 20
 LOSS_MS = 100
 MAX_MM = 3
 MAX_RAD = radians(15)
+
+
+def steering_revision_for_take(requested, speed=None):
+    if requested not in (1, 2):
+        raise ValueError("Steering revision must be 1 or 2")
+    paths = os.environ.get("RESECTIONLAB_REFERENCE_PATHS", "").split(",")
+    if requested == 2 and not any(name.strip() == "native-steering-1" for name in paths):
+        return dict(steeringRevision=2, speedMmPerSecond=60 if speed is None else speed)
+    return dict(speedMmPerSecond=speed if speed in (5, 15) else 15)
 
 
 @dataclass(frozen=True)
@@ -66,9 +76,10 @@ class Hand:
 
 class Adapter:
     """Only an accepted neutral take enables samples on that hand."""
-    def __init__(self, send: Callable[[str, dict], str], scale=3):
+    def __init__(self, send: Callable[[str, dict], str], scale=3, steering_revision=1):
         self.send = send
         self.scale = scale
+        self.steering = steering_revision_for_take(steering_revision)
         self.clutched = True
         self.hands = {slot: Hand() for slot in SLOTS}
         self.jaws = dict.fromkeys(SLOTS)
@@ -142,7 +153,7 @@ class Adapter:
     def _take(self, slot, pen, pose, at):
         h = self.hands[slot]
         status = self._emit(slot, "take", at, **pose.fields(), frame="desk",
-                            scale=self.scale, speedMmPerSecond=15, active=False, jawOpeningMm=None)
+                            scale=self.scale, **self.steering, active=False, jawOpeningMm=None)
         if status == "anchored":
             h.pen = pen
             h.measured = h.sent = pose

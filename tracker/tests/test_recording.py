@@ -64,6 +64,48 @@ def test_incomplete_or_invalid_files_never_start_a_replay(tmp_path):
         Replay(tmp_path)
 
 
+@pytest.mark.parametrize("paths,speed,expected", [
+    ("", None, {"steeringRevision": 2, "speedMmPerSecond": 60}),
+    ("", 60, {"steeringRevision": 2, "speedMmPerSecond": 60}),
+    ("", 5, {"steeringRevision": 2, "speedMmPerSecond": 5}),
+    ("native-steering-1", 60, {"speedMmPerSecond": 15}),
+    ("other, native-steering-1", 5, {"speedMmPerSecond": 5}),
+])
+def test_replay_uses_recorded_revision_unless_reference_selected(tmp_path, monkeypatch, paths, speed, expected):
+    monkeypatch.setenv("RESECTIONLAB_REFERENCE_PATHS", paths)
+    record = Recording(tmp_path)
+    take = dict(row(1, 1000, "take"), steeringRevision=2)
+    if speed is None:
+        del take["speedMmPerSecond"]
+    else:
+        take["speedMmPerSecond"] = speed
+    record.append("right", take)
+    record.append("right", row(2, 1020, "end"))
+    record.close()
+    sent = []
+    Replay(tmp_path).advance(4000, lambda slot, wire: sent.append(wire) or "anchored")
+    assert {k: v for k, v in sent[0].items() if k in ("speedMmPerSecond", "steeringRevision")} == expected
+
+
+@pytest.mark.parametrize("kind,extra", [
+    ("take", {"steeringRevision": 1}),
+    ("take", {"speedMmPerSecond": 60}),
+    ("take", {"steeringRevision": 2, "speedMmPerSecond": 30}),
+    ("sample", {"steeringRevision": 2}),
+    ("end", {"steeringRevision": 2}),
+])
+def test_replay_refuses_invalid_steering_before_motion(tmp_path, kind, extra):
+    record = Recording(tmp_path)
+    for seq, name in enumerate(("take", "sample", "end"), 1):
+        wire = row(seq, 1000 + 20 * seq, name)
+        if kind == name:
+            wire.update(extra)
+        record.append("left", wire)
+    record.close()
+    with pytest.raises(ValueError, match="Invalid hand recording"):
+        Replay(tmp_path)
+
+
 def test_refused_replay_stops_without_sending_the_next_row(tmp_path):
     record = Recording(tmp_path)
     record.append("left", row(1, 1000, "take"))
@@ -92,11 +134,12 @@ def test_replay_refuses_a_jaw_target_without_a_matching_tool(tmp_path, limit):
     assert len(sent) == 1
 
 
-CLIP = Path("/Volumes/shafrir/old coding projects/RessectionLabData/qc/"
-            "hands-in-sandbox-20261230/phase1/hand-input.jsonl")
+LIVE = Path("/Volumes/shafrir/old coding projects/RessectionLabData/qc/"
+            "hands-in-sandbox-20261230/phase1")
+CLIP = max((LIVE / "live/recordings").glob("[0-9]*.jsonl"), default=LIVE / "hand-input.jsonl")
 
 
-@pytest.mark.skipif(not CLIP.is_file(), reason=f"No recorded Phase 1 clip at {CLIP}")
+@pytest.mark.skipif(not CLIP.is_file(), reason=f"No recorded Phase 1 clip at {LIVE}/live/recordings/*.jsonl or {CLIP}")
 def test_recorded_clip_replays_without_a_camera(tmp_path):
     (tmp_path / "clip.jsonl").write_bytes(CLIP.read_bytes())
     replay = Replay(tmp_path)
@@ -109,3 +152,16 @@ def test_recorded_clip_replays_without_a_camera(tmp_path):
     for row in replay.rows:
         replay.advance(row["epochMs"], send)
     assert emitted == replay.rows and replay.shift == 0
+
+
+def test_hold_rms_uses_one_fixed_window_and_the_declared_scale():
+    from resectionlab_tracker.still import static_hold
+    rows = [dict(row(1, 1000, "take"), slot="right", scale=3, position=[0, 0, 0])]
+    rows += [dict(row(i + 1, 1000 + i * 20, "sample"), slot="right", position=[i % 2 * 3, 0, 0])
+             for i in range(1, 301)]
+    report = static_hold(rows)
+    assert report["withinOneMm"] and report["rmsMm"] == pytest.approx(.5, abs=.0001)
+    assert report["samples"] == 251
+    for broken in (rows[:100], rows[:5] + rows[7:], [rows[0], dict(rows[1], active=True), *rows[2:]]):
+        assert static_hold(broken)["rmsMm"] is None
+    assert static_hold(rows, "left")["withinOneMm"] is None

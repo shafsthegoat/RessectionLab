@@ -77,22 +77,46 @@ test('only a successful v2 take returns the drawn pose and view',local,async t=>
 
 test('v2 rejects misplaced options, non-neutral actions and invalid scales',local,async t=>{
   const {connect,got}=await setup(t);
-  for (const extra of [{speedMmPerSecond:10},{frame:'screen'},{frame:null},{scale:1},
+  for (const extra of [{speedMmPerSecond:10},{speedMmPerSecond:60},{steeringRevision:1},
+      {steeringRevision:3},{steeringRevision:'2'},{steeringRevision:2,speedMmPerSecond:20},
+      {frame:'screen'},{frame:null},{scale:1},
       {frame:'ras',scale:2},{frame:'desk',scale:0.9},{frame:'desk',scale:5.1},
       {frame:'desk',scale:'3'},{action:'release'},{mapping:'direct'},{slot:'right'}]) {
     const peer=await connect('right');
     assert.equal(await peer.send(v2(1,'take',extra)),'closed');
   }
-  for (const extra of [{speedMmPerSecond:5},{frame:'desk'},{scale:2},{action:'press'},
+  for (const extra of [{speedMmPerSecond:5},{steeringRevision:2},{frame:'desk'},{scale:2},{action:'press'},
       {active:true,action:'take'},{kind:'end',action:'take'}]) {
     const peer=await connect('left');
     assert.equal(await peer.send(v2(1,'sample',extra)),'closed');
   }
-  for (const extra of [{speedMmPerSecond:15},{frame:'desk'},{action:'take'}]) {
+  for (const extra of [{speedMmPerSecond:15},{steeringRevision:2,kind:'take'},{frame:'desk'},{action:'take'}]) {
     const peer=await connect('left');
     assert.equal(await peer.send(sample(1,'sample',extra)),'closed');
   }
   assert.equal(got.length,0);
+});
+
+test('steering revision is opt-in per take and the reference path preserves explicit slower speeds',local,async t=>{
+  const paths=process.env.RESECTIONLAB_REFERENCE_PATHS;
+  t.after(()=>{
+    if (paths===undefined) delete process.env.RESECTIONLAB_REFERENCE_PATHS;
+    else process.env.RESECTIONLAB_REFERENCE_PATHS=paths;
+  });
+  process.env.RESECTIONLAB_REFERENCE_PATHS='native-steering-10';
+  const {connect,got}=await setup(t,()=>({status:'anchored',anchor,view}));
+  const peer=await connect('right');
+  const take = async (seq,options) => {
+    assert.equal((await peer.request(v2(seq,'take',options))).status,'anchored');
+    return [got.at(-1).steeringRevision,got.at(-1).speedMmPerSecond];
+  };
+  assert.deepEqual(await take(1,{steeringRevision:2}),[2,60]);
+  assert.deepEqual(await take(2,{steeringRevision:2,speedMmPerSecond:5}),[2,5]);
+  assert.deepEqual(await take(3,{speedMmPerSecond:15}),[undefined,15]);
+  process.env.RESECTIONLAB_REFERENCE_PATHS='other, native-steering-1 ';
+  assert.deepEqual(await take(4,{steeringRevision:2,speedMmPerSecond:60}),[undefined,15]);
+  assert.deepEqual(await take(5,{steeringRevision:2,speedMmPerSecond:5}),[undefined,5]);
+  assert.deepEqual(await take(6,{steeringRevision:2}),[undefined,15]);
 });
 
 test('a mismatched version or malformed anchor stops the v2 owner',local,async t=>{

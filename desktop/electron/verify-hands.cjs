@@ -10,16 +10,19 @@ const {setTimeout: delay} = require('node:timers/promises');
 const {once} = require('node:events');
 const {drawnHand} = require('./sandbox-opening.cjs');
 const [pkg, out] = process.argv.slice(2);
+const fast = process.argv.includes('--steering-2');
 const temp = fs.mkdtempSync('/tmp/rl-hands-');
+const cleanup = () => fs.rmSync(temp,{recursive:true,force:true});
 const directory = path.join(temp,'sockets');
 app.setPath('userData',path.join(temp,'profile'));
 process.on('uncaughtException', fail);
-function fail(e) { console.error(e); app.exit(1); }
+function fail(e) { console.error(e); cleanup(); app.exit(1); }
 for (const method of ['show','showInactive','focus']) BrowserWindow.prototype[method] = () => {
   throw Error('Verifier must stay hidden');
 };
 delete process.env.RESSECTIONLAB_DEV_URL;
 process.env.RESSECTIONLAB_REQUIRE_WARM_OPEN = '1';
+process.env.RESSECTIONLAB_REHEARSAL_TIMING = '1';
 process.argv.push('--case',fs.realpathSync(pkg),'--sandbox','--automation-hidden','--hand-sources',directory);
 fs.mkdirSync(out);
 async function exercise(win) {
@@ -113,15 +116,20 @@ async function exercise(win) {
   // Retract to free space. Contact would invalidate a pure frame/scale measurement.
   const key = type => send('Input.dispatchKeyEvent',{type,code:'KeyS',key:'s',windowsVirtualKeyCode:83,nativeVirtualKeyCode:83});
   await key('keyDown'); await delay(1300); await key('keyUp'); await delay(400);
+  if (fast) {
+    const {installSessionRecorder,summarizeEpisode} = require('./live-session-page.cjs');
+    await js(`(${installSessionRecorder})(true,${summarizeEpisode});window.__sandboxSession.recordHands();true`);
+    await delay(150);
+  }
   const before = await drawnHand(js,'right');
   assert(before?.inserted && before.visible, 'Need a visible, inserted right instrument');
   const socket = net.connect(path.join(directory,'right.sock'));
   socket.setTimeout(3000,()=>socket.destroy(Error('No reply')));
   const lines = createInterface({input:socket})[Symbol.asyncIterator]();
   const rows = [], replies = [];
-  const write = async (kind, x) => {
-    const row = {v:2,kind,seq:rows.length+1,epochMs:Date.now(),
-      ...kind==='take'&&{frame:'desk',scale:3,speedMmPerSecond:15},
+  const write = async (kind, x, epochMs=Date.now()) => {
+    const row = {v:2,kind,seq:rows.length+1,epochMs,
+      ...kind==='take'&&{frame:'desk',...fast?{steeringRevision:2,scale:1,speedMmPerSecond:60}:{scale:3,speedMmPerSecond:15}},
       ...kind!=='end'&&{position:[x,0,0],quaternion:[0,0,0,1],active:false,jawOpeningMm:null}};
     rows.push(row);
     socket.write(JSON.stringify(row)+'\n');
@@ -131,13 +139,17 @@ async function exercise(win) {
     assert.equal(reply.status,{take:'anchored',sample:'steered',end:'ended'}[kind]);
     return reply;
   };
-  const {anchor,view} = await write('take',0);
   const start = performance.now();
-  for (let i=1;i<=100;i++) {
+  const {anchor,view} = await write('take',0);
+  const count = fast ? 10 : 100;
+  for (let i=1;i<=count;i++) {
     await delay(Math.max(0,start+i*20-performance.now()));
-    await write('sample',30*i/100);
+    // Timed synthetic acquisitions. A late wake-up cannot move the endpoint.
+    const at=rows[0].epochMs+i*20;
+    if(fast && at>Date.now())await delay(at-Date.now()+1);
+    await write('sample',fast?2*i:30*i/100,fast?at:undefined);
   }
-  await delay(50);
+  await delay(fast?90:50);
   await write('end');
   socket.end();
   await delay(350);
@@ -146,6 +158,23 @@ async function exercise(win) {
   const vec = a => new Vector3(...a);
   const right = vec(view.target).sub(vec(view.position)).cross(vec(view.up)).normalize();
   const delta = vec(after.position).sub(vec(anchor.position));
+  if (fast) {
+    const frames = await js('window.__sandboxSession.handFrames.map(f=>({...f,epochMs:performance.timeOrigin+f.completedAt}))');
+    const sampled = rows.slice(0,-1).map(r=>{
+      const f=frames.findLast(f=>f.epochMs<=r.epochMs);
+      const h=f?.slots.right;
+      const mm=h?.visible ? vec(h.position).sub(vec(anchor.position)).dot(right) : null;
+      return {seq:r.seq,epochMs:r.epochMs,requestMm:r.position[0],frame:f?.serial,mm,
+        lagMm:mm==null?null:r.position[0]-mm};
+    });
+    const endpoint=sampled.at(-1);
+    const result={speedMmPerSecond:100,durationMs:200,scale:1,endpoint,settledMm:delta.dot(right)};
+    fs.writeFileSync(path.join(out,'motion.json'),JSON.stringify({result,before,after,rows,replies,frames,sampled},null,2));
+    await capture('moved');
+    console.log(result);
+    assert(Number.isFinite(endpoint.lagMm) && Math.abs(endpoint.lagMm)<=10,'Drawn endpoint lag exceeds 10 mm');
+    return;
+  }
   const errorMm = delta.distanceTo(right.clone().multiplyScalar(10));
   const result = {screenRightMm:delta.dot(right),errorMm,hz:100000/(rows[100].epochMs-rows[0].epochMs)};
   fs.writeFileSync(path.join(out,'motion.json'),JSON.stringify({result,before,after,rows,replies},null,2));
@@ -154,6 +183,5 @@ async function exercise(win) {
   assert(errorMm<=.5 && Math.abs(result.hz-50)<2);
 }
 app.once('browser-window-created',(_,win)=>win.webContents.once('did-finish-load',()=>
-  exercise(win).then(()=>app.exit(0),fail)));
-app.on('quit',()=>fs.rmSync(temp,{recursive:true,force:true}));
+  exercise(win).then(()=>{cleanup();app.exit(0);},fail)));
 require('./main.cjs');

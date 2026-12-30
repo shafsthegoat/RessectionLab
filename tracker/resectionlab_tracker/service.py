@@ -100,7 +100,7 @@ class Service:
         self.last_discovery = 0
         self.directory = options.output / "recordings"
         self.writers = Writers(options.sockets)
-        self.adapter = Adapter(self.writers.send)
+        self.adapter = Adapter(self.writers.send, steering_revision=options.steering_revision)
         self.replay = None
         self.camera = self.vision = None
         self.calibration = dict(step="camera", state="ready", message="Choose a camera.")

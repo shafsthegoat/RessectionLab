@@ -176,6 +176,7 @@ public:
     // START-UP (S4): track the inserted solid tools from their commanded pose and declare the automatic soft regions
     // around them, as the first tick would.
     void prime(World& world) override;
+    void track_inserted(World& world, int slot);
     void after_families(World& world, double dt) override;
     void restored(World& world) override;
     void factor_solver(bool enabled) { factorSolver_ = enabled; }

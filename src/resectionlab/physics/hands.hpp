@@ -23,6 +23,13 @@ namespace resectionlab::physics {
 // Declared steering caps (surgical_live_loop): research limits, not measured surgical kinematics.
 constexpr double STEER_MAX_SPEED_MM_PER_S = 15.;
 constexpr double STEER_MAX_ANGULAR_DEG_PER_S = 60.;
+// Steering 2 is confined to direct, tracked pose targets. The other tools,
+// jaws, unloading law and ordinary steering keep their own bounds.
+constexpr double TRACKED_SPEED_MM_PER_S = 60.;
+constexpr double TRACKED_ANGULAR_DEG_PER_S = 240.;
+constexpr double TRACKED_MAX_AGE_MS = 120.;
+constexpr std::uint64_t TRACKED_MAX_TICKS = 3;
+constexpr const char* TRACKED_EXPIRY = "POSE_SAMPLE_EXPIRED";
 constexpr double STEER_DEFAULT_ANGULAR_DEG_PER_S = 30.;
 constexpr double STEER_MIN_PIVOT_DISTANCE_MM = 2.;
 constexpr double STEER_POSITION_EPS_MM = 1e-3;
@@ -116,6 +123,7 @@ struct GoalSpec {
     bool stroke() const { return stroke_kind(kind) && hasPose; }
     bool steering() const;    // carries speed and angular caps
     bool finger_target() const;
+    bool steering_v2() const;
     // Tracked pose, revision 2. Bit 0 translates and bit 1 rotates.
     std::optional<int> sample_axes() const;
     void save(Writer& w) const;
@@ -149,7 +157,7 @@ struct Goal {
     Goal(GoalSpec s, double rate, std::int64_t seq);
     void finish(GoalStatus s, const std::string& why = std::string()) { status = s; reason = why; }
     bool yields() const;
-    std::optional<Control> control(const Hand& hand, double rate, const ToolShape& shape);
+    std::optional<Control> control(const Hand& hand, double rate, const ToolShape& shape, std::uint64_t now);
     void save(Writer& w) const;
     void load(Reader& r);
 };

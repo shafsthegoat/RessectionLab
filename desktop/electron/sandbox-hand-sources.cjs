@@ -24,8 +24,10 @@ function validRow(r, replay = false) {
   const keys = r.kind === 'end' ? fields : motion;
   const allowed = replay ? [...keys, 'slot', 'source', 'tMs'] : [...keys];
   if (r.v === 2 && r.kind === 'take') {
-    allowed.push('speedMmPerSecond', 'frame', 'scale');
-    if ((r.speedMmPerSecond !== undefined && ![5,15].includes(r.speedMmPerSecond)) ||
+    allowed.push('speedMmPerSecond', 'frame', 'scale', 'steeringRevision');
+    if ((r.steeringRevision !== undefined && r.steeringRevision !== 2) ||
+        (r.speedMmPerSecond !== undefined && ![5,15].includes(r.speedMmPerSecond) &&
+          !(r.steeringRevision === 2 && r.speedMmPerSecond === 60)) ||
         (r.frame !== undefined && !['ras','desk'].includes(r.frame)) ||
         (r.scale !== undefined && (r.frame !== 'desk' || !Number.isFinite(r.scale) || r.scale < 1 || r.scale > 5)))
       return false;
@@ -40,11 +42,26 @@ function validRow(r, replay = false) {
     (r.kind !== 'take' || (!r.active && r.jawOpeningMm === null)));
 }
 
+// Resolve the declaration before handing a take to the page or writing the
+// effective replay input. Explicit slower speeds survive a reference run.
+function resolveSteering(row) {
+  if (row.steeringRevision !== 2) return false;
+  if ((process.env.RESECTIONLAB_REFERENCE_PATHS ?? '').split(',').some(name => name.trim() === 'native-steering-1')) {
+    delete row.steeringRevision;
+    if (row.speedMmPerSecond === undefined || row.speedMmPerSecond === 60) row.speedMmPerSecond = 15;
+    return true;
+  }
+  if (row.speedMmPerSecond !== undefined) return false;
+  row.speedMmPerSecond = 60;
+  return true;
+}
+
 function decode(line, peer) {
   const r = JSON.parse(line);
   if (!validRow(r) ||
       r.seq <= peer.seq || !Number.isFinite(r.epochMs) || r.epochMs < peer.at)
     throw Error('Invalid hand row');
+  resolveSteering(r);
   peer.seq = r.seq;
   peer.at = r.epochMs;
   peer.origin ??= r.epochMs;
@@ -233,4 +250,4 @@ async function bindHandSources({directory, window, ipcMain, allowedUrl, automati
   return close;
 }
 
-module.exports = {openHandSources,bindHandSources,validRow};
+module.exports = {openHandSources,bindHandSources,validRow,resolveSteering};

@@ -445,8 +445,15 @@ InputAdmission Runner::input_status(std::optional<double> wall) {
 
 std::int64_t Runner::post(Command command, std::optional<double> input_wall) {
     Item item;
-    if (input_wall && (!std::isfinite(*input_wall) || *input_wall < 0.))
+    const bool tracked = real_time_ && command.kind == Command::Kind::SetGoal && command.goal.steering_v2();
+    // A tracked acquisition can predate runner creation. Its actual age
+    // still counts, even if it waits in the episode's startup mailbox.
+    if (input_wall && (!std::isfinite(*input_wall) || (!tracked && *input_wall < 0.)))
         throw std::invalid_argument("PHYSICS_INPUT_INVALID: expected nonnegative input time");
+    if (tracked) {
+        const double now = since_start(clock::now());
+        item.sample_deadline = std::min(input_wall.value_or(now), now) + TRACKED_MAX_AGE_MS / 1000.;
+    }
     const bool releasing = command.kind == Command::Kind::SetGoal &&
         (command.goal.kind == GoalKind::Release || command.goal.kind == GoalKind::Deactivate ||
          command.goal.kind == GoalKind::LetGo);
@@ -459,7 +466,7 @@ std::int64_t Runner::post(Command command, std::optional<double> input_wall) {
     }
     std::lock_guard<std::mutex> lock(mail_mu_);
     if (real_time_ && !running_) throw std::runtime_error("PHYSICS_RUNNER_STOPPED");
-    item.seq = ++next_seq_;
+    item.seq = command.expiredInputSeq ? -1 - command.expiredInputSeq : ++next_seq_;
     item.command = std::move(command);
     mail_.push_back(std::move(item));
     mail_cv_.notify_one();
@@ -691,6 +698,7 @@ bool Runner::apply(std::vector<Item>& items) {
             }
             case Command::Kind::Reset:
                 world_->restore(baseline_);
+                live_samples_.clear();
                 {
                     std::lock_guard<std::mutex> lock(log_mu_);
                     stats_.softRejectedSettles = baselineRejectedSettles_;
@@ -701,9 +709,11 @@ bool Runner::apply(std::vector<Item>& items) {
                 break;
             case Command::Kind::Stop: stop = true; break;
         }
-        last_applied_ = item.seq;
+        if (!c.expiredInputSeq) last_applied_ = item.seq;
         {
             std::lock_guard<std::mutex> lock(log_mu_);
+            if (item.sample_deadline)
+                live_samples_.push_back({revision_.load(), item.seq, c.goal.slot, *item.sample_deadline});
             log_.push_back({revision_.load(), item.seq, c});
             stats_.commands += 1;
             stats_.resets += reset;
@@ -716,8 +726,34 @@ bool Runner::apply(std::vector<Item>& items) {
     return stop;
 }
 
+// Record a live expiry at the affected boundary. Never shorten a prior
+// command retroactively: a replay can resume at any intermediate snapshot.
+// This control belongs to the sample and consumes no new input sequence.
+void Runner::expire_samples(double now) {
+    const auto revision = revision_.load();
+    auto done = [&](const LiveSample& sample) {
+        if (revision - sample.revision >= TRACKED_MAX_TICKS) return true;
+        if (now < sample.deadline) return false;
+        // Negative IDs keep these controls separate from operator input (and -1, no input).
+        const auto id = -1 - sample.seq;
+        if (world_->cancel_goal(sample.slot, id, TRACKED_EXPIRY)) {
+            Command expiry;
+            expiry.kind = Command::Kind::CancelGoal;
+            expiry.slot = sample.slot;
+            expiry.reason = TRACKED_EXPIRY;
+            expiry.expiredInputSeq = sample.seq;
+            std::lock_guard<std::mutex> lock(log_mu_);
+            log_.push_back({revision, id, expiry});
+            stats_.commands += 1;
+        }
+        return true;
+    };
+    live_samples_.erase(std::remove_if(live_samples_.begin(), live_samples_.end(), done), live_samples_.end());
+}
+
 void Runner::run_tick() {
     const auto t0 = clock::now();
+    if (!live_samples_.empty()) expire_samples(since_start(t0));
     fresh_ = false;
     TickTiming timing;
     auto previous = t0;

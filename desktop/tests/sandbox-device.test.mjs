@@ -575,3 +575,37 @@ test('v2 actions reach the same one-shot controls as G and X, only on inactive s
     } finally {b.close();}
   }
 });
+
+test('fast steering is declared by a v2 take and bounds jumps by acquisition interval',async t=>{
+  const {b,send}=await open();
+  try {
+    let at=performance.now();
+    t.mock.method(performance,'now',()=>at);
+    const fast={v:2,...direct(0),steeringRevision:2};
+    for(const bad of [{v:1},{steeringRevision:1},{steeringRevision:3},{steeringRevision:undefined,speedMmPerSecond:60},
+      {speedMmPerSecond:61}])assert.equal(send('right',null,{...fast,...bad}).status,'invalid');
+    assert.equal(send('right',null,fast).status,'anchored');
+    at+=40;
+    assert.equal(send('right',7,{v:2,steeringRevision:2}).status,'invalid');
+    const turn=deg=>[0,0,Math.sin(deg*Math.PI/360),Math.cos(deg*Math.PI/360)];
+    assert.equal(send('right',7,{v:2,quaternion:turn(38)}).status,'steered');
+    const move=b.goals('right','move').at(-1);
+    assert.equal(move.speedMmPerSecond,60);
+    assert.equal(move.angularDegPerSecond,240);
+    assert.equal(move.parameters.steeringRevision,2);
+    assert.equal(move.parameters.poseSampleRevision,2);
+    assert.equal(move.parameters.poseSampleAxes,3);
+    assert.equal(move.parameters.poseSampleMaxAgeMs,120);
+    at+=10;
+    assert.equal(send('right',9.1,{v:2,quaternion:turn(38)}).status,'jump');
+    assert.equal(send('right',null,{...fast,speedMmPerSecond:15}).status,'anchored');
+    at+=10;
+    assert.equal(send('right',2,{v:2,quaternion:turn(10)}).status,'steered');
+    assert.equal(b.goals('right','move').at(-1).speedMmPerSecond,15);
+    at+=10;
+    assert.equal(send('right',2,{v:2,quaternion:turn(21)}).status,'jump');
+    assert.equal(send('right',null,{v:2,...direct(0)}).status,'anchored');
+    at+=40;
+    assert.equal(send('right',5,{v:2}).status,'jump');
+  } finally { b.close(); }
+});

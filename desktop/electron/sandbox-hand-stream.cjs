@@ -1,7 +1,7 @@
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
-const {validRow} = require('./sandbox-hand-sources.cjs');
+const {validRow,resolveSteering} = require('./sandbox-hand-sources.cjs');
 
 // Validate device files before moving either hand. Both sockets share a replay
 // origin, even when their first acquisitions were at different times.
@@ -9,15 +9,19 @@ function readHandFile(input) {
   const rows = input.trim().split(/\r?\n/).map(line=>JSON.parse(line));
   const epoch = rows[0]?.v === 2 && rows[0].epochMs !== undefined;
   const origin = rows[0]?.epochMs;
+  let normalized = epoch;
   const last = new Map();
   for (const [i,row] of rows.entries()) {
     if (row?.v !== undefined && ![1,2].includes(row.v))
       throw Error(`Unsupported hand version at row ${i+1}`);
+    if (row?.v !== 2 && (row?.steeringRevision !== undefined || row?.speedMmPerSecond === 60))
+      throw Error(`Steering revision requires a v2 hand take at row ${i+1}`);
     if (row?.v === 2) {
       if (!validRow(row,true) || !['left','right'].includes(row.slot) ||
           typeof row.source !== 'string' || !row.source ||
           (epoch ? row.tMs !== undefined || !Number.isFinite(row.epochMs) : row.epochMs !== undefined))
         throw Error(`Invalid v2 hand row ${i+1}`);
+      if (resolveSteering(row)) normalized = true;
       if (epoch) {
         row.tMs = row.epochMs - origin;
         delete row.epochMs;
@@ -34,7 +38,7 @@ function readHandFile(input) {
       throw Error(`Hand version changed without a take at row ${i+1}`);
     last.set(key,row);
   }
-  return {rows, epoch};
+  return {rows, epoch, normalized};
 }
 
 // Runs in the page. Input clocks are acquisition times, independent of a late wakeup.
@@ -178,7 +182,7 @@ async function runHands({js,bringAt,releaseAll,takeHand,holdKey,trayExchange,adv
     }
     rows = require('./hand-trials.cjs').trial(kind,seed,{left,right});
   }
-  fs.writeFileSync(path.join(output,'hand-input.jsonl'),recording && !recording.epoch ? input :
+  fs.writeFileSync(path.join(output,'hand-input.jsonl'),recording && !recording.normalized ? input :
     rows.map(r=>JSON.stringify(r)).join('\n')+'\n');
   const comparison = !file && (kind==='free' || kind==='contact');
   const playing = js('('+play.toString()+')('+JSON.stringify(rows)+',false,'+comparison+')');

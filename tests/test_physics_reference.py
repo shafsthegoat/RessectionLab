@@ -7,6 +7,7 @@ indentation block) stay in the script. The tensile cases include refinement. Ski
 """
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -50,6 +51,43 @@ def test_status_is_the_recorded_one(results, key):
 
 def test_every_manifest_case_has_a_runner():
     assert set(Q.CASES) <= set(Q.RUNNERS)
+
+
+def test_reference_comparison_preserves_failures_and_checks_more_than_status():
+    row = dict(id='A1a', status=FAIL, seconds=3., response={'peak': 1.})
+    baseline = dict(results=[row])
+    same = Q.compare_reference_rows(baseline, dict(results=[dict(row, seconds=1.)]))
+    assert same['before'] == same['after'] == {'A1a': FAIL}
+    assert not same['changedFields'] and set(same['missingCases']) == set(Q.CASES) - {'A1a'}
+    changed = Q.compare_reference_rows(baseline, dict(results=[dict(row, response={'peak': 2.})]))
+    assert changed['changedFields'] == {'A1a': ['response']}
+    with pytest.raises(ValueError, match='unique IDs'):
+        Q.compare_reference_rows(baseline, dict(results=[row, row]))
+
+
+def test_steering_check_compares_every_slow_b2_tick_and_reaches_both_caps(tmp_path):
+    # One ordinary result suffices here. The command reports omitted cases separately.
+    payload = dict(schema='resectionlab.physics-reference-results.v1', manifest=str(Q.MANIFEST_PATH.relative_to(Q.ROOT)),
+                   manifestFrozen=Q.MANIFEST['frozen'], gates=Q.gates(), fast=True, brainLaw='linear-corotational',
+                   probeContactRevision=3, solverRevision=1, sheetRevision=1, couplingRevision=1,
+                   cuttingContactRevision=1, build=physics_world.receipt()['binarySha256'], staleSources=[],
+                   results=[dict(id='D2', status=FAIL)])
+    before, after = tmp_path / 'before.json', tmp_path / 'after.json'
+    before.write_text(json.dumps(dict(payload, build='prior')))
+    after.write_text(json.dumps(payload))
+    result = Q.main(['--steering-check', str(before), str(after), '--out', str(tmp_path)])
+    assert result == json.loads((tmp_path / 'steering-check.json').read_text())
+    assert result['selectedChecksPassed'] and result['reference']['after'] == {'D2': FAIL}
+    for material, runs in result['sampledB2'].items():
+        assert runs['slowIdentical']
+        for revision, cap in (('revision1', 15.), ('revision2', 60.)):
+            slow, stress = runs[revision]['slow'], runs[revision]['stress']
+            assert slow['ticks'] == 800 and slow['through'] == (material == 'scalp')
+            assert stress['peakCommandMmPerSecond'] == pytest.approx(cap)
+            assert stress['peakForceN'] > 0. and stress['deepestStiffMm'] <= .1
+            assert stress['travelMm'] > 0.
+            if material == 'bone':
+                assert not stress['through']
 
 
 def test_a1_reference_points_follow_the_quoted_strain_energy():

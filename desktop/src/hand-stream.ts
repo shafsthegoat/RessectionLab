@@ -9,8 +9,8 @@ export type HandSample = SurgicalPose & {
   kind: 'take'|'sample'|'end'; active: boolean; jawOpeningMm: number|null;
   action?: 'take'|'release'|'extract';
   frame?: 'ras'|'desk'; scale?: number;
-  // Only a take can set trial conditions. They never change a native bound.
-  mapping?: 'absolute'|'incremental'|'return'|'direct'; speedMmPerSecond?: 5|15; jawMotionRevision?: 1|2;
+  // Only a v2 take can explicitly select the faster native steering law.
+  mapping?: 'absolute'|'incremental'|'return'|'direct'; speedMmPerSecond?: 5|15|60; steeringRevision?: 2; jawMotionRevision?: 1|2;
   poseSampleRevision?: 1|2;
   returnPathRevision?: 1|2;
 };
@@ -21,10 +21,11 @@ export const directTake = (row: HandSample) => row.kind === 'take' && (row.v ===
 export function validSample(row: HandSample, generatedComparison = false) {
   if (!row || (row.v !== 1 && row.v !== 2) || !['left','right'].includes(row.slot) || typeof row.source !== 'string' || !row.source ||
       !Number.isSafeInteger(row.seq) || row.seq < 1 || !Number.isFinite(row.inputAt) || !Number.isFinite(row.tMs) || row.tMs < 0) return false;
+  if (row.steeringRevision !== undefined &&
+      (row.v !== 2 || row.kind !== 'take' || row.steeringRevision !== 2)) return false;
   if (row.v === 2 && row.kind === 'take') {
     if (!row.position || !row.quaternion || (row.mapping !== undefined && row.mapping !== 'direct') ||
         row.jawMotionRevision !== undefined || row.poseSampleRevision !== undefined || row.returnPathRevision !== undefined ||
-        (row.speedMmPerSecond !== undefined && ![5,15].includes(row.speedMmPerSecond)) ||
         (row.frame !== undefined && row.frame !== 'ras' && row.frame !== 'desk') ||
         (row.scale !== undefined && (row.frame !== 'desk' || !Number.isFinite(row.scale) || row.scale < 1 || row.scale > 5))) return false;
   } else if (row.frame !== undefined || row.scale !== undefined ||
@@ -44,7 +45,8 @@ export function validSample(row: HandSample, generatedComparison = false) {
   if (row.kind === 'end') return true;
   if (row.kind === 'take') {
     if (row.active !== false || row.jawOpeningMm !== null || row.action !== undefined ||
-        ![5,15].includes(row.speedMmPerSecond ?? 5)) return false;
+        !(row.speedMmPerSecond === undefined || [5,15].includes(row.speedMmPerSecond) ||
+          (row.steeringRevision === 2 && row.speedMmPerSecond === 60))) return false;
     if (row.position === undefined && row.quaternion === undefined) return true;
   } else if (row.kind !== 'sample' || typeof row.active !== 'boolean' ||
       !(row.jawOpeningMm === null || (Number.isFinite(row.jawOpeningMm) && row.jawOpeningMm >= 0)) ||
@@ -117,7 +119,7 @@ export class HandStream {
   retainingTarget = false;
   active = false;
   jaw: number|null = null;
-  sampleParameters?: {poseSampleRevision: 2; poseSampleAxes: number; poseSampleSeq: number};
+  sampleParameters?: {steeringRevision?: 2; poseSampleRevision: 2; poseSampleAxes: number; poseSampleSeq: number};
   // Return 2 also bounds the native spring release at each pose it asks for (physics/contact.cpp RELEASE).
   readonly goalParameters?: {trackedReturnRevision: 2};
   constructor(readonly take: HandSample, readonly anchor: SurgicalPose, view?: ViewerCameraState) {
@@ -132,13 +134,16 @@ export class HandStream {
   }
   next(sample: HandSample, here: SurgicalPose) {
     const gap = steerGap(sample,this.last);
-    if (gap.mm > 4 || gap.deg > 20+1e-6) return null;
+    const fast = this.take.steeringRevision === 2;
+    const intervals = fast ? (sample.inputAt-this.at)/20 : 1;
+    if (gap.mm > 4*intervals+(fast ? 1e-6 : 0) || gap.deg > 20*intervals+1e-6) return null;
     const dp = vec(sample).sub(vec(this.last)), dq = turn(rot(sample),rot(this.last));
     if (this.direct || this.take.poseSampleRevision === 2) {
       // Compare consecutive device poses. A residual to the displayed tool
       // is not another reach. A turn alone cannot renew translation.
       const axes = (dp.lengthSq() > 1e-16 ? 1 : 0) | (dq.lengthSq() > 1e-16 ? 2 : 0);
-      this.sampleParameters = {poseSampleRevision:2,poseSampleAxes:axes,poseSampleSeq:sample.seq};
+      this.sampleParameters = {poseSampleRevision:2,poseSampleAxes:axes,poseSampleSeq:sample.seq,
+        ...(fast ? {steeringRevision:2} : {})};
     }
     if (this.direct) {
       // A rigid registration from the neutral device pose to the displayed

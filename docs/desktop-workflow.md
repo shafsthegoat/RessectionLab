@@ -153,6 +153,8 @@ the [external tracker](../tracker/README.md#install-and-run). Use the
 [calibration steps](../tracker/README.md#print-and-calibrate) before operating.
 Choose the intended hand and instrument, Bring it into view and start with
 power off. At 3:1, 30 mm across the desk requests 10 mm across the view.
+The tracker defaults to the original 15 mm/s command cap. For the opt-in
+60 mm/s law, see [version 2 takes](episode-stream-contract.md#two-local-hand-sources).
 The translucent hands show estimates. A faint target appears when the selected
 instrument falls more than 1 mm behind its request. The solid tool shows the
 engine result. Hide hands over tool tips keeps the working ends visible.

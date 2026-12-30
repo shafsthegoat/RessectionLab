@@ -14,6 +14,7 @@ analytic indentation block are built here.
     .venv/bin/python scripts/physics_reference.py                # every case, refinement included
     .venv/bin/python scripts/physics_reference.py --fast         # no refinement runs, no slow cases
     .venv/bin/python scripts/physics_reference.py --cases A1a,C1 # selected cases
+    .venv/bin/python scripts/physics_reference.py --steering-check BEFORE.json AFTER.json --out DIR
 
 Results: ``testcases/outputs/sandbox-20261214/q1/results.json`` and ``results.md`` (git-ignored); the Markdown table
 is also printed. Heavy runs are sequential and use two solver workers.
@@ -1504,6 +1505,108 @@ def b2_key(*, rate=40., spacing=1.):
     return out
 
 
+def sampled_b2(material, revision, *, stress):
+    """B2(a) at 45 degrees, direct pose samples every tick. The stress stroke replaces the frozen 1 mm/s
+    feed with the revision's cap. The spring requests 5 N normal load, actual contact forces are measured."""
+    import test_physics_cutting as CUT
+    cap, angular = {1: (15., 60.), 2: (60., 240.)}[revision]
+    feed = cap if stress else 1.
+    start, q, tool = (1., 5., 2.6), CUT.scalpel_pose(45), CUT.scalpel_entry()
+    scene = CUT.coupon_scene(CUT.params(material), tools=[tool])
+    world = native().World(scene, CUT.hands(right=('scalpel', start, q)), 40.)
+    params = dict(poseSampleRevision=2, poseSampleAxes=1)
+    if revision == 2:
+        params['steeringRevision'] = 2
+    # Before the first tick the contact cache has no pose. Use the actual start for feedback.
+    position = command = start
+    trace = []
+    for seq in range(1, math.ceil(20. * world.rate_hz / feed) + 1):
+        target = (1. + min(20., seq * feed / world.rate_hz), 5., position[2] - 5. / CUT.K_DRIVE)
+        world.set_goal(dict(kind='move', slot='right', pose=CUT.pose(target, q), speedMmPerSecond=cap,
+                            angularDegPerSecond=angular, parameters=dict(params, poseSampleSeq=seq)))
+        world.tick()
+        hand = world.contact.hand('right')
+        position = hand['position']
+        previous, command = command, world.hands()[1]['commandPosition']
+        trace.append((*position, *hand['forceN'], hand['deepestStiffMm'], math.dist(previous, command) * world.rate_hz))
+    depth, through = CUT.column_depth(world, (20., 10., 2.))
+    work = world.cutting.hand('right')['workTotalNmm']
+    samples = np.asarray(trace)
+    if not np.isfinite(samples).all() or not math.isfinite(work):
+        raise ValueError(f'nonfinite sampled B2 response for {material}, steering revision {revision}')
+    peak = float(np.linalg.norm(samples[:, 3:6], axis=1).max())
+    tip_steps = np.diff(samples[:, :3], axis=0, prepend=[start])
+    tip_speed = float(np.linalg.norm(tip_steps, axis=1).max() * world.rate_hz)
+    deepest, speed = map(float, samples[:, 6:].max(axis=0))
+    # P2a stiff contact limit. The high-speed stroke is outside the manifest's through-cut test.
+    checks = dict(contact=0. < peak <= tool['couplingForceCapN'] + 1.e-9, penetration=deepest <= .1,
+                  speed=math.isclose(speed, cap) if stress else speed <= cap + 1.e-9)
+    if material == 'bone' or not stress:
+        checks['throughCut'] = through == (material == 'scalp')
+    return dict(feedMmPerSecond=feed, ticks=len(trace), peakCommandMmPerSecond=speed,
+                peakTipMmPerSecond=tip_speed, travelMm=position[0] - start[0],
+                peakForceN=peak, peakNormalN=float(np.abs(samples[:, 5]).max()), deepestStiffMm=deepest,
+                workNmm=work, kerfMm=depth, through=through, checks=checks), trace
+
+
+def compare_reference_rows(before, after):
+    """Compare every recorded field except wall time. Preserve failed and unmeasured rows."""
+    def rows(payload):
+        out = {row['id']: row for row in payload['results']}
+        if not out or len(out) != len(payload['results']):
+            raise ValueError('expected nonempty reference results with unique IDs')
+        return out
+
+    old, new = rows(before), rows(after)
+    changes = {}
+    for key in sorted(old.keys() | new.keys()):
+        a, b = old.get(key, {}), new.get(key, {})
+        fields = sorted(k for k in (a.keys() | b.keys()) - {'seconds'} if k not in a or k not in b or a[k] != b[k])
+        if fields:
+            changes[key] = fields
+    return dict(changedFields=changes, before={k: r['status'] for k, r in old.items()},
+                after={k: r['status'] for k, r in new.items()},
+                missingCases=sorted(CASES.keys() - {k.split()[0] for k in old.keys() & new.keys()}))
+
+
+def steering_check(paths, out):
+    """Compare the ordinary reference runs across builds, then exercise both sampled revisions on this build."""
+    before, after = (json.loads(path.read_text()) for path in paths)
+    for key in ('schema', 'manifest', 'manifestFrozen', 'gates', 'fast', 'brainLaw', 'probeContactRevision',
+                'solverRevision', 'sheetRevision', 'couplingRevision', 'cuttingContactRevision'):
+        if key not in before or before[key] != after.get(key):
+            raise ValueError(f'incompatible reference results for {key}')
+    if after['manifestFrozen'] != MANIFEST['frozen'] or after['gates'] != gates():
+        raise ValueError('reference results differ from the current manifest or gates')
+    native()
+    if not before.get('build') or not after.get('build') or after['build'] != physics_world.receipt()['binarySha256']:
+        raise ValueError('expected two build receipts with the current native build second')
+    comparison = compare_reference_rows(before, after)
+    summary = dict(schema='resectionlab.physics-steering-check.v1', builds=[before['build'], after['build']],
+                   staleSources=[before['staleSources'], after['staleSources']], fast=after['fast'],
+                   reference=comparison, sampledB2={})
+    ok = not comparison['changedFields']
+    for material in ('bone', 'scalp'):
+        runs, slow_runs = {}, []
+        for revision in (1, 2):
+            slow, trace = sampled_b2(material, revision, stress=False)
+            stress, _ = sampled_b2(material, revision, stress=True)
+            runs[f'revision{revision}'] = dict(slow=slow, stress=stress)
+            slow_runs.append((slow, trace))
+            ok &= all(slow['checks'].values()) and all(stress['checks'].values())
+        runs['slowIdentical'] = slow_runs[0] == slow_runs[1]
+        ok &= runs['slowIdentical']
+        summary['sampledB2'][material] = runs
+    summary['selectedChecksPassed'] = ok
+    out.mkdir(parents=True, exist_ok=True)
+    text = json.dumps(summary, indent=2, allow_nan=False)
+    (out / 'steering-check.json').write_text(text + '\n')
+    print(text)
+    if not ok:
+        raise SystemExit(1)
+    return summary
+
+
 # =====================================================================================================================
 # Group D: bone drilling (tests/test_physics_bone.py)
 # =====================================================================================================================
@@ -1764,6 +1867,8 @@ def run(keys=None, fast=False, log=print):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
+    parser.add_argument('--steering-check', nargs=2, type=Path, metavar=('BEFORE', 'AFTER'),
+                        help='compare two existing reference JSON files and check sampled B2 at both steering caps')
     parser.add_argument('--cases', help='comma-separated case keys (A1a, B1, C3, IND, ...)')
     parser.add_argument('--fast', action='store_true', help='no refinement runs; skip the slow cases')
     parser.add_argument('--out', default=str(OUT), help='output directory')
@@ -1783,6 +1888,8 @@ def main(argv=None):
                         help='Q2 probe surface (3) or mesh pressure on each original fixture surface (4)')
     parser.add_argument('--brain-law', choices=('linear-corotational', 'ogden-1', physics_world.OGDEN_ELASTIC, 'both'), default='linear-corotational')
     args = parser.parse_args(argv)
+    if args.steering_check:
+        return steering_check(args.steering_check, Path(args.out))
     global PROGRESS, BRAIN_LAW, PROBE_CONTACT_REVISION, MESH_CONTACT, SOLVER_REVISION
     SOLVER_REVISION = args.solver_revision
     if args.sheet_revision == 2:

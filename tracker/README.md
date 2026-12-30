@@ -43,6 +43,11 @@ pnpm --dir desktop start --case "$PACKAGE" --hands --hand-sources "$SOCKETS"
 kill "$TRACKER"
 ```
 
+The first trial uses the original 15 mm/s command cap. Add
+`--steering-revision 2` to request the [faster native law](../docs/episode-stream-contract.md#two-local-hand-sources).
+It is opt-in. Omit the flag or launch both processes with
+`RESECTIONLAB_REFERENCE_PATHS=native-steering-1` to use the original law.
+
 Use `--width`, `--height` and `--fps` for an advertised camera format.
 The default is 1280 × 720 at 30 Hz. AVFoundation prefers MJPEG where available
 and supplies decoded frames. [Capture](resectionlab_tracker/capture.py) converts
@@ -112,7 +117,19 @@ desktop/node_modules/.bin/electron desktop/electron/verify-live-practice.cjs \
 node desktop/scripts/summarize-hand-stream.mjs "$OUT/replay"
 ```
 
-Replay reissues timestamped input. Compare commands and admissions before
-inferring equivalent motion. Exact world replay uses the native recording.
+Replay reissues timestamped input. Repeat from the same start into a second
+directory. Run `node desktop/scripts/summarize-hand-stream.mjs "$OUT/second" "$OUT/replay"`
+to compare ordered goals and cancellations, including source sequences and
+refusals, across the two runs. Transport credit acknowledgements, their
+shared counter and process clocks vary independently. It exits
+nonzero on a mismatch or interruption. Exact world replay uses the native recording.
+For a measured static trial, hold the right pen still, start Record and wait
+six seconds before moving. Stop recording. Run
+`tracker/.venv/bin/python -m resectionlab_tracker.still "$FILE"` to report
+the RMS distance to the mean over the first five seconds of the first right
+take, in mm after motion scaling. A gap over 40 ms, action, power, jaw command
+or early end makes that window unmeasured. A pass requires at most 1 mm.
+The script cannot determine whether the owner actually held still.
+
 A missing camera clip skips the [recorded input test](tests/test_recording.py)
 with the expected local path. Synthetic tests need no camera or patient data.

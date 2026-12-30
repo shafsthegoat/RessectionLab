@@ -2,6 +2,7 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 import socket
+import sys
 from tempfile import TemporaryDirectory
 from threading import Event
 from types import SimpleNamespace
@@ -9,12 +10,14 @@ from types import SimpleNamespace
 import pytest
 
 from resectionlab_tracker import service
+from resectionlab_tracker.__main__ import main
 from resectionlab_tracker.service import Service, Writers, encode
 
 
 def options(path):
     return SimpleNamespace(sockets=path, output=path / "out", camera=None, width=1280,
-                           height=720, fps=30, model=None, backend="vision", record_frames=False)
+                           height=720, fps=30, model=None, backend="vision", record_frames=False,
+                           steering_revision=1)
 
 
 def listener(path):
@@ -23,6 +26,16 @@ def listener(path):
     sock.settimeout(1)
     sock.listen()
     return sock
+
+
+@pytest.mark.parametrize("args,revision", [([], 1), (["--steering-revision", "2"], 2)])
+def test_cli_forwards_steering_opt_in_without_opening_a_camera(monkeypatch, args, revision):
+    received = []
+    monkeypatch.setattr(service, "run", lambda options, *unused: received.append(options))
+    monkeypatch.setattr(sys, "argv", ["rl-tracker", "--backend", "vision", "--sockets", "sockets",
+                                      "--output", "out", *args])
+    main()
+    assert received[0].steering_revision == revision
 
 
 @pytest.fixture

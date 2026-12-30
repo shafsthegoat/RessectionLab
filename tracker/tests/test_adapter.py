@@ -39,6 +39,24 @@ def test_fifty_hz_uses_bracketed_interpolation_without_extrapolation(stream):
     assert all("scale" not in row for row in rows[1:])
 
 
+@pytest.mark.parametrize("paths,requested,expected", [
+    ("", 1, {"speedMmPerSecond": 15}),
+    ("native-steering-10", 2, {"steeringRevision": 2, "speedMmPerSecond": 60}),
+    ("other, native-steering-1 ", 2, {"speedMmPerSecond": 15}),
+])
+def test_steering_revision_applies_only_to_neutral_takes(monkeypatch, paths, requested, expected):
+    monkeypatch.setenv("RESECTIONLAB_REFERENCE_PATHS", paths)
+    rows = []
+    adapter = Adapter(lambda slot, row: rows.append(row) or "anchored", steering_revision=requested)
+    adapter.clutch(False, 0)
+    adapter.frame(0, {"right": pen()}, 0)
+    adapter.frame(20, {"right": pen()}, 20)
+    adapter.stop(40)
+    fields = {"steeringRevision", "speedMmPerSecond"}
+    assert {k: v for k, v in rows[0].items() if k in fields} == expected
+    assert all(not fields.intersection(row) for row in rows[1:])
+
+
 def test_clamp_each_step_of_large_translation_and_rotation(stream):
     adapter, rows = stream
     adapter.frame(0, {"right": pen()}, 0)

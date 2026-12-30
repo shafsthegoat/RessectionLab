@@ -289,7 +289,11 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
       parameters = {...parameters, stroke, ...(stroke === 5 && finish ? {strokeEnd:1} : {})};
     }
     const intent = steerIntent(s.slot, s.request, s.pivot, apply, parameters, s.gesture, kind, onLine ? lineLimits.rollDegPerSecond : undefined);
-    if (s.stream) intent.speedMmPerSecond = s.stream.take.speedMmPerSecond ?? steerLimits.speedMmPerSecond;
+    if (s.stream) {
+      const fast = s.stream.take.steeringRevision === 2;
+      intent.speedMmPerSecond = s.stream.take.speedMmPerSecond ?? (fast ? 60 : steerLimits.speedMmPerSecond);
+      if (fast) intent.angularDegPerSecond = 240;
+    }
     if (s.velocity) {
       intent.velocityMmPerSecond = s.velocity;
       delete intent.target;

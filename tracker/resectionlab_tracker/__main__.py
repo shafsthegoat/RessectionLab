@@ -14,6 +14,8 @@ def main():
     parser.add_argument("--width", type=int, default=1280)
     parser.add_argument("--height", type=int, default=720)
     parser.add_argument("--fps", type=int, default=30)
+    parser.add_argument("--steering-revision", type=int, choices=(1, 2), default=1,
+                        help="Request revision 2 steering at 60 mm/s (default: revision 1 at 15 mm/s)")
     parser.add_argument("--record-frames", action="store_true",
                         help="Save raw BGR arrays as timestamped .npy files while recording")
     args = parser.parse_args()

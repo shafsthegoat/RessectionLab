@@ -78,6 +78,19 @@ void World::set_goal(const GoalSpec& goal, std::int64_t input_seq) {
 
 bool World::cancel_goal(int slot, std::int64_t input_seq, const std::string& reason) {
     if (slot != LEFT && slot != RIGHT) throw std::invalid_argument("EPISODE_GOAL_INVALID: slot");
+    if (input_seq < -1 && reason == TRACKED_EXPIRY) {
+        // A live clock expired just this sample. Preserve any unrelated
+        // controls and let the normal SAMPLE_COMPLETE path end the goal.
+        auto& hand = hands_.hand[slot];
+        auto expire = [&](Goal& goal) {
+            if (goal.inputSeq != -(input_seq + 1) || !goal.spec.steering_v2() || goal.limit <= clock_.ticks) return false;
+            goal.limit = clock_.ticks;
+            return true;
+        };
+        if (hand.goal && expire(*hand.goal)) return true;
+        for (auto& goal : hand.queue) if (expire(goal)) return true;
+        return false;
+    }
     if (hands_.hand[slot].goal)
         if (auto* contact = find<Contact>()) contact->cancel_steer(*this, slot);
     return hands_.cancel_goal(slot, input_seq, reason, pending_);

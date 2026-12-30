@@ -1643,13 +1643,15 @@ times the inverse origin quaternion times the anchor quaternion. Reposition by
 ending, moving the source and taking again. A neutral origin sends no goal.
 The new source must acquire its own anchor. Only a matching owner may end it.
 
-Direct mode bypasses the leash, return correction, pivot, stroke, button closure
+Direct mode bypasses the leash, return correction, pivot, stroke, button closure,
 the push-release shortcut and placement aids. Omit the return revision. Only version 2 allows discrete actions in direct mode. Both pose and jaw
-use revision 2. Each changed axis requests at most one native increment.
+use revision 2. With the default steering law each changed axis requests
+at most one native increment. [Faster steering](#two-local-hand-sources)
+allows up to three.
 A powered stationary sample carries a pose with zero motion axes. Supply an
 explicit jaw target independently of power, or null to leave aperture alone.
 A neutral stop cancels any unsampled motion or power on this hand.
-The 4 mm and 20 degree jump limits, native speed limits, sampled aperture
+The default 4 mm and 20 degree jump limits, native speed limits, sampled aperture
 sweep, tool limits and collisions still apply. A blocked instrument can remain
 behind the input even during reversal. No correction is applied for this.
 Page receipts describe dispatch only. Check native admissions and realized motion
@@ -1713,7 +1715,7 @@ Version 2 uses the same connection, clock, sequence and ownership rules. Use
 
 | Row | Optional fields |
 | --- | --- |
-| Neutral take | `speedMmPerSecond` (5 by default, or 15), `frame` (`"ras"` by default, or `"desk"`), `scale` (desk only, 1 through 5, default 3) |
+| Neutral take | `speedMmPerSecond` (5 by default, or 15), `steeringRevision` (2 enables 60), `frame` (`"ras"` by default, or `"desk"`), `scale` (desk only, 1 through 5, default 3) |
 | Inactive sample | `action` (`"take"`, `"release"` or `"extract"`), from a deliberate key or pedal press only |
 
 A successful version 2 take returns `{seq,status:"anchored",anchor:{position,quaternion},view:{position,target,up}}`.
@@ -1728,12 +1730,32 @@ take. It divides the change in position by the scale once, rotates it into
 that basis and adds the anchor. Relative rotations use those same axes,
 without scaling. End before moving the camera and take again afterwards.
 
+**Faster steering, opt-in.** Only a version 2 take can declare
+`steeringRevision:2`. That take requests 60 mm/s by default (5 and 15 remain
+valid) and 240°/s. Its jump limit is 4 desk mm and 20° per 20 ms of acquisition
+time, proportional to the interval between consecutive samples. A gap beyond
+120 ms still ends the take. The native move carries the revision, sample
+sequence and axis mask in `parameters`. The target can advance through swept
+contact for up to three ticks, until a replacement, cancellation or expiry
+120 ms after acquisition, whichever comes first. Early expiry records a
+`cancelGoal` with reason `POSE_SAMPLE_EXPIRED` and the original `expiredInputSeq`.
+Its reserved negative sequence number targets just that sample and preserves
+earlier snapshots. A stationary, inactive
+sample with no jaw target cancels motion. The caps bound the commanded step.
+The contact spring can move the realized tip at a different speed.
+
+Omit the declaration for the original single-tick law. Set
+`RESECTIONLAB_REFERENCE_PATHS=native-steering-1` in the launcher and tracker
+to choose it for new inputs. The stored native commands determine replay.
+
 To check the whole path after building, run
 `desktop/node_modules/.bin/electron desktop/electron/verify-hands.cjs PACKAGE NEW_OUTPUT`
 on a prepared start with the right instrument visible and room to retract.
 The hidden window measures the drawn displacement for a 30 mm rightward
 desk motion at 50 Hz, 3:1 and 15 mm/s. The error must be at most 0.5 mm.
-Keep the captures and receipt private.
+Add `--steering-2` for the 1:1 check. Its synthetic 20 mm move takes 200 ms.
+The endpoint uses the last GPU-completed frame at the final acquisition.
+The later settled pose is reported separately. Keep the captures and receipt private.
 
 The third local socket, `hands.sock`, has a single tracker peer. The tracker
 sends [status and geometry](../desktop/src/hands-protocol.ts) as JSON Lines
@@ -1759,7 +1781,9 @@ when position changes and rotation only when orientation changes. A repeated neu
 neither. A still hand can continue to apply power or move a finger by sampling those controls.
 No separate cancel is required to stop tracking. End and timeout still release ownership.
 
-Each accepted move or apply sample grants one native tick at most, including any swept jaw motion.
+By default each accepted move or apply sample grants at most one native tick,
+including any swept jaw motion. The separate [steering revision](#two-local-hand-sources)
+extends that lifetime for direct moves only.
 The recorded goal carries `poseSampleRevision=2`, the source's `poseSampleSeq` and
 `poseSampleAxes` (bit 0 for translation, bit 1 for rotation). They do not become instrument
 settings. `SAMPLE_COMPLETE` ends an unrenewed increment even if the target is farther away.

@@ -22,6 +22,26 @@ test('v2 files share one acquisition origin and reject invalid controls before p
   }
 });
 
+test('hidden replay validates steering on v2 takes only and records effective reference inputs',t=>{
+  const paths=process.env.RESECTIONLAB_REFERENCE_PATHS;
+  t.after(()=>{
+    if (paths===undefined) delete process.env.RESECTIONLAB_REFERENCE_PATHS;
+    else process.env.RESECTIONLAB_REFERENCE_PATHS=paths;
+  });
+  delete process.env.RESECTIONLAB_REFERENCE_PATHS;
+  const {epochMs,speedMmPerSecond,...neutral}=take;
+  const fast={...neutral,tMs:0,steeringRevision:2};
+  assert.deepEqual(readHandFile(jsonl([fast])).rows,[{...fast,speedMmPerSecond:60}]);
+  for(const invalid of [{...fast,steeringRevision:1},{...fast,v:1},{...neutral,tMs:0,speedMmPerSecond:60}])
+    assert.throws(()=>readHandFile(jsonl([invalid])),/hand/i);
+  assert.throws(()=>readHandFile(jsonl([take,{...sample,steeringRevision:2}])),/hand/i);
+  process.env.RESECTIONLAB_REFERENCE_PATHS='native-steering-1';
+  const recording=readHandFile(jsonl([{...fast,speedMmPerSecond:60}]));
+  assert.ok(recording.normalized && !recording.epoch);
+  assert.deepEqual(recording.rows,[{...neutral,tMs:0,speedMmPerSecond:15}]);
+  assert.equal(readHandFile(jsonl([{...fast,speedMmPerSecond:5}])).rows[0].speedMmPerSecond,5);
+});
+
 test('the hidden player uses direct v2 input and ends an open desk take in its own version',async()=>{
   global.window=Object.assign(new EventTarget(),{__sandboxSession:{recordHands(){}}});
   const dispatched=[];
@@ -144,4 +164,18 @@ test('stationary jaw travel on the left is independent of drive on the right',()
   assert.deepEqual([...new Set(left.map(r=>r.jawOpeningMm))],[1.5,.75,1.25]);
   assert.ok(left.every(r=>!r.active && r.position.every((x,i)=>x===initial.left.position[i])));
   assert.ok(right.some(r=>r.active) && !right.at(-1).active && right.every(r=>r.jawOpeningMm===null));
+});
+
+
+test('two replay runs compare command order and goals independently of their wall clocks',async()=>{
+  const {compareCommands}=await import('../scripts/summarize-hand-stream.mjs');
+  const command={at:120,inputAt:100,seq:42,slot:'left',command:'setGoal',goal:{parameters:{steeringRevision:2}}};
+  const first={receipts:[{status:'steered'}],commands:[command]};
+  const other={...first,commands:[{...command,at:1320,inputAt:1300}]};
+  assert.equal(compareCommands(first,other).matched,true);
+  assert.equal(compareCommands(first,{...other,commands:[{command:'episodeAck'},{...command,seq:51}]}).matched,true);
+  for(const change of [{command:'cancelGoal'},{slot:'right'},{goal:{parameters:{}}},{refused:true}])
+    assert.equal(compareCommands(first,{...other,commands:[{...command,...change}]}).matched,false);
+  for(const change of [{stopped:{reason:'late'}},{receipts:[{status:'watchdog'}]},{skipped:[{}]},{commands:[]}])
+    assert.equal(compareCommands(first,{...other,...change}).matched,false);
 });
