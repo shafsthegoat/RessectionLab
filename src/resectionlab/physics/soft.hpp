@@ -490,6 +490,8 @@ public:
     std::pair<int, int> contact_support(int region, Vec3 rest) const;
     // Read-only post-step audit, independent of the contact candidate list.
     double tool_penetration(const World& world) const;
+    // Contiguous RAS triples, in mm. Return displacements or displaced points, in input order.
+    void map_points(int region, const double* rest, double* result, std::size_t count, bool positions) const;
     std::vector<Vec3> displacement_at(int region, const std::vector<Vec3>& rest) const;   // zero outside
     std::vector<Vec3> velocity_at(int region, const std::vector<Vec3>& rest) const;       // mm/s, zero outside
     std::vector<Vec3> deformed(int region, const std::vector<Vec3>& rest) const;
@@ -499,7 +501,14 @@ public:
     std::vector<Vec3> rest_of(int region, const std::vector<Vec3>& world, std::vector<std::uint8_t>* ok,
                               int iterations = 32, double tolerance = 1e-9) const;
     // S8: with ``only`` (ascending element ids), the strain of the other pieces is left at zero (gid and anchor set).
-    std::vector<ElementStrain> strains(int region, const std::vector<std::int64_t>* only = nullptr) const;
+    // With a selection, return just the loaded pieces and their original
+    // indices, so an indenter still checks the right side of a split element.
+    struct StrainPiece {
+        std::size_t index;
+        std::array<std::int32_t, 8> nodes;
+    };
+    std::vector<ElementStrain> strains(int region, const std::vector<std::int64_t>* only = nullptr,
+                                       std::vector<StrainPiece>* selection = nullptr) const;
     bool contains_sample(int region, std::size_t piece, int x, int y, int z) const;
     // One simultaneous advance of every connected over-threshold zone, on the solved material.
     std::vector<std::pair<std::int64_t, int>> tear_front(int region, const MaterialGrid& grid) const;

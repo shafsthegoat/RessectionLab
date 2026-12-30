@@ -1540,6 +1540,12 @@ PYBIND11_MODULE(_physics_cpp, m) {
             for (std::size_t i = 0; i < out.size(); ++i) out[i] = {a.data()[3 * i], a.data()[3 * i + 1], a.data()[3 * i + 2]};
             return out;
         };
+        const auto map_points = [](const Soft& s, int region, const Points& rest, bool positions) {
+            if (rest.ndim() != 2 || rest.shape(1) != 3) throw py::value_error("PHYSICS_SOFT_INVALID: points must be (n, 3)");
+            py::array_t<double> out({rest.shape(0), py::ssize_t(3)});
+            s.map_points(region, rest.data(), out.mutable_data(), static_cast<std::size_t>(rest.shape(0)), positions);
+            return out;
+        };
         const auto points_array = [](const std::vector<Vec3>& v) {
             py::array_t<double> a({static_cast<py::ssize_t>(v.size()), py::ssize_t(3)});
             for (std::size_t i = 0; i < v.size(); ++i) {
@@ -1729,11 +1735,11 @@ PYBIND11_MODULE(_physics_cpp, m) {
             .def("velocity_at", [region_of, points_of, points_array](const Soft& s, py::handle region, Points rest) {
                 return points_array(s.velocity_at(region_of(s, region), points_of(rest)));
             }, py::arg("region"), py::arg("rest"))
-            .def("displacement_at", [region_of, points_of, points_array](const Soft& s, py::handle region, Points rest) {
-                return points_array(s.displacement_at(region_of(s, region), points_of(rest)));
+            .def("displacement_at", [region_of, map_points](const Soft& s, py::handle region, Points rest) {
+                return map_points(s, region_of(s, region), rest, false);
             }, py::arg("region"), py::arg("rest"))
-            .def("deformed", [region_of, points_of, points_array](const Soft& s, py::handle region, Points rest) {
-                return points_array(s.deformed(region_of(s, region), points_of(rest)));
+            .def("deformed", [region_of, map_points](const Soft& s, py::handle region, Points rest) {
+                return map_points(s, region_of(s, region), rest, true);
             }, py::arg("region"), py::arg("rest"))
             .def("rest_of", [region_of, points_of, points_array](const Soft& s, py::handle region, Points world, int iterations,
                                                                 double tolerance) {

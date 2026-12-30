@@ -76,7 +76,10 @@ std::uint64_t Fluid::open_mask(const MaterialGrid& grid, std::int64_t cell) cons
 }
 
 std::int64_t Fluid::cap(const MaterialGrid& grid, std::int64_t cell) const {
-    const auto open = open_mask(grid, cell);
+    return open_capacity(cell, open_mask(grid, cell));
+}
+
+std::int64_t Fluid::open_capacity(std::int64_t cell, std::uint64_t open) const {
     std::int64_t cap = popcount(open) * QUANTA_PER_SAMPLE;
     const auto it = intrusion_.find(cell);
     if (it != intrusion_.end()) {

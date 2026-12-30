@@ -158,28 +158,46 @@ void Fluid::deformation(World& world, std::vector<std::int64_t>* displaced) {
             // (liquid cell, tissue cell, axis, sign toward the liquid cell) per region
             by_region.assign(soft->region_count(), {});
             points.assign(soft->region_count(), {});
+            // Equal grid revisions imply identical neighbour masks and
+            // owners. The open mask also includes moving, posed solids.
+            // Every reused row must match both the cell and the open mask.
+            auto& prior = sys_->wetFaces;
+            auto& current = sys_->nextFaces;
+            if (!deformValid_ || grid->revision() != deformRevision_) prior.clear();
+            current.clear();
+            if (!sys_->rescanFaces) current.reserve(liquid_.size());
+            auto old = prior.begin();
             for (const auto& [cell, q] : liquid_) {
-                const auto ijk = grid->index(cell);
                 const auto open = open_mask(*grid, cell);
+                while (old != prior.end() && old->cell < cell) ++old;
+                const bool reuse = old != prior.end() && old->cell == cell && old->open == open;
+                System::WetFaces row = reuse ? *old : System::WetFaces{cell, open};
+                const auto ijk = grid->index(cell);
                 for (int ax = 0; ax < 3; ++ax)
                     for (int sgn : {-1, 1}) {
+                        auto& pairs = row.pairs[2*ax + (sgn > 0)];
+                        if (reuse && !pairs) continue;
                         auto q3 = ijk;
                         q3[ax] += sgn;
-                        if (q3[ax] < 0 || q3[ax] >= geo.shape[ax]) continue;
                         const auto nb = cell + sgn * geo.stride[ax];
-                        const auto mask = grid->mask(nb);
-                        if (!mask || grid->owner(nb)) continue;
+                        if (!reuse) {
+                            if (q3[ax] < 0 || q3[ax] >= geo.shape[ax]) continue;
+                            const auto mask = grid->mask(nb);
+                            if (!mask || grid->owner(nb)) continue;
+                            const std::uint64_t mine = open & geo.layer[ax][sgn > 0 ? 3 : 0];
+                            const std::uint64_t theirs = mask & geo.layer[ax][sgn > 0 ? 0 : 3];
+                            const int shift = 3 * geo.subStride[ax];
+                            pairs = popcount(mine & (sgn > 0 ? theirs << shift : theirs >> shift));
+                            if (!pairs) continue;
+                        }
                         const auto found = region_of.find(grid->label(nb));
                         if (found == region_of.end()) continue;
-                        const std::uint64_t mine = open & geo.layer[ax][sgn > 0 ? 3 : 0];
-                        const std::uint64_t theirs = mask & geo.layer[ax][sgn > 0 ? 0 : 3];
-                        const int shift = 3 * geo.subStride[ax];
-                        const int pairs = popcount(mine & (sgn > 0 ? theirs << shift : theirs >> shift));
-                        if (!pairs) continue;
                         by_region[found->second].push_back({cell, nb, ax, -sgn, double(pairs) / 16. * geo.faceArea[ax]});
                         points[found->second].push_back(scene_->to_ras({double(q3[0]), double(q3[1]), double(q3[2])}));
                     }
+                if (!sys_->rescanFaces) current.push_back(row);
             }
+            current.swap(prior);
         }
         const auto& a = scene_->affine();
         for (std::size_t r = 0; r < by_region.size(); ++r) {
@@ -197,6 +215,7 @@ void Fluid::deformation(World& world, std::vector<std::int64_t>* displaced) {
         }
     }
     for (auto it = next.begin(); it != next.end();) it = it->second ? std::next(it) : next.erase(it);
+    if (!soft || !grid || liquid_.empty()) sys_->wetFaces.clear();
     deformValid_ = grid != nullptr;
     deformRevision_ = grid ? grid->revision() : 0;
     deformEpoch_ = liquidEpoch_;

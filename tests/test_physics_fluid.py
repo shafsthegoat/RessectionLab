@@ -777,13 +777,14 @@ def test_the_wound_moves_with_the_tissue_and_blood_enters_where_it_is():
     assert np.linalg.norm(u) > .05 and np.allclose(moved, u, atol=1e-9)
 
 
-def test_arterial_overflow_matches_reference_through_restore(monkeypatch):
-    paths = {'fluid-source-bfs', 'fluid-scalar-pressure'}
+@pytest.mark.parametrize('revision,control', [(0, 'fluid-scalar-pressure'), (1, 'fluid-separate-residual')])
+def test_arterial_overflow_matches_reference_through_restore(monkeypatch, revision, control):
+    paths = {'fluid-source-bfs', control, 'fluid-node-lookups', 'fluid-rescan-faces', 'fluid-separate-product'}
     base = [p for p in os.getenv('RESECTIONLAB_REFERENCE_PATHS', '').split(',') if p and p not in paths and p != 'fluid-rebuild']
 
     def opened(reference):
         monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', ','.join(base + (sorted(paths) if reference else [])))
-        world, shape = vessel_world()
+        world, shape = vessel_world(numbers={'fluidSolveRevision': float(revision)})
         cut(world, shape)
         cut(world, shape, at=(4, 8, 7))
         world.fluid.fill_below(world, [1, 14, 1, 14, 0, 31], 9.75, 'irrigant')

@@ -333,6 +333,7 @@ void Soft::load(Reader& r, std::uint32_t version) {
                 for (auto& value : h) value = r.f64();
         }
         R.pieces = std::move(pieces);
+        impl_->index_pieces(R);
         if (version < 5) R.settleDue = R.pieces.empty();
         R.nodeLattice = std::move(lattice);
         R.nodeRep = std::move(rep);

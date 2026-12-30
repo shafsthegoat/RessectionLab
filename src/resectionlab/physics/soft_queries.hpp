@@ -166,7 +166,8 @@ std::vector<Vec3> Soft::displacement_at(int region, const std::vector<Vec3>& res
     const auto& R = region_at(impl_->regions, region);
     std::vector<Vec3> out;
     out.reserve(rest.size());
-    for (const auto& x : rest) out.push_back(impl_->displacement(R, impl_->embed(R, x)));
+    Impl::PieceRange last;
+    for (const auto& x : rest) out.push_back(impl_->displacement(R, impl_->embed(R, x, &last)));
     return out;
 }
 
@@ -197,10 +198,34 @@ std::vector<Vec3> Soft::deformed(int region, const std::vector<Vec3>& rest) cons
     return out;
 }
 
+void Soft::map_points(int region, const double* rest, double* result, std::size_t count, bool positions) const {
+    const auto put = [&](std::size_t i, Vec3 p) {
+        result[3 * i] = p.x;
+        result[3 * i + 1] = p.y;
+        result[3 * i + 2] = p.z;
+    };
+    const auto get = [&](std::size_t i) { return Vec3{rest[3 * i], rest[3 * i + 1], rest[3 * i + 2]}; };
+    if (impl_->copyPoints) {
+        std::vector<Vec3> points(count);
+        for (std::size_t i = 0; i < count; ++i) points[i] = get(i);
+        const auto rows = positions ? deformed(region, points) : displacement_at(region, points);
+        for (std::size_t i = 0; i < count; ++i) put(i, rows[i]);
+        return;
+    }
+    const auto& R = region_at(impl_->regions, region);
+    Impl::PieceRange last;
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto p = get(i);
+        const auto u = impl_->displacement(R, impl_->embed(R, p, &last));
+        put(i, positions ? p + u : u);
+    }
+}
+
 void Soft::deform_into(int region, const Vec3* rest, Vec3* moved, std::size_t count) const {
     const auto& R = region_at(impl_->regions, region);
+    Impl::PieceRange last;
     for (std::size_t i = 0; i < count; ++i)
-        moved[i] = rest[i] + impl_->displacement(R, impl_->embed(R, rest[i]));
+        moved[i] = rest[i] + impl_->displacement(R, impl_->embed(R, rest[i], &last));
 }
 
 std::vector<Vec3> Soft::rest_of(int region, const std::vector<Vec3>& world, std::vector<std::uint8_t>* ok, int iterations,
@@ -234,19 +259,17 @@ bool Soft::contains_sample(int region, std::size_t piece, int x, int y, int z) c
     return Impl::bit(R.pieces.at(piece).bits, Impl::local(R, x, y, z));
 }
 
-std::vector<ElementStrain> Soft::strains(int region, const std::vector<std::int64_t>* only) const {
+std::vector<ElementStrain> Soft::strains(int region, const std::vector<std::int64_t>* only,
+                                          std::vector<StrainPiece>* selection) const {
     const auto& R = region_at(impl_->regions, region);
     std::vector<ElementStrain> out;
-    double ul[24];
-    for (std::size_t p = 0; p < R.pieces.size(); ++p) {
-        ElementStrain s;
-        s.gid = R.pieces[p].gid;
-        s.anchor = R.pieces[p].anchor;
-        if (only && !std::binary_search(only->begin(), only->end(), s.gid)) {
-            out.push_back(s);
-            continue;
-        }
-        impl_->gather(R, R.pieces[p], R.u, ul);
+    const auto append = [&](const auto& piece, bool measure) {
+        auto& s = out.emplace_back();
+        s.gid = piece.gid;
+        s.anchor = piece.anchor;
+        if (!measure) return;
+        double ul[24];
+        impl_->gather(R, piece, R.u, ul);
         const auto rot = hex8::rotation(R.ref, ul);
         s.strain = hex8::strain(R.ref, rot, ul);
         double lam[3];
@@ -254,7 +277,26 @@ std::vector<ElementStrain> Soft::strains(int region, const std::vector<std::int6
         s.tensile = lam[2];
         s.compressive = std::max(-lam[0], 0.);
         s.shear = (lam[2] - lam[0]) / 2.;
-        out.push_back(s);
+    };
+    if (selection) selection->clear();
+    if (only && selection) {
+        out.reserve(only->size());
+        selection->reserve(only->size());
+        // Both inputs are sorted by element. Preserve anchor order within
+        // an element even if an edit has split it into multiple pieces.
+        for (auto it = only->begin(); it != only->end(); ++it) {
+            if (it != only->begin() && *it == it[-1]) continue;
+            const auto range = Impl::element_pieces(R, *it);
+            for (auto p = range.first; p != range.second; ++p) {
+                selection->push_back({static_cast<std::size_t>(p - R.pieces.begin()), p->nodes});
+                append(*p, true);
+            }
+        }
+    } else {
+        for (const auto& p : R.pieces) {
+            if (selection) selection->push_back({out.size(), p.nodes});
+            append(p, !only || std::binary_search(only->begin(), only->end(), p.gid));
+        }
     }
     return out;
 }

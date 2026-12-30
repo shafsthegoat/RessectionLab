@@ -73,6 +73,8 @@ Attach::Attach(World& world) : scene_(world.scene_ptr()), grid_(world.find<Mater
         std::string names = "," + std::string(paths) + ",";
         names.erase(std::remove(names.begin(), names.end(), ' '), names.end());
         sampleFlood_ = names.find(",attach-sample-flood,") != std::string::npos;
+        hashWindow_ = names.find(",attach-hash-window,") != std::string::npos;
+        repeatFaces_ = names.find(",attach-repeat-faces,") != std::string::npos;
         hashFlood_ = names.find(",attach-hash-flood,") != std::string::npos;
         materializeSupported_ = names.find(",attach-materialize-supported,") != std::string::npos;
     }
@@ -193,11 +195,12 @@ void Attach::crumble(World& world, const std::vector<CellBits>& bits, std::int32
     Vec3 at;
     std::int64_t samples = 0;
     std::map<std::uint16_t, std::int64_t> labels;
-    for (const auto& piece : bits) for (int sub = 0; sub < GRID_SAMPLES; ++sub) if ((piece.bits >> sub) & 1u) {
-        at = at + grid.sample_centre(piece.cell, sub);
-        ++labels[grid.label(piece.cell)];
-        ++samples;
-    }
+    for (const auto& piece : bits)
+        grid.for_each_sample(piece.cell, piece.bits, [&](int, Vec3 centre) {
+            at = at + centre;
+            ++labels[grid.label(piece.cell)];
+            ++samples;
+        });
     at = (1. / samples) * at;
     if (const auto* soft = world.find<Soft>(); soft && group >= 0) at = soft->deformed(group, {at}).front();
     const auto cell_at = [&](Vec3 p) -> std::int64_t {
@@ -614,7 +617,8 @@ Attach::Component Attach::flood(World& world, const MaterialGrid& grid, std::int
         // once per sample and face. The global floods of a dura edit beside a hold visited 137,000 samples in 240 ms.
         struct Info {
             std::int64_t cell = -1;
-            std::uint64_t mask = 0, held = 0, bits = 0;
+            std::uint64_t mask = 0, held = 0, bits = 0, support = 0;
+            unsigned parted = 0;
             std::uint64_t* seen = nullptr;
             std::int8_t same = -1;            // bond group equals C.group: -1 unknown
             Info* nb[6] = {};
@@ -629,6 +633,15 @@ Attach::Component Attach::flood(World& world, const MaterialGrid& grid, std::int
                 auto& I = it->second;
                 I.cell = cell;
                 I.mask = static_mask(cell);
+                // Neither the grid nor support from completed floods changes
+                // during this walk. The per-sample stack order still matters.
+                if (!repeatFaces_) {
+                    if (!atStart) I.parted = grid.parted(cell);
+                    if (supported) {
+                        const auto entry = supported->find(cell);
+                        if (entry != supported->end()) I.support = entry->second;
+                    }
+                }
                 const auto h = heldMask.find(cell);
                 if (h != heldMask.end()) I.held = h->second;
             }
@@ -655,7 +668,8 @@ Attach::Component Attach::flood(World& world, const MaterialGrid& grid, std::int
             }
             I->bits |= std::uint64_t(1) << sub;
             ++C.samples;
-            if (C.samples > farLimit || (supported && reached(I->cell, sub))) C.far = true;
+            if (C.samples > farLimit || (supported && (repeatFaces_ ? reached(I->cell, sub) : (I->support >> sub) & 1u)))
+                C.far = true;
             if (C.far || (supported && C.tied)) break;
             if ((I->held >> sub) & 1u) C.holds = true;
             for (int axis = 0; axis < 3; ++axis)
@@ -670,7 +684,9 @@ Attach::Component Attach::flood(World& world, const MaterialGrid& grid, std::int
                             I->nb[f] = other < 0 ? nullptr : &info(other);
                         }
                         O = I->nb[f];
-                        if (!O || (!atStart && (grid.parted(dir > 0 ? I->cell : O->cell) >> axis & 1u))) continue;
+                        if (!O) continue;
+                        const auto* low = dir > 0 ? I : O;
+                        if (!atStart && ((repeatFaces_ ? grid.parted(low->cell) : low->parted) >> axis & 1u)) continue;
                         if (!((O->mask >> s.sub) & 1u)) continue;
                         if (O->same < 0) O->same = group(O->cell, grid) == C.group ? 1 : 0;
                         if (!O->same) {
@@ -753,13 +769,11 @@ void Attach::make_body(World& world, MaterialGrid& grid, Detachment& d, const st
     double total = 0.;
     for (auto c : cells) {
         densities[grid.label(c)] = density_of_label_[grid.label(c)];
-        const auto mask = grid.mask(c);
-        for (int s = 0; s < GRID_SAMPLES; ++s)
-            if ((mask >> s) & 1u) {
-                const double m = density_of_label_[grid.label(c)];
-                first = first + m * grid.sample_centre(c, s);
-                total += m;
-            }
+        const double m = density_of_label_[grid.label(c)];
+        grid.for_each_sample(c, grid.mask(c), [&](int, Vec3 centre) {
+            first = first + m * centre;
+            total += m;
+        });
     }
     const Vec3 centroid = (1. / total) * first;
     std::optional<Vec3> position;
@@ -782,12 +796,11 @@ void Attach::soft_motion(World& world, const MaterialGrid& grid, const std::vect
     Vec3 first{};
     double total = 0.;
     for (auto c : cells) {
-        const auto mask = grid.mask(c);
-        for (int s = 0; s < GRID_SAMPLES; ++s)
-            if ((mask >> s) & 1u) {
-                first = first + density_of_label_[grid.label(c)] * grid.sample_centre(c, s);
-                total += density_of_label_[grid.label(c)];
-            }
+        const double m = density_of_label_[grid.label(c)];
+        grid.for_each_sample(c, grid.mask(c), [&](int, Vec3 centre) {
+            first = first + m * centre;
+            total += m;
+        });
     }
     const Vec3 centroid = (1. / total) * first;
     displacement = soft->displacement_at(group_, {centroid})[0];
@@ -796,10 +809,8 @@ void Attach::soft_motion(World& world, const MaterialGrid& grid, const std::vect
     // The rotation nearest the deformed piece's: of the best affine fit over its samples. Directions a flat piece does not
     // fill take the unit map.
     std::vector<Vec3> rest;
-    for (auto c : cells) {
-        const auto mask = grid.mask(c);
-        for (int s = 0; s < GRID_SAMPLES; ++s) if ((mask >> s) & 1u) rest.push_back(grid.sample_centre(c, s));
-    }
+    for (auto c : cells)
+        grid.for_each_sample(c, grid.mask(c), [&](int, Vec3 centre) { rest.push_back(centre); });
     auto moved = soft->deformed(group_, rest);
     Vec3 from, to;
     const auto mean = [&] {
@@ -1023,19 +1034,22 @@ bool Attach::sweep(World& world) {
     // next sweep of this same check also visits vessels over the released end.
     if (!params_.vesselLabels.empty()) for (auto cell : seedCells)
         if (includes_label(params_.vesselLabels, grid->label(cell))) hung.insert(cell);
-    // The local box: the changed cells dilated by two cells.
+    // The local box is the union of the two-cell halos, not the entire
+    // bounding box. The sample flood needs a set. The word flood already
+    // has one dense slot per cell so it can mark that union in place.
+    const auto eachLocal = [&](auto visit) {
+        for (auto cell : changed) {
+            if (!grid->valid(cell)) continue;
+            const auto c = grid->index(cell);
+            for (auto i = std::max<std::int64_t>(0, c[0]-2); i <= c[0]+2 && i < shape[0]; ++i)
+                for (auto j = std::max<std::int64_t>(0, c[1]-2); j <= c[1]+2 && j < shape[1]; ++j)
+                    for (auto k = std::max<std::int64_t>(0, c[2]-2); k <= c[2]+2 && k < shape[2]; ++k)
+                        visit(i, j, k);
+        }
+    };
     std::unordered_set<std::int64_t> local;
-    for (auto cell : changed) {
-        if (!grid->valid(cell)) continue;
-        const auto c = grid->index(cell);
-        for (std::int64_t di = -2; di <= 2; ++di)
-            for (std::int64_t dj = -2; dj <= 2; ++dj)
-                for (std::int64_t dk = -2; dk <= 2; ++dk) {
-                    const std::int64_t i = c[0] + di, j = c[1] + dj, k = c[2] + dk;
-                    if (i < 0 || j < 0 || k < 0 || i >= shape[0] || j >= shape[1] || k >= shape[2]) continue;
-                    local.insert(grid->cell_of(i, j, k));
-                }
-    }
+    if (sampleFlood_ || hashWindow_)
+        eachLocal([&](auto i, auto j, auto k) { local.insert(grid->cell_of(i, j, k)); });
     const auto held = held_samples(world);
 
     // --- local components of the seeds ---
@@ -1046,29 +1060,47 @@ bool Attach::sweep(World& world) {
         // masks per cell: within a cell by shifts, across a face by its layer), instead of one hash lookup per sample
         // and face. Only the set of samples each local component reaches is used here, so the result is the same.
         std::int64_t lo[3] = {shape[0], shape[1], shape[2]}, hi[3] = {-1, -1, -1};
-        for (auto cell : local) {
+        const auto include = [&](std::int64_t cell, int radius) {
             const auto c = grid->index(cell);
             for (int a = 0; a < 3; ++a) {
-                lo[a] = std::min(lo[a], c[static_cast<std::size_t>(a)]);
-                hi[a] = std::max(hi[a], c[static_cast<std::size_t>(a)]);
+                lo[a] = std::min(lo[a], std::max<std::int64_t>(0, c[a] - radius));
+                hi[a] = std::max(hi[a], std::min(shape[a] - 1, c[a] + radius));
             }
+        };
+        if (hashWindow_) {
+            for (auto cell : local) include(cell, 0);
+        } else {
+            for (auto cell : changed) if (grid->valid(cell)) include(cell, 2);
         }
         const std::int64_t W[3] = {hi[0] - lo[0] + 1, hi[1] - lo[1] + 1, hi[2] - lo[2] + 1};
-        const auto n = local.empty() ? 0 : static_cast<std::size_t>(W[0] * W[1] * W[2]);
+        const auto n = hi[0] < lo[0] ? 0 : static_cast<std::size_t>(W[0] * W[1] * W[2]);
         std::vector<std::uint64_t> masks(n, 0), seen(n, 0);
         std::vector<std::int32_t> groups(n, std::numeric_limits<std::int32_t>::min());
         const auto index = [&](std::int64_t i, std::int64_t j, std::int64_t k) {
             return static_cast<std::size_t>(((i - lo[0]) * W[1] + (j - lo[1])) * W[2] + (k - lo[2]));
         };
-        for (auto cell : local) {
-            const auto c = grid->index(cell);
-            const auto at = index(c[0], c[1], c[2]);
+        const auto fill = [&](std::int64_t cell, std::size_t at) {
             masks[at] = static_mask(cell);
             if (masks[at]) groups[at] = group(cell, *grid);
+        };
+        if (hashWindow_) {
+            for (auto cell : local) {
+                const auto c = grid->index(cell);
+                fill(cell, index(c[0], c[1], c[2]));
+            }
+        } else {
+            eachLocal([&](auto i, auto j, auto k) {
+                const auto at = index(i, j, k);
+                if (seen[at]) return;
+                seen[at] = 1;
+                fill(grid->cell_of(i, j, k), at);
+            });
+            std::fill(seen.begin(), seen.end(), 0);
         }
         constexpr std::uint64_t X0 = 0xFFFFull, X3 = X0 << 48, Y0 = 0x000F000F000F000Full, Y3 = Y0 << 12,
                                 Z0 = 0x1111111111111111ull, Z3 = Z0 << 3;
         const auto grow = [&](std::uint64_t r, std::uint64_t m) {
+            if (!hashWindow_ && m == GRID_FULL) return m;
             for (;;) {
                 const std::uint64_t next = (r | r << 16 | r >> 16 | (r & ~Y3) << 4 | (r & ~Y0) >> 4 | (r & ~Z3) << 1 |
                                             (r & ~Z0) >> 1) & m;
@@ -1082,6 +1114,10 @@ bool Attach::sweep(World& world) {
             if (!mask || group(cell, *grid) == std::numeric_limits<std::int32_t>::min()) continue;
             const auto c0 = grid->index(cell);
             const auto at0 = index(c0[0], c0[1], c0[2]);
+            if (!hashWindow_ && seen[at0] == mask) {
+                report_.seeds += __builtin_popcountll(mask);
+                continue;
+            }
             for (int sub = 0; sub < GRID_SAMPLES; ++sub) {
                 if (!((mask >> sub) & 1u)) continue;
                 ++report_.seeds;

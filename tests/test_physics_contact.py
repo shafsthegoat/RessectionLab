@@ -191,6 +191,63 @@ def soft_world(cap=10., *, prony=PRONY, a=2., size=(40, 40, 24)):
     return world, centre
 
 
+def test_coordinate_batches_match_face_search_for_strides_and_element_boundaries(monkeypatch):
+    world, centre = soft_world(size=(16, 16, 14))
+    move(world, 'right', centre - [0., 0., 1.], speed=5.)
+    for _ in range(12):
+        world.tick()
+    saved = world.snapshot()
+    nodes = world.soft.nodes('brain')['rest']
+    assert len(nodes) and world.soft.report('brain')['maxDisplacementMm'] > 0.
+    rng = np.random.default_rng(824)
+    points = np.concatenate([nodes, np.nextafter(nodes, -np.inf), np.nextafter(nodes, np.inf),
+                             rng.uniform(-10., 32., (3500, 3))])
+    results = []
+    for flags in ('', 'soft-copy-points,soft-face-search,soft-repeat-ranges'):
+        monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', flags)
+        copy, _ = soft_world(size=(16, 16, 14))
+        copy.restore(saved)
+        rows = []
+        for query in (copy.soft.displacement_at, copy.soft.deformed):
+            for x in (points, points[::-3], points.astype(np.float32), points[:0]):
+                values = query('brain', x)
+                assert values.shape == x.shape and values.dtype == np.float64
+                rows.append(values.tobytes())
+            with pytest.raises(ValueError, match='points must be'):
+                query('brain', points[:, :2])
+        assert copy.snapshot() == saved
+        results.append(rows)
+    assert results[0] == results[1]
+
+
+def test_way_query_batches_preserve_deformed_samples_labels_and_read_only_state(monkeypatch):
+    tissue, centre = soft_world(size=(16, 16, 14))
+    move(tissue, 'right', centre - [0., 0., 1.5], speed=5.)
+    for _ in range(12):
+        tissue.tick()
+    assert tissue.soft.report('brain')['maxDisplacementMm'] > 0.
+    bone, top = bone_world()
+
+    for world, point in [(tissue, centre), (bone, np.array([10., 10., top]))]:
+        saved = world.snapshot()
+        for axis in [(0., 0., -1.), (.2, -.1, -1.)]:
+            for deformed in (False, True):
+                args = ('right', tuple(point + [0., 0., 8.]), axis, tuple(DOWN), 11.)
+
+                def query(paths):
+                    monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', paths)
+                    answer = world.way_query(*args, deformed=deformed)
+                    assert answer['status'] == 'ok' and answer['samples'] > 0
+                    if world is tissue:
+                        assert answer['softSamples'] > 0
+                    else:
+                        assert answer['blockKind'] == 'stiff' and answer['label'] == 2
+                    return {k: v for k, v in answer.items() if k not in ('ms', 'phaseMs')}
+
+                assert query('') == query('way-cell-samples')
+        assert world.snapshot() == saved
+
+
 def test_contact_row_origins_identify_the_hand_and_material_sample():
     world, centre = soft_world()
     move(world, 'right', centre - [0., 0., 1.5], speed=5.)
@@ -1067,7 +1124,8 @@ def test_moving_contact_scan_matches_fixed_scan_through_cut_and_restore(monkeypa
         w.contact.set_parameters({'regionHalfMm': (6.,) * 3, 'recentreMm': 1.5})
         return w
 
-    worlds = [make('', 6), make('contact-fixed-scan', 1), make('contact-full-scan', 2)]
+    worlds = [make('', 6), make('contact-fixed-scan', 1), make('contact-full-scan', 2),
+              make('grid-scan-samples,soft-repeat-ranges,contact-repeat-axes', 4)]
     loaded = edited = False
     for i in range(24):
         for w in worlds:

@@ -230,6 +230,13 @@ def moved_samples(world, a, b, radius):
     return world.contact.moved_samples(world.grid, [float(v) for v in a], [float(v) for v in b], float(radius))
 
 
+def _segment_fraction(value):
+    # A scalar projection, including either endpoint. Keep NaN on the original path.
+    if reference_paths.use_reference('bring-scalar-clip'):
+        return float(np.clip(value, 0., 1.))
+    return 0. if value < 0. else 1. if value > 1. else float(value)
+
+
 def anatomy_penetration(world, rows, tip, classes=STIFF_CLASSES, distal_mm=DISTAL_MM):
     """How far the posed capsules reach into the material grid's samples of ``classes`` (mm: the capsule radius less the distance of a sample's centre
     from its axis, the largest over the samples inside); 0 when none is inside or the world has no grid. Only capsules that begin within ``distal_mm`` of ``tip``."""
@@ -253,10 +260,10 @@ def anatomy_penetration(world, rows, tip, classes=STIFF_CLASSES, distal_mm=DISTA
             for sub in range(64):
                 if (mask >> sub) & 1:
                     centre = np.asarray(grid.sample_centre(int(cell), sub), float)
-                    t = 0. if span < 1e-12 else float(np.clip((centre - a) @ ab / span, 0., 1.))
+                    t = 0. if span < 1e-12 else _segment_fraction((centre - a) @ ab / span)
                     worst = max(worst, float(row[6]) - float(np.linalg.norm(centre - (a + ab * t))))
         for centre in moved_samples(world, a, b, row[6])[0]:
-            t = 0. if span < 1e-12 else float(np.clip((centre - a) @ ab / span, 0., 1.))
+            t = 0. if span < 1e-12 else _segment_fraction((centre - a) @ ab / span)
             worst = max(worst, float(row[6]) - float(np.linalg.norm(centre - (a + ab * t))))
     return worst
 
@@ -1039,8 +1046,24 @@ class StandingGrid:
         hi = np.clip(np.ceil(centre[:3] + half).astype(int) + 1, 0, labels.shape)
         box = labels[tuple(slice(a, b) for a, b in zip(lo, hi))]
         cells, posed, fine = [], [], {}
+        scan = reference_paths.use_reference('bring-standing-scan')
         for region in soft.regions:
-            ijk = np.argwhere(np.isin(box, soft.region_input(region)['labels'])) + lo
+            if not scan and hasattr(soft, 'nodes'):
+                # Hex8 displacements are convex combinations of the nodes (zero outside
+                # the mesh). Half the threshold per coordinate leaves a strict margin
+                # even at the corner of that cube: sqrt(3)/2 < 1.
+                u = np.asarray(soft.nodes(region)['u'])
+                if not u.size or np.max(np.abs(u)) <= .5 * STANDING_MOVED_MM:
+                    check_bring()
+                    continue
+            wanted = soft.region_input(region)['labels']
+            if not scan and 0 < len(wanted) <= 4 and np.issubdtype(box.dtype, np.integer):
+                mask = box == wanted[0]
+                for label in wanted[1:]:
+                    mask |= box == label
+            else:
+                mask = np.isin(box, wanted)
+            ijk = np.argwhere(mask) + lo
             if not len(ijk):
                 continue
             check_bring()
@@ -1166,7 +1189,7 @@ def _tool_surface(point, names):
             a, b, radius = row[:3], row[3:6], float(row[6])
             ab = b - a
             span = float(ab @ ab)
-            t = 0. if span < 1e-12 else float(np.clip((point - a) @ ab / span, 0., 1.))
+            t = 0. if span < 1e-12 else _segment_fraction((point - a) @ ab / span)
             away = point - (a + ab * t)
             gap = float(np.linalg.norm(away)) - radius
             if gap <= INSTRUMENT_SURFACE_MM and (best is None or gap < best[0]):
@@ -1353,7 +1376,7 @@ def _penetration_split(world, geometry, rows, tip, handle=False):
         a, b = row[:3], row[3:6]
         ab = b - a
         span = float(ab @ ab)
-        near = a + ab * (0. if span < 1e-12 else float(np.clip((tip - a) @ ab / span, 0., 1.)))
+        near = a + ab * (0. if span < 1e-12 else _segment_fraction((tip - a) @ ab / span))
         if (float(np.linalg.norm(near - tip)) > DISTAL_MM) != handle:
             continue
         solid = {'kind': 'capsule', 'a': tuple(float(v) for v in a), 'b': tuple(float(v) for v in b), 'radius': float(row[6])}
@@ -1540,19 +1563,35 @@ def surface_axes(normal, outward=None, previous=None):
     bases = [('surface normal', n)]
     if outward is not None and np.linalg.norm(outward) > 1e-9 and float(np.dot(_unit(outward), n)) < math.cos(math.radians(2.)):
         bases.append(('corridor axis', _unit(outward)))
+    cones = [(name, approaches(base)) for name, base in bases]
     out, seen = [], []
-    for name, base in bases:
-        for axis, _tilt in approaches(base):
+    scalar = reference_paths.use_reference('bring-repeated-dots')
+    directions = np.empty((sum(len(axes) for _, axes in cones) + 1 + OPEN_DIRECTIONS, 3))
+
+    def close_to_seen(axis, degrees):
+        limit = math.cos(math.radians(degrees))
+        if scalar:
+            return any(float(np.dot(axis, other)) > limit for other in seen)
+        # The directions have unit length. Keep the scalar dot for any possible match,
+        # including a guard band for different vector reduction orders at the cutoff.
+        previous_axes = directions[:len(seen)]
+        near = previous_axes[previous_axes @ axis > limit - 1.e-12]
+        return any(float(np.dot(axis, other)) > limit for other in near)
+
+    for name, axes in cones:
+        for axis, _tilt in axes:
             if float(np.dot(axis, n)) > -FACING_MIN:
                 continue
-            if any(float(np.dot(axis, other)) > math.cos(math.radians(.5)) for other in seen):
+            if close_to_seen(axis, .5):
                 continue
+            directions[len(seen)] = axis
             seen.append(axis)
             out.append((axis, math.degrees(math.acos(max(-1., min(1., float(np.dot(axis, -n)))))), name))
     if previous is not None and np.linalg.norm(previous) > 1e-9:
         axis = _unit(previous)
         if float(np.dot(axis, n)) <= -FACING_MIN and float(np.dot(axis, -n)) >= math.cos(math.radians(OPEN_MAX_DEG)) \
-                and not any(float(np.dot(axis, other)) > math.cos(math.radians(.5)) for other in seen):
+                and not close_to_seen(axis, .5):
+            directions[len(seen)] = axis
             seen.append(axis)
             out.append((axis, math.degrees(math.acos(max(-1., min(1., float(np.dot(axis, -n)))))), 'previous tool axis'))
     # Then every other direction that faces the surface, over the facing hemisphere (a cut leaves a bore that runs along the tool that made it, which need not be
@@ -1565,8 +1604,9 @@ def surface_axes(normal, outward=None, previous=None):
         cosine = 1. - (1. - math.cos(math.radians(OPEN_MAX_DEG))) * (i + .5) / OPEN_DIRECTIONS
         sine, azimuth = math.sqrt(max(0., 1. - cosine * cosine)), i * golden
         axis = _unit(-n * cosine + sine * (math.cos(azimuth) * e1 + math.sin(azimuth) * e2))
-        if float(np.dot(axis, n)) > -FACING_MIN or any(float(np.dot(axis, other)) > math.cos(math.radians(OPEN_SEPARATION_DEG)) for other in seen):
+        if float(np.dot(axis, n)) > -FACING_MIN or close_to_seen(axis, OPEN_SEPARATION_DEG):
             continue
+        directions[len(seen)] = axis
         seen.append(axis)
         out.append((axis, math.degrees(math.acos(max(-1., min(1., float(np.dot(axis, -n)))))), 'open direction'))
     return sorted(out, key=lambda item: item[1])

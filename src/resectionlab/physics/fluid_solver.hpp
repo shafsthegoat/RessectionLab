@@ -8,13 +8,16 @@ void Fluid::mark(std::int64_t cell) {
     ++liquidEpoch_;
 }
 
-std::int32_t Fluid::node(const MaterialGrid& grid, std::int64_t cell) {
+std::int32_t Fluid::node(const MaterialGrid& grid, std::int64_t cell, const Quanta* initial, double head) {
     System& s = *sys_;
-    const auto found = s.index.find(cell);
-    if (found != s.index.end()) return found->second;
+    if (!initial) {
+        const auto found = s.find_node(cell);
+        if (found >= 0) return found;
+    }
     const Geometry& geo = *geo_;
     const auto i = static_cast<std::int32_t>(s.cell.size());
-    s.index.emplace(cell, i);
+    if (s.referenceLookups) s.index.emplace(cell, i);
+    else s.slots.set(static_cast<std::uint64_t>(cell), i);
     const auto ijk = grid.index(cell);
     const double e = -dot(geo.down, scene_->to_ras({double(ijk[0]), double(ijk[1]), double(ijk[2])}));
     const std::uint64_t open = open_mask(grid, cell);
@@ -33,18 +36,23 @@ std::int32_t Fluid::node(const MaterialGrid& grid, std::int64_t cell) {
         ceil = e + hi + geo.halfSub;
     }
     s.cell.push_back(cell);
-    s.cap.push_back(cap(grid, cell));
+    s.cap.push_back(s.referenceLookups ? cap(grid, cell) : open_capacity(cell, open));
     s.open.push_back(open);
     s.floor.push_back(floor);
     s.ceil.push_back(ceil);
-    const auto kept = std::lower_bound(heads_.begin(), heads_.end(), std::make_pair(cell, -INF));
-    s.warm.push_back(kept != heads_.end() && kept->first == cell ? kept->second : std::numeric_limits<double>::quiet_NaN());
+    if (initial) {
+        s.warm.push_back(head);
+        s.q.push_back(*initial);
+    } else {
+        const auto kept = std::lower_bound(heads_.begin(), heads_.end(), std::make_pair(cell, -INF));
+        s.warm.push_back(kept != heads_.end() && kept->first == cell ? kept->second : std::numeric_limits<double>::quiet_NaN());
+        const auto held = liquid_.find(cell);
+        s.q.push_back(held == liquid_.end() ? Quanta{} : held->second);
+    }
     s.up.push_back(-1);
     s.down.push_back(-2);   // no open downward face: floor (-1 is an open exit)
     s.downFace.push_back(-1);
     s.expanded.push_back(0);
-    const auto held = liquid_.find(cell);
-    s.q.push_back(held == liquid_.end() ? Quanta{} : held->second);
     if (s.reuse) s.rows.emplace_back();
     // Faces to the nodes already present, and sinks to open cells outside the region.
     for (int ax = 0; ax < 3; ++ax)
@@ -56,9 +64,8 @@ std::int32_t Fluid::node(const MaterialGrid& grid, std::int64_t cell) {
             std::uint64_t nb_open = ~std::uint64_t(0);
             if (!outside_grid) {
                 const auto nb = cell + sgn * geo.stride[ax];
-                const auto f = s.index.find(nb);
-                if (f != s.index.end()) {
-                    j = f->second;
+                j = s.find_node(nb);
+                if (j >= 0) {
                     nb_open = s.open[static_cast<std::size_t>(j)];
                 } else {
                     if (in_region(q3)) continue;   // joins when that cell does
@@ -116,7 +123,7 @@ void Fluid::expand(const MaterialGrid& grid, std::int32_t i) {
             q3[ax] += sgn;
             if (q3[ax] < 0 || q3[ax] >= geo.shape[ax] || !in_region(q3)) continue;
             const auto nb = c + sgn * geo.stride[ax];
-            if (!s.index.count(nb) && cap(grid, nb) > 0) node(grid, nb);
+            if (s.find_node(nb) < 0 && cap(grid, nb) > 0) node(grid, nb);
         }
 }
 
@@ -133,7 +140,18 @@ void Fluid::begin_system(World& world) {
         ++liquidEpoch_;
         it = liquid_.erase(it);
     }
-    for (const auto& [cell, q] : liquid_) node(*grid, cell);
+    // The first nodes are exactly the sorted liquid inventory. Walk its
+    // previous heads in tandem. Later expansion can arrive in any order.
+    auto head = heads_.begin();
+    for (const auto& [cell, q] : liquid_) {
+        if (s.referenceLookups) {
+            node(*grid, cell);
+            continue;
+        }
+        while (head != heads_.end() && head->first < cell) ++head;
+        node(*grid, cell, &q, head != heads_.end() && head->first == cell
+                              ? head->second : std::numeric_limits<double>::quiet_NaN());
+    }
     const auto wet = static_cast<std::int32_t>(s.cell.size());
     for (std::int32_t i = 0; i < wet; ++i) expand(*grid, i);
 }
@@ -143,8 +161,8 @@ void Fluid::sync_system(const MaterialGrid& grid, const std::vector<Sink>& sinks
     System& s = *sys_;
     for (auto cell : touched_) {
         const auto held = liquid_.find(cell);
-        const auto f = s.index.find(cell);
-        if (f != s.index.end()) s.q[static_cast<std::size_t>(f->second)] = held == liquid_.end() ? Quanta{} : held->second;
+        const auto f = s.find_node(cell);
+        if (f >= 0) s.q[static_cast<std::size_t>(f)] = held == liquid_.end() ? Quanta{} : held->second;
         else if (held != liquid_.end() && in_region(grid.index(cell))) node(grid, cell);
     }
     touched_.clear();
@@ -486,10 +504,10 @@ bool Fluid::step(World& world, double h, double* velocity, std::vector<Sink>* si
         }
     }
     for (const auto& sink : *sinks) {   // quanta the suction sinks ask of each node this substep
-        const auto found = s.index.find(sink.cell);
-        if (found == s.index.end()) continue;
-        s.sinkq[static_cast<std::size_t>(found->second)] += sink.demand;
-        s.rhs[static_cast<std::size_t>(found->second)] -= double(sink.demand) * quantum_mm3_ / h;
+        const auto found = s.find_node(sink.cell);
+        if (found < 0) continue;
+        s.sinkq[static_cast<std::size_t>(found)] += sink.demand;
+        s.rhs[static_cast<std::size_t>(found)] -= double(sink.demand) * quantum_mm3_ / h;
     }
     for (std::size_t i = 0; i < n; ++i)   // no storage and no conducting face: the head stays (decoupled)
         if (!(s.diag[i] > 0.)) {
@@ -498,6 +516,7 @@ bool Fluid::step(World& world, double h, double* velocity, std::vector<Sink>* si
             s.rhs[i] = s.phi0[i];
         }
     const bool packed = s.reuse && !s.scalarPressure && m >= 32;
+    const bool ordered = packed && !s.separateProduct;
     if (packed) {
         // A lower neighbour must be solved earlier and an upper neighbour
         // later. Bucket by longest lower path once per substep. Consecutive
@@ -517,6 +536,7 @@ bool Fluid::step(World& world, double h, double* velocity, std::vector<Sink>* si
         }
         for (std::size_t i = 0; i < m; ++i) cursor[i + 1] += cursor[i];
         s.pressure.resize(m);
+        if (ordered) s.ordered.resize(m);
         for (std::size_t i = 0; i < m; ++i) {
             auto& row = s.pressure[cursor[depth[i]]++];
             row.node = static_cast<std::int32_t>(i);
@@ -532,6 +552,7 @@ bool Fluid::step(World& world, double h, double* velocity, std::vector<Sink>* si
                 row.col[j] = s.adjNode[e];
                 row.k[j] = s.adjK[e];
             }
+            if (ordered) s.ordered[i] = row;
         }
     }
     timing_.assemblyMs += now_ms() - a0;
@@ -602,6 +623,25 @@ bool Fluid::step(World& world, double h, double* velocity, std::vector<Sink>* si
             y[i] = v;
         }
     };
+    // The triangular sweeps visit independent depth buckets. The CG dot
+    // must visit nodes in their original order. Keep those rows contiguous
+    // too so each product feeds the ordered sum without another vector pass.
+    const auto apply_dot = [&](const std::vector<double>& p, std::vector<double>& ap) {
+        double sum = 0.;
+        if (ordered) {
+            for (std::size_t i = 0; i < m; ++i) {
+                const auto& row = s.ordered[i];
+                double v = dg[i] * p[i];
+                for (int j = 0; j < 6; ++j) v -= row.k[j] * p[row.col[j]];
+                ap[i] = v;
+                sum += p[i] * v;
+            }
+        } else {
+            apply(p, ap);
+            for (std::size_t i = 0; i < m; ++i) sum += p[i] * ap[i];
+        }
+        return sum;
+    };
     const double s0 = now_ms();
     auto& x = s.x;
     auto& xc = s.xc;
@@ -620,8 +660,9 @@ bool Fluid::step(World& world, double h, double* velocity, std::vector<Sink>* si
         if (s.saturated[i] && std::isfinite(s.warm[i])) x[i] = s.warm[i];
     // F7, ``fluidSolveRevision`` 1: the previous substep's heads of EVERY node that has one are the second candidate start;
     // the first pass takes whichever leaves the smaller residual (the same system, solved to the same tolerance).
+    const bool shared = packed && !s.separateResidual;
     std::vector<double> xalt;
-    if (solveRevision_ >= 1) {
+    if (solveRevision_ >= 1 && !shared) {
         xalt = x;
         for (std::size_t i = 0; i < n; ++i)
             if (std::isfinite(s.warm[i])) xalt[i] = s.warm[i];
@@ -649,9 +690,9 @@ bool Fluid::step(World& world, double h, double* velocity, std::vector<Sink>* si
     if (solveRevision_ >= 1 && !switchedCells_.empty()) {
         diag0 = s.diag; rhs0 = s.rhs; store0 = s.store; fixed0 = s.fixed; x0 = x;
         for (auto cell : switchedCells_) {
-            const auto found = s.index.find(cell);
-            if (found == s.index.end()) continue;
-            const auto i = static_cast<std::size_t>(found->second);
+            const auto found = s.find_node(cell);
+            if (found < 0) continue;
+            const auto i = static_cast<std::size_t>(found);
             if (!(s.store[i] > 0.)) continue;
             make_conduit(i);
             preNodes.push_back(i);
@@ -679,7 +720,28 @@ bool Fluid::step(World& world, double h, double* velocity, std::vector<Sink>* si
             r[c] = s.rhs[static_cast<std::size_t>(s.act[c])] - ap[c];
             worst = std::max(worst, std::fabs(r[c]));
         }
-        if (picard == 0 && solveRevision_ >= 1) {
+        if (picard == 0 && solveRevision_ >= 1 && shared) {
+            // The first search direction and preconditioned residual are
+            // dead until the start is chosen. Only coupled rows matter.
+            // Keep p[m] at +0 for apply and z[m] at -0 for both IC sweeps.
+            for (std::size_t c = 0; c < m; ++c) {
+                const auto i = static_cast<std::size_t>(s.act[c]);
+                p[c] = std::isfinite(s.warm[i]) ? s.warm[i] : s.phi0[i];
+            }
+            if (worst > 0. && std::memcmp(p.data(), xc.data(), m * sizeof(double))) {
+                apply(p, z);
+                double worstAlt = 0.;
+                for (std::size_t c = 0; c < m; ++c) {
+                    z[c] = s.rhs[static_cast<std::size_t>(s.act[c])] - z[c];
+                    worstAlt = std::max(worstAlt, std::fabs(z[c]));
+                }
+                if (worstAlt < worst) {
+                    xc.swap(p);
+                    std::copy_n(z.begin(), m, r.begin());
+                    worst = worstAlt;
+                }
+            }
+        } else if (picard == 0 && solveRevision_ >= 1) {
             std::vector<double> xa(m + (packed ? 1 : 0), 0.), apa(m, 0.);
             for (std::size_t c = 0; c < m; ++c) xa[c] = xalt[static_cast<std::size_t>(s.act[c])];
             apply(xa, apa);
@@ -707,13 +769,22 @@ bool Fluid::step(World& world, double h, double* velocity, std::vector<Sink>* si
             }
             for (int k = 0; k < 400; ++k) {
                 ++it;
-                apply(p, ap);
-                double pap = 0.;
-                for (std::size_t c = 0; c < m; ++c) pap += p[c] * ap[c];
+                const double pap = apply_dot(p, ap);
                 if (!(pap > 0.)) break;
                 const double alpha = rz / pap;
-                worst = 0.;
-                for (std::size_t c = 0; c < m; ++c) {
+                // Only the maximum can be grouped independently. Keep
+                // every floating-point sum, including both dots, in order.
+                double lane[4] = {};
+                std::size_t c = 0;
+                if (shared) for (; c + 3 < m; c += 4) {
+                    for (int j = 0; j < 4; ++j) {
+                        xc[c + j] += alpha * p[c + j];
+                        r[c + j] -= alpha * ap[c + j];
+                        lane[j] = std::max(lane[j], std::fabs(r[c + j]));
+                    }
+                }
+                worst = std::max(std::max(lane[0], lane[1]), std::max(lane[2], lane[3]));
+                for (; c < m; ++c) {
                     xc[c] += alpha * p[c];
                     r[c] -= alpha * ap[c];
                     worst = std::max(worst, std::fabs(r[c]));
@@ -851,9 +922,7 @@ bool Fluid::step(World& world, double h, double* velocity, std::vector<Sink>* si
             for (std::size_t c = 0; c < m; ++c) { pd[c] = zd[c]; rz += rd[c] * zd[c]; }
             for (int k = 0; k < 400; ++k) {
                 ++it2;
-                apply(pd, apd);
-                double pap = 0.;
-                for (std::size_t c = 0; c < m; ++c) pap += pd[c] * apd[c];
+                const double pap = apply_dot(pd, apd);
                 if (!(pap > 0.)) break;
                 const double alpha = rz / pap;
                 w2 = 0.;
@@ -1093,10 +1162,10 @@ bool Fluid::step(World& world, double h, double* velocity, std::vector<Sink>* si
     // The sinks take what reached them.
     for (auto& sink : *sinks) {
         auto& fh = hands_[static_cast<std::size_t>(sink.slot)];
-        const auto found = s.index.find(sink.cell);
+        const auto found = s.find_node(sink.cell);
         std::int64_t got = 0;
-        if (found != s.index.end()) {
-            auto& available = sinkq[static_cast<std::size_t>(found->second)];
+        if (found >= 0) {
+            auto& available = sinkq[static_cast<std::size_t>(found)];
             const auto part = take(sink.cell, std::min(available, sink.demand));
             available -= sum(part);
             for (int k = 0; k < SPECIES; ++k) ledger_.aspirated[k] += part[k];

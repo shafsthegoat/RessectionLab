@@ -75,11 +75,10 @@ std::vector<Sample> candidates(World& world, Vec3 centre, double radius) {
                 break;
             }
         }
-        for (int sub = 0; sub < GRID_SAMPLES; ++sub) if ((bits >> sub) & 1) {
-            const auto p = grid.sample_centre(cell, sub);
-            samples.push_back({cell, sub, region, p});
+        grid.for_each_sample(cell, bits, [&, id = cell](int sub, Vec3 p) {
+            samples.push_back({id, sub, region, p});
             if (region >= 0) rest[region].push_back(p);
-        }
+        });
     }
     for (int r = 0; r < static_cast<int>(active.size()); ++r) {
         const auto moved = soft->deformed(r, rest[r]);
@@ -95,10 +94,10 @@ Vec3 body_origin(const RigidBody& b, const MaterialGrid& grid) {
     Vec3 source, centred;
     double count = 0., volume = 0.;
     for (const auto& [cell, bits] : b.cells)
-        for (int sub = 0; sub < GRID_SAMPLES; ++sub) if ((bits >> sub) & 1) {
-            source = source + grid.sample_centre(cell, sub);
+        grid.for_each_sample(cell, bits, [&](int, Vec3 p) {
+            source = source + p;
             ++count;
-        }
+        });
     for (const auto& part : b.parts) {
         const auto h = part.box.half;
         const double v = h.x*h.y*h.z;
@@ -400,10 +399,10 @@ std::string Grasp::close(World& world, int slot, double previous, bool bodiesOnl
         const auto origin = body_origin(body, grid);
         const auto before = g.points.size();
         for (const auto& [cell, bits] : body.cells)
-            for (int sub = 0; sub < GRID_SAMPLES; ++sub) if ((bits >> sub) & 1 && grid.occupied(cell, sub)) {
-                const Vec3 p = global(body.pose, grid.sample_centre(cell, sub)-origin);
-                if (between(p)) add({cell, sub, -1, p});
-            }
+            grid.for_each_sample(cell, bits, [&, c = cell, placement = &body.pose](int sub, Vec3 centre) {
+                const Vec3 p = global(*placement, centre-origin);
+                if (between(p)) add({c, sub, -1, p});
+            }, true);
         if (g.points.empty()) continue;
         if (pinch && layered()) {
             if (g.points.size() == before) continue;
@@ -1510,14 +1509,15 @@ bool Grasp::draw_piece(World& world, int slot, double dt) {
             std::set<std::pair<int,int>> covered;
             double nearest = HUGE_VAL;
             const auto origin = body_origin(body, grid);
-            for (const auto& [cell, bits] : body.cells) for (int sub = 0; sub < GRID_SAMPLES; ++sub) if ((bits >> sub) & 1) {
-                const Vec3 x = local(pose, global(body.pose, grid.sample_centre(cell, sub)-origin)), d = x-bore->end;
-                const double z = dot(d, axis);
-                if (z < -a || z > ahead+.5*ds || norm(d-z*axis) > a) continue;
-                covered.insert({int(std::floor(dot(d, u)/ds)), int(std::floor(dot(d, v)/ds))});
-                nearest = std::min(nearest, z-.5*ds);
-                seal.points.push_back({cell, sub, -1, x});
-            }
+            for (const auto& [cell, bits] : body.cells)
+                grid.for_each_sample(cell, bits, [&, c = cell, placement = &body.pose](int sub, Vec3 centre) {
+                    const Vec3 x = local(pose, global(*placement, centre-origin)), d = x-bore->end;
+                    const double z = dot(d, axis);
+                    if (z < -a || z > ahead+.5*ds || norm(d-z*axis) > a) return;
+                    covered.insert({int(std::floor(dot(d, u)/ds)), int(std::floor(dot(d, v)/ds))});
+                    nearest = std::min(nearest, z-.5*ds);
+                    seal.points.push_back({c, sub, -1, x});
+                });
             if (covered.size() <= most) continue;
             most = covered.size();
             const double area = std::min(M_PI*a*a, most*ds*ds);
@@ -1727,10 +1727,10 @@ bool Grasp::deploy(World& w, int slot, Outcome& o) {
                 norm(b.pose.position-x) > b.radius+reach) continue;
             const auto origin = body_origin(b,grid);
             for (const auto& [cell,bits] : b.cells) if (accepts(cell,"platePurchase"))
-                for (int s = 0; s < GRID_SAMPLES; ++s) if ((bits >> s) & 1u) {
-                    const double d = norm(global(b.pose,grid.sample_centre(cell,s)-origin)-x);
-                    if (d < free) { free = d; bond.body = id; bond.b = {cell,s,-1}; }
-                }
+                grid.for_each_sample(cell, bits, [&, c = cell, body = &b, key = id](int s, Vec3 centre) {
+                    const double d = norm(global(body->pose,centre-origin)-x);
+                    if (d < free) { free = d; bond.body = key; bond.b = {c,s,-1}; }
+                });
         }
         if (!bond.body) return fail("NO_FREE_PURCHASE");
         bond.strength = plate;

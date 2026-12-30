@@ -11,9 +11,12 @@ namespace {
 template<class Row>
 class SoftPublicationRows {
 public:
-    SoftPublicationRows(bool use_map, std::size_t previous_size) : use_map_(use_map) {
-        if (!use_map_) rows_.reserve(previous_size);
+    SoftPublicationRows(bool use_map, std::size_t previous_size, bool unchanged = false)
+        : use_map_(use_map), unchanged_(unchanged) {
+        if (!use_map_ && !unchanged_) rows_.reserve(previous_size);
     }
+
+    bool unchanged() const { return unchanged_; }
 
     void add(std::int64_t key, const Row& row) {
         if (use_map_) map_[key] = row;
@@ -41,7 +44,7 @@ public:
     }
 
 private:
-    bool use_map_;
+    bool use_map_, unchanged_;
     std::size_t merged_ = 0;
     std::vector<std::pair<std::int64_t, Row>> rows_;
     std::map<std::int64_t, Row> map_;
@@ -54,9 +57,17 @@ void Soft::publish(World&, Publication& out, std::uint64_t revision, bool full) 
     if (impl_->regions.empty()) return;
     const auto& inv = scene_->inverse();
     auto& previous = impl_->regions.front();
-    SoftPublicationRows<std::array<std::uint32_t, 4>> pial(impl_->publicationMap, previous.pubPialKeys.size());
-    SoftPublicationRows<std::array<double, 3>> deformation(impl_->publicationMap, previous.pubDefKeys.size());
-    for (auto& R : impl_->regions) {
+    // Skip just these two delta fields if their exact inputs have not
+    // changed since the last publication. Changed regions must still be
+    // merged with every other region (a shared vertex can change owner).
+    const bool reuse = !impl_->publicationMap && !impl_->reprojectFields;
+    const bool same = reuse && !full && std::all_of(impl_->regions.begin(), impl_->regions.end(), [](const auto& R) {
+        return R.embValid && R.publishedBasis && R.publishedField.size() == R.u.size() &&
+               (R.u.empty() || std::memcmp(R.u.data(), R.publishedField.data(), R.u.size() * sizeof(double)) == 0);
+    });
+    SoftPublicationRows<std::array<std::uint32_t, 4>> pial(impl_->publicationMap, previous.pubPialKeys.size(), same);
+    SoftPublicationRows<std::array<double, 3>> deformation(impl_->publicationMap, previous.pubDefKeys.size(), same);
+    if (!same) for (auto& R : impl_->regions) {
         impl_->embeddings(R);
         for (std::size_t i = 0; i < R.defCell.size(); ++i) {
             const Vec3 d = impl_->cached_displacement(R, R.defEmb[i]);
@@ -79,9 +90,14 @@ void Soft::publish(World&, Publication& out, std::uint64_t revision, bool full) 
         }
         pial.finish_region();
         deformation.finish_region();
+        if (reuse) {
+            R.publishedField = R.u;
+            R.publishedBasis = true;
+        }
     }
     const auto emit = [&](const char* name, RowType type, std::uint32_t width, const auto& current,
                           auto& keys_held, auto& rows_held) {
+        if (current.unchanged()) return;
         std::vector<std::int64_t> keys, erased;
         std::decay_t<decltype(rows_held)> rows;
         if (full) {
@@ -97,18 +113,23 @@ void Soft::publish(World&, Publication& out, std::uint64_t revision, bool full) 
             return;
         }
         std::size_t h = 0;
+        bool inserted = false;
         current.visit([&](std::int64_t key, const auto& row) {
             while (h < keys_held.size() && keys_held[h] < key) erased.push_back(keys_held[h++]);
-            if (h == keys_held.size() || keys_held[h] != key || std::memcmp(&rows_held[h], &row, sizeof(row)) != 0) {
+            const bool known = h < keys_held.size() && keys_held[h] == key;
+            if (!known || std::memcmp(&rows_held[h], &row, sizeof(row)) != 0) {
                 keys.push_back(key);
                 rows.push_back(row);
+                if (reuse && known) rows_held[h] = row;
+                inserted |= !known;
             }
-            if (h < keys_held.size() && keys_held[h] == key) ++h;
+            if (known) ++h;
         });
         while (h < keys_held.size()) erased.push_back(keys_held[h++]);
         if (!keys.empty()) out.upsert(name, type, width, keys.data(), rows.data(), keys.size(), revision);
         if (!erased.empty()) out.erase(name, type, width, erased.data(), erased.size(), revision);
-        if (!impl_->publicationMap && keys.empty() && erased.empty()) return;
+        // When only values changed the retained rows are already current.
+        if (!impl_->publicationMap && erased.empty() && (keys.empty() || (reuse && !inserted))) return;
         keys_held.clear();
         rows_held.clear();
         current.visit([&](std::int64_t key, const auto& row) {

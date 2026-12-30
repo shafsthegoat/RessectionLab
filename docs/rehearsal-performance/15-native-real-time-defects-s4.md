@@ -557,3 +557,54 @@ cea67453 comparison retained all 423,216 stiff samples and 28,891 sweep substeps
 The stiff stage took 1,062 ms versus 1,814 ms with the repeated reads.
 A separate 937-tick interleaved test improved this stage by 38% with no
 consistent improvement in overall p95.
+
+##### Exact native tick optimizations
+
+The fast paths keep the recorded laws, step size, solve tolerance and summation order.
+The simulator derives all lookup tables from the recorded state and its scene.
+Time measurements and task assignments stay outside the snapshot. Build the [native world](../agent-index.md#build-and-test)
+before running these small synthetic checks. They need no local cases.
+
+```sh
+.venv/bin/python -m pytest -q \
+  tests/test_physics_soft.py::test_incremental_edits_equal_full_rebuild_and_fresh_restore \
+  tests/test_physics_soft.py::test_independent_pcg_components_stop_and_wake_with_identical_histories \
+  tests/test_physics_soft.py::test_regions_solved_at_the_same_time_give_the_bytes_of_one_after_another \
+  tests/test_physics_soft.py::test_soft_publication_reference_on_shared_pia_and_skipped_samples \
+  tests/test_physics_grid.py::test_mask_index_matches_search_across_sparse_pages_edits_and_owner_restore \
+  tests/test_physics_world.py::test_publication_repeated_keys_and_erases_match_the_row_merge \
+  tests/test_physics_grasp.py::test_grip_sample_order_matches_the_original_scan \
+  tests/test_physics_gravity.py::test_attachment_flood_rows_match_the_reference_path \
+  tests/test_physics_contact.py::test_moving_contact_scan_matches_fixed_scan_through_cut_and_restore \
+  tests/test_physics_cutting.py::test_draw_on_deformed_sheet_replays_every_tick_with_the_original_edge_search \
+  tests/test_physics_fluid.py::test_arterial_overflow_matches_reference_through_restore \
+  tests/test_physics_contact.py::test_coordinate_batches_match_face_search_for_strides_and_element_boundaries \
+  tests/test_physics_contact.py::test_way_query_batches_preserve_deformed_samples_labels_and_read_only_state \
+  tests/test_physics_cutting.py::test_puncture_front_matches_serial_samples_after_restore \
+  tests/test_physics_clearance.py::test_surface_direction_order_and_projected_distances_match_the_scalar_tests \
+  tests/test_physics_clearance.py::test_standing_grid_skips_only_regions_that_cannot_reach_the_displacement_threshold \
+  tests/test_cpp_predicate_contacts.py::test_diagonal_separation_keeps_the_guard_band_and_any_conflicting_pair \
+  tests/test_surgical_material_field_store.py::test_optional_row_probes_keep_missing_distinct_from_stored_zero \
+  tests/test_physics_thermal_box.py
+```
+
+| Operation | Basis for reuse or parallel work |
+| --- | --- |
+| [Soft tissue](../../src/resectionlab/physics/soft.cpp) and [solver](../../src/resectionlab/physics/soft_solver.cpp) | Assign the larger pool by node count and the previous solve’s iteration counts. Stop applying the preconditioner to converged independent components. Keep full passes when constraints couple components. The trilinear projection reuses equal weights and keeps the original addition order. Adjacent balanced row blocks can share a task. The moving mesh visits labelled elements in order by scanning the existing bit mask. |
+| [Grid](../../src/resectionlab/physics/grid.cpp) and [attachments](../../src/resectionlab/physics/attach.cpp) | Two bit counts locate a cell in the sorted pia table. Edit and owner bits only rule out absent keys. Restore rebuilds both filters. The local attachment search marks the union of edit neighborhoods in its existing scratch array. |
+| [Contact](../../src/resectionlab/physics/contact.cpp) and [cutting](../../src/resectionlab/physics/cutting.cpp) | Contact reuses the tool axes for a fixed pose. Contact, grips, attachment and rigid impacts decode each cell once and visit retained samples in ascending order. Assign each cell an output range before parallel gathering. A new sequence of pieces rebuilds the element index. Each query still chooses its own split piece and interpolation weights. |
+| [Tissue queries](../../src/resectionlab/physics/soft_queries.hpp) and [damage](../../src/resectionlab/physics/grid_front.cpp) | Read and write coordinate triples directly. Points strictly between element faces can belong to just one element. Filter strain views by loaded element and keep the original piece numbers for split elements. |
+| [Placement](../../src/resectionlab/physics/way_query.cpp) and [clearance](../../src/resectionlab/physics_clearance.py) | Test membership once per retained cell. Preserve sample and label order. The nodal bound skips a search only if every interpolated displacement is safely below the movement threshold. Scalar dot products decide close angular comparisons. |
+| [Saved actions](../../src/resectionlab/surgical_engine.py) and [material fields](../../src/resectionlab/surgical_material_native.py) | Try fixed diagonal directions after the axis-aligned box test. All capsule pairs must clear the guard band to bypass the existing predicates. A missing mask or front still returns the caller's default. |
+| [Heat](../../src/resectionlab/physics/thermal_box.cpp) | Traverse occupied spans with a one-cell diffusion halo. Edits invalidate conductance at the changed cell and its neighbors. |
+| [Fluid](../../src/resectionlab/physics/fluid_solver.hpp) and [wet faces](../../src/resectionlab/physics/fluid_solids.hpp) | Preserve node order and ordered pressure sums. Retain face counts only for matching cells, open masks and grid revisions. Recompute displacement at every moving wall. |
+| [Publication](../../src/resectionlab/physics/soft_publish.hpp) | Skip pial and deformation deltas only when both the mapping and the exact displacement bytes are unchanged. A full publication always rebuilds both fields. The [field store](../../src/resectionlab/physics/publication.hpp) transfers unchanged key sets and disjoint deletions without recopying rows. |
+
+For a paired [native replay](#native-replay-budget-december-20), leave
+`RESECTIONLAB_REFERENCE_PATHS` unset for the fast run. Start the comparison
+in a fresh process with the desired [reference switches](../../src/resectionlab/reference_paths.py)
+joined by commas. Use the same recording and worker count. For saved actions run
+[`engine_segment_bench.py`](../../scripts/engine_segment_bench.py) from the recorded
+source and check every state ID. For the native world compare the digest,
+the fields and the per-tick distribution. The [hidden session](#hidden-native-session-budget-december-20)
+measures response and display timing separately.

@@ -139,6 +139,38 @@ public:
     // A bit per material class; ``classes_mask({"tumor"})``; ~0u is every class.
     std::uint32_t classes_mask(const std::vector<std::string>& names) const;
     Vec3 sample_centre(std::int64_t cell, int sub) const;
+    // For several samples of one cell, decode its index once. Keep the
+    // same voxel-space sum before transforming to RAS, including on oblique grids.
+    Vec3 sample_centre_at(const std::array<std::int64_t, 3>& ijk, int sub) const {
+        const Vec3& o = offsets_[sub];
+        return scene_->to_ras({static_cast<double>(ijk[0]) + o.x, static_cast<double>(ijk[1]) + o.y,
+                               static_cast<double>(ijk[2]) + o.z});
+    }
+    // Visit a retained mask in sample order. Keep offsets in voxel space until
+    // the final transform, just as for a single sample. Rigid impacts already
+    // walked set bits in the reference path.
+    template <bool sparseReference = false, class F>
+    void for_each_sample(std::int64_t cell, std::uint64_t bits, F visit, bool occupiedOnly = false) const {
+        if (scanSamples_) {
+            if constexpr (sparseReference) {
+                for (; bits; bits &= bits - 1) {
+                    const int sub = __builtin_ctzll(bits);
+                    if (!occupiedOnly || occupied(cell, sub)) visit(sub, sample_centre(cell, sub));
+                }
+            } else {
+                for (int sub = 0; sub < GRID_SAMPLES; ++sub)
+                    if ((bits >> sub) & 1u && (!occupiedOnly || occupied(cell, sub))) visit(sub, sample_centre(cell, sub));
+            }
+            return;
+        }
+        if (occupiedOnly) bits &= mask(cell);
+        if (!bits) return;
+        const auto ijk = index(cell);
+        for (; bits; bits &= bits - 1) {
+            const int sub = __builtin_ctzll(bits);
+            visit(sub, sample_centre_at(ijk, sub));
+        }
+    }
     // The same sample of a cell whose centre stands at ``centre`` (a moved body's cell; its own turn is not followed).
     Vec3 posed_sample(std::int64_t cell, int sub, Vec3 centre) const {
         const auto at = index(cell);
@@ -227,6 +259,23 @@ private:
     std::shared_ptr<const Scene> scene_;
     const MaterialSceneInput* material_;
     std::int64_t cells_ = 0, ni_ = 0, nj_ = 0, nk_ = 0;
+    // Rank in two 64-bit sets gives the exact index in the sorted pia table.
+    // Per 4096 cells store one page, plus one word per group containing pia.
+    // The edit and owner bits are conservative filters for the mutable maps.
+    struct MaskPage {
+        std::uint64_t pia = 0, edits = 0, owners = 0;
+        std::size_t first = 0;
+    };
+    struct PiaWord {
+        std::uint64_t bits;
+        std::size_t first;
+    };
+    bool scanSamples_ = false, fullStrainViews_ = false;
+    std::vector<MaskPage> maskPages_;
+    std::vector<PiaWord> piaWords_;
+    static std::uint64_t group_bit(std::int64_t cell) { return std::uint64_t(1) << ((cell >> 6) & 63); }
+    std::size_t pia_index(std::int64_t cell) const;
+    void index_changes();
     std::vector<std::uint64_t> rest_;                 // rest masks parallel to material_->piaCells
     std::vector<std::string> classes_;
     std::vector<std::int16_t> class_of_label_;        // index = label

@@ -452,3 +452,26 @@ def test_engine_separation_screen_never_clears_a_conflicting_pair():
     assert not _capsules_separated([], far, motion.pair_conflict)
     assert not _capsules_separated(a, [(np.array([np.nan, 0., 0.]), np.array([50., 0., 10.]), 1., 'shaft')],
                                    motion.pair_conflict)
+
+
+def test_diagonal_separation_keeps_the_guard_band_and_any_conflicting_pair(monkeypatch):
+    from resectionlab import reference_paths
+    from resectionlab.surgical_engine import _capsules_separated, _SEPARATION_SLACK_MM
+
+    def shaft(y, z=0.):
+        return np.array([0., y, z]), np.array([10., 10. + y, z]), 1., 'shaft'
+
+    a, b = [shaft(0.)], [shaft(4.)]
+    predicate = motion.pair_conflict
+    monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', frozenset({'action-axis-boxes'}))
+    assert not _capsules_separated(a, b, predicate)
+    monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', frozenset())
+    assert _capsules_separated(a, b, predicate) and not scalar(a, b)
+    assert _capsules_separated(a, [*b, shaft(0., 5.)], predicate)
+    for offset in (-1e-8, 0., _SEPARATION_SLACK_MM / 2):
+        near = [*b, shaft(np.sqrt(2.) * (2. + 1e-9 + offset))]
+        assert not _capsules_separated(a, near, predicate)
+        if offset < 0.:
+            assert scalar(a, near)
+    assert not _capsules_separated(a, b, lambda *_: True)
+    assert not _capsules_separated([shaft(0., 2.e6)], [shaft(4., 2.e6)], predicate)

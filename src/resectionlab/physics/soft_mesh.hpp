@@ -230,6 +230,29 @@
         return R.labelBits[static_cast<std::size_t>(gid >> 6)] >> (gid & 63) & 1u;
     }
 
+    // The element ids along k are contiguous. A thin sheet can occupy
+    // just a few positions in a long tool window. Clip the first and last
+    // words before visiting set bits, still in increasing element order.
+    template <class F>
+    void cover_row(const Region& R, std::int64_t i, std::int64_t j, std::int64_t first, std::int64_t end,
+                   bool labelledOnly, F visit) const {
+        const auto base = gid_of(R, i, j, 0);
+        if (coverCells || !labelledOnly) {
+            for (auto k = first; k < end; ++k)
+                if (!labelledOnly || labelled(R, base + k)) visit(k, base + k);
+            return;
+        }
+        for (auto gid = base + first; gid < base + end; gid += 64 - (gid & 63)) {
+            auto mask = R.labelBits[static_cast<std::size_t>(gid >> 6)] >> (gid & 63);
+            const auto left = base + end - gid;
+            if (left < 64) mask &= (std::uint64_t(1) << left) - 1;
+            for (; mask; mask &= mask - 1) {
+                const auto id = gid + __builtin_ctzll(mask);
+                visit(id - base, id);
+            }
+        }
+    }
+
     void candidates_of(Region& R, bool labelledOnly = false) const {
         R.candidates.clear();
         if (!R.declared) return;
@@ -252,13 +275,12 @@
         }
         for (std::int64_t a = from[0]; a <= to[0]; ++a)
             for (std::int64_t b = from[1]; b <= to[1]; ++b)
-                for (std::int64_t c = from[2]; c <= to[2]; ++c) {
-                    if (labelledOnly && !labelled(R, gid_of(R, a, b, c))) continue;
+                cover_row(R, a, b, from[2], to[2] + 1, labelledOnly, [&](auto c, auto gid) {
                     const Vec3 centre = scene->to_ras({(a + .5) * R.s - .5, (b + .5) * R.s - .5, (c + .5) * R.s - .5});
                     if (std::fabs(centre.x - R.centre.x) <= R.half.x && std::fabs(centre.y - R.centre.y) <= R.half.y &&
                         std::fabs(centre.z - R.centre.z) <= R.half.z)
-                        R.candidates.push_back(gid_of(R, a, b, c));
-                }
+                        R.candidates.push_back(gid);
+                });
     }
 
     Vec3 element_centre(const Region& R, std::int64_t gid) const {
@@ -279,6 +301,32 @@
             if constexpr (std::is_same_v<std::decay_t<decltype(a)>, Piece>) return a.gid < b;
             else return a < b.gid;
         });
+    }
+
+    // The vectors are sorted by element, then anchor. Index half-open groups
+    // on every new sequence (install, journal merge, prepare and restore).
+    // In-place edits preserve the number and order of pieces in each group.
+    // Interpolation and strain sampling use this index. Insertions need the lower bound
+    // even for an absent element and still uses by_gid.
+    void index_pieces(Region& R) const {
+        R.groupByElement.clear();
+        R.pieceGroups.clear();
+        if (searchElements || R.pieces.size() < 16) return;
+        for (std::size_t i = 0; i < R.pieces.size();) {
+            const auto gid = R.pieces[i].gid;
+            const auto first = i++;
+            while (i < R.pieces.size() && R.pieces[i].gid == gid) ++i;
+            R.groupByElement.set(gid, static_cast<int>(R.pieceGroups.size()));
+            R.pieceGroups.emplace_back(first, i);
+        }
+    }
+
+    static auto element_pieces(const Region& R, std::int64_t gid) {
+        if (R.pieceGroups.empty()) return by_gid(R.pieces, gid);
+        const auto row = R.groupByElement.get(gid);
+        if (row < 0) return std::make_pair(R.pieces.end(), R.pieces.end());
+        const auto [first, end] = R.pieceGroups[row];
+        return std::make_pair(R.pieces.begin() + first, R.pieces.begin() + end);
     }
 
     // Failure 7 for every region but the scalp. The course of a scalp incision depends on the order in which its contact
@@ -384,10 +432,10 @@
             }
             for (auto i = lo[0]; i < hi[0]; ++i)
                 for (auto j = lo[1]; j < hi[1]; ++j)
-                    for (auto k = lo[2]; k < hi[2]; ++k) {
-                        const auto gid = gid_of(R, i, j, k);
-                        if (labelled(R, gid) && distance(element_centre(R, gid), tool) <= margin + radius) R.candidates.push_back(gid);
-                    }
+                    cover_row(R, i, j, lo[2], hi[2], true, [&](auto k, auto gid) {
+                        const auto p = scene->to_ras({(i + .5) * R.s - .5, (j + .5) * R.s - .5, (k + .5) * R.s - .5});
+                        if (distance(p, tool) <= margin + radius) R.candidates.push_back(gid);
+                    });
         };
         // S5: the tools' elements are marked in a window of the element lattice (box and tool ranges), each tested once
         // and emitted in gid order, instead of pushed per tool and sorted: the same sorted, unique candidates.
@@ -435,17 +483,19 @@
                     const auto& rg = ranges[t];
                     for (auto i = rg[0]; i < rg[3]; ++i)
                         for (auto j = rg[1]; j < rg[4]; ++j)
-                            for (auto k = rg[2]; k < rg[5]; ++k) {
+                            cover_row(R, i, j, rg[2], rg[5], true, [&](auto k, auto) {
                                 auto& m = mark[at(i, j, k)];
-                                if (!m && labelled(R, gid_of(R, i, j, k)) &&
-                                    distance(element_centre(R, gid_of(R, i, j, k)), tools[t]) <= margin + radius) m = 1;
-                            }
+                                if (m) return;
+                                const auto p = scene->to_ras({(i + .5) * R.s - .5, (j + .5) * R.s - .5, (k + .5) * R.s - .5});
+                                if (distance(p, tools[t]) <= margin + radius) m = 1;
+                            });
                 }
                 R.candidates.clear();
                 for (auto i = wlo[0]; i < whi[0]; ++i)
                     for (auto j = wlo[1]; j < whi[1]; ++j)
-                        for (auto k = wlo[2]; k < whi[2]; ++k)
-                            if (mark[at(i, j, k)]) R.candidates.push_back(gid_of(R, i, j, k));
+                        cover_row(R, i, j, wlo[2], whi[2], !coverCells, [&](auto k, auto gid) {
+                            if (mark[at(i, j, k)]) R.candidates.push_back(gid);
+                        });
             }
         }
         auto& ids = R.candidates;
@@ -641,13 +691,15 @@
 
     std::int64_t maxElements = 8000;
     bool anatomyRings = false, serialAnatomy = false, serialRegions = false;
-    bool restoreScanOnly = false;
+    bool restoreScanOnly = false, sizeOrder = false, coverCells = false;
     bool fullRebuild = false, fullRounds = false, powerBounds = false, singleGramSchmidt = false, wakeRows = false, unrelaxedSettle = false;
     bool auditResidual = false;
-    bool searchSinglePiece = false;
+    bool searchSinglePiece = false, repeatRanges = false, searchElements = false;
+    bool copyPoints = false, faceSearch = false;
     bool serialCoarseProducts = false;
-    bool scalarKernels = false;
+    bool scalarKernels = false, denseProjection = false;
     bool serialRanks = false;
+    bool allComponents = false, singleBlocks = false;
     bool separatePasses = false;
     // Solver revision 2 without one of its parts (RESECTIONLAB_REFERENCE_PATHS=soft-solver2-exact-rounds: no deciding
     // rounds; soft-solver2-double-cycle: the V-cycle in double precision), to measure each part alone.
@@ -778,6 +830,7 @@
             }
             while (old < R.pieces.size()) next.push_back(std::move(R.pieces[old++]));
             R.pieces = std::move(next);
+            index_pieces(R);
             Slots slots(R.pieceIndex.size());
             for (auto& p : R.pieces) p.slot = slots.inherit(p.slot);
             for (auto& p : R.pieces)
@@ -820,6 +873,7 @@
     // The compact solve and the v2 archive use the same canonical permutation. Only a graph change needs a
     // gather. Each new corner still names its old node here, including every child of a split piece.
     void renumber(Region& R) {
+        R.publishedBasis = false;
         std::vector<std::array<std::int32_t, 8>> old;
         old.reserve(R.pieces.size());
         for (const auto& p : R.pieces) old.push_back(p.nodes);
@@ -888,6 +942,7 @@
                 break;
             }
         R.pieces = std::move(next);
+        index_pieces(R);
         R.nodeLattice = std::move(lattice);
         R.nodeRep = std::move(rep);
         R.u = std::move(u);

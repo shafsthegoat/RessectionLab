@@ -45,12 +45,17 @@ double segment_distance(Vec3 p, Vec3 a, Vec3 b) {
 }
 
 // The smallest surface to surface gap of two capsule sets (infinity when either is empty).
-double rows_gap(const Rows& a, const Rows& b) {
+double rows_gap(const Rows& a, const Rows& b, bool by_cell) {
     double best = std::numeric_limits<double>::infinity();
     for (const auto& r : a)
         for (const auto& s : b) {
             const Vec3 d1 = r.b - r.a, d2 = s.b - s.a, rr = r.a - s.a;
             const double aa = dot(d1, d1), ee = dot(d2, d2), f = dot(d2, rr), c = dot(d1, rr), bb = dot(d1, d2);
+            // Flat-face ring samples are points. For two degenerate rows both clamped parameters are exactly zero.
+            if (by_cell && aa <= 1e-12 && ee <= 1e-12) {
+                best = std::min(best, norm(rr) - r.radius - s.radius);
+                continue;
+            }
             const double den = aa * ee - bb * bb;
             double u = den > 1e-12 ? std::min(1., std::max(0., (bb * f - c * ee) / den)) : 0.;
             double t = ee > 1e-12 ? std::min(1., std::max(0., (bb * u + f) / ee)) : 0.;
@@ -85,12 +90,12 @@ Rows solid(const ToolShape& shape, const Pose& pose, double aperture, bool capsu
 }
 
 // RESECTIONLAB_REFERENCE_PATHS=bring-capsules-only: the sweep before the flat tube and the handle joined it. Asked at every query, so a test can compare the two.
-bool capsules_only() {
+bool reference_way(const char* flag) {
     const char* paths = std::getenv("RESECTIONLAB_REFERENCE_PATHS");
     if (!paths) return false;
     std::string names = "," + std::string(paths) + ",";
     names.erase(std::remove(names.begin(), names.end(), ' '), names.end());
-    return names.find(",bring-capsules-only,") != std::string::npos;
+    return names.find("," + std::string(flag) + ",") != std::string::npos;
 }
 
 struct Other {
@@ -165,7 +170,8 @@ WayAnswer way_query(const World& world, const WayRequest& request) {
     const auto* soft = world.find<Soft>();
     const Quat q = request.quaternion;
     const double length = request.lengthMm;
-    const bool bare = capsules_only();
+    const bool bare = reference_way("bring-capsules-only");
+    const bool by_cell = !reference_way("way-cell-samples");
 
     // The tool's extent about the way: along it (behind and ahead of its position) and across it.
     double s_low = 0., s_high = 0., across = 0.;
@@ -265,6 +271,13 @@ WayAnswer way_query(const World& world, const WayRequest& request) {
     const std::uint32_t stiff_classes = grid->classes_mask(stiff_names);
     std::vector<Sample> samples;
     std::vector<Sample> soft_candidates;
+    struct SoftCell {
+        std::int64_t id;
+        std::uint64_t bits;
+        std::uint16_t label;
+    };
+    std::vector<SoftCell> soft_cells;
+    if (by_cell) soft_cells.reserve(cells.size());
     for (const std::int64_t id : cells) {
         const int cls = grid->material_class(id);
         if (cls < 0 || grid->owner(id)) continue;
@@ -272,6 +285,16 @@ WayAnswer way_query(const World& world, const WayRequest& request) {
         if (!bits) continue;
         const bool stiff = ((stiff_classes >> cls) & 1u) != 0;
         const std::uint16_t label = grid->label(id);
+        if (by_cell) {
+            if (stiff) {
+                grid->for_each_sample<true>(id, bits, [&](int, Vec3 p) {
+                    if (segment_distance(p, tube_from, tube_to) <= tube) samples.push_back({p, 0., id, label, true});
+                });
+            } else {
+                soft_cells.push_back({id, bits, label});
+            }
+            continue;
+        }
         for (std::uint64_t rest = bits; rest; rest &= rest - 1) {
             const Vec3 p = grid->sample_centre(id, __builtin_ctzll(rest));
             Sample s{p, 0., id, label, stiff};
@@ -291,6 +314,20 @@ WayAnswer way_query(const World& world, const WayRequest& request) {
     add_moved(tube_from, tube_to, tube);
     answer.phaseMs[0] = ms_since(began);
     const auto t_deform = Steady::now();
+    // Membership depends on the cell alone. Deform one retained mask at a time, including each
+    // matching region in its original order. Keep the old stiff / moved / soft insertion order
+    // even for equal axial coordinates, since ties can decide which label is reported.
+    for (const SoftCell& cell : soft_cells) {
+        Vec3 points[GRID_SAMPLES];
+        std::size_t count = 0;
+        grid->for_each_sample<true>(cell.id, cell.bits, [&](int, Vec3 p) { points[count++] = p; });
+        for (const auto& plan : plans)
+            if (plan.member(*grid, cell.id)) soft->deform_into(plan.region, points, points, count);
+        for (std::size_t i = 0; i < count; ++i)
+            if (segment_distance(points[i], tube_from, tube_to) <= tube)
+                samples.push_back({points[i], 0., cell.id, cell.label, false});
+        answer.softSamples += count;
+    }
     if (request.deformed && !plans.empty() && !soft_candidates.empty()) {
         for (const auto& plan : plans) {
             std::vector<std::size_t> index;
@@ -307,7 +344,7 @@ WayAnswer way_query(const World& world, const WayRequest& request) {
     }
     for (const auto& s : soft_candidates)
         if (segment_distance(s.p, tube_from, tube_to) <= tube) samples.push_back(s);
-    answer.softSamples = soft_candidates.size();
+    answer.softSamples += soft_candidates.size();
     answer.phaseMs[1] = ms_since(t_deform);
     const auto order = [&] {
         for (auto& s : samples) s.s = dot(s.p - request.start, axis);
@@ -328,7 +365,7 @@ WayAnswer way_query(const World& world, const WayRequest& request) {
             const Rows rows = solid(shape, Pose{position, q}, aperture, bare);
             if (!handle) ++answer.steps;
             if (!handle) for (const auto& other : others) {
-                const double gap = rows_gap(rows, other.rows);
+                const double gap = rows_gap(rows, other.rows, by_cell);
                 answer.minGapMm = std::min(answer.minGapMm, gap);
                 if (gap < request.toolMarginMm && answer.clear) {
                     answer.clear = false;
@@ -377,6 +414,11 @@ WayAnswer way_query(const World& world, const WayRequest& request) {
         for (const std::int64_t id : cells) {
             const int cls = grid->material_class(id);
             if (cls < 0 || grid->owner(id) || ((stiff_classes >> cls) & 1u) == 0) continue;
+            if (by_cell) {
+                const std::uint16_t label = grid->label(id);
+                grid->for_each_sample<true>(id, grid->mask(id), [&](int, Vec3 p) { samples.push_back({p, 0., id, label, true}); });
+                continue;
+            }
             for (std::uint64_t rest = grid->mask(id); rest; rest &= rest - 1)
                 samples.push_back({grid->sample_centre(id, __builtin_ctzll(rest)), 0., id, grid->label(id), true});
         }

@@ -322,6 +322,7 @@ private:
     struct Geometry;
     struct System;   // the tick's transport system (derived, rebuilt every active tick from the state)
     std::int64_t cap(const MaterialGrid& grid, std::int64_t cell) const;   // capacity with the grid in hand
+    std::int64_t open_capacity(std::int64_t cell, std::uint64_t open) const;
     void build_segments();
     void supply(World& world);   // bleedingSupplyRevision 1: each wound's fed stumps from the segment graph
     double supplied_flow(const Wound& w, std::size_t index, double dp_pa) const;
@@ -340,7 +341,8 @@ private:
     };
     void mark(std::int64_t cell);   // a cell's liquid changed outside the transport step
     void begin_system(World& world);
-    std::int32_t node(const MaterialGrid& grid, std::int64_t cell);
+    std::int32_t node(const MaterialGrid& grid, std::int64_t cell, const Quanta* initial = nullptr,
+                      double head = 0.);
     void expand(const MaterialGrid& grid, std::int32_t i);
     void sync_system(const MaterialGrid& grid, const std::vector<Sink>& sinks);
     void end_system();
