@@ -195,6 +195,35 @@ The script cannot determine whether the owner actually held still.
 A missing camera clip skips the [recorded input test](tests/test_recording.py)
 with the expected local path. Synthetic tests need no camera or patient data.
 
+### Check recorded input accounting offline
+
+The [offline regression](../desktop/tests/hand-accounting-replay.test.mjs) reads the
+four original short Phase 3 captures (`replay-a`, `replay-b`, `free-a`, `free-b`).
+Point it at the directory containing all four. It checks each source row against
+its dispatch and receipt, then replays the recorded commands, engine effects,
+poses and completed frames through the [response meter](../desktop/src/surgical-episode.ts).
+It never opens the app or writes to the captures.
+
+```sh
+RESECTIONLAB_HANDS_REPLAY_DIR="$QC/phase3" node --experimental-strip-types --test desktop/tests/hand-accounting-replay.test.mjs
+```
+
+Two explanations for acknowledged, inactive translation samples carry no response time.
+
+- `CONTACT_UNLOADING` requires a contact-limited prior pose, falling positive
+  stop force and a matching visible pose at the accepted tick. The tip did
+  not advance more than 1 µm toward the target. The directed response clock
+  still credits a smaller advance when it independently qualifies.
+- `SAMPLE_SUPERSEDED_AFTER_CANCEL` requires the engine's cancellation of that
+  sample and acceptance of a newer sample for the same hand on the cancel
+  tick. The first completed frame must show the replacement or its proven
+  immediate successor.
+
+The [synthetic tests](../desktop/tests/surgical-episode.test.mjs) also cover
+missing and contradictory evidence. Rechecking these short traces measures
+input accounting only. Camera latency, sustained performance and frame
+freshness have separate checks.
+
 ## Sustained session and scores
 
 Use the prepared exposure only after checking the unpowered controls on the
