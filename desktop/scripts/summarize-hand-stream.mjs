@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {Quaternion,Vector3} from 'three';
+import {deskMapping} from '../src/desk-mapping.mjs';
 import trace from '../electron/sandbox-session-trace.cjs';
 import {pathToFileURL} from 'node:url';
 
@@ -25,6 +26,7 @@ function error(p,target){
   return p&&target?{mm:vec(p).distanceTo(vec(target)),deg:rot(p).angleTo(rot(target))*degrees}:null;
 }
 function calibrated(row,take,anchor) {
+  if(take.v===2 && take.frame==='desk')return deskMapping(take,anchor,anchor.view).pose(row);
   const zero=take.position?take:anchor;
   return {position:vec(row).sub(vec(zero)).add(vec(anchor)).toArray(),
     quaternion:rot(row).multiply(rot(zero).invert()).multiply(rot(anchor)).toArray()};

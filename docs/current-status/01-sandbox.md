@@ -13,6 +13,10 @@ when selected explicitly. Rehearse and saved practice use the Python engine.
 [pause, resume and reset contract](../episode-stream-contract.md#pause-resume-and-reset). Research prototype: nothing
 here is clinical validation.
 
+## Hands in Sandbox
+
+[Phase 0](../episode-stream-contract.md#two-local-hand-sources) · On December 30 the 49.93 Hz socket check moved the drawn right tool 10.00 mm screen-right for 30 mm on the desk at 3:1. Private receipts are in `qc/hands-in-sandbox-20261230/phase0/drive1/` on the [local drive](../local-storage-ledger.md).
+
 ## Integration checks
 
 The [desktop workflow](../desktop-workflow.md#sandbox-open-a-prepared-patient-and-operate)

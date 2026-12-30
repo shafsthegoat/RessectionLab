@@ -1644,7 +1644,7 @@ ending, moving the source and taking again. A neutral origin sends no goal.
 The new source must acquire its own anchor. Only a matching owner may end it.
 
 Direct mode bypasses the leash, return correction, pivot, stroke, button closure
-the push-release shortcut and placement aids. Do not send an action or return revision. Both pose and jaw
+the push-release shortcut and placement aids. Omit the return revision. Only version 2 allows discrete actions in direct mode. Both pose and jaw
 use revision 2. Each changed axis requests at most one native increment.
 A powered stationary sample carries a pose with zero motion axes. Supply an
 explicit jaw target independently of power, or null to leave aperture alone.
@@ -1670,7 +1670,7 @@ The desktop creates that private directory (0700) and two Unix stream sockets,
 `left.sock` and `right.sock`. The directory must be absent, with a short path
 on a local filesystem supporting Unix sockets. The sockets never listen on a
 network interface. This option is off by default. Only connect trusted local
-adapters. Each source converts its pose to RAS+ millimetres and sends one UTF-8
+adapters. The original version 1 uses RAS+ millimetres. Send one UTF-8
 JSON object per line, up to 1024 bytes. Use a positive, strictly increasing
 integer sequence per connection. Timestamp each acquisition from the same
 computer's Unix epoch clock in milliseconds, without changing the timestamp
@@ -1694,9 +1694,9 @@ function send(socket, seq, kind, position, quaternion, active = false, jawOpenin
 2. On each socket send a neutral `take` with position, unit quaternion in xyzw order,
    active false and jawOpeningMm null. Wait for an `anchored` response. The socket
    assigns the hand and unique source, and requests [direct mode](#direct-hand-samples).
-3. Send `sample` with the same fields. Each reply contains just `seq` and handling
+3. Send `sample` with the same fields. Each version 1 reply contains just `seq` and handling
    `status`. A `steered` receipt means dispatch, not motion or material change.
-   No image, anchor or case state returns to a source. Keep reading replies.
+   Version 1 returns no image, anchor or case state. Keep reading replies.
 4. To reposition, send `end` without motion fields, wait for `ended`, move the
    input freely and take again. A newly connected source can transfer one hand
    by a successful neutral take. This retires the previous writer. Neither
@@ -1707,6 +1707,33 @@ function send(socket, seq, kind, position, quaternion, active = false, jawOpenin
    12 pending rows and one outstanding page receipt per hand during normal
    operation. Only one source owns a slot. Losing focus closes both connections.
    A hidden automation window is for diagnostic inputs only.
+
+Version 2 uses the same connection, clock, sequence and ownership rules. Use
+`v:2` throughout a take, including its end. The only extra fields are
+
+| Row | Optional fields |
+| --- | --- |
+| Neutral take | `speedMmPerSecond` (5 by default, or 15), `frame` (`"ras"` by default, or `"desk"`), `scale` (desk only, 1 through 5, default 3) |
+| Inactive sample | `action` (`"take"`, `"release"` or `"extract"`), from a deliberate key or pedal press only |
+
+A successful version 2 take returns `{seq,status:"anchored",anchor:{position,quaternion},view:{position,target,up}}`.
+These are the drawn tool and camera in RAS+ mm, with xyzw rotation and a
+unitless up direction. Other replies contain only `seq` and `status`. A
+neutral take anchors the input. The separate take action attempts a grip.
+Neither can change tools.
+
+For desk input use board millimetres with x right, y away and z up. The page
+freezes screen right, screen up and the direction toward the viewer at the
+take. It divides the change in position by the scale once, rotates it into
+that basis and adds the anchor. Relative rotations use those same axes,
+without scaling. End before moving the camera and take again afterwards.
+
+To check the whole path after building, run
+`desktop/node_modules/.bin/electron desktop/electron/verify-hands.cjs PACKAGE NEW_OUTPUT`
+on a prepared start with the right instrument visible and room to retract.
+The hidden window measures the drawn displacement for a 30 mm rightward
+desk motion at 50 Hz, 3:1 and 15 mm/s. The error must be at most 0.5 mm.
+Keep the captures and receipt private.
 
 [Transport](../desktop/electron/sandbox-hand-sources.cjs) ·
 [Page bridge](../desktop/electron/sandbox-hand-stream.cjs) ·
@@ -1741,6 +1768,9 @@ See [native sample tests](../tests/test_physics_pose_sample.py) and [manual inte
 
 With the hand pose recorder installed, add `--session --steps m --hand-stream FILE` to the
 hidden Sandbox harness. Supply ordered JSON Lines in the format above, omitting inputAt.
+For version 2 add `slot` and a stable per-connection `source` to each socket row.
+Use either acquisition `epochMs` or relative `tMs` throughout the file. Playback
+uses one shared origin and the same direct mapping as the sockets.
 The operator's `hands` command checks the entire file before starting playback. Only a take may
 select `jawMotionRevision` or `poseSampleRevision`. Omit either or give the number 1 or 2. A wrong value or field location
 refuses the file and names the row.

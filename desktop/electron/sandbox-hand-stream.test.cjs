@@ -1,10 +1,48 @@
 'use strict';
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
-const {play}=require('./sandbox-hand-stream.cjs');
+const {play,readHandFile}=require('./sandbox-hand-stream.cjs');
 const {trial}=require('./hand-trials.cjs');
 
 const initial={left:{position:[-1,0,4],quaternion:[1,0,0,0]},right:{position:[1,0,4],quaternion:[0,0,0,1]}};
+const jsonl = rows => rows.map(row=>JSON.stringify(row)).join('\n');
+const take = {v:2,source:'A',slot:'right',seq:1,kind:'take',epochMs:1000,...initial.right,
+  active:false,jawOpeningMm:null,frame:'desk',scale:3,speedMmPerSecond:15};
+const sample = {v:2,source:'A',slot:'right',seq:2,kind:'sample',epochMs:1020,...initial.right,
+  active:false,jawOpeningMm:null,action:'release'};
+
+test('v2 files share one acquisition origin and reject invalid controls before playback',()=>{
+  const {rows}=readHandFile(jsonl([take,{...take,slot:'left',epochMs:1005},sample]));
+  assert.deepEqual(rows.map(row=>row.tMs),[0,5,20]);
+  assert.ok(rows.every(row=>row.epochMs===undefined));
+  assert.deepEqual(readHandFile(jsonl(rows)).rows,rows);
+  for(const extra of [{epochMs:990},{seq:1},{v:1},{v:3},{tMs:20},{active:true},{frame:'desk'},
+      {mapping:'return'},{slot:'other'},{source:'B'},{inputAt:1000}]) {
+    assert.throws(()=>readHandFile(jsonl([take,{...sample,...extra}])),/hand/i);
+  }
+});
+
+test('the hidden player uses direct v2 input and ends an open desk take in its own version',async()=>{
+  global.window=Object.assign(new EventTarget(),{__sandboxSession:{recordHands(){}}});
+  const dispatched=[];
+  window.addEventListener('sandbox-hand-sample',({detail:row})=>{
+    dispatched.push(row);
+    const {slot,source,seq,v}=row;
+    const status={take:'anchored',sample:'control',end:'ended'}[row.kind];
+    window.dispatchEvent(new CustomEvent('sandbox-hand-receipt',{detail:{slot,source,seq,v,status}}));
+  });
+  try {
+    const {rows}=readHandFile(jsonl([take,sample]));
+    const result=await play(rows,false);
+    assert.equal(result.stopped,null);
+    assert.equal(dispatched[0].mapping,'direct');
+    assert.equal(dispatched[0].scale,3);
+    assert.equal(dispatched[1].action,'release');
+    assert.equal(dispatched[1].inputAt-dispatched[0].inputAt,20);
+    assert.deepEqual(dispatched.map(r=>[r.kind,r.seq,r.v]),[['take',1,2],['sample',2,2],['end',3,2]]);
+  } finally {delete global.window;}
+});
+
 test('repeatable two-hand trials include independent twists, reversals and acquisition gaps',()=>{
   const rows=trial('free',41,initial);
   assert.equal(rows.filter(r=>r.kind==='take').length,36);

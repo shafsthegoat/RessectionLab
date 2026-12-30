@@ -64,6 +64,8 @@ it through. Dated run and audit records describe the revision and inputs they ex
 ## Documentation by topic
 
 **Status, goals and planning**
+
+- [Hands in Sandbox plan](hands-in-sandbox-plan.md): camera-tracked hands and marked pens driving the Sandbox through the two-hand socket contract; phases, budgets and acceptance
 - [Current status](current-status.md): maintained entry point and evidence limits
 - [Patient to surgery: gates, shared contract and handoff](patient-to-surgery-gates.md) and [paused branch preservation notice](../DO-NOT-DELETE.md)
 - November 2026 studies include the [decision-system objective](decision-system-objective.md), [results](decision-system-progress.md) and [motor evidence proposal](decision-system-progress.md#motor-evidence-and-encounter-proposal)

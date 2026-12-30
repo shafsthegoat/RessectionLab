@@ -3,14 +3,19 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 // Only this opt-in preload translates local acquisition clocks. The renderer
-// has no new callable API. Return the handling status, never the anchor pose.
+// has no new callable API. Only an anchored v2 take can return a pose and view.
 if (typeof process !== 'undefined' && process.argv?.includes('--rl-hand-sources')) {
   ipcRenderer.on('research:hand-sample', (_event, id, row) => {
     const {epochMs,...sample} = row;
-    let status = 'no-receipt';
+    let reply = 'no-receipt';
     const answer = ({detail}) => {
-      if (detail?.source === row.source && detail.slot === row.slot && detail.seq === row.seq)
-        status = detail.status;
+      if (detail?.source !== row.source || detail.slot !== row.slot || detail.seq !== row.seq) return;
+      const {status,position,quaternion,view} = detail;
+      reply = status;
+      if (row.v === 2 && row.kind === 'take' && status === 'anchored') {
+        reply = {status, anchor:{position,quaternion},
+          view:{position:view?.position, target:view?.target, up:view?.up}};
+      }
     };
     window.addEventListener('sandbox-hand-receipt', answer);
     try {
@@ -18,7 +23,7 @@ if (typeof process !== 'undefined' && process.argv?.includes('--rl-hand-sources'
         {detail:{...sample,inputAt:epochMs-performance.timeOrigin}}));
     } finally {
       window.removeEventListener('sandbox-hand-receipt', answer);
-      ipcRenderer.send('research:hand-receipt', id, status);
+      ipcRenderer.send('research:hand-receipt', id, reply);
     }
   });
 }

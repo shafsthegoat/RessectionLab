@@ -1,4 +1,5 @@
-import {HandStream, gapMs, validSample, type HandSample} from './hand-stream';
+import {HandStream, directTake, gapMs, validSample, type HandSample} from './hand-stream';
+import {validCameraState} from './viewer/workspaceSettings';
 import {useEffect, useRef, useState} from 'react';
 import {bindSteeringInterrupts, completedDragIsCurrent, defaultPivot, firstSampleAt, heldDirections, heldVelocity, isApplyKey, leash, microscopeBasis, millimetresPerPixel, planarEndpointIsCurrent, steerGap, steerIntent, steerKeys, steerLimits, steerTarget} from './live-manipulation';
 import type {CompletedDrag, PlanarEndpointBinding} from './live-manipulation';
@@ -45,6 +46,15 @@ const poseOf = (slot: {position: number[]; quaternion: number[]}): SurgicalPose 
   ({position: [...slot.position] as SurgicalPose['position'], quaternion: [...slot.quaternion] as SurgicalPose['quaternion']});
 const hasShift = (keys: ReadonlySet<string>) => keys.has('ShiftLeft') || keys.has('ShiftRight');
 const fineKey = (code: string) => code === 'AltLeft' || code === 'AltRight';
+
+function handView(projectionJson?: string) {
+  if (!projectionJson) return;
+  let camera;
+  try { camera = JSON.parse(projectionJson); } catch { return; }
+  if (!validCameraState(camera)) return;
+  const {position,target,up} = camera;
+  return {position,target,up};
+}
 
 function microscope(projectionJson: string | undefined, tip: number[]) {
   if (!projectionJson) return null;
@@ -870,9 +880,10 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
       const receipt = (status: string, extra = {}) => sampleReceipt(row,status,extra);
       const stream = s.stream;
       if (seq <= (s.sequences.get(source) ?? 0) || inputAt > now+1 || (stream && inputAt < stream.at)) return receipt('out-of-order');
-      if ((stream?.direct || row.mapping === 'direct') && inputAt < s.streamAt) return receipt('out-of-order');
+      if ((stream?.direct || directTake(row)) && inputAt < s.streamAt) return receipt('out-of-order');
       s.sequences.set(source,seq);
       if (row.kind !== 'take' && source !== stream?.take.source) return receipt('not-owner');
+      if (row.kind !== 'take' && row.v !== stream?.take.v) return receipt('invalid');
       if (row.kind === 'end') {
         s.streamAt = inputAt;
         interruptStream(s,inputAt);
@@ -897,6 +908,11 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
       };
       if (row.kind === 'take') {
         if (!displayed?.inserted || !displayed.visible || displayed.instrument !== toolOf(slot)) return receipt('not-visible');
+        const view = row.v === 2 ? handView(viewport?.dataset.steerProjection) : undefined;
+        if (row.v === 2 && !view) {
+          if (stream?.take.source === source) interruptStream(s,inputAt);
+          return receipt('unavailable');
+        }
         s.inputAt = inputAt;
         stop(s);
         s.owner = null;
@@ -905,13 +921,13 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
         signalActivity();
         const anchor = poseOf(displayed);
         s.streamAt = inputAt;
-        s.stream = new HandStream(row,anchor);
+        s.stream = new HandStream(row,anchor,view);
         watchdog(s.stream);
         window.dispatchEvent(new CustomEvent('sandbox-hand-anchor',{detail:{source,slot,seq,inputAt,...poseOf(anchor)}}));
-        return receipt('anchored',anchor);
+        return receipt('anchored',view ? {...anchor,v:2,view} : anchor);
       }
       if (!stream) return receipt('not-owner');
-      if (stream.direct && row.action !== undefined) return receipt('invalid');
+      if (row.v === 1 && stream.direct && row.action !== undefined) return receipt('invalid');
       s.streamAt = inputAt;
       const target = stream.next(row,here);
       if (!target) { interruptStream(s,inputAt); return receipt('jump'); }

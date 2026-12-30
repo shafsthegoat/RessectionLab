@@ -473,3 +473,105 @@ test('direct retake discards the old origin and never revives an ended owner',as
     assert.equal(b.said('left').at(-1),'cancel');
   } finally {b.close();}
 });
+
+const deskTake = {v:2,...direct(100),frame:'desk'};
+// Looking down -R with +S up: the image axes and the viewer are +A, +S, +R.
+const sideView = {position:[111,12,13],target:[11,12,13],up:[1,0,1]};
+
+test('50 Hz desk samples move the requested right tool 10 mm across the frozen image',async t=>{
+  const {b,send}=await open();
+  try {
+    const field=document.querySelector('[data-steer-projection]'), original=field.dataset.steerProjection;
+    field.dataset.steerProjection=JSON.stringify({...sideView,heightPx:600,verticalFovDeg:30});
+    const anchor={...b.c().view.slots.right,visible:true,position:[7,8,9]};
+    document.dispatchEvent(new CustomEvent('anatomy-frame',{detail:{engineFrame:{slots:{right:anchor}}}}));
+    const start=performance.now();
+    let ms=0;
+    t.mock.method(performance,'now',()=>start+ms);
+    const receipt=send('right',null,{...deskTake,scale:3,speedMmPerSecond:15,tMs:0});
+    assert.equal(receipt.status,'anchored');
+    assert.deepEqual(receipt.position,anchor.position);
+    assert.deepEqual(receipt.quaternion,anchor.quaternion);
+    assert.deepEqual(receipt.view,sideView);
+    field.dataset.steerProjection=original;
+    for(ms=20;ms<=1000;ms+=20) {
+      const r=send('right',100+30*ms/1000,{v:2,tMs:ms});
+      assert.equal(r.status,'steered');
+      assert.equal(r.view,undefined);
+    }
+    const moves=b.goals('right','move');
+    assert.equal(moves.length,50);
+    for(const [i,goal] of moves.entries()) {
+      assert.equal(goal.speedMmPerSecond,15);
+      const [x,y,z]=goal.pose.position;
+      assert.ok(Math.hypot(x-7,y-8-(i+1)/5,z-9)<1e-8);
+    }
+    // An orbit only changes the basis on a fresh take. RAS stays 1:1.
+    assert.equal(send('right',null,{...deskTake,scale:2.5}).status,'anchored');
+    assert.deepEqual(send('right',102.5,{v:2}).target.position,[8,8,9]);
+    assert.equal(send('right',null,{v:2,...direct(10)}).status,'anchored');
+    assert.deepEqual(send('right',12,{v:2}).target.position,[9,8,9]);
+    assert.equal(b.goals('right','move').at(-1).speedMmPerSecond,5);
+  } finally {b.close();}
+});
+
+test('desk depth points toward the viewer and turns rotate about the mapped axes without scaling',async()=>{
+  const {b,send}=await open();
+  try {
+    document.querySelector('[data-steer-projection]').dataset.steerProjection=JSON.stringify(sideView);
+    const k=Math.SQRT1_2, s=k*Math.sin(Math.PI/36), c=k*Math.cos(Math.PI/36);
+    const anchor={...b.c().view.slots.right,visible:true,quaternion:[0,0,k,k]};
+    document.dispatchEvent(new CustomEvent('anatomy-frame',{detail:{engineFrame:{slots:{right:anchor}}}}));
+    assert.equal(send('right',null,{...deskTake,quaternion:[k,0,0,k]}).status,'anchored');
+    // A ten degree desk-Z turn from a non-identity pen pose turns the tool around RAS X.
+    const r=send('right',0,{v:2,position:[101,2,3],quaternion:[c,s,s,c]});
+    assert.ok(r.target.position.every((v,i)=>Math.abs(v-[1,1/3,2/3][i])<1e-8));
+    assert.ok(r.target.quaternion.every((v,i)=>Math.abs(v-[s,-s,c,c][i])<1e-8));
+    assert.equal(b.goals('right','move').at(-1).parameters.poseSampleAxes,3);
+    // A scaled-down jump still ends the source at the raw acquisition boundary.
+    assert.equal(send('right',106,{v:2,position:[106,2,3],quaternion:[c,s,s,c]}).status,'jump');
+    assert.equal(send('right',102,{v:2}).status,'not-owner');
+  } finally {b.close();}
+});
+
+test('v2 takes validate the view, version, frame, registration and speed before granting control',async()=>{
+  const {b,send}=await open();
+  try {
+    for(const bad of [{frame:null},{frame:'unknown'},{frame:'ras',scale:1},{scale:0},{scale:5.01},{scale:'3'},
+      {speedMmPerSecond:null},{speedMmPerSecond:10},{mapping:'return'},{position:undefined},{action:'take'},{v:1}])
+      assert.equal(send('left',null,{...deskTake,...bad}).status,'invalid');
+    const field=document.querySelector('[data-steer-projection]'), original=field.dataset.steerProjection;
+    for(const invalid of [undefined,'{',JSON.stringify({...sideView,up:[1,0,0]})]){
+      field.dataset.steerProjection=invalid;
+      assert.equal(send('left',null,deskTake).status,'unavailable');
+    }
+    const old=send('left',null,direct());
+    assert.equal(old.status,'anchored');
+    assert.equal(old.view,undefined);
+    assert.equal(send('left',0,{v:2,action:'take'}).status,'invalid');
+    field.dataset.steerProjection=original;
+    assert.equal(send('left',null,{...deskTake,mapping:undefined}).status,'anchored');
+    for(const bad of [{v:1},{v:1,kind:'end'},{frame:'ras'},{scale:2},{speedMmPerSecond:5},{action:'other'},{action:'release',active:true}])
+      assert.equal(send('left',100,{v:2,...bad}).status,'invalid');
+    assert.equal(send('left',101,{v:2}).status,'steered');
+    assert.equal(send('left',0,{v:2,kind:'end'}).status,'ended');
+  } finally {b.close();}
+});
+
+test('v2 actions reach the same one-shot controls as G and X, only on inactive samples',async()=>{
+  for(const action of ['release','extract']) {
+    const {b,send}=await open();
+    try {
+      send('right',null,deskTake);
+      assert.equal(send('right',100,{v:2,action:'take',active:true}).status,'invalid');
+      assert.equal(send('right',100,{v:2,action:'take'}).status,'control');
+      await b.settle();
+      b.pose({right:{held:true,grip:true}});b.end('right','grasp');b.pose();await b.settle();
+      assert.equal(send('right',100,{v:2,action}).status,'control');
+      await b.settle();
+      b.pose({right:{held:false,grip:false}});b.end('right',action);b.pose();await b.settle();
+      assert.equal(send('right',100,{v:2,action}).status,'ineligible');
+      assert.deepEqual(b.said('right'),['grasp',action]);
+    } finally {b.close();}
+  }
+});
