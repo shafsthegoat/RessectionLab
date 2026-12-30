@@ -423,6 +423,17 @@ The slowest ten-second window models a 25 ms release schedule with backlog
 starting empty at the first selected tick. A short interval may have no
 complete window. These unpaced measurements exclude display and input lag.
 
+For a wall-clock check, capture both receipts with
+[`--replay --pace`](../../scripts/native_tick_trace.py). Use the app's
+worker count on each build (`--workers 6` on a Mac with six performance
+cores). Tick one starts immediately. The driver releases successive ticks
+25 ms apart on a 40 Hz recording, runs overdue ticks back to back and
+timestamps each completion after taking its publication. The paired report's
+`observedFullReplay10s` counts completions over all full ten-second windows
+of the **entire** run, including stalls and catch-up. It includes the cost of
+replay bookkeeping. For the native target, check 39.6–40.4 Hz and a tick p95
+of at most 25 ms. This does not measure desktop interaction or rendering.
+
 The [soft tissue tests](../../tests/test_physics_soft.py) compare the
 per-tick archive, contact forces, iteration counts and residuals as the
 load crosses a slit. They also check all pressure set changes and CG

@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from scripts import native_replay_budget as budget
+from scripts import native_tick_trace as trace
 
 
 def tick(number, ms, situation='none/still', *, edited=False, installed=False):
@@ -48,6 +49,38 @@ def contact_report(build, durations):
         row['soft'] = [dict(region, region=name) for name in ('brain', 'dura')]
         rows.append(row)
     return dict(report('held', rows), build=build)
+
+
+def test_release_clock_carries_backlog_and_preserves_all_ticks(monkeypatch):
+    waits = []
+    now = iter([10., 10.05, 10.055, 10.060])
+    monkeypatch.setattr(trace.time, 'perf_counter', lambda: next(now))
+    monkeypatch.setattr(trace.time, 'sleep', waits.append)
+    for revision in range(4):
+        trace.wait_for_tick(10., revision, 40.)
+    assert waits == pytest.approx([.015])
+
+
+def test_compare_measures_real_completions_over_entire_paced_run(tmp_path):
+    example = contact_report('base', [10.] * 802)
+    example['paced'] = True
+    for i, row in enumerate(example['perTick']):
+        row['completedMs'] = 25. * i + 10.
+    baseline = write(tmp_path / 'before.json.gz', example)
+    # A two-tick stall crosses the 10 s boundary, followed by a catch-up burst.
+    for j in (399, 400):
+        example['perTick'][j]['completedMs'] = 10010. + j - 399
+    candidate = write(tmp_path / 'after.json.gz', dict(example, build='new'))
+    output = budget.compare(baseline, candidate, (1, 10))
+    assert output['baseline']['observedFullReplay10s'] == {'elapsedMs': 20035., 'minHz': 40., 'maxHz': 40.}
+    assert output['candidate']['observedFullReplay10s'] == {'elapsedMs': 20035., 'minHz': 39.9, 'maxHz': 40.1}
+    assert output['candidate']['modeledWorstAny10sTicksPerSecond'] is None
+    with pytest.raises(ValueError, match='different pacing'):
+        budget.compare(baseline, write(tmp_path / 'unpaced.json', contact_report('new', [5.])))
+    with pytest.raises(ValueError, match='paced receipts'):
+        budget.analyze([candidate])
+    with pytest.raises(ValueError, match='completion times'):
+        budget.observed_windows([{'completedMs': 15.}, {'completedMs': 20.}])
 
 
 def test_compare_overlapping_solves_uses_wall_time_and_inclusive_ticks(tmp_path):

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Attribute the 25 ms tick budget in exact, unpaced native replay receipts."""
+"""Attribute the 25 ms tick budget and compare exact native replay receipts."""
 
 from __future__ import annotations
 
@@ -74,7 +74,10 @@ def worst_paced_rate(samples):
 
 def worst_sliding_rate(samples):
     """Include stalls between completions. A minimum occurs initially or as a tick leaves the window."""
-    ends = paced_completions(samples)
+    return minimum_rate(paced_completions(samples))
+
+
+def minimum_rate(ends):
     if not ends or ends[-1] < WINDOW_MS:
         return None
     worst = bisect_right(ends, WINDOW_MS)
@@ -83,6 +86,23 @@ def worst_sliding_rate(samples):
             break
         worst = min(worst, bisect_right(ends, start + WINDOW_MS) - (index + 1))
     return worst / (WINDOW_MS / 1000)
+
+
+def observed_windows(rows):
+    """Extrema over all complete (start, start + 10 s] windows in the wall clock trace."""
+    ends = [amount(r['completedMs']) for r in rows]
+    for i, end in enumerate(ends):
+        if end < i * BUDGET_MS or (i and end <= ends[i - 1]):
+            raise ValueError('completion times must increase and respect tick release times')
+    # A maximum occurs as a tick enters the window, or at the first window.
+    best = None
+    if ends[-1] >= WINDOW_MS:
+        best = bisect_right(ends, WINDOW_MS)
+        for i, end in enumerate(ends):
+            if end >= WINDOW_MS:
+                best = max(best, i + 1 - bisect_right(ends, end - WINDOW_MS))
+        best /= WINDOW_MS / 1000
+    return {'elapsedMs': ends[-1], 'minHz': minimum_rate(ends), 'maxHz': best}
 
 
 def remainder(parent, children):
@@ -179,6 +199,8 @@ def compare(before, after, ticks=None):
     candidate, (_, other_workers, other_permute) = receipt(after)
     if (workers, permute) != (other_workers, other_permute):
         raise ValueError('different workers or task orders')
+    if flag(baseline.get('paced', False)) != flag(candidate.get('paced', False)):
+        raise ValueError('different pacing')
     for key in ('recording', 'expectedDigest', 'failureRevision', 'sheetRevision', 'couplingRevision'):
         if baseline.get(key) != candidate.get(key):
             raise ValueError(f'different {key}')
@@ -215,6 +237,7 @@ def compare(before, after, ticks=None):
             raise ValueError('tickMs must be positive')
         return {
             'build': report['build'], 'loadAverage': report.get('loadAverage'),
+            **({'observedFullReplay10s': observed_windows(report['perTick'])} if report.get('paced') else {}),
             'meanMs': math.fsum(elapsed) / len(rows),
             'p95Ms': p95(elapsed), 'maxMs': max(elapsed),
             'overBudgetTicks': sum(t > BUDGET_MS for t in elapsed),
@@ -299,6 +322,8 @@ def analyze(paths):
     for path in paths:
         try:
             report, configuration = receipt(path)
+            if report.get('paced'):
+                raise ValueError('use --against for paced receipts')
             if settings is not None and configuration != settings:
                 raise ValueError('mixed native builds, worker counts or task order')
             settings = configuration

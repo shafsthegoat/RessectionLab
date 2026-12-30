@@ -3,7 +3,7 @@
 
   native_tick_trace.py PACKAGE --out OUT.json [--scenario idle|cut] [--ticks 80] [--top 40]
   native_tick_trace.py PACKAGE --out OUT.json --native [--seconds 6] [--release]
-  native_tick_trace.py RECORDING --out OUT.json --replay [--workers 4] [--permute] [--restore-at T] [--repeat 5]
+  native_tick_trace.py RECORDING --out OUT.json --replay [--pace] [--workers 4] [--permute] [--restore-at T] [--repeat 5]
 
 The gate (docs/current-status.md, Sandbox): zero Python calls and callbacks inside the complete physics tick on
 every participating thread; a Python caller waiting on one native call is allowed. Sampling is not evidence, so
@@ -38,6 +38,8 @@ CG, rounds, iterations, elements, pieces, nodes, active contacts, whether the re
 1 unless the replay ends on the recorded final digest. ``--workers``/``--permute`` set the solver's execution options
 (never state); ``--restore-at T`` snapshots the world after tick T and continues the log in a fresh world restored
 from that snapshot; ``--repeat N`` replays N times and reports the per-statistic medians.
+``--pace`` releases recorded commands and ticks at the recording's clock rate and measures wall time
+through publication. Overruns carry forward. This includes replay bookkeeping and excludes the UI.
 ``--contact-history FIRST LAST`` includes every contact round and CG residual for that inclusive tick range.
 The trace includes the active rows after each round, changes in sample occupancy per tick, and PCG coefficients
 by component (alpha and incoming beta) for estimating extremal Ritz values. Use a separate run for timings.
@@ -71,6 +73,7 @@ import statistics
 import sys
 import tempfile
 import threading
+import time
 from collections import Counter
 from pathlib import Path
 
@@ -215,7 +218,6 @@ def run_native(package, seconds, release=False):
     thread with no Python thread state: its OS id is reported with whether any Python thread has it and the Python calls
     counted on it, beside the publisher's and the mailbox threads' counts and the runner's own ``pythonEntries``."""
     import os
-    import time
     os.environ['RESECTIONLAB_NATIVE_TICK_TRACE'] = '1'
     from resectionlab import physics_world
     from resectionlab.desktop_bridge import BridgeSession, _Request
@@ -540,9 +542,16 @@ def gauss_audit(soft, region):
                 anchor=int(pieces['anchor'][i]), gauss=int(j), restRasMm=(origin + edges @ ((1. + xi)/2.)).tolist())
 
 
+def wait_for_tick(origin, revision, rate):
+    """Release tick one immediately. A late tick never shifts the next deadline."""
+    delay = revision / rate - (time.perf_counter() - origin)
+    if delay > 0:
+        time.sleep(delay)
+
+
 def replay_once(recording, workers=4, permute=False, restore_at=None, detail=True, override=None, audit=False,
-                metadata=None, contact_history=None, audit_inversions=False):
-    """One unpaced replay of a recorded native episode; returns (ticks, final digest, recorded digest, final archive)."""
+                metadata=None, contact_history=None, audit_inversions=False, pace=False):
+    """Replay one recorded episode and return (ticks, final digest, recorded digest, final archive)."""
     import pickle
     from resectionlab import physics_world
     native = physics_world.module()
@@ -579,6 +588,8 @@ def replay_once(recording, workers=4, permute=False, restore_at=None, detail=Tru
             scene = changed_scene
         world = fresh(baseline)
     if metadata is not None:
+        if pace:
+            metadata['paced'] = True
         metadata['rateHz'] = rate
         metadata['solverRevision'] = world.soft.parameters['solverRevision'] if world.soft is not None else None
         metadata['failureRevision'] = world.soft.parameters.get('failureRevision', 1) if world.soft is not None else None
@@ -590,7 +601,10 @@ def replay_once(recording, workers=4, permute=False, restore_at=None, detail=Tru
     publication = native.Publication()
     regions = list(world.soft.regions) if world.soft is not None else []
     ticks, stopped, full, last_goal = [], False, True, None
+    origin = time.perf_counter() if pace else None
     for revision in range(int(meta['revision']) + 1):
+        if pace and revision < int(meta['revision']):
+            wait_for_tick(origin, revision, rate)
         for seq, command in by_revision.get(revision, ()):
             name = command['command']
             if name == 'setGoal':
@@ -621,6 +635,8 @@ def replay_once(recording, workers=4, permute=False, restore_at=None, detail=Tru
             previous_masks = dict(zip(*world.grid.edited()))
         result, ms = world.tick_timed(publication, revision + 1, full)
         publication.take()
+        if pace:
+            completed = (time.perf_counter() - origin) * 1000.
         full = False
         # The phase: ``cut`` while the session drives a tool (a goal applied within the last second), else ``idle``.
         if any(command['command'] == 'setGoal' for _, command in by_revision.get(revision, ())):
@@ -628,6 +644,8 @@ def replay_once(recording, workers=4, permute=False, restore_at=None, detail=Tru
         cutting = last_goal is not None and revision - last_goal < rate
         row = {'tick': revision + 1, 'phase': 'cut' if cutting else 'idle', 'ms': ms,
                'removed': sum(int(o.get('removedSubSamples') or 0) for o in result.get('outcomes', ()))}
+        if pace:
+            row['completedMs'] = completed
         if trace and world.grid is not None:
             # A cut on this tick can expose new contact samples for the next.
             cells, masks = world.grid.edited()
@@ -756,7 +774,7 @@ def summarize_replay(ticks):
 
 
 def run_replay(recording, workers, permute, restore_at, repeat, rebaseline=None, override=None, audit=False,
-               contact_history=None, audit_inversions=False):
+               contact_history=None, audit_inversions=False, pace=False):
     from resectionlab import physics_world
     build = (physics_world.receipt() or {}).get('binarySha256')
     runs = []
@@ -765,7 +783,7 @@ def run_replay(recording, workers, permute, restore_at, repeat, rebaseline=None,
     for _ in range(max(1, repeat)):
         ticks, digest, recorded, final = replay_once(recording, workers, permute, restore_at, override=override,
                                                      audit=audit, metadata=metadata, contact_history=contact_history,
-                                                     audit_inversions=audit_inversions)
+                                                     audit_inversions=audit_inversions, pace=pace)
         sections = archive_sections(final)
         ok, differing, extra = compare_sections(sections_expected, sections)
         runs.append({'ticks': ticks, 'digest': digest, 'summary': summarize_replay(ticks), 'sections': sections,
@@ -872,7 +890,9 @@ def main(argv=None):
                         help='--native: let go with the right hand after resume and require a subsequent tick')
     parser.add_argument('--seconds', type=float, default=6., help='--native: how long the episode runs')
     parser.add_argument('--replay', action='store_true',
-                        help='replay a recorded native episode (the positional argument is its directory) unpaced')
+                        help='replay a recorded native episode (the positional argument is its directory)')
+    parser.add_argument('--pace', action='store_true',
+                        help='--replay: release ticks on the recording clock and time completions through publication')
     parser.add_argument('--workers', type=int, default=4, help='--replay: soft solver workers (execution only)')
     parser.add_argument('--permute', action='store_true', help='--replay: reversed task order (execution only)')
     parser.add_argument('--restore-at', type=int, default=None,
@@ -897,6 +917,9 @@ def main(argv=None):
             action.choices = (*action.choices, 'atomic-4', 'atomic-5', 'atomic-6', 'atomic-7', 'coupling-2',
                               'coupling-1-atomic-5', 'coupling-2-atomic-5', 'coupling-3-atomic-5')
     args = parser.parse_args(argv)
+    if args.pace and (not args.replay or args.repeat != 1 or args.restore_at is not None or args.contact_history
+                      or args.audit_penetration or args.audit_inversions or args.law_override or args.rebaseline):
+        parser.error('--pace requires one unmodified --replay without audits, contact tracing or restore')
     if args.audit_inversions and not args.replay:
         parser.error('--audit-inversions requires --replay')
     if args.contact_history and (not args.replay or not 1 <= args.contact_history[0] <= args.contact_history[1]):
@@ -905,7 +928,7 @@ def main(argv=None):
         parser.error('--release requires --native without --replay')
     if args.replay:
         report = run_replay(args.package, args.workers, args.permute, args.restore_at, args.repeat, args.rebaseline, args.law_override,
-                            args.audit_penetration, args.contact_history, args.audit_inversions)
+                            args.audit_penetration, args.contact_history, args.audit_inversions, args.pace)
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(json.dumps(report, indent=1))
         print(json.dumps({k: report[k] for k in ('matches', 'lawOverride', 'determinism', 'exactDigest', 'differingSections', 'extraSections',
