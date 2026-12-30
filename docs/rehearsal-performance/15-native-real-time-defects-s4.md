@@ -458,6 +458,7 @@ select the earlier computations independently.
 | `soft-serial-gaps` | Interpolate each row's normal displacement serially. Pressure decisions, line-search reductions and reaction sums always use the original order. |
 | `soft-all-components` | Visit every disconnected component even after its own conjugate gradient recurrence stops. Paired and rigid projections always keep the joint solve. |
 | `soft-single-blocks` | Schedule each group of balanced sparse rows separately. |
+| `soft-separate-history` | Apply each warm start correction and then compute the next dot product in a separate pass. Both paths use two passes of modified Gram-Schmidt and the same ordered 256-node partial sums. |
 | `soft-dense-projection` | Multiply all entries of the trilinear interpolation matrix, including exact zeros, in the coarse element projection. |
 | `soft-column-solve` | Read Cholesky columns directly during back substitution. The fast path mirrors large terminal factors into the unused upper triangle and skips trailing structural zeros when that leaves the result unchanged. |
 | `soft-full-contact-assembly` | Restore all contact blocks and assemble the full coarse hierarchy on every pressure round. |

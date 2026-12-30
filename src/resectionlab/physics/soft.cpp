@@ -472,6 +472,7 @@ Soft::Soft(std::shared_ptr<const Scene> scene, const MaterialGrid* grid)
         impl_->fullRebuild = names.find(",soft-full-rebuild,") != std::string::npos;
         impl_->serialCoarseProducts = names.find(",soft-serial-coarse-products,") != std::string::npos;
         impl_->separatePasses = names.find(",soft-cycle-passes,") != std::string::npos;
+        impl_->separateHistory = names.find(",soft-separate-history,") != std::string::npos;
         impl_->scalarKernels = names.find(",soft-scalar-kernels,") != std::string::npos;
         impl_->serialGaps = names.find(",soft-serial-gaps,") != std::string::npos;
         impl_->serialRanks = names.find(",soft-serial-ranks,") != std::string::npos;

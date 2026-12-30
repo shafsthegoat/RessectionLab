@@ -708,23 +708,42 @@ struct Solver::Impl {
         });
     }
 
+    static double dot_chunk(const double* a, const double* b, std::size_t N, std::size_t t) {
+        const auto end = 3 * std::min(N, (t + 1) * NODE_CHUNK);
+        double s = 0.;
+        for (std::size_t i = 3 * t * NODE_CHUNK; i < end; ++i) s += a[i] * b[i];
+        return s;
+    }
+
     // Deterministic dot product: per-chunk partials summed in chunk order.
     double dot(const std::vector<double>& a, const std::vector<double>& b, std::size_t N, Pool& pool) {
         const std::size_t T = ntasks(N, NODE_CHUNK);
-        part.assign(T, 0.);
-        const auto chunk = [&](std::size_t t) {
-            double s = 0.;
-            const std::size_t end = 3 * std::min(N, (t + 1) * NODE_CHUNK);
-            for (std::size_t i = 3 * t * NODE_CHUNK; i < end; ++i) s += a[i] * b[i];
-            part[t] = s;
-        };
+        part.resize(T);
+        const auto chunk = [&](std::size_t t) { part[t] = dot_chunk(a.data(), b.data(), N, t); };
         if (N < PARALLEL_NODES)
             for (std::size_t t = 0; t < T; ++t) chunk(t);
         else
             pool.run(T, chunk);
-        double s = 0.;
-        for (double v : part) s += v;
-        return s;
+        return std::accumulate(part.begin(), part.end(), 0.);
+    }
+
+    // Fuse one modified Gram-Schmidt update with the next coefficient.
+    // Every w entry and every 256-node partial keeps its original order.
+    void orthogonalize(const std::vector<std::vector<double>>& Q, const std::vector<std::vector<double>>& AQ,
+                       std::vector<double>& w, std::size_t N, Pool& pool) {
+        double c = dot(AQ[0], w, N, pool);
+        const auto T = ntasks(N, NODE_CHUNK);
+        for (std::size_t step = 0; step < 2 * Q.size(); ++step) {
+            const auto* direction = Q[step % Q.size()].data();
+            const auto* next = step + 1 == 2 * Q.size() ? nullptr : AQ[(step + 1) % Q.size()].data();
+            pool.run(T, [&](std::size_t t) {
+                const auto end = 3 * std::min(N, (t + 1) * NODE_CHUNK);
+                const auto first = 3 * t * NODE_CHUNK;
+                for (std::size_t i = first; i < end; ++i) w[i] -= c * direction[i];
+                if (next) part[t] = dot_chunk(next, w.data(), N, t);
+            });
+            if (next) c = std::accumulate(part.begin(), part.end(), 0.);
+        }
     }
 
     // The first Chebyshev increment only needs this node's residual. On a
@@ -1894,6 +1913,8 @@ SolveReport Solver::solve(const std::vector<double>& b, std::vector<double>& x,
     const double t1 = now_ms();
     bool projected = false;
     if (!history.empty()) {
+        const bool together = !separate && !I.values.singleGramSchmidt && !I.values.separateHistory &&
+                              N >= PARALLEL_NODES && pool.workers() > 1;
         std::vector<std::vector<double>> Q, AQ;
         const auto add = [&](const std::vector<double>& v) {
             std::vector<double> w(D), aw(D);
@@ -1902,7 +1923,8 @@ SolveReport Solver::solve(const std::vector<double>& b, std::vector<double>& x,
             const double e0 = I.dot(w, aw, N, pool);
             if (!(e0 > 0.) || !std::isfinite(e0)) return;
             const bool single = I.values.singleGramSchmidt;
-            for (int pass = 0; pass < (single ? 1 : 2); ++pass)
+            if (together && !Q.empty()) I.orthogonalize(Q, AQ, w, N, pool);
+            else for (int pass = 0; pass < (single ? 1 : 2); ++pass)
                 for (std::size_t k = 0; k < Q.size(); ++k) {
                     const double c = I.dot(AQ[k], w, N, pool);
                     for (std::size_t i = 0; i < D; ++i) {
@@ -1929,17 +1951,33 @@ SolveReport Solver::solve(const std::vector<double>& b, std::vector<double>& x,
         if (!Q.empty()) {
             out.history = static_cast<std::int32_t>(Q.size());
             std::vector<double> y(Q.size());
-            for (std::size_t k = 0; k < Q.size(); ++k) y[k] = I.dot(Q[k], rb, N, pool);
-            for (std::size_t i = 0; i < D; ++i) {
-                if (!mask.empty() && mask[i] == 0.) continue;
-                double s = 0., ar = rb[i];
-                for (std::size_t k = 0; k < Q.size(); ++k) {
-                    s += y[k] * Q[k][i];
-                    ar -= y[k] * AQ[k][i];
-                }
-                x[i] = s;
-                r[i] = ar;
+            const auto T = ntasks(N, NODE_CHUNK);
+            if (together) {
+                I.part.resize(T * Q.size());
+                pool.run(I.part.size(), [&](std::size_t task) {
+                    I.part[task] = I.dot_chunk(Q[task / T].data(), rb.data(), N, task % T);
+                });
+                for (std::size_t k = 0; k < Q.size(); ++k)
+                    for (std::size_t t = 0; t < T; ++t) y[k] += I.part[k * T + t];
+            } else {
+                for (std::size_t k = 0; k < Q.size(); ++k) y[k] = I.dot(Q[k], rb, N, pool);
             }
+            const auto combine = [&](std::size_t first, std::size_t end) {
+                for (std::size_t i = first; i < end; ++i) {
+                    if (!mask.empty() && mask[i] == 0.) continue;
+                    double s = 0., ar = rb[i];
+                    for (std::size_t k = 0; k < Q.size(); ++k) {
+                        s += y[k] * Q[k][i];
+                        ar -= y[k] * AQ[k][i];
+                    }
+                    x[i] = s;
+                    r[i] = ar;
+                }
+            };
+            if (together) pool.run(T, [&](std::size_t t) {
+                combine(3 * t * NODE_CHUNK, 3 * std::min(N, (t + 1) * NODE_CHUNK));
+            });
+            else combine(0, D);
             projected = true;
         }
     }

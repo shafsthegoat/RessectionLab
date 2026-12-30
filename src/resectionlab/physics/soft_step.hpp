@@ -594,6 +594,7 @@
                 values.singleBlocks = singleBlocks;
                 values.allComponents = allComponents;
                 values.separatePasses = separatePasses;
+                values.separateHistory = separateHistory;
                 values.powerBounds = powerBounds;
                 values.singleGramSchmidt = singleGramSchmidt;
                 values.singleCycle = params.solverRevision == 2 && !ogden && !doubleCycle2;
