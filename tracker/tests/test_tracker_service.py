@@ -387,6 +387,7 @@ def test_withdrawn_second_hand_does_not_poison_recording(sockets, monkeypatch):
     from resectionlab_tracker.replay import read_rows
     monkeypatch.setattr(service, "epoch_ms", lambda: 1050)
     writer = Writers(sockets)
+    writer.round_trips = []
     writer.recording = recording = service.Recording(sockets)
     pose = dict(position=[0, 0, 0], quaternion=[0, 0, 0, 1], active=False,
                 jawOpeningMm=None, frame="desk", scale=3, speedMmPerSecond=15)
@@ -403,3 +404,4 @@ def test_withdrawn_second_hand_does_not_poison_recording(sockets, monkeypatch):
     recording.close()
     assert [r["slot"] for r in read_rows(recording.path)] == ["right", "right"]
     assert len(recording.path.with_suffix(".wire").read_text().splitlines()) == 3
+    assert len(writer.round_trips) == 3 and all(ms >= 0 for ms in writer.round_trips)

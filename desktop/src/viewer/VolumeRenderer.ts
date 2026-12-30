@@ -4533,6 +4533,7 @@ export class VolumeRenderer {
       picking:this.picking?.stats()??null,
       episodeFluidRevision:renderedView?.nativeWorldV1?renderedView.episodeDisplay?.fieldRevisions.fluid:undefined,
       episodeWall,episodeGeometryStale:episodeWaiting,engineFrame,
+      bothHandsEpochMs:this.trackedHands?.bothHandsEpochMs??null,
       // Keep the legacy settled-state marker intact. A newer geometry
       // demand may suppress it even when this drawn pair is complete.
       episodeContent:(admittedReady||drawnReady)&&main&&renderedView?.nativeWorldV1&&renderedView.episodeDisplay?

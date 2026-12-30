@@ -33,6 +33,9 @@ class Measurements:
         row = dict(epochMs=at, processedMs=time.time_ns()/1e6, inferenceMs=inference_ms,
                    cpuS=time.process_time(), peakMiB=peak/(1024**2 if sys.platform == "darwin" else 1024),
                    hands=len(hands), calibration=result["calibration"]["step"],
+                   recording=result.get("recording", False),
+                   handInferenceMs=result.get("handInferenceMs", {}),
+                   socketRoundTripMs=result.get("socketRoundTripMs", []),
                    positions={p["pen"]: p["position"] for p in tips.values()},
                    skewMs=stereo.get("skewMs"), triangulated=stereo.get("triangulated", []),
                    pinchMm={h["slot"]: dist(h["landmarks"][4], h["landmarks"][8]) for h in hands
@@ -100,7 +103,7 @@ def survey(rows, windows):
     return report
 
 
-def drift(rows):
+def drift(rows, start_ms=None):
     """The fixed second pen must be present for the full observation."""
     start = last = base = None
     peak = 0.
@@ -108,6 +111,10 @@ def drift(rows):
         if "B" not in r["triangulated"] or "B" not in r["positions"]:
             continue
         t = r["epochMs"]
+        if start_ms is not None and t < start_ms:
+            continue
+        if last is None and start_ms is not None and t - start_ms > 100:
+            break
         if last is not None and t-last > 100:
             break
         if start is None:
@@ -129,9 +136,14 @@ def main():
         guide(args.guide, args.file)
         return
     rows = [json.loads(line) for line in args.file.read_text().splitlines()]
-    report = dict(capture=summary(rows), fixedPen=drift(rows))
+    report = dict(capture=summary(rows))
+    start_ms = None
     if args.survey:
-        report["survey"] = survey(rows, [json.loads(line) for line in args.survey.read_text().splitlines()])
+        windows = [json.loads(line) for line in args.survey.read_text().splitlines()]
+        report["survey"] = survey(rows, windows)
+        # Exclude the owner's initial placement of B. Never search for a quieter interval.
+        start_ms = windows[0]["startMs"]
+    report["fixedPen"] = drift(rows, start_ms)
     print(json.dumps(report, allow_nan=False, indent=2))
 
 

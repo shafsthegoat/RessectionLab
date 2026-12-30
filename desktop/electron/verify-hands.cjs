@@ -25,6 +25,11 @@ process.env.RESSECTIONLAB_REQUIRE_WARM_OPEN = '1';
 process.env.RESSECTIONLAB_REHEARSAL_TIMING = '1';
 process.argv.push('--case',fs.realpathSync(pkg),'--sandbox','--automation-hidden','--hand-sources',directory);
 fs.mkdirSync(out);
+const steady = process.argv.includes('--steady');
+const meter = (steady || process.argv.includes('--measure')) && require('./measure-hands.cjs');
+const measurement = path.join(out,'meter');
+if (meter) meter.configure(measurement,fast?2:1);
+const drain = meter && meter.monitor(app,measurement,()=>main.sidecarPids());
 async function exercise(win) {
   const {Vector3} = await import('three');
   const wc = win.webContents, js = code => wc.executeJavaScript(code);
@@ -51,9 +56,14 @@ async function exercise(win) {
   assert.equal(await js('window.__resectionlabEpisode.log.started.engine'),'native');
   const hands=process.argv.includes('--hands');
   let tracker, frames, orbit;
+  if (steady) {
+    win.setContentSize(1440,900);
+    await until('innerWidth===1440 && innerHeight===900');
+    if (!hands) { await delay(30000); return; }
+  }
   if (hands) {
     await until(`!!document.querySelector('[aria-label="Hand tracking"]')`);
-    await capture('disconnected');
+    if (!steady) await capture('disconnected');
     tracker=net.connect(path.join(directory,'hands.sock'));
     await once(tracker,'connect');
     const controls=[];
@@ -68,7 +78,18 @@ async function exercise(win) {
         const finger=Math.floor((j-1)/4), joint=j?(j-1)%4+1:0;
         return [(i?1:-1)*(43+(j?(finger-2)*(4+joint):0)),joint*13-30,3];
       })}))};
-    frames=setInterval(()=>tracker.write(JSON.stringify({...frame,epochMs:Date.now()})+'\n'),33);
+    const began=performance.now();
+    frames=setInterval(()=>{
+      const offset=steady?15*Math.sin((performance.now()-began)/500):0;
+      const hands=frame.hands.map(h=>({...h,landmarks:h.landmarks.map(([x,y,z])=>[x+offset,y,z])}));
+      tracker.write(JSON.stringify({...frame,hands,epochMs:Date.now()})+'\n');
+    },33);
+    if (steady) {
+      await delay(30000);
+      clearInterval(frames);
+      tracker.end();
+      return;
+    }
     await until('document.querySelector(".hands-panel")?.innerText.includes("30.0 fps")');
     await send('Input.dispatchKeyEvent',{type:'keyDown',code:'KeyC',key:'c',windowsVirtualKeyCode:67});
     await delay(150);
@@ -111,6 +132,7 @@ async function exercise(win) {
       await js(`{document.querySelector('.hands-keys').open=false;document.querySelector('#case-evidence-panel').scrollTo(0,0);}`);
     }
   }
+  if (tracker && meter) await delay(5000);
   if (tracker) { await orbit(); clearInterval(frames); tracker.end(); }
   if (process.argv.includes('--layout-only')) return;
   // Retract to free space. Contact would invalidate a pure frame/scale measurement.
@@ -183,5 +205,12 @@ async function exercise(win) {
   assert(errorMm<=.5 && Math.abs(result.hz-50)<2);
 }
 app.once('browser-window-created',(_,win)=>win.webContents.once('did-finish-load',()=>
-  exercise(win).then(()=>{cleanup();app.exit(0);},fail)));
-require('./main.cjs');
+  exercise(win).then(async ()=>{
+    if (meter) {
+      await win.webContents.executeJavaScript("window.__resectionlabEndSession('Hands verification complete')");
+      await drain(win.webContents);
+      meter.reports(measurement);
+    }
+    cleanup();app.exit(0);
+  }).catch(fail)));
+const main = require('./main.cjs');

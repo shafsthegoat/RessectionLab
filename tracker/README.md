@@ -128,7 +128,8 @@ Single-camera observations never count as triangulated survey points.
 It records capture and processing times, process costs, hand counts, fused
 pinch distances and calibrated tip positions. No images are needed. With
 both simulated instruments withdrawn, place pen B in a fixed holder in view
-for a full 30 minutes. Use A for the survey. Mark nine surveyed points in a
+from the first Return prompt until at least 30 minutes later. The survey
+starts the drift clock at that first prompt, after placement. Use A for the survey. Mark nine surveyed points in a
 3 × 3 rectangle centred on the board, 100 mm apart across and 75 mm apart
 away, and use a measured spacer for a second height. The reference is the
 NEAR left outer corner in mm. Begin with A on the first point. Run in a
@@ -193,3 +194,103 @@ The script cannot determine whether the owner actually held still.
 
 A missing camera clip skips the [recorded input test](tests/test_recording.py)
 with the expected local path. Synthetic tests need no camera or patient data.
+
+## Sustained session and scores
+
+Use the prepared exposure only after checking the unpowered controls on the
+intact start. Use a trusted local package and new private folders on the
+[verified drive](../docs/local-storage-ledger.md). From the checkout, set
+`PACKAGE` to the exposure, `OUT` to the existing private tracker folder
+containing the model, and `RUN` to a new absolute path in
+`qc/hands-in-sandbox-20261230/phase5/`. Close other desktop instances first.
+This procedure uses the opt-in revision 2. Omit `--steering-2` from both
+desktop launches and `--steering-revision 2` from the tracker for revision 1.
+
+1. Collect a baseline without the tracker. Let the same start run in the
+   same-sized window with the same display settings and workload. Use
+   one uninterrupted episode. Quit normally, then prepare its report.
+
+   ```sh
+   mkdir "$RUN"
+   desktop/node_modules/.bin/electron desktop/electron/measure-hands.cjs \
+     --case "$PACKAGE" --hands --steering-2 --measure-dir "$RUN/base"
+   node desktop/electron/measure-hands.cjs --report "$RUN/base"
+   ```
+
+2. Start the tracker and desktop. Choose the phone in Hands, register the
+   desk, check both pens and choose the instruments. For stereo, supply the
+   [second camera and format](#stereo-calibration-and-measurement) as well.
+
+   ```sh
+   SOCKETS="/tmp/rl-hands-$$"
+   tracker/.venv/bin/rl-tracker --sockets "$SOCKETS" --output "$OUT" \
+     --model "$OUT/hand_landmarker.task" --steering-revision 2 \
+     --measurements "$RUN/camera.jsonl" > "$RUN/tracker.log" 2>&1 &
+   TRACKER=$!
+   desktop/node_modules/.bin/electron desktop/electron/measure-hands.cjs \
+     --case "$PACKAGE" --hands --steering-2 --hand-sources "$SOCKETS" \
+     --measure-dir "$RUN/live"
+   kill "$TRACKER"
+   wait "$TRACKER"
+   node desktop/electron/measure-hands.cjs --report "$RUN/live"
+   ```
+
+3. During that second launch, film the desk and screen together using an
+   independent camera with known frame times. Frame the pen, a fixed scale
+   and the drawn tip. Keep identifiers and unrelated windows out of shot.
+   Save the film locally alongside the logs. Press Record in Hands and
+   operate continuously for over 30 minutes. Stop recording and quit
+   without resetting. Keep the clip and its matching `.wire` file from
+   `$OUT/recordings/`. Recordings contain tool inputs. The external film is
+   separate. For optical latency, time each physical motion onset to its
+   first visible response using the film timestamps. Keep all trials and
+   report unmatched movements. Supply the measured median and p95 in ms
+   as `--optical-median-ms` and `--optical-ms` only when available.
+
+4. Each report command prints one `run.json` path per finished episode.
+   Set `BASE` and `TAKE` to their respective **parent directories**. Never
+   score downloaded or untrusted recordings. The simulator scene is a
+   private Python pickle.
+
+   ```sh
+   .venv/bin/python scripts/hands_session_scores.py "$TAKE" --out "$RUN/scores.json"
+   tracker/.venv/bin/python -m resectionlab_tracker.budget \
+     --camera "$RUN/camera.jsonl" --session "$TAKE/run.json" \
+     --baseline "$BASE/run.json" > "$RUN/budget.json"
+   ```
+
+The [scorer](../scripts/hands_session_scores.py) replays the native command
+log including the final boundary and checks the scene and final state digests.
+It counts actual inserted tip motion in mm and idle seconds per hand at or
+below 0.5 mm/s, including parked tools and still holds. It reports peak and
+summed contact loads in N and the time integral in N·s. Non-tumour net loss
+includes access tissue and is a proxy for unintended removal. Inspect the
+per-label inventory and unresolved exits. The vessel ledger models only
+vessel bleeding. A zero change without a wound leaves overall blood loss
+unknown. Missing evidence is null.
+
+The [meter](../desktop/electron/measure-hands.cjs) retains GPU completion
+times in `display.jsonl`, a full native recording, and the native ring samples
+in `hands-ticks.json`. The recording thread samples the ring every two seconds.
+In this mode partial replay checkpoints are refreshed every 30 seconds. A
+missed ring interval makes tick p95 unknown. A reset or pause invalidates the
+continuous duration. `engineHz` measures completed frames and `overlayHz`
+counts distinct acquisition timestamps with both skeletons submitted to
+completed frames over the entire displayed episode, including setup gaps.
+The [budget report](resectionlab_tracker/budget.py) also measures continuous
+recording time within that episode. An acquisition gap over 120 ms breaks
+that interval. It compares tick p95 only with a matching scene, baseline
+snapshot and steering selection. Monitor the sampled app and engine footprint
+plus the tracker process peak separately from the CPU average. The Apple
+Vision child process is outside the Python cost readings. Socket round trips
+include receipts. On stereo frames with two new secondary detections the
+slower detection is retained. Input-to-drawn latency uses the separate
+[replay meter](#recording-and-replay). None of these software timings
+establishes optical latency.
+
+For a camera-free smoke test, pass the same prepared start and two fresh
+output paths to `desktop/electron/verify-hands.cjs` with `--steady` and
+`--steady --hands` respectively. The 30-second checks keep a 1440 × 900
+window fixed and measure a baseline and synthesized landmarks. Add
+`--measure` to the layout check to include resizing and captures. Neither
+exercises camera inference or replaces an owner session.

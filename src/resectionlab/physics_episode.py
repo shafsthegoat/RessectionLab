@@ -597,6 +597,18 @@ def _native_world_display(engine, scene):
                                                     stream.START_ISLANDS, stream.STAYS, stream.SOFT_NODES, stream.SOFT_PIECES)]}
 
 
+def _collect_tick_times(previous, stats):
+    """Append just the unseen native samples, or mark a lost ring interval unknown."""
+    if previous is None:
+        return None
+    count = stats['ticks'] - len(previous)
+    if count < 0 or count > len(stats['recentTickMs']):
+        return None
+    if count:
+        previous.extend(stats['recentTickMs'][-count:])
+    return previous
+
+
 class _Recording:
     """Optional local replay. Keep a prefix of completed ticks even if the process never gets to stop()."""
 
@@ -606,6 +618,8 @@ class _Recording:
         self.out = os.path.join(directory, f'{stamp}-{name}')
         self.runner, self.inputs = runner, inputs
         self.admission_revision = admission_revision
+        self.measure_hands = os.environ.get('RESECTIONLAB_HANDS_TIMING') == '1'
+        self.tick_times = []
         self.meta = {'episodeId': episode_id, 'rateHz': rate, 'hands': hands, 'sceneDigest': scene_digest}
         if start_edits:
             self.meta[prepared_field.PROPERTY] = start_edits
@@ -631,7 +645,16 @@ class _Recording:
     def _journal(self):
         try:
             self._begin()
+            last_prefix = None
             while not self.done.is_set():
+                if self.measure_hands:
+                    # Drained by the recording thread. The native ring holds 4096 ticks.
+                    self.tick_times = _collect_tick_times(self.tick_times, self.runner.stats())
+                    # A long, two-pen take otherwise rewrites the entire history every two seconds.
+                    if last_prefix is not None and time.monotonic() - last_prefix < 30.:
+                        self.done.wait(2.)
+                        continue
+                    last_prefix = time.monotonic()
                 # Read the published boundary first. At r, commands logged at r or later
                 # belong to a future (possibly still running) tick. Never read the live world.
                 r = int(self.runner.revision)
@@ -657,6 +680,9 @@ class _Recording:
                     'stats': {key: stats[key] for key in ('ticks', 'overruns', 'commands', 'resets', 'maxBehindTicks',
                                                           'pausedWallSeconds', 'wallSeconds', 'simSeconds', 'tickMs')}}
             self._publish('recording.json', meta)
+            if self.measure_hands:
+                self._publish('hands-ticks.json', {'episodeId': meta['episodeId'], 'ticks': stats['ticks'],
+                                                  'tickMs': _collect_tick_times(self.tick_times, stats)})
             partial = os.path.join(self.out, 'recording.partial.json')
             if os.path.exists(partial):
                 os.unlink(partial)

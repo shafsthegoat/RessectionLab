@@ -25,6 +25,7 @@ class Writers:
     def __init__(self, directory):
         self.directory = directory
         self.sockets = {}
+        self.round_trips = None
         self.recording = None
 
     def close(self):
@@ -43,6 +44,7 @@ class Writers:
             sock = self.sockets[slot]
             if not -1 <= epoch_ms() - row["epochMs"] <= 120:
                 raise ValueError("Stale hand sample")
+            start = time.perf_counter()
             sock.sendall(encode(row))
             if self.recording:
                 self.recording.emitted(slot, row)
@@ -56,6 +58,8 @@ class Writers:
             if (not isinstance(reply, dict) or reply.get("seq") != row["seq"]
                     or not isinstance(reply.get("status"), str)):
                 raise ValueError("Invalid hand receipt")
+            if self.round_trips is not None:
+                self.round_trips.append((time.perf_counter() - start) * 1000)
             if self.recording and (row["kind"] != "take" or reply["status"] == "anchored"):
                 self.recording.append(slot, row)
             return reply["status"]
@@ -106,6 +110,8 @@ class Service:
         self.last_discovery = 0
         self.directory = options.output / "recordings"
         self.writers = Writers(options.sockets)
+        if self.measurements.file:
+            self.writers.round_trips = []
         self.adapter = Adapter(self.writers.send, steering_revision=options.steering_revision)
         self.replay = None
         self.camera = self.secondary = self.vision = None
@@ -224,7 +230,6 @@ class Service:
         start = time.perf_counter()
         result = self.vision.process(at, bgr)
         self.inference_ms = (time.perf_counter() - start) * 1000
-        self.measurements.observe(at, self.inference_ms, result)
         if self.last_frame and at > self.last_frame:
             self.fps = 1000 / (at - self.last_frame)
         self.last_frame = at
@@ -242,6 +247,11 @@ class Service:
         now = epoch_ms()
         if not self.replay:
             self.adapter.frame(at, self.pens, now, hands=self.hands, center=self.calibration.get("center"))
+        # Drain only after the adapter has received the desktop receipts.
+        if self.writers.round_trips is not None:
+            result["socketRoundTripMs"], self.writers.round_trips = self.writers.round_trips, []
+        result["recording"] = recording is not None
+        self.measurements.observe(at, self.inference_ms, result)
         if now - at > LOSS_MS:
             self.hands, self.pens = [], {}
             self.fps = self.last_frame = 0

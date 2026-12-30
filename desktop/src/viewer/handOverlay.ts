@@ -41,6 +41,8 @@ export class HandOverlay {
   readonly group = new THREE.Group();
   readonly hands={left:skeleton('left'),right:skeleton('right')};
   frame:HandsFrame|null=null;
+  // Timestamp only if both skeletons contributed geometry to this submission.
+  bothHandsEpochMs:number|null=null;
   enabled=false;
   hideAtTip=true;
   registers:Partial<Record<HandSlot,Registration>>={};
@@ -85,6 +87,7 @@ export class HandOverlay {
   }
 
   draw(camera:THREE.PerspectiveCamera, target:THREE.Vector3, drawn:Drawn, active:boolean, loads?:Record<string,{reactionN?:number}>) {
+    this.bothHandsEpochMs=null;
     const frame=this.frame;
     this.group.visible=this.enabled && active;
     if(!this.group.visible)return;
@@ -154,6 +157,7 @@ export class HandOverlay {
       joints.visible=count>0;bones.visible=links>0;
       joints.instanceMatrix.needsUpdate=bones.instanceMatrix.needsUpdate=true;
     }
+    if(sides.every(side=>this.hands[side].joints.visible))this.bothHandsEpochMs=frame.epochMs;
   }
   dispose(){
     this.events.abort();this.group.removeFromParent();

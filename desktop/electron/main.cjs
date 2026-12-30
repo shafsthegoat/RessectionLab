@@ -754,3 +754,10 @@ app.on('before-quit', event => {
     if(allowed){quitting=true;frozenCusaAbort?.abort();void engine.stop().finally(()=>app.quit());}
   }).catch(error=>log(String(error))).finally(()=>{quitPending=false;});
 });
+
+// Development session meters can account for the bridge without exposing process IDs to the page.
+if (!app.isPackaged && typeof module !== 'undefined' && process.env.RESECTIONLAB_HANDS_TIMING === '1') {
+  module.exports.sidecarPids = () => [
+    engine, engine?.ordinary, engine?.consumer, engine?.producer,
+  ].flatMap(worker => worker?.child?.pid && worker.child.exitCode === null ? [worker.child.pid] : []);
+}

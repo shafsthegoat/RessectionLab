@@ -11,11 +11,14 @@ def test_optional_measurements_keep_timings_and_fused_tips_without_video(tmp_pat
     metric = Measurements(path)
     for i in range(5):
         metric.observe(100+i*25, 9, dict(calibration=dict(step="check"), hands=[],
+                       handInferenceMs=dict(primary=3., secondary=4.), socketRoundTripMs=[.7, .8],
                        tips={"B": dict(pen="B", position=[0, 0, i])},
                        stereo=dict(skewMs=.2, triangulated=["B"], pairedHands=[])))
     metric.close()
     rows = [json.loads(line) for line in path.read_text().splitlines()]
     assert rows[-1]["positions"] == {"B": [0, 0, 4]}
+    assert rows[-1]["handInferenceMs"] == {"primary": 3., "secondary": 4.}
+    assert rows[-1]["socketRoundTripMs"] == [.7, .8]
     assert summary(rows)["fps"] == 40
     assert summary(rows)["maxResidualSkewMs"] == pytest.approx(.2)
     assert drift(rows)["belowOneMm"] is None
@@ -54,3 +57,6 @@ def test_fixed_pen_needs_thirty_continuous_minutes_and_checks_peak_drift():
     assert drift(series(.999))["belowOneMm"]
     assert drift(series(1.0))["belowOneMm"] is False
     assert drift(series(.01, gap=True))["belowOneMm"] is None
+    pickup = dict(epochMs=-1000, triangulated=["B"], positions={"B": [0, 40, 30]})
+    assert drift([pickup, *series(.5)], start_ms=0)["belowOneMm"]
+    assert drift(series(.5), start_ms=-110)["belowOneMm"] is None

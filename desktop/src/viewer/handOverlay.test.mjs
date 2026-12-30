@@ -19,6 +19,7 @@ test('two independent translucent hands share the frozen pen transform, expire a
   overlay.draw(camera,center,drawn,true);
   const {left,right}=overlay.hands;
   assert(overlay.group.visible);
+  assert.equal(overlay.bothHandsEpochMs,overlay.frame.epochMs);
   assert(left.material.opacity<right.material.opacity);
   assert.equal(left.bones.count,20);assert.equal(right.joints.count,21);
   const matrix=new Matrix4();right.joints.getMatrixAt(10,matrix);
@@ -31,6 +32,7 @@ test('two independent translucent hands share the frozen pen transform, expire a
   assert(right.joints.count<21 && left.bones.count<20);
   overlay.frame.epochMs-=200;overlay.draw(camera,center,drawn,true);
   assert(!overlay.group.visible);
+  assert.equal(overlay.bothHandsEpochMs,null);
   overlay.dispose();
 });
 

@@ -5,6 +5,7 @@ from pathlib import Path
 import select
 import subprocess
 import tempfile
+import time
 
 import cv2 as cv
 import numpy as np
@@ -108,10 +109,16 @@ class Hands:
             raise ValueError("Choose mediapipe or vision")
         self.filters = {side: OneEuro() for side in ("left", "right")}
 
+    def _detect(self, epoch_ms, bgr):
+        start = time.perf_counter()
+        results = self.backend.detect(epoch_ms, bgr)
+        self.inference_ms = (time.perf_counter() - start) * 1000
+        return results
+
     def image_points(self, epoch_ms, bgr):
         """Unfiltered pixels for stereo. Do not match ambiguous handedness."""
         found, seen = {}, set()
-        for hand in self.backend.detect(epoch_ms, bgr):
+        for hand in self._detect(epoch_ms, bgr):
             slot, confidence = hand["slot"], float(hand["confidence"])
             points = np.asarray(hand["landmarks"], float)
             if (slot not in self.filters or not 0 < confidence <= 1 or points.shape != (21, 3)
@@ -130,7 +137,7 @@ class Hands:
 
     def process(self, epoch_ms, bgr, calibration):
         found = {}
-        for hand in self.backend.detect(epoch_ms, bgr):
+        for hand in self._detect(epoch_ms, bgr):
             slot, confidence = hand["slot"], hand["confidence"]
             if slot not in self.filters or not 0 < confidence <= 1:
                 continue

@@ -27,12 +27,13 @@ class Vision:
         setup = self.setup
         if bgr.shape[:2] != setup.size[::-1]:
             raise ValueError("Frame dimensions changed. Reselect the camera and calibrate.")
-        hands, pens = [], {}
+        hands, pens, costs = [], {}, {}
         if setup.state == "busy" or setup.passed:
             gray = cv.cvtColor(bgr, cv.COLOR_BGR2GRAY)
             if setup.passed:
                 poses = self.pens.detect(epoch_ms, gray, setup.k, setup.distortion, setup.to_desk)
                 hands = self.hands.process(epoch_ms, bgr, setup)
+                costs["primary"] = getattr(self.hands, "inference_ms", None)
                 pens = held_pens(hands, self.pens.tips(epoch_ms, poses, setup.offsets))
             else:
                 try:
@@ -44,7 +45,7 @@ class Vision:
                 except (ValueError, cv.error) as exc:
                     setup.finish("Geometry solve failed. Check target visibility and retry."
                                  if isinstance(exc, cv.error) else str(exc), failed=True)
-        return {"hands": hands, "pens": pens, "calibration": setup.status}
+        return {"hands": hands, "pens": pens, "calibration": setup.status, "handInferenceMs": costs}
 
     def close(self):
         self.hands.close()
@@ -85,7 +86,7 @@ class StereoVision(Vision):
             raise ValueError("Frame dimensions changed. Reselect both cameras and calibrate.")
         alpha, skew = alignment(epoch_ms, t0, t1)
         info = dict(skewMs=skew, triangulated=[], pairedHands=[])
-        hands, tips = [], {}
+        hands, tips, costs = [], {}, {}
         if setup.state == "busy" or setup.passed:
             try:
                 if setup.step in ("intrinsics", "desk"):
@@ -94,12 +95,19 @@ class StereoVision(Vision):
                     setup.observe_pair(epoch_ms, cv.cvtColor(first, cv.COLOR_BGR2GRAY), a, b, alpha)
                 else:
                     markers, left = self.observations(epoch_ms, first, self.hands)
+                    if setup.passed:
+                        costs["primary"] = getattr(self.hands, "inference_ms", None)
                     # Most frames reuse the preceding secondary endpoint. Never
                     # feed that image to a video landmarker a second time.
                     self.cache = {ts: item for ts, item in self.cache.items() if ts in (t0, t1)}
                     for ts, bgr in (pair.before, pair.after):
                         if ts not in self.cache:
                             self.cache[ts] = self.observations(ts, bgr, self.other_hands)
+                            if setup.passed:
+                                # A dropped bracket may require two new detections in this turn.
+                                ms = getattr(self.other_hands, "inference_ms", None)
+                                if ms is not None:
+                                    costs["secondary"] = max(ms, costs.get("secondary", 0))
                     (a, right0), (b, right1) = self.cache[t0], self.cache[t1]
                     poses, info["triangulated"] = fuse_pens(
                         self.pens, epoch_ms, setup, markers, interpolate(a, b, alpha))
@@ -118,7 +126,7 @@ class StereoVision(Vision):
                 setup.finish("Stereo solve failed. Check both cameras and retry."
                              if isinstance(exc, cv.error) else str(exc), failed=True)
         return {"hands": hands, "pens": held_pens(hands, tips), "calibration": setup.status,
-                "stereo": info, "tips": tips}
+                "stereo": info, "tips": tips, "handInferenceMs": costs}
 
     def close(self):
         try:
