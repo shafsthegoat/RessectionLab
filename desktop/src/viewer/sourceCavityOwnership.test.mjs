@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
 import {sourceCenter} from './exposureAnatomy.ts';
-import {CAVITY_PIA_PROBE_CELLS, CAVITY_TUMOUR_PROVENANCE, CavityClip, OperativeSourceScene, cavityTumourKind, cavityWallKeep, decodeSourceVacancy} from './operativeSourceScene.ts';
+import {CAVITY_PIA_PROBE_CELLS, CAVITY_TUMOUR_PROVENANCE, CavityClip, OperativeSourceScene, cavityWallKeep, decodeSourceVacancy} from './operativeSourceScene.ts';
 import {WALL_TISSUE_SRGB as CAVITY_TISSUE_COLORS, wallTissueOf} from './cavityTissue.ts';
 import {cavityEnclosedVolume, cavitySurface, cavityWallField, distanceToRemovedBoundary, sampleCavity} from './sourceCavityField.ts';
 import {operativeSurfaceStyle} from './operativeMaterial.ts';

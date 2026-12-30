@@ -197,7 +197,7 @@ def test_forty_eight_actual_commits_and_history_stop_boundary():
 
 
 def test_h24_exact_pre_extension_identity_and_first23_real_layers():
-    from dataclasses import fields,replace
+    from dataclasses import fields
     import hashlib,importlib.util,os,sys
     from pathlib import Path
     from resectionlab.observed_search import observed_beam_search

@@ -1,6 +1,11 @@
-# Decision-system progress and next dependency
+# Decision-system evidence from November 2026
 
-The November 16 bounded harm milestone is on `shaf/structure-aware-harm-v1`,
+This record covers the decision-system and structure-aware harm studies.
+See [current status](current-status.md) for the active Sandbox work and
+[the sequential comparison](sequential-milestone-execution.md) for the
+subsequent generated experiment.
+
+The November 16 bounded harm milestone ran on `shaf/structure-aware-harm-v1`,
 based on merged `main` at `19d532cf`. The new
 [supratentorial procedure contract](supratentorial-procedure-policy.md) connects
 source-bound permissions, separate neural/bone consequences, precommit hard
@@ -12,15 +17,13 @@ hidden Generate/Compare/Save/cold reopen are recorded under ignored
 trusted complete source coverage; zero patient tasks and all clinical/physics/RL
 qualification holds remain. Earlier progress below is historical.
 
-Primary checkout, branch `shaf/decision-system-v1`; historical implementation
-baseline `53c49019`. The live merge comparison on November 13 is 57 commits
-ahead of `origin/main` before closeout edits, at `ea8dbac2`.
+The earlier comparison on `shaf/decision-system-v1` used baseline
+`53c49019` and closeout revision `ea8dbac2`.
 The [November 13 closeout receipt](../artifacts/decision-system-closeout-20261113.json)
 is the authority for final checks, binary identities and remaining blockers.
 The milestone timings and pass counts below are historical unless explicitly
 repeated in that receipt.
-**Goal open: zero completed patient tumor tasks. No clinical validation.**
-The objective contract is `docs/decision-system-objective.md`. Detailed results,
+The [objective contract](decision-system-objective.md) defines the evidence required. Detailed results,
 source inventories, reproduction commands and retained failures are indexed in
 ignored `testcases/decision-system-v1/milestone-results.json` and
 `craniotomy-v4/milestone-results.json`; bulk originals remain on the external drive.
@@ -322,7 +325,7 @@ mask ownership, uncertainty traces, protected-source audits and retained failure
 remain indexed in the ignored machine-readable results. No dataset/inventory or
 local AGENTS.md is committed.
 
-## Next substantive dependencies
+## Limits at the close of the study
 
 1. The corrected local table study now passes all1117 required nodes, preserves
    the leading cell and reproduces the full closed-cell cover. It still cannot
@@ -330,7 +333,7 @@ local AGENTS.md is committed.
    subset;2274 nondense cells remain unclassified and17 other-positive UNKNOWN
    cells lie behind. The1029 local positives in the behind cover also lie in the
    proposed removal subset; they are closed-face overlap, not retained islands.
-   Study34.320s/1.020GB; saved-ID/SAT audit11045 checks pass in4.95s/431MB. Next:
+   The study took 34.320 s and 1.020 GB. All 11,045 saved-ID and SAT checks passed in 4.95 s and 431 MB.
    The subsequent six-position study completes in31.246s/896MB:6 fresh quality
    fits/390 fit queries,102 tool attitudes,0 material candidates,0 native calls.
    Every first refusal is the parked Frazier shaft against unchanged guard and
@@ -338,16 +341,36 @@ local AGENTS.md is committed.
    No parked target/dense contact is found; active-hand/pair tests are never
    reached. All6 translated old-cover target proxies worsen the original1748.
    This is a fixed parking/attitude limitation plus checked obstruction, not
-   active-opening or anatomical impossibility. Next check the active hand
-   independently, then search independent parked-hand poses before new fits.
-   Preserve all other
-   density as target/protected/collidable UNKNOWN; no whole-component anatomical
-   promotion, largest-component deletion, island skipping or guard change.
-2. Qualify calvarium, local critical/venous/dural and exterior data for real
-   execution; inspection and safe refusal alone are insufficient. Preserve
-   candidate-role proof without promoting a reserved case or annotation authority.
-3. Construct and compare genuinely different source-qualified opening/work/exit
-   alternatives, freeze patient tasks and fair baseline/search budgets, and run
-   complete native patient resection. Report failures and all five originals.
-   Demonstrate material improvement on ≥3 distinct suitable development patients;
-   current generated controls and skull-only outcomes do not satisfy that goal.
+   active-opening or anatomical impossibility. Independent active-hand tests
+   and other parking poses remained unexamined. Unclassified density remained
+   collidable UNKNOWN. No anatomical components were promoted or deleted.
+2. Real execution still lacked qualified calvarium, local critical, venous,
+   dural and exterior coverage. Inspection and safe refusal alone were insufficient.
+3. The proposed comparison required distinct opening, work and exit strategies,
+   fixed patient tasks and matched search budgets. Generated controls and
+   skull-only results did not meet its improvement criterion on three distinct
+   development patients. All five original cases and the failures are retained.
+
+## Motor evidence and encounter proposal
+
+The November 16 proposal separated geometric encounters from functional loss.
+Removal, cutting, modeled exposure and vascular-interface deficits alone cannot
+establish a neurological outcome. Missing evidence stays UNKNOWN. The proposed
+record would preserve overlapping cortical motor and corticospinal memberships,
+acquisition and review provenance, registration error, coverage and the initial
+exposure. Tractography, fMRI and nTMS estimates would remain separate from
+stimulation and monitoring observations. See [Voets et al., 2021](https://pubmed.ncbi.nlm.nih.gov/34196915/).
+
+Independent calibration would require linked preoperative status, spatially and
+temporally located mapping and motor evoked potentials, early postoperative
+DWI/ADC and follow-up at declared intervals. The proposal distinguished
+ischemic and mechanical pathways. The study by [Jakola et al., 2014](https://pmc.ncbi.nlm.nih.gov/articles/PMC4081783/)
+motivated that distinction. No clinical threshold or risk predictor was established.
+
+UCSF-PDGM-0004 was an inspection candidate only. Source and transform checks
+passed, but the anatomy was cropped or unreviewed. Intracranial, entry, work,
+skull and vascular coverage were incomplete. The acquired-source hold and the
+8,928,000-cell grid also blocked admission under the two-million-cell policy
+and observation limits. Uncropped memory, runtime and replay qualification
+remained outstanding. The supporting material lives in the optional local
+`testcases/` archive.

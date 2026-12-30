@@ -204,7 +204,7 @@ const frozenStates = new Map(frozenManifest ? frozenManifest.replies.filter(r =>
   .map(r => r.events.at(-1)?.result).filter(x => Number.isSafeInteger(x?.position) && x?.view?.stateId).map(x => [x.position, x.view.stateId]) : []);
 const expectedState = action => frozenManifest ? (frozenStates.get(action) ?? null)
   : receipt?.actions ? (action === 0 ? receipt.initialId ?? receipt.actions[0]?.stateBefore : receipt.actions[action - 1]?.stateAfter) ?? null : null;
-const stateIdAt = async action => js(`(()=>{const t=document.querySelector('[aria-label="Surgical timeline"]');return t?{max:Number(t.max),value:Number(t.value)}:null})()`);
+const readTimeline = () => js(`(()=>{const t=document.querySelector('[aria-label="Surgical timeline"]');return t?{max:Number(t.max),value:Number(t.value)}:null})()`);
 const settled = (stateMatch, camera, stateId = null) => `(()=>{const p=document.querySelector('[data-accepted-tools]'),d=window.rlCapture.drawn;
   if(!p||d?.surgicalStateId!==p.dataset.surgicalStateId||p.closest('.rl-viewer')?.dataset.surfacesPending!=='0')return false;
   // Stills wait for the deferred admission tier (wall worker, liquid bodies) to drain: the exact picture.
@@ -218,7 +218,7 @@ const settled = (stateMatch, camera, stateId = null) => `(()=>{const p=document.
 
 async function captureLook(look, dir) {
   const started = Date.now();
-  const timeline = await stateIdAt();
+  const timeline = await readTimeline();
   if (timeline?.value !== look.action) { await set('Surgical timeline', look.action); }
   const want = expectedState(look.action);
   if (want === null && frozen) throw Error(`The frozen state holds actions ${[...frozenStates.keys()].join(', ')}, not ${look.action}`);

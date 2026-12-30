@@ -3,11 +3,13 @@
 ## Project in one paragraph
 
 RessectionLab is a local-first research workbench for patient-specific
-neurosurgical planning and rehearsal: **Cases → Scans → Anatomy → Plan →
-Rehearse**, plus **Sandbox**, the free-operation mode of Rehearse on a prepared field. The Electron/React/TypeScript desktop (`desktop/`) talks to a Python
-engine (`src/resectionlab/`) through a sidecar, with an optional pybind11 C++
-backend. `SurgicalEngine` is authoritative for actions, tissue state, replay and
-save/reopen. Search and learned policies must share observations, actions,
+neurosurgical planning and rehearsal. The desktop workflow runs from **Cases**
+through **Scans**, **Anatomy** and **Plan** to **Rehearse**. [Sandbox](docs/current-status.md)
+opens an intact head or a prepared exposure for free operation in a resident C++
+world. The Electron/React/TypeScript desktop (`desktop/`) talks to the Python
+sidecar (`src/resectionlab/`). For Rehearse and saved practice, `SurgicalEngine`
+is authoritative for actions, tissue state, replay and save/reopen.
+Search and learned policies must share observations, actions,
 constraints and evaluation. It is a research prototype, not a medical device.
 
 ## Rules that apply to every change
@@ -21,6 +23,7 @@ constraints and evaluation. It is a research prototype, not a medical device.
 - Geometry uses a declared physical frame in millimeters (RAS+ in the desktop;
   LPS sources convert once). See [viewer contracts](desktop/src/viewer/README.md).
 - Do not reopen guarded legacy planning/training paths when reproducing earlier work.
+  See [retired training entry points](docs/artifact-reproducibility.md#retired-training-entry-points).
 - For visible desktop changes, follow the
   [UI principles and review checklist](desktop/src/README.md#desktop-ui-principles)
   and inspect the real app at 1440 × 900 and 1050 × 720.

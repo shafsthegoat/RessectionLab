@@ -288,10 +288,14 @@ def test_cancellation_after_commit_preserves_explicit_executed_transition(monkey
 def test_executed_dynamic_history_retains_independent_native_certificate():
     case, simulator = fixture(max_steps=1)
     simulator.step(simulator.proposed_actions()[1].action_id)
-    certificate = independent_check_native_history(case, simulator.native_config.tools,
-        simulator.engine.history, tissue_mask=simulator.native_config.tissue_mask,
-        hard_exclusion=simulator.native_config.hard_exclusion, access=simulator.native_config.access,
-        geometry_frame="RAS+")
+    config = simulator.native_config
+    audit_args = dict(tissue_mask=config.tissue_mask, access=config.access, geometry_frame="RAS+")
+    # The generated case has no vessel annotation. The engine's empty obstacle
+    # array must be rejected if presented as source-bound evidence.
+    with pytest.raises(ValueError, match="Explicit hard exclusion differs"):
+        independent_check_native_history(case, config.tools, simulator.engine.history,
+            hard_exclusion=config.hard_exclusion, **audit_args)
+    certificate = independent_check_native_history(case, config.tools, simulator.engine.history, **audit_args)
     assert certificate.feasible and certificate.unsupported_source_tissue_volume_mm3 == 0
     assert certificate.complete_tool_checked and certificate.frontier_checked
     assert certificate.claimed_source_tissue_volume_mm3 == simulator.removed_mask.sum()

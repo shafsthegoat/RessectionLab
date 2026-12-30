@@ -9,7 +9,6 @@ its rejected-ray evidence to another page, and no reference target is queried.
 """
 from dataclasses import asdict
 from types import MappingProxyType
-import copy
 
 import numpy as np
 

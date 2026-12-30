@@ -1,10 +1,11 @@
 # Innovation ledger
 
-**October 8 policy update:** the [real-observation supergoal](retired-docs-20261126.md)
-supersedes future-work decisions below that use generated labels, transitions or
-synthetic-trained weights. The actor/critic replay proposal has not run and is
-now ineligible. Retain these historical measurements and decisions as history;
-use the [current execution ledger](retired-docs-20261126.md) for next actions.
+The October 8 [source policy](../src/resectionlab/data_policy.py) superseded
+earlier proposals to train on generated labels, simulated transitions or
+synthetic-trained weights. The actor/critic replay proposal never ran.
+See [current status](current-status.md) for active work and
+[historical studies](artifact-reproducibility.md#retired-training-entry-points)
+for which checks still run.
 
 Decisions follow measured failures and comparisons. No novelty claim is established
 by this ledger. Updated October 5, 2026 UTC; existing patient splits remain fixed.

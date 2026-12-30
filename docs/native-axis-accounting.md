@@ -1,39 +1,26 @@
-# Experimental axis training accounting
+# Accounting for native axis transitions
 
-`native_axis_accounting.py` is a separate scratch-training boundary for the
-[axis adapter](native-axis-adapter-design.md). It addresses the executed-transition
-loss identified in the [learner review](native-axis-learner-review.md). It retains
-the shared learning algorithm, native engine, fixed-route experiments, preflight,
-and procedural profile gates. No public training is authorized by this slice.
+[AxisTrainingAccounting](../src/resectionlab/native_axis_accounting.py)
+records individual transitions on the [axis adapter](native-axis-adapter-design.md).
+It preserves a cut even when preparing the next observation fails. The
+[original review](native-axis-learner-review.md) describes why counts based on
+returned steps alone miss committed work. Legacy training is
+[closed](artifact-reproducibility.md#retired-training-entry-points).
 
 ## API and required receipts
 
-Construct `AxisTrainingAccounting(factory, optimization_manifest,
-selection_manifest, receipt_path=..., expected_model_hash=..., input_profile="RAW")`, then call
-`train_axis_policy(accounting, config=..., output_dir=...)`. The helper uses the
-unchanged generic learner with `accounting.recorded_factory`, scratch
-initialization and the accounting session's declared profile. RAW remains the
-default; version 2 also accepts the existing registered FEATURE_UNITS transform
-through the separate [axis input-profile contract](native-axis-input-profiles.md).
-The raw simulator observations and model identity remain unchanged. Resume and
-transfer options are deliberately absent. Only the exact
-`AxisColumnNativeSimulator` is accepted; existing exact-class procedural and
-population contracts remain closed to this backend and wrapper.
-Optional `record_decisions=True` uses the supported
-[decision observer](learner-decision-observer.md) to join exact pre-action inputs
-and already computed policy outputs to these transition receipts. Version 2
-separately binds `observation_encoding: RAW` and the actual policy profile/hash;
-it checks captured transformed actor features against the served observation
-and immutable divisors. State/critic inputs are unchanged.
+Construct `AxisTrainingAccounting` with a factory, optimization and selection
+manifests, receipt path and expected model hash. Declare the
+[actor input profile](native-axis-input-profiles.md) before creating a simulator.
+The default is RAW. To join each transition to its decision, call
+`enable_decision_recording()` first, then `recorded_factory()`. Supply the
+[decision observer](learner-decision-observer.md) and matching context to
+`rollout_policy`. See [the deterministic example](../tests/test_decision_observer_adversarial.py).
 
-Consumers must read **both** the generic learner directory (`contract.json`,
-`result.json` when present, checkpoints and `failures.jsonl`) **and** the separate
-accounting receipt. The common learner's counters are retained exactly. Its
-exception receipt alone does not include a native transition that committed before
-preparation of the next observation failed. The accounting receipt supplies those
-executed-transition counts and histories. Neither receipt supplies independent
-geometry evaluation, clinical probabilities or candidate eligibility. The
-accounting file always states `candidate_eligible: false`.
+For earlier runs, compare the generic learner directory with the separate
+accounting receipt. Only the latter includes native transitions committed before
+a failed return. The receipt always sets `candidate_eligible: false`. Independent
+geometry and clinical interpretation are outside its scope.
 
 Constructor observations have no experimental role. Only explicit resets using
 validated, disjoint optimization/selection seeds bind episodes. Source, sampler
@@ -80,18 +67,9 @@ that scan; it does not generate an inventory or independently recertify geometry
 Live-instance reuse checks use weak references, allowing completed simulators and
 their volume copies to be released. Receipt histories still grow with executed
 work and must be included in later bounded resource measurements.
-The generic learner's measured clock includes wrapper work at the same call sites
-as simulator work. Constructor/setup remains in the learner's separately defined
-initialization scope. No overhead estimate, public-case throughput, or latency
-claim is inferred from tiny tests.
-
-The original version-1 checks covered a real tiny RAW gradient update, successful cut/STOP counts,
-actual postcommit and precommit cancellation, the initial-selection failure before
-any checkpoint, export failure, and then-closed non-RAW gates. Those frozen
-receipts and historical RAW runs retain their original scope. Version-2 profile
-checks add paired tiny RAW/FEATURE_UNITS updates, actual same-forward array
-binding, unchanged physical transition results, and before-optimizer rejection
-of profile mismatches and unsupported transfer. Independent adversarial review
-supplements these checks. All new prerequisite fixtures are synthetic; this
-slice performs no patient gradients and changes no source arrays, action
-inventories or rewards.
+Historical version 1 receipts included tiny RAW optimizer runs. Version 2
+added separate RAW and FEATURE_UNITS profiles. The current [accounting
+checks](../tests/test_native_axis_accounting.py) cover successful cuts, STOP,
+cancellation before and after commit, export failures and refusal of legacy
+training. The [input tests](../tests/test_native_axis_input_profiles_review.py)
+exercise transformed arrays and profile mismatches without patient data.

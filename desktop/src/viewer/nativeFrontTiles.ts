@@ -507,7 +507,7 @@ export class NativeFrontTiles {
   }
   private writer?:RimWriter;
   build(finish:(s:BandSurface,key:number)=>MaterialBandResult,compact=false){
-    const start=performance.now(),{shape}=this.base,[,ny,nz]=shape;
+    const start=performance.now(),{shape}=this.base;
     this.project();
     const tiles:NativeUpdate['tiles']=new Map(),clip=this.clip;
     let rim=this.reset,points=0;

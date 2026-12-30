@@ -6,7 +6,6 @@ import argparse
 from collections import Counter
 from dataclasses import replace
 import json
-import math
 from pathlib import Path
 import sys
 
@@ -178,13 +177,13 @@ def bind_vessel_lumens(source, asset_path, landmarks_path, output, *, local_wall
         from resectionlab import surgical_bone_holder_contact as holder, surgical_suction_traction as traction
         suction = properties.get(traction.PROPERTY, {})
         if exposure.get('instrumentGeometryRevision') != 3 or suction.get('schema') != traction.SCHEMA:
-            parser.error('Instrument purchase requires a revision 3 operative assembly and a v2 suction profile.')
+            raise ValueError('Instrument purchase requires a revision 3 operative assembly and a v2 suction profile.')
         exposure[holder.REVISION] = 1
         suction['acquisitionRevision'] = traction.ACQUISITION_REVISION
     if track_field_composition:
         from resectionlab import surgical_field_composition
         if 'vesselBleedingV1' not in properties:
-            parser.error('Field composition requires a declared bleeding model.')
+            raise ValueError('Field composition requires a declared bleeding model.')
         exposure['fieldCompositionRevision'] = surgical_field_composition.REVISION
     asset = read_asset(asset_path, case_hash=case.semantic_hash, host_case_hash=host['hostCaseHash'])
     check()

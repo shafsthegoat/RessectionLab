@@ -1379,12 +1379,6 @@ def _penetration_split(world, geometry, rows, tip, handle=False):
     return stiff, soft
 
 
-def _penetration(world, geometry, rows, tip):
-    """The deepest an occupied sample of any class lies inside a posed tool's capsules, mm, and its cell: ``(0., None)`` when none."""
-    stiff, soft = _penetration_split(world, geometry, rows, tip)
-    return stiff if stiff[0] >= soft[0] else soft
-
-
 def _soft_back(scene, geometry, world, instrument, standoff_pose, axis, back_mm, step_mm):
     """Where the tool first touches soft material on its way in: the largest ``back`` (mm behind the stand-off) whose pose reaches more than ``SOFT_TOUCH_MM`` into a soft sample,
     found on the coarse sweep and refined to 0.5 mm, or ``None``."""

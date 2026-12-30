@@ -10,7 +10,7 @@ it through. Dated run and audit records describe the revision and inputs they ex
 | Python environment | [README › Local development](../README.md#local-development) (`requirements-lock.txt`, `pip install -e . --no-deps`); full setup, public cases and data rules in the [developer guide](developer-guide.md) |
 | Desktop | `pnpm --dir desktop install --frozen-lockfile`, `pnpm --dir desktop test`, `pnpm --dir desktop build`, `pnpm --dir desktop start` |
 | Python tests | `.venv/bin/python -m pytest tests/<focused files> -q`; run the subsystem you touched |
-| C++ backend | [C++ acceleration record](cpp-acceleration.md) |
+| Python simulator C++ backend | [Resident replay compatibility and acceptance records](cpp-acceleration.md#replay-compatibility-on-the-full-resection-branch) |
 | Native physics world | `.venv/bin/python -m resectionlab.build_physics_native` rebuilds `_physics_cpp` in place (git-ignored; the receipt proves the physics objects reference no Python symbol). `pnpm --dir desktop start` first runs `scripts/ensure_physics_native.py`; [packaging](electron-packaging.md#build-and-scientific-scope) builds it from captured sources. `.venv/bin/python -m pytest tests/test_physics_world.py tests/test_physics_grid.py tests/test_physics_episode.py -q` (`-s -k native_tray` for [tray coverage](rehearsal-performance/18-the-session-programme-completes-on-the-native-wo.md#plain-sandbox-check-and-tray-coverage-x1-december-15); the grid's real-start tests cache the pia table under `testcases/outputs/physics-material-cache`) |
 | Optional world-tick extension | `.venv/bin/python -m resectionlab.build_world_native` builds `_world_cpp` in place. It is git-ignored, and without it the Python reference tick gives the same ids. See [the record](cpp-acceleration.md#native-world-tick-of-stepping-revision-2-_world_cpp-november-30) |
 | Engine state-id oracle | `scripts/engine_segment_bench.py PACKAGE --from source\|checkpoint\|cache …` re-executes recorded actions, times them and fails on any changed state id. Run heavy jobs one at a time through `scripts/dev_job.py`. See the [engine speed handoff](operative-rehearsal-resume.md#engine-speed-handoff) |
@@ -49,7 +49,7 @@ it through. Dated run and audit records describe the revision and inputs they ex
 | `src/resectionlab/anatomy_*.py`, `patient_*.py`, `scan_*.py` | Scan intake, reconstruction, patient studies |
 | `src/resectionlab/host_conversion.py`, `surgical_patch_centre.py`, `scripts/integrated_rehearsal.py` | [Host study from a head model and a case's source layers](desktop-workflow.md#preparing-an-acquired-case-as-a-host-study), and the rules that place the tissue patch and find the [declaration state](desktop-workflow.md#the-same-configuration-in-the-scripts-on-any-case) on any case |
 | `src/resectionlab/desktop_bridge.py` | Python sidecar entry point used by `desktop/electron/sidecar.cjs` |
-| `src/resectionlab/app/` | Historical Qt prototype; `app/reslice.py` is still used by registration |
+| [Reslicing](../src/resectionlab/reslice.py) | Physical slice geometry for [prior registration](../src/resectionlab/prior_registration.py), checked by [reslice tests](../tests/test_reslice.py) |
 | `desktop/src/` | React renderer; component contracts in [desktop/src/README.md](../desktop/src/README.md) |
 | `desktop/src/viewer/` | Three.js viewer, coordinate and rendering conventions in [viewer/README.md](../desktop/src/viewer/README.md) |
 | `desktop/electron/` | Main process, sidecar, packaging and hidden-app `verify-*.cjs` checks |
@@ -64,10 +64,9 @@ it through. Dated run and audit records describe the revision and inputs they ex
 **Status, goals and planning**
 - [Current status](current-status.md): maintained entry point and evidence limits
 - [Patient to surgery: gates, shared contract and handoff](patient-to-surgery-gates.md) and [paused branch preservation notice](../DO-NOT-DELETE.md)
-- [Decision-system objective](decision-system-objective.md) and [progress](decision-system-progress.md)
+- November 2026 studies include the [decision-system objective](decision-system-objective.md), [results](decision-system-progress.md) and [motor evidence proposal](decision-system-progress.md#motor-evidence-and-encounter-proposal)
 - [Supratentorial procedure policy](supratentorial-procedure-policy.md): what an acquired case needs before a full procedure
 - [Approach comparison checkpoint](approach-comparison-checkpoint.md): native comparisons and evidence-aware planning
-- [Next milestone: motor risk and planning evaluation](motor-risk-and-planning-evaluation-next.md)
 - [Research claims and evidence](MEDIVIS_RESEARCH_TARGET.md), [innovation ledger](INNOVATION_LEDGER.md), [environment and model card](environment-card.md)
 - Original research plan and references: [MASTER_PLAN.md](../MASTER_PLAN.md), [ANNOTATED_REFERENCES.md](../ANNOTATED_REFERENCES.md), [EXPERIMENT_PROTOCOL.md](../EXPERIMENT_PROTOCOL.md)
 - Results history: [EXPERIMENT_LOG.md](../EXPERIMENT_LOG.md); retired steering and diaries: [retired documentation index](retired-docs-20261126.md)
@@ -77,7 +76,7 @@ it through. Dated run and audit records describe the revision and inputs they ex
 - [Native patient anatomy workbench](patient-anatomy-workbench.md), [fresh patient reproduction](fresh-patient-reproduction.md)
 - [Interactive patient planning](interactive-patient-planning.md), [research planning](research-planning.md), [neighboring paths panel](neighboring-paths-panel.md)
 - [Rehearsal performance](rehearsal-performance.md), [surgeon rehearsal](surgeon-rehearsal.md), [operative demonstration](operative-demonstration.md)
-- Sandbox (December 13): [open a prepared patient and operate](desktop-workflow.md#sandbox-open-a-prepared-patient-and-operate), [gates and limits](current-status/01-sandbox.md#sandbox), [pause, resume and reset](episode-stream-contract.md#pause-resume-and-reset)
+- [Sandbox controls and starting worlds](desktop-workflow.md#sandbox-open-a-prepared-patient-and-operate), [gates and limits](current-status/01-sandbox.md#sandbox), [pause, resume and reset](episode-stream-contract.md#pause-resume-and-reset)
 - Sandbox evidence: [post-take material ledger and residual maps](desktop-workflow.md#score-material-after-a-native-take)
 - Sandbox scores: [simulator measures of a recorded take](desktop-workflow.md#score-a-take-with-simulator-measures), `scripts/sandbox_take_scores.py`
 - [Tracking under load](episode-stream-contract.md#hand-tracking-under-load) and [interface checks](../tests/test_physics_hand_hold.py)
@@ -96,7 +95,7 @@ it through. Dated run and audit records describe the revision and inputs they ex
 - [Data rebuild and native study migration](data-rebuild.md), [local storage ledger](local-storage-ledger.md)
 - [Dataset research catalog](DATASET_ACQUISITION_ADDENDUM.md), [cohort registry](cohort-registry.md), [patient corpus plan](patient-corpus-plan.md)
 - EDEN2020: [segmented synthetic cohort](eden2020-healthy-synthetic.md), [local intake and vessel review](eden2020-integration.md)
-- Acquisition records: [public cases](data_acquisition.md), [PAT05](data_acquisition_pat05.md), [PAT16/PAT20](data_acquisition_pat16_pat20.md), [BTC recovery](btc-recovery-workspace.md), [Lausanne](lausanne-original-ingestion.md), [ReMIND-001](remind-001-development-acquisition.md), [RESECT](resect-selective-acquisition.md)
+- Acquisition records: [public cases](data_acquisition.md), [archived ReMIND header review](../artifacts/remind-header-inventory-integration-v1/REPORT.md), [PAT05](data_acquisition_pat05.md), [PAT16/PAT20](data_acquisition_pat16_pat20.md), [BTC recovery](btc-recovery-workspace.md), [Lausanne](lausanne-original-ingestion.md), [ReMIND-001](remind-001-development-acquisition.md), [RESECT](resect-selective-acquisition.md)
 - Brain extraction: [method](brain_extraction.md) and its independent reviews (`docs/brain-extraction-*`)
 - Vessels: [acquired vascular geometry](native-vascular-geometry.md), [vascular graph](vascular-graph.md)
 - Diffusion and function: [diffusion pipeline](diffusion-pipeline.md), [functional evidence contract](functional_evidence.md), [population-prior sensitivity](functional-evidence-integration.md), [critical structure evidence](critical-structure-evidence.md), [prior registration](prior-registration.md)
@@ -113,9 +112,11 @@ it through. Dated run and audit records describe the revision and inputs they ex
 - [Surgical RL environment](surgical-rl-environment.md), [RL readiness](rl-readiness.md). Owner decision of November 30, 2026: no RL training for the real-time engine goal. The [wall-stop v1 result](rl-readiness.md#wall-stop-skill-experiment-harness) is recorded as degenerate.
 - [Operator observation and hidden truth](rl-observation-gap.md#operator-observation-and-hidden-truth-november-30), [membership harm accounting](functional_evidence.md#stimulation-mapping-estimate-and-structure-aware-harm-functionalmappingv1), [two corridors under sampled hidden truth](approach-comparison-checkpoint.md#two-corridors-under-sampled-hidden-truth-november-30-2026)
 - [Generated sequential benchmark](generated-sequential-benchmark.md), [sequential milestone results](sequential-milestone-results.md) and [execution record](sequential-milestone-execution.md), [canonical endpoint](canonical-endpoint-control-execution.md)
-- [Consequence comparison](consequence-comparison.md), [joint corridor/sector strategies](joint-anatomy-strategies.md), [sector strategies](sector-strategies.md), [coordinated burring](coordinated-burring.md), [planning budget](planning-budget.md)
+- [Task admission and V2 replay inputs](SURGICAL_STRATEGY_EXECUTION.md#completed-bounded-reusable-patienttask-admission), [consequence comparison](consequence-comparison.md), [joint corridor/sector strategies](joint-anatomy-strategies.md), [sector strategies](sector-strategies.md), [coordinated burring](coordinated-burring.md)
 - Research framing: [RL optimization hypotheses](rl-optimization-hypotheses.md), [clinical inputs and RL utility](rl-clinical-inputs-and-utility.md), [observation gap](rl-observation-gap.md), [neurological outcome contract](neurological-outcome-contract.md) and [limits](neurological-outcome-inference-limits.md)
-- Earlier native-task learning: [native simulation](native-simulation.md), [native spatial task](native-spatial-task.md)
+- [Retired training entry points and current checks](artifact-reproducibility.md#retired-training-entry-points)
+- [Recorded patient studies](real-patient-learning.md), [decision records](learner-decision-observer.md) and [native transition accounting](native-axis-accounting.md)
+- [Native simulation and replay](native-simulation.md#local-api), [whole-tool functional events](functional-event-evaluation.md) and [native spatial task](native-spatial-task.md)
 
 **Clinical and product research**
 - [Glioma operative research dossier](glioma-operative-research-dossier.md), [clinical feasibility review](glioma-simulation-clinical-feasibility-review.md), [operative workflow model](operative-workflow-model.md), [patient position model](patient-position-model.md)

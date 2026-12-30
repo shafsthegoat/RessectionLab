@@ -67,22 +67,6 @@ def template_to_patient_ras(transform) -> np.ndarray:
     return FRAME_FLIP @ np.linalg.inv(linear_transform_matrix(transform)) @ FRAME_FLIP
 
 
-def verify_template_grid(template_path: str | Path, priors: dict) -> dict[str, Any]:
-    """Check a template against equal-resolution prior grids; this is not anatomy QC."""
-    qc = inspect_nifti(template_path)
-    affine = np.asarray(qc["affine_ras_mm"])
-    matched, mismatched = [], []
-    for name, prior in priors.items():
-        if np.allclose(np.linalg.norm(prior.affine_ras_mm[:3, :3], axis=0), qc["spacing_mm"]):
-            matches = tuple(qc["shape"]) == prior.data.shape and np.allclose(affine, prior.affine_ras_mm)
-            (matched if matches else mismatched).append(name)
-    if mismatched or not matched:
-        raise ValueError(f"Template grid does not match expected prior grids: {mismatched}")
-    return {"template_file": Path(template_path).name, "sha256": file_sha256(template_path),
-            "matched_maps": matched, "shape": qc["shape"], "affine_ras_mm": affine.tolist(),
-            "scope": "grid_and_declared_template_provenance_only"}
-
-
 @dataclass(frozen=True)
 class RegistrationSettings:
     rigid_start_angles_deg: tuple[float, ...] = (0., -6., 6.)

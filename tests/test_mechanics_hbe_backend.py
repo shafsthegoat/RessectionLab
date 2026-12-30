@@ -1,5 +1,4 @@
 """Small synthetic XML/receipt fixtures only; no build, solver or tissue data."""
-import copy
 import hashlib
 import json
 from pathlib import Path

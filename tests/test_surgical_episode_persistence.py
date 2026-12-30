@@ -21,9 +21,8 @@ levels): while a user works the cortex sinks, so a return to A is aimed at A's c
 ``SANDBOX_PERSISTENCE_OUT=1`` writes the measured numbers to ``testcases/outputs/sandbox-20261213/m3p/`` (or to the
 directory it names).
 """
-import copy, json, os, sys, time
+import copy, json, os, time
 from collections import Counter
-from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -489,9 +488,6 @@ def _grip_through_tool_changes():
 
 
 # --- P4: idle evolution --------------------------------------------------------------------------------------------------
-_CLOCKS = {'elapsedSeconds', 'worldClockV2'}
-
-
 def _families(engine):
     return {key: semantic_digest(value) for key, value in engine.state.items()}
 

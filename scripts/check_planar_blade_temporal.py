@@ -88,7 +88,6 @@ def scalar_history(captured):
 
 
 def run(integration, dt):
-    import numpy as np
     from resectionlab import surgical_planar_contact as contact
     from resectionlab import surgical_planar_maneuver as maneuver
     from resectionlab.surgical_engine import SurgicalEngine

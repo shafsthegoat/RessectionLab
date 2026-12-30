@@ -1901,7 +1901,7 @@ def _gather(engine, a, b, reach, sources):
     """A direct gather (``polytopes`` without held sets)."""
     field = rf.state(engine)
     frame = rf._frame(engine, field['declaration']['subSamplesPerAxis'])
-    n, count = frame.n, frame.count
+    n = frame.n
     tab = _table(engine, n)
     shape = np.asarray(frame.shape, dtype=np.int64)
     labels = engine.scene.labels.ravel()
@@ -1975,7 +1975,7 @@ def _gather(engine, a, b, reach, sources):
     if not len(F):
         return empty
     interior = ((F > 0) & (G > 0)).all(axis=1)
-    rows_owner, rows_bit, rows_vertices, rows_counts, rows_nearest = [], [], [], [], []
+    rows_owner, rows_bit, rows_vertices, rows_counts = [], [], [], []
     score = np.minimum(F, G)
     if interior.any():
         best = np.argmax(score[interior], axis=1)

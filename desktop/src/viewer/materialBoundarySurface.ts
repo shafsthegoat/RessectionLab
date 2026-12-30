@@ -23,7 +23,6 @@
  * (`rowUncutDistance`), drawn exactly. Pure: no three.js objects (runs in a worker). */
 import type {Shape3} from './coordinates';
 
-export const MATERIAL_BOUNDARY_VIEW_SCHEMA = 'resectionlab.material-boundary-view.v1';
 /** The view schema of each law. */
 export const MATERIAL_BOUNDARY_VIEW_SCHEMAS: Readonly<Record<string, string>> = {
   'pia-clipped-v1': 'resectionlab.material-boundary-view.v1', 'pia-clipped-v2': 'resectionlab.material-boundary-view.v2',
@@ -2179,17 +2178,6 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
       piaVsField: {n: piaGap.length, p50: percentile(piaGap, .5), p95: percentile(piaGap, .95), max: piaGap.length ? Math.max(...piaGap) : null},
       ms: {lattice: t1 - t0, wall: t2 - t1, pia: t3 - t2, weld: t4 - t3, total: t5 - t0, march: tMarch - t1, compact: t5 - t4},
       ...(wc||block ? {reuse} : {})}};
-}
-
-/** Barycentric weights of point p in triangle (a, b, c) of positions P (clamped onto the triangle). */
-function barycentric(p: readonly number[], P: ArrayLike<number>, a: number, b: number, c: number): [number, number, number] {
-  const v0 = [0, 1, 2].map(k => P[3 * b + k] - P[3 * a + k]), v1 = [0, 1, 2].map(k => P[3 * c + k] - P[3 * a + k]);
-  const v2 = [0, 1, 2].map(k => p[k] - P[3 * a + k]);
-  const dot = (u: number[], w: number[]) => u[0] * w[0] + u[1] * w[1] + u[2] * w[2];
-  const d00 = dot(v0, v0), d01 = dot(v0, v1), d11 = dot(v1, v1), d20 = dot(v2, v0), d21 = dot(v2, v1);
-  const den = d00 * d11 - d01 * d01 || 1;
-  const v = (d11 * d20 - d01 * d21) / den, w = (d00 * d21 - d01 * d20) / den;
-  return [1 - v - w, v, w];
 }
 
 /** Closed loops of the boundary edges whose both endpoints pass `on`, directed as in their triangles. */

@@ -396,7 +396,6 @@ def test_without_a_registered_pia_or_with_the_dura_attached_or_far_from_any_site
 
 def test_the_python_rule_and_a_query_without_a_hand_keep_their_refusals():
     assert _ask(_bridge_scene(registered=False), None)['code'] == 'NO_REGISTERED_PIA'
-    assert _ask(_bridge_scene(registered=False), Recorder(None, SURFACE), slot=None) if False else True
     engine = SimpleNamespace(scene=_bridge_scene(registered=False), state={})
     session = SimpleNamespace(surgical_sessions={'case': (None, engine)})
     handless = bridge.sandbox_working_site(session, dict(caseHash='case', pointRasMm=[0., 0., 0.]), Recorder(None, SURFACE))

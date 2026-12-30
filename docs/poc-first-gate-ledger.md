@@ -1,26 +1,14 @@
-# POC-first release gate ledger
+# October 2026 proof-of-concept release gates
 
-Active user steering: October 16, 2026. The objective includes a finished research
-product, patient datasets with diverse tumor locations, and real and synthetic
-instances. The source is the user-supplied
-`RessectionLab_POC_First_Codex_Supergoal.md` and the supplied October 14 recording.
-The missing attached operative guide was explicitly waived by the user; primary
-surgical sources are being researched to inform the environment and full-operation
-development plan.
-
-## Current source and permissions
-
-Latest remote `main` was fetched and pulled before implementation:
-`cef9705bc644f9e5e7b6e4d67e7f96d508a10be6`, the merge of PR #12. Work proceeds
-on `codex/poc-first-rehearsal` in an isolated checkout. The original branch and
-unfinished local edits are preserved. Existing local data and model caches are
-reused; source files remain outside Git. The confirmed author identities are
-`skamal23 <sayemkamal12@gmail.com>` and
-`shafsthegoat <shafrir.p@gmail.com>`. Coherent sequential commits credit both.
+The historical release on `codex/poc-first-rehearsal` started from PR #12
+at `cef9705bc644f9e5e7b6e4d67e7f96d508a10be6`. It evaluated a research
+workbench using acquired scans and generated anatomy. The source data and
+model caches were local. See [current status](current-status.md) for the
+active Sandbox goal.
 
 ## Gates and evidence required
 
-| Stage | Current state | Evidence required to close it |
+| Stage | Result at the time | Evidence required to close it |
 | --- | --- | --- |
 | 0. Inspect and reuse | Latest merged workbench pulled; source/model/corpus audit completed | Actual source, runtime, reference and failure records; maintain original data/roles. |
 | 1. Inferred anatomy in Electron | Software POC passed: three real cases/four retained model runs hash/grid checked; actual current GUI interaction and separate native save/reopen completed | Anatomical accuracy, coverage review and population validation remain open; no clinical gate is implied. |
@@ -33,9 +21,9 @@ The first release gate requires stages 1 and 2. Closing it does not complete the
 larger user objective. It permits the corpus and mechanics work to proceed in
 the declared order.
 
-## What can operate now
+## What the October package demonstrated
 
-The [current local Apple Silicon package](../artifacts/poc-first-local-package-build-v1/RESULT.md)
+The [October Apple Silicon package](../artifacts/poc-first-local-package-build-v1/RESULT.md)
 uses the source-bound frozen engine and remembered native case-library chooser.
 Actual packaged-GUI checks cover the two-tool episode, branches, play/pause/scrub,
 native save/restart, four tissue/UNKNOWN layers, opacity/cutaway, and separate
@@ -173,18 +161,12 @@ consistency cannot establish anatomical accuracy, and simulator conservation
 cannot establish tissue, vascular or neurological validity. Those qualifications
 remain open until measured or reviewed evidence is available.
 
-## Next executable actions
+## Outstanding evidence and the Case3 result
 
-Preserve the completed twelve-source release and frozen nine/ten history.
-Address the source-bound IXI tissue dependency with explicit unknown cells and
-independent numerical/frame checks. Preserve tissue-model failures;
-source-reported health and uniform diffusion do not
-establish an individually reviewed tumor-free, tissue-conditioned host. Expand
-the real tranche, measure anatomical diversity and run the qualified biophysical pilot
-described in the construction plan. Expand
-mechanics along the operative workflow with explicit sources, observations and
-validation requirements. Do not restart the failed PPO campaign merely to
-produce training activity.
+The twelve-source release preserved its nine- and ten-source predecessors.
+The IXI host still lacked independently reviewed tissue classes and coverage.
+Source-reported health and uniform diffusion could not establish that the
+individual was tumor-free. The PPO campaign had failed.
 
 The [fixed Case3 observation test](../artifacts/resect-case3-image-registration-preparation-v1/RESULT.md)
 has completed the image-only fit and all-point measurement below. Preserve its
@@ -194,12 +176,10 @@ checkpoint lineage; do not refit this case from its evaluated errors. The
 IBSR20 component prospectus remains gated by access/rights and decoder work.
 
 The [one actual image-only fit](../artifacts/poc-resect-case3-image-registration-v1/RESULT.md)
-is now frozen from commit `fa44c9e`: 1.301515 seconds, 1.481 GiB sampled family
-RSS and improved image NMI, with no declared QC flag. Independent saved-fit
-checking passes 24 controls. The separate all-point scorer passes 52 generated
-controls and is committed before any full-tag coordinates are opened. Its next
-release measures rigid-versus-identity landmark error without another fit;
-image similarity alone closes no anatomical-accuracy gate.
+was frozen at `fa44c9e`. It took 1.301515 seconds with 1.481 GiB sampled
+family RSS and improved image NMI, with no declared QC flag. The independent
+saved-fit check passed 24 controls. The all-point scorer passed 52 generated
+controls and was committed before any full-tag coordinates were opened.
 
 The [subsequent all-point result](../artifacts/poc-resect-case3-image-registration-v1/RESULT.md)
 is negative for the fixed rigid method: RMS 2.028542 mm at identity versus

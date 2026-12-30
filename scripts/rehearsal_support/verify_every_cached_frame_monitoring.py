@@ -7,7 +7,6 @@ Non-step START/RESUME locations disable their repeated callbacks. Engine code
 is never monkeypatched, and every legacy frame/SHA/state assertion is retained.
 """
 import argparse
-from collections import Counter
 import hashlib
 import json
 import math

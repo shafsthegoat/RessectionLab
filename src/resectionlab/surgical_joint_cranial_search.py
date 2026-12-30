@@ -16,7 +16,7 @@ import numpy as np
 
 from .core import semantic_digest
 from .surgical_joint_cranial_skills import (
-    _readiness, _require, checked_joint_actions, checked_joint_cusa_motion,
+    _require, checked_joint_actions, checked_joint_cusa_motion,
     joint_cranial_ledger)
 from .surgical_transition_meter import TransitionBudgetExceeded
 

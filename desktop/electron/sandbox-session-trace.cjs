@@ -17,8 +17,6 @@ function takePage(harvest) {
     render: h.renderTasks.splice(0), bands: h.bandTasks.splice(0)};
   if (!run?.meter.native) return {trace, tasks};
   const {id, log, meter} = run;
-  // Only the separate cut-revisit verifier looks up historical hand positions.
-  h.rightPoses?.clear();
   // A credit has no hand or goal. Its count enters the report, its receipt
   // never participates in an input match. Keep live goal objects in place.
   let keep = 0;

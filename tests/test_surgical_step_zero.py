@@ -3,7 +3,6 @@ scene metadata proved once per prepared scene. Generated scenes only; every chan
 import pytest
 
 from resectionlab import reference_paths, surgical_engine as se
-from resectionlab.surgical_engine import SurgicalEngine
 
 from test_surgical_field_records import ACTIONS, IRRIGATE, coupon_actions, glioma_engine, pial_coupon_engine
 

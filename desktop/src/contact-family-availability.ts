@@ -1,4 +1,4 @@
-import type {ContactFamilyAvailability, ContactFamilyRequest} from './contact-family-types.ts';
+import type {ContactFamilyAvailability} from './contact-family-types.ts';
 import {contactNeed, contactSame} from './public-contact-authority.ts';
 import {checkedContactFamilyRequest} from './contact-family-request.ts';
 const HASH = /^sha256:[a-f0-9]{64}$/;

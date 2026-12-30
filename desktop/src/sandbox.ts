@@ -88,15 +88,6 @@ export function sandboxWorld(input: SandboxWorldInput): SandboxWorld {
     message: 'This case has no prepared exposure. Prepare a patient study for rehearsal in Plan, then open the Sandbox.'};
 }
 
-/** Why an instrument exchange is unavailable for a hand (the engine's own condition, shown instead of failing silently). */
-export function exchangeBlock(slot: {inserted: boolean; active: boolean} | undefined, hand: {grip: boolean; held: boolean} | undefined,
-  held = false): string | null {
-  if (!slot) return 'Hand state unavailable.';
-  const reasons = [slot.active ? 'deactivate it' : '', held || hand?.grip || hand?.held ? 'release the held tissue' : '',
-    slot.inserted ? 'withdraw it' : ''].filter(Boolean);
-  return reasons.length ? `To exchange: ${reasons.join(', ')} first.` : null;
-}
-
 /** Sandbox hotkeys, acted on only when no field, select or button owns the key. Mouse and the steering keys stay with
  * LiveManipulation (arrows, W/S, Q/E, Space, G, X, P, Escape). Tab takes the other hand and [ ] step through the tool tray;
  * a focused button keeps Tab for ordinary keyboard navigation. A held Tab on the field is consumed (`stay`): it neither
@@ -892,10 +883,10 @@ export function refusalSentence(slot: string, motion: MotionKind, reason: string
 // --- bringing a tool to the working point --------------------------------------------------------------------------------
 export type Vec3 = [number, number, number];
 export interface HandPose {position: Vec3; quaternion: [number, number, number, number]}
-export type WorkingSource = 'pointer' | 'last-tip' | 'other-tip' | 'prepared-site' | 'planned-opening' | 'registered-site' |
-  'planned-incision' | 'burr-port' | 'kerf-course' | 'dural-seam' | 'flap-grip' | 'bone-grip' | 'dura-grip';
+export type OpeningTargetKind = 'planned-incision' | 'burr-port' | 'kerf-course' | 'dural-seam';
+export type WorkingSource = 'pointer' | 'last-tip' | 'other-tip' | 'prepared-site' | 'planned-opening' | 'registered-site' | OpeningTargetKind;
 export const workingSourceText: Record<WorkingSource, string> = {pointer: 'pointed surface', 'last-tip': 'last tip', 'other-tip': 'other hand', 'prepared-site': 'prepared site', 'planned-opening': 'planned opening on the scalp', 'registered-site': 'registered cortex site',
-  'planned-incision': 'planned incision', 'burr-port': 'burr port', 'kerf-course': 'start of the kerf course', 'dural-seam': 'start of the dural seam', 'flap-grip': 'grip of the scalp flap', 'bone-grip': 'grip of the bone flap', 'dura-grip': 'grip of the dural flap'};
+  'planned-incision': 'planned incision', 'burr-port': 'burr port', 'kerf-course': 'start of the kerf course', 'dural-seam': 'start of the dural seam'};
 export const bringLimits = {
   /** Bound the question and the entire sequence including retries, independently per hand. */
   siteMs: 3500,
@@ -1024,8 +1015,6 @@ export interface BringPlan {
   surface?: string;
   /** Soft regions (brain, tumour, scalp) the way presses aside because no way is clear of them: the contact law, not the plan, decides how far the tool gets. */
   yielding?: string[];
-  /** How far behind the usual stand-off the way first touches soft tissue (the hand stops at that touch). */
-  touchBackMm?: number;
   /** A hand already in the field whose straight way to the stand-off is blocked by another tool, while the way down the corridor is clear (native world): it is
    * drawn out first and comes in from outside (`bringToStandoff`). */
   viaExterior?: boolean;
@@ -1196,7 +1185,7 @@ export function planBring(slot: string, memory: WorkingPointMemory & {baseline?:
  * tests/test_surgical_episode_tool_matrix.py `_approach`), stops `standoffMm` clear and takes a hold with the short closing stroke along it. No
  * clearance search and no sideways offset: both landed outside what a narrow dural opening admits. */
 export interface EngineSite {siteRasMm: readonly number[]; outwardRasUnit: readonly number[]; approachRasUnit?: readonly number[]; surface?: string; standoffMm?: number; touchBackMm?: number}
-export function siteBringPlan(slot: string, site: EngineSite, roll: readonly number[] | null | undefined, source: WorkingSource = 'registered-site'): BringPlan | null {
+export function siteBringPlan(site: EngineSite, roll: readonly number[] | null | undefined, source: WorkingSource = 'registered-site'): BringPlan | null {
   const axis = unit((site.approachRasUnit ?? site.outwardRasUnit ?? []).map(v => -v));
   if (!axis || site.siteRasMm.length !== 3 || !site.siteRasMm.every(Number.isFinite)) return null;
   const approach: Approach = {axis, quaternion: orientAlong(axis, roll ?? null), source: 'prepared'};
@@ -1217,7 +1206,8 @@ export function siteQuestion(native: boolean, slot: string, point: readonly numb
 /** What the engine's answer means for a bring: a plan, or the sentence for a hand that cannot be brought (the control says it on the card and moves nothing),
  * or null where the Python engine's start answers a legacy refusal and the rules of `planBring` apply. Every refusal reaches the card with the engine's own reason;
  * the advice after it is chosen by the refusal's CODE, never by reading the sentence. */
-export type SiteReply = {status: 'site'; bore?: BringPlan['bore']; siteRasMm: readonly number[]; outwardRasUnit: readonly number[]; approachRasUnit?: readonly number[]; veinEstimateVoxels?: number; routeViaExterior?: boolean; distanceFromPointMm?: number; surface?: string; yielding?: string[]; standoffMm?: number; touchBackMm?: number}
+export type SiteReply = (EngineSite & {status: 'site'; bore?: BringPlan['bore']; veinEstimateVoxels?: number; routeViaExterior?: boolean;
+    distanceFromPointMm?: number; yielding?: string[]})
   | ({status: 'refused'; reason: string} & Blocked);
 type Blocked = {code: string; straightStopMm?: number; instrumentInTheWay?: {name: string; everyWay: boolean}};
 /** The reason of a refusal in the unassisted display, by code: the engine's own sentence can name a structure that is not in view. Only another instrument is named. */
@@ -1248,20 +1238,23 @@ export function siteOutcome(slot: string, reply: SiteReply | null | undefined, r
     return {refused: `The engine refused the working point${labels ? ` (${reply.code}): ${reply.reason}` : ''}. The ${handWord(slot)} tool has not moved.`};
   }
   if (native && !reply) return {refused: `The engine gave no answer to where the ${handWord(slot)} tool can work. Try again; the tool has not moved.`};
-  // A surface answer (the pointed place on whatever the world holds there) is the pointed surface, not a registered cortex site.
-  const plan = reply?.status === 'site' ? siteBringPlan(slot, reply, roll, reply.surface ? 'pointer' : 'registered-site') : null;
-  if (plan && reply?.status === 'site' && reply.surface) plan.surface = reply.surface;
-  if (plan && reply?.status === 'site' && reply.bore) plan.bore = reply.bore;
-  if (plan && reply?.status === 'site' && reply.yielding?.length) { plan.yielding = reply.yielding; plan.touchBackMm = reply.touchBackMm ?? 0; }
-  if (plan && native && reply?.status === 'site' && (reply.veinEstimateVoxels ?? 0) > 0) plan.vesselVoxels = reply.veinEstimateVoxels;
-  if (plan && native && reply?.status === 'site' && reply.routeViaExterior) plan.viaExterior = true;
-  // A registered site answers with the nearest of its places, which can lie beside the point asked: the card says how far.
-  if (plan && reply?.status === 'site' && !reply.surface) plan.offsetMm = reply.distanceFromPointMm;
-  return plan ? {plan} : null;
+  if (reply?.status !== 'site') return null;
+  const plan = siteBringPlan(reply, roll, reply.surface ? 'pointer' : 'registered-site');
+  if (!plan) return null;
+  // A registered site can lie beside the point asked for. A surface answer is the pointed place itself.
+  if (reply.surface) plan.surface = reply.surface;
+  else plan.offsetMm = reply.distanceFromPointMm;
+  if (reply.bore) plan.bore = reply.bore;
+  if (reply.yielding?.length) plan.yielding = reply.yielding;
+  if (native && (reply.veinEstimateVoxels ?? 0) > 0) plan.vesselVoxels = reply.veinEstimateVoxels;
+  if (native && reply.routeViaExterior) plan.viaExterior = true;
+  return {plan};
 }
 /** What the card says on arriving at the working point: where it is and how far clear, and (native world) that the engine estimates a vessel on the way to it.
  * Without `labels` (the unassisted display) it says only what the user did and the distance: no tissue, no authored site, nothing that is not in view. */
-export function arrivalText(source: WorkingSource, clearMm: number, vesselVoxels?: number, surface?: string, yielding?: readonly string[], touchBackMm?: number, offsetMm?: number, labels = true, bore?: BringPlan['bore']): string {
+export function arrivalText(plan: BringPlan, clearMm: number, labels = true): string {
+  const {source, vesselVoxels, surface, yielding, bore} = plan;
+  const offsetMm = plan.pointed ? plan.offsetMm : undefined;
   const vessel = labels && vesselVoxels ? ` · vessel estimated on the way to it (${vesselVoxels} voxels)` : '';
   // `offsetMm`: how far the registered site taken lies from the place the user pointed at. Past about one grid cell the tool is not at that place.
   if ((offsetMm ?? 0) > bringLimits.saidOffsetMm) return `Brought to ${labels ? 'the nearest registered site,' : 'a surface'} ${offsetMm!.toFixed(1)} mm from the place pointed at · steer to it by hand${vessel}`;

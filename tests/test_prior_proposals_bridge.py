@@ -1,7 +1,6 @@
 """View-only registered evidence must not become current patient function."""
 from dataclasses import replace
 import json
-from pathlib import Path
 import threading
 
 import nibabel as nib
@@ -10,7 +9,7 @@ import pytest
 
 from resectionlab.core import SourceRef, array_digest, semantic_digest
 from resectionlab.desktop_bridge import BridgeRuntime, _Request
-from resectionlab.imaging import create_synthetic_case, save_case
+from resectionlab.imaging import create_synthetic_case
 from resectionlab.prior_proposals import RegisteredPriorProposal
 from resectionlab.structural_evidence import structural_frame_hash
 from resectionlab.worlds import WorldGenerator, WorldGeneratorConfig, generate_partitions

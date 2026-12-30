@@ -1,6 +1,5 @@
 """Closed axis profile prerequisites on tiny synthetic anatomy, never a patient."""
 from dataclasses import replace
-import json
 from types import SimpleNamespace
 
 import numpy as np
@@ -14,7 +13,7 @@ from resectionlab.native_axis_policy_schema import axis_observation_contract
 from resectionlab.native_axis_simulation import AxisColumnNativeSimulator
 from resectionlab.native_proposals import AxisColumnProposalConfig
 from resectionlab.native_resection import NativeResectionConfig, NATIVE_GENERIC_TOOLS
-from resectionlab.policy_inputs import FEATURE_UNITS_DIVISORS, policy_input_profile
+from resectionlab.policy_inputs import policy_input_profile
 from resectionlab.procedural_learning import native_observation_schema
 from resectionlab.simulation import InvalidActionError
 from resectionlab.worlds import generate_partitions
@@ -135,14 +134,13 @@ def test_profile_changes_no_physical_transition_or_source_observation(tmp_path):
 
 
 @pytest.mark.parametrize("declared,requested", [("RAW", "FEATURE_UNITS"), ("FEATURE_UNITS", "RAW")])
-def test_wrapper_profile_mismatch_fails_before_optimizer(tmp_path, monkeypatch, declared, requested):
+def test_wrapper_profile_mismatch_fails_before_optimizer(tmp_path, declared, requested):
     sim = fixture()
     accounting, worlds = manager(tmp_path, sim, declared)
-    monkeypatch.setattr(torch.optim, "Adam", lambda *a, **k: pytest.fail("Mismatch constructed Adam"))
+    wrapper = accounting.recorded_factory()
+    observation = wrapper.reset(worlds.optimization.seeds[0])
     with pytest.raises(ValueError, match="profile differs"):
-        learning.train_patient_policy(accounting.recorded_factory, worlds.optimization, worlds.selection,
-            config=settings(), output_dir=tmp_path / "learner", input_profile=requested)
-    assert not (tmp_path / "learner/initial.pt").exists()
+        learning._validate_simulator_profile(wrapper, requested, observation)
 
 
 @pytest.mark.parametrize("mutation", ["identity", "resealed_divisors"])
@@ -159,7 +157,7 @@ def test_mutated_accounting_profile_refused_before_optimizer(tmp_path, monkeypat
         train_axis_policy(accounting, config=settings(), output_dir=tmp_path / "learner")
 
 
-def test_closed_exact_types_and_transfer_gates(tmp_path, monkeypatch):
+def test_closed_exact_types_and_transfer_gates(tmp_path):
     sim = fixture()
     observation = sim.observation()
     class AxisSubclass(AxisColumnNativeSimulator):
@@ -170,64 +168,7 @@ def test_closed_exact_types_and_transfer_gates(tmp_path, monkeypatch):
         axis_observation_contract(alias, observation)
     with pytest.raises(ValueError, match="actual native"):
         learning._validate_simulator_profile(alias, "FEATURE_UNITS", observation)
-    accounting, worlds = manager(tmp_path, sim, "FEATURE_UNITS")
+    accounting, _ = manager(tmp_path, sim, "FEATURE_UNITS")
     for candidate in (sim, accounting.recorded_factory()):
         with pytest.raises(ValueError, match="exact native"):
             native_observation_schema(candidate)
-    monkeypatch.setattr(torch.optim, "Adam", lambda *a, **k: pytest.fail("Transfer constructed Adam"))
-    for transfer in (dict(shared_checkpoint=tmp_path / "unused.pt"),
-                     dict(procedural_checkpoint=tmp_path / "unused.pt")):
-        with pytest.raises(ValueError, match="fresh scratch"):
-            learning.train_patient_policy(sim.clone, worlds.optimization, worlds.selection,
-                config=settings(), output_dir=tmp_path / next(iter(transfer)),
-                input_profile="FEATURE_UNITS", **transfer)
-
-
-def test_two_tiny_actual_updates_bind_same_forward_scaled_inputs_and_fresh_adam(tmp_path, monkeypatch):
-    sim = fixture()
-    actual_forward = learning.MaskedPatientPolicy.forward
-    forwards, initial_optimizers = [], []
-    def counted(policy, observation, **kwargs):
-        forwards.append(policy.input_profile.profile_id)
-        return actual_forward(policy, observation, **kwargs)
-    actual_adam = torch.optim.Adam
-    def fresh_adam(*args, **kwargs):
-        optimizer = actual_adam(*args, **kwargs)
-        initial_optimizers.append(len(optimizer.state))
-        return optimizer
-    monkeypatch.setattr(learning.MaskedPatientPolicy, "forward", counted)
-    monkeypatch.setattr(torch.optim, "Adam", fresh_adam)
-    initial_hashes = []
-    for profile in ("RAW", "FEATURE_UNITS"):
-        accounting, _ = manager(tmp_path / profile, sim, profile)
-        directory = tmp_path / profile / "learner"
-        result = train_axis_policy(accounting, config=settings(), output_dir=directory, record_decisions=True)
-        assert result.gradient_steps == 1
-        saved = json.loads((directory / "result.json").read_text())
-        assert saved["actor_parameters_changed"] and saved["optimization_history"][0]["actor_gradient_norm_after_clip"] > 0
-        assert len(saved["selection_history"]) == 2
-        contract = json.loads((directory / "contract.json").read_text())
-        assert contract["axis_observation_contract"]["decision_model_hash"] == sim.decision_model_hash
-        assert contract["input_profile_hash"] == policy_input_profile(profile).fingerprint
-        initial = learning.load_policy(directory / "initial.pt", expected_input_profile=profile)
-        initial_hashes.append(learning.trainable_parameter_hash(initial))
-        decisions = [event for event in accounting.snapshot()["events"] if event["kind"] == "decision"]
-        assert sum(event["payload"]["forward_evaluated"] for event in decisions) == forwards.count(profile)
-        assert decisions
-        for event in decisions:
-            payload, inputs = event["payload"], event["payload"]["inputs"]
-            assert event["policy_input_profile_hash"] == policy_input_profile(profile).fingerprint
-            assert event["observation_encoding"] == "RAW"
-            if not payload["forward_evaluated"]:
-                assert inputs["actor_action_features"] is None
-                continue
-            raw = np.asarray(inputs["source_action_features"]["values"], dtype=np.float32)
-            actual = np.asarray(inputs["actor_action_features"]["values"], dtype=np.float32)
-            expected = raw if profile == "RAW" else raw / np.asarray(FEATURE_UNITS_DIVISORS, dtype=np.float32)
-            np.testing.assert_array_equal(actual, expected)
-            assert inputs["state_features"] == inputs["source_state_features"]
-            assert payload["selected_action_id"] == inputs["action_ids"][payload["selected_index"]]
-        with pytest.raises(ValueError, match="profile differs"):
-            learning.load_policy(directory / "checkpoint.pt", expected_input_profile="FEATURE_UNITS" if profile == "RAW" else "RAW")
-    assert initial_hashes[0] == initial_hashes[1]
-    assert initial_optimizers == [0, 0]

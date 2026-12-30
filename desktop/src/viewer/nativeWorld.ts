@@ -209,7 +209,7 @@ export function invertAffine(A:readonly (readonly number[])[]):number[][]{
     [b[0]*c[1]-b[1]*c[0],a[1]*c[0]-a[0]*c[1],a[0]*b[1]-a[1]*b[0]]];
   const det=a[0]*m[0][0]+a[1]*m[1][0]+a[2]*m[2][0];
   const L=m.map(row=>row.map(x=>x/det));
-  return L.map((row,r)=>[...row,-(row[0]*a[3]+row[1]*b[3]+row[2]*c[3])]);
+  return L.map(row=>[...row,-(row[0]*a[3]+row[1]*b[3]+row[2]*c[3])]);
 }
 /** Rigid poses: body id -> centre and unit quaternion (x, y, z, w), from `rigidBodies` (F64 x 13). */
 export function nativeBodyPoses(rows:NativeRows|undefined){

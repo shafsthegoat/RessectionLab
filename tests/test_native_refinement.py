@@ -1,4 +1,4 @@
-"""Real native updates reach the desktop only through an independent replay gate."""
+"""Native preflight and independent replay on simulated geometry without training."""
 import copy
 import json
 
@@ -6,9 +6,11 @@ import numpy as np
 import pytest
 
 from resectionlab.core import CaseData, SourceRef
+from resectionlab.data_policy import DataPolicyError
 from resectionlab.geometry import AccessWindow, ToolGeometry
 from resectionlab.native_resection import NATIVE_GENERIC_TOOLS, NativeResectionConfig
 from resectionlab.native_simulation import NativeSequentialSimulator
+from resectionlab.worlds import generate_partitions
 from resectionlab.native_refinement import (native_replay_mask, replay_artifact_hash,
     inspect_native_refinement, native_partial_contact_accounting, recheck_native_replay,
     run_native_refinement, validate_native_replay)
@@ -36,13 +38,33 @@ def native_case(monkeypatch):
     return case
 
 
-def test_actual_updates_and_source_grid_replay_are_certified(native_case, tmp_path):
-    report = run_native_refinement(native_case, tmp_path, budget_seconds=3., seed=11, max_steps=1)
-    assert report["gradient_steps"] > 0
-    assert report["actor_parameters_changed"] is True
-    assert report["role"] == "selection" and report["final_evaluation"] is False
-    assert report["replay_status"] == "accepted_independent_geometry"
-    replay = report["replay"]
+def analytic_selection(case, **options):
+    """Record one legal action on a synthetic grid, with no learner or checkpoint."""
+    from resectionlab.native_simulation import make_native_patient_simulator
+
+    assert case.source_refs and all(ref.provenance == "simulated" for ref in case.source_refs)
+    options = {"max_steps": 1, "max_actions": 7, "candidate_count": 4, "cancelled": None, **options}
+    ready = inspect_native_refinement(case, **options)
+    simulator = make_native_patient_simulator(case, **options)
+    partitions = generate_partitions(case.semantic_hash, simulator.config.world_generator, 11,
+        optimization=3, selection=2, final_evaluation=3, stress=2, planning_hash=case.planning_hash)
+    seed = partitions.selection.seeds[0]
+    actions = [ready["action_ids"][0]]
+    simulator.replay(actions, seed)
+    metrics = simulator.metrics()
+    metrics.update(native_partial_contact_accounting(case, metrics["history"]))
+    binding = ready["route_binding"]
+    replay = {"role": "selection", "case_hash": case.semantic_hash, "planning_hash": case.planning_hash,
+        "decision_model_hash": simulator.decision_model_hash, "checkpoint_hash": "fixture-no-weights",
+        "selection_partition_hash": partitions.selection.partition_hash, "selection_seed": seed,
+        "route_binding": binding, "evidence_and_constraints": binding.get("evidence_and_constraints", {}),
+        "metrics": metrics, "actions": actions, "shape": list(case.mri.shape),
+        "affine": simulator.config.affine.tolist(), "final_evaluation": False}
+    return recheck_native_replay(case, replay, **options), simulator.native_config, partitions
+
+
+def test_source_grid_replay_is_independently_certified(native_case):
+    replay, _, _ = analytic_selection(native_case)
     assert validate_native_replay(native_case, replay)
     removed = native_replay_mask(replay, len(replay["metrics"]["history"]))
     assert removed.sum() == pytest.approx(replay["metrics"]["simulated_removed_target_volume_mm3"] +
@@ -68,70 +90,50 @@ def test_actual_updates_and_source_grid_replay_are_certified(native_case, tmp_pa
         recheck_native_replay(native_case, forged, max_steps=1)
 
 
-def test_cancelled_training_exposes_no_uncertified_replay_and_resumes(native_case, tmp_path):
-    state = {"cancelled": False}
-    first = run_native_refinement(native_case, tmp_path, budget_seconds=3., seed=11, max_steps=1,
-        cancelled=lambda: state["cancelled"], progress=lambda _: state.update(cancelled=True))
-    assert first["status"] == "cancelled" and first["gradient_steps"] == 2
-    assert first["replay"] is None
-    state["cancelled"] = False
-    resumed = run_native_refinement(native_case, tmp_path, budget_seconds=3., seed=11,
-                                    max_steps=1, resume=True)
-    assert resumed["gradient_steps"] >= first["gradient_steps"]
-    assert resumed["replay_status"] == "accepted_independent_geometry"
+def test_replay_distinguishes_absent_evidence_from_a_resolved_empty_mask(native_case, monkeypatch):
+    from test_generated_critical_consumers import install_generated_vessel_mask
+
+    replay, _, _ = analytic_selection(native_case)
+    assert "hard_exclusion" not in replay["evidence_and_constraints"]
+    empty = np.zeros(native_case.mri.shape, bool)
+    with pytest.raises(ValueError, match="differs from source-bound case evidence"):
+        recheck_native_replay(native_case, replay, max_steps=1, hard_exclusion=empty)
+    fingerprint = install_generated_vessel_mask(monkeypatch, native_case, empty)
+    with pytest.raises(ValueError, match="route binding differs"):
+        recheck_native_replay(native_case, replay, max_steps=1)
+    bound, _, _ = analytic_selection(native_case)
+    assert bound["evidence_and_constraints"]["hard_exclusion"]["provenance"] == fingerprint
 
 
-@pytest.mark.parametrize("cancel_during_panel", [False, True])
-def test_incomplete_initial_panel_retains_checkpoint_without_replay_and_can_resume(
-        native_case, tmp_path, monkeypatch, cancel_during_panel):
-    from resectionlab import learning
-    original = learning.rollout_policy
-    state = {"calls": 0, "cancelled": False}
-
-    def partial_panel(*args, **kwargs):
-        state["calls"] += 1
-        if state["calls"] == 1:
-            return original(*args, **kwargs)
-        state["cancelled"] = cancel_during_panel
-        raise learning.RolloutInterrupted(1)
-
-    def forbid_candidate(*args, **kwargs):
-        raise AssertionError("An incomplete selection panel must not load or certify a candidate")
-
-    with monkeypatch.context() as patch:
-        patch.setattr(learning, "rollout_policy", partial_panel)
-        patch.setattr(learning, "load_policy", forbid_candidate)
-        patch.setattr("resectionlab.evaluation.independent_check_native_history", forbid_candidate)
-        first = run_native_refinement(native_case, tmp_path, budget_seconds=3., seed=11,
-            max_steps=1, cancelled=lambda: state["cancelled"])
-    assert first["status"] == ("cancelled" if cancel_during_panel else "incomplete_selection")
-    assert first["replay_status"] == ("cancelled" if cancel_during_panel else "no_completed_selection")
-    assert first["selection_panel_complete"] is False and first["replay"] is None
-    raw = json.loads((tmp_path / "result.json").read_text())
-    assert raw["status"] == ("cancelled" if cancel_during_panel else "wall_time_budget")
-    assert raw["selection_environment_steps"] >= 2
-    assert raw["selected_selection_return"] is None and raw["selection_history"] == []
-    assert (tmp_path / "checkpoint.pt").is_file()
-    assert not (tmp_path / "native-candidate-freeze.json").exists()
-    assert not (tmp_path / "native-selection-replay.json").exists()
-    resumed = run_native_refinement(native_case, tmp_path, budget_seconds=3., seed=11,
-                                    max_steps=1, resume=True)
-    assert resumed["selection_panel_complete"] is True
-    assert resumed["selection_environment_steps"] > first["selection_environment_steps"]
-    assert resumed["replay_status"] == "accepted_independent_geometry"
+def test_actionable_route_refuses_training_before_writing_a_run(native_case, tmp_path):
+    directory = tmp_path / "run"
+    assert inspect_native_refinement(native_case, max_steps=1)["legalNonStopActions"] > 0
+    with pytest.raises(DataPolicyError, match="RECORDED_EXPERIENCE_REQUIRED"):
+        run_native_refinement(native_case, directory, budget_seconds=3., seed=11, max_steps=1)
+    assert not directory.exists()
 
 
-def test_failed_independent_check_never_releases_native_replay(native_case, tmp_path, monkeypatch):
+def test_resume_preserves_incomplete_or_mismatched_requests(native_case, tmp_path):
+    request = tmp_path / "native-request.json"
+    request.write_text(json.dumps({"request": {"case_hash": "different"}}))
+    with pytest.raises(ValueError, match="No matching native route request"):
+        run_native_refinement(native_case, tmp_path, resume=True)
+    (tmp_path / "checkpoint.pt").write_bytes(b"historical bytes")
+    before = {p: p.read_bytes() for p in tmp_path.iterdir()}
+    with pytest.raises(ValueError, match="Resume route or settings changed"):
+        run_native_refinement(native_case, tmp_path, resume=True)
+    assert {p: p.read_bytes() for p in tmp_path.iterdir()} == before
+
+
+def test_failed_independent_check_never_releases_native_replay(native_case, monkeypatch):
     from resectionlab.evaluation import NativeRemovalAudit
+    replay, _, _ = analytic_selection(native_case)
     def rejected(*args, **kwargs):
         return NativeRemovalAudit(False, ("injected_independent_failure",), None, None, None,
                                   0., 0., 0., native_case.semantic_hash, 1., 0)
     monkeypatch.setattr("resectionlab.evaluation.independent_check_native_history", rejected)
-    report = run_native_refinement(native_case, tmp_path, budget_seconds=1., seed=11, max_steps=1)
-    assert report["replay"] is None
-    assert report["replay_status"] == "rejected_independent_geometry"
-    assert (tmp_path / "native-candidate-freeze.json").exists()
-    assert not (tmp_path / "native-selection-replay.json").exists()
+    with pytest.raises(ValueError, match="lacks complete independent geometry checks"):
+        recheck_native_replay(native_case, replay, max_steps=1)
 
 
 def test_partial_contact_is_not_permanently_retained_when_a_later_stroke_removes_it(native_case):
@@ -146,7 +148,7 @@ def test_partial_contact_is_not_permanently_retained_when_a_later_stroke_removes
     }
 
 
-def test_exact_selected_route_is_preserved_through_updates_reopen_and_resume(native_case, tmp_path):
+def test_exact_selected_route_is_preserved_through_reopen(native_case):
     options = {"access": AccessWindow((2, 2, -.5), (0, 0, 1), 3., "selected-window"),
                "tools": (NATIVE_GENERIC_TOOLS[0],), "selected_entry_mm": [1., 2., -.5],
                "selected_target_mm": [1., 2., 3.], "candidate_count": 9, "max_steps": 1}
@@ -156,18 +158,12 @@ def test_exact_selected_route_is_preserved_through_updates_reopen_and_resume(nat
     assert binding["candidate_entries_mm"] == [[1., 2., -.5]]
     assert binding["candidate_targets_mm"] == [[1., 2., 3.]]
     assert binding["mode"] == "exact_selected_route"
-    report = run_native_refinement(native_case, tmp_path, budget_seconds=3., seed=11, **options)
-    assert report["gradient_steps"] > 0
-    assert report["route_binding"] == binding
-    assert report["replay"]["route_binding"] == binding
-    assert recheck_native_replay(native_case, report["replay"], **options)["route_binding"] == binding
+    replay, _, _ = analytic_selection(native_case, **options)
+    assert replay["route_binding"] == binding
+    assert recheck_native_replay(native_case, replay, **options)["route_binding"] == binding
     modified = {**options, "selected_target_mm": [2., 2., 3.]}
-    before = (tmp_path / "native-refinement.json").read_bytes()
-    with pytest.raises(ValueError, match="Resume route or settings changed"):
-        run_native_refinement(native_case, tmp_path, budget_seconds=3., seed=11, resume=True, **modified)
-    assert (tmp_path / "native-refinement.json").read_bytes() == before
     with pytest.raises(ValueError, match="route binding differs"):
-        recheck_native_replay(native_case, report["replay"], **modified)
+        recheck_native_replay(native_case, replay, **modified)
 
 
 def test_stop_only_preflight_creates_no_optimizer_or_checkpoint(native_case, tmp_path, monkeypatch):

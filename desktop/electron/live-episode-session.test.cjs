@@ -213,11 +213,74 @@ test('cut and revisit coverage requires cuts in both passes, idle simulation tim
   assert.equal(cutRevisitCoverage(missingStill),false);
 });
 
-test('the --sandbox session is exported with the episode record it needs in the page before the episode starts',()=>{
-  const session=require('./live-episode-session.cjs');
-  assert.equal(typeof session.sandbox,'function');
-  assert.match(session.installScript,/__episodeHarness/);
-  assert.match(session.installScript,/episodeHarness=''|dataset\.episodeHarness/);
+test('Sandbox retains the drawn frame without collecting every accepted pose; cut revisit can opt into history', () => {
+  const session = require('./live-episode-session.cjs');
+  assert.equal(typeof session.sandbox, 'function');
+  const page = Object.assign(new EventTarget(), {documentElement: {dataset: {}}, querySelector: () => null});
+  const window = {}, run = {id: 'a', meter: {frame() {}}};
+  require('node:vm').runInNewContext(session.installScript, {
+    document: page, window, __resectionlabEpisode: run, PerformanceObserver: class { observe() {} },
+  });
+  assert.equal(page.documentElement.dataset.episodeHarness, '');
+  const h = window.__episodeHarness;
+  const send = (name, detail) => page.dispatchEvent(Object.assign(new Event(name), {detail}));
+  const accepted = (quantum, position) => send('surgical-accepted-pose', {loopId: run.id, quantum, slots: {right: {inserted: true, position}}});
+  const slots = {right: {inserted: true, position: [1, 2, 3]}};
+  send('anatomy-frame', {serial: 9, engineFrame: {poseStateId: 'episode:a:5', poseRevision: 5, slots, removal: {cells: 4}}});
+  accepted(6, [4, 5, 6]);
+  assert.equal(h.rightPoses, undefined);
+  assert.equal(h.lastDrawnFrame.serial, 9);
+  assert.equal(h.lastDrawnFrame.slots, slots);
+  assert.equal(h.lastDrawnFrame.removal.cells, 4);
+
+  h.rightPoses = new Map();
+  accepted(7, [7, 8, 9]);
+  accepted(8, [3, 2, 1]);
+  assert.deepEqual(h.rightPoses.get(7), [7, 8, 9]);
+  run.id = 'b';
+  accepted(1, [0, 0, 0]);
+  assert.deepEqual([...h.rightPoses.keys()], [1]);
+});
+
+test('Sandbox probes select the requested hand once and send printable text only on key down', async () => {
+  const {probeControls} = require('./live-session-tools.cjs');
+  let selected = 'right';
+  const sent = [], left = {position: [2, 3, 4]};
+  const context = {
+    __resectionlabEpisode: {poses: {newest: {slots: {left}}}},
+    document: {querySelectorAll: () => [{getAttribute: () => 'true', querySelector: () => ({textContent: selected + ' hand'})}]},
+  };
+  const controls = probeControls({
+    js: code => require('node:vm').runInNewContext(code, context),
+    send(method, data) {
+      assert.equal(method, 'dispatchKeyEvent');
+      sent.push([data.code, data.type, data.text]);
+      if (data.code === 'Tab' && data.type === 'keyUp') selected = 'left';
+    },
+    wait: async ready => assert.ok(await ready()),
+  });
+  await controls.selectHand('left');
+  await controls.selectHand('left');
+  assert.equal(await controls.pose('left'), left);
+  await controls.holdKey('KeyF', 0);
+  assert.deepEqual(sent, [
+    ['Tab', 'keyDown', undefined], ['Tab', 'keyUp', undefined],
+    ['KeyF', 'keyDown', 'f'], ['KeyF', 'keyUp', undefined],
+  ]);
+});
+
+test('the Sandbox probes share the drawn camera and leave off-pane points unclamped', () => {
+  const {fieldCamera, pixelOf, centreClearance} = require('./live-session-tools.cjs');
+  const projection = {position: [0, 0, 10], target: [0, 0, 0], up: [0, 1, 0], verticalFovDeg: 90};
+  const pane = {dataset: {steerProjection: JSON.stringify(projection)},
+    getBoundingClientRect: () => ({left: 20, top: 30, right: 420, bottom: 230})};
+  const js = code => require('node:vm').runInNewContext(code, {document: {querySelector: () => pane}});
+  const camera = fieldCamera(js);
+  assert.deepEqual([...fieldCamera(js, true).target], projection.target, 'access census retains its target');
+  assert.deepEqual(pixelOf(camera, projection.target), {x: 220, y: 130});
+  const p = pixelOf(camera, [30, 5, 0]);
+  assert.ok(Math.abs(p.x - 520) < 1e-9 && Math.abs(p.y - 80) < 1e-9);
+  assert.equal(centreClearance(camera, projection.target, projection.target, [0, 0, -1]).radiusPx, 40);
 });
 
 test('session inputs: an applied input takes its shortest time, and every class is counted with the lost ones named', () => {

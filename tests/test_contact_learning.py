@@ -14,7 +14,7 @@ import numpy as np
 import pytest
 import torch
 
-from resectionlab.contact_checkpoint import (MAX_BYTES, VerifiedContactCheckpoint, decode_contact_checkpoint,
+from resectionlab.contact_checkpoint import (VerifiedContactCheckpoint, decode_contact_checkpoint,
     encode_contact_checkpoint, save_contact_checkpoint, load_contact_checkpoint, initial_lineage,
     final_lineage, partial_lineage)
 from resectionlab.contact_costs import ContactCostMeter

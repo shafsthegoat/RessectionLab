@@ -1,6 +1,11 @@
 # Patient-specific optimization protocol
 
-Protocol ID `patient-pilot-v0.1`, October 4, 2026. Implements the discipline in `MASTER_PLAN.md` §§9.8 and 15.8; those specifications remain authoritative. This document defines development runs and the later lock procedure. It does **not** assert that a public-case experiment, independent evaluation, population checkpoint or final cohort benchmark has completed. Results belong in saved run artifacts and factual status updates.
+Protocol `patient-pilot-v0.1` (October 4, 2026) describes the development runs
+and proposed lock procedure in sections 9.8 and 15.8 of the [original plan](MASTER_PLAN.md).
+For recorded results see the [experiment log](EXPERIMENT_LOG.md). For the current
+scope and restrictions see [current status](docs/current-status.md) and the
+[retired training entry points](docs/artifact-reproducibility.md#retired-training-entry-points).
+This protocol alone establishes no completed benchmark or checkpoint.
 
 ## Question and experiment labels
 

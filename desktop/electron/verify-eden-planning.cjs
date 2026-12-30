@@ -8,7 +8,7 @@ dialog.showErrorBox=(title,message)=>fatalStartup(Error(title+': '+message));
 process.on('uncaughtException',fatalStartup);process.on('unhandledRejection',fatalStartup);
 const fs=require('node:fs'),path=require('node:path'),os=require('node:os'),assert=require('node:assert/strict'),crypto=require('node:crypto');
 const {execFileSync}=require('node:child_process');
-const {inputScript,enabledControlScript,displayIdentity,pixelSummary,pixelDifference,sourceVoxel,geometry}=require('./verify-eden-planning-helpers.cjs');
+const {inputScript,displayIdentity,pixelSummary,pixelDifference,sourceVoxel,geometry}=require('./verify-eden-planning-helpers.cjs');
 const {studyScanEnabledScript,studyScanSelectionScript}=require('./verify-study-ui-helpers.cjs');
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const clone=value=>JSON.parse(JSON.stringify(value));

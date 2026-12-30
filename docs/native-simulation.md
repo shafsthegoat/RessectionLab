@@ -7,7 +7,7 @@ its failed native-footprint checks remain part of the evidence record.
 
 `native_resection.py` executes a declared geometric aspiration primitive on the
 source image grid. `native_simulation.py` supplies the same reset, observation,
-action, replay, and frozen-world interface used by patient-specific learning.
+action, replay and frozen-world interface used in the recorded learning studies.
 Both are research models; neither predicts postoperative function or establishes
 clinical safety.
 
@@ -75,6 +75,12 @@ estimated, unreviewed intracranial envelope. An explicit `skull_stripped: false`
 overrides that collection-level assumption. BTC full-head images cannot use
 nonzero intensity as a brain mask.
 
+A missing vessel annotation stays unknown. The simulator allocates an empty
+working grid in that case. Pass source evidence to the independent checker or
+let it resolve the case. The working grid cannot stand in for an annotation.
+The [generated controls](../tests/test_generated_critical_consumers.py) exercise
+obstacle handling on simulated arrays without registering patient evidence.
+
 ## Local API
 
 - `make_native_patient_simulator(case, ...)` prepares source-grid proposals.
@@ -90,6 +96,15 @@ nonzero intensity as a brain mask.
 - `independent_check_native_history` separately checks source identity, physical
   containment, connected removal, swept shaft, hard exclusions, aperture, and
   partial-contact records.
+
+[Native refinement](../src/resectionlab/native_refinement.py) provides
+`inspect_native_refinement` for read-only preflight and `recheck_native_replay`
+for independent source-grid verification of an action sequence. Neither opens a
+checkpoint. The [older trainer and model loader](artifact-reproducibility.md#retired-training-entry-points)
+remain closed. A geometry check alone cannot establish model lineage.
+
+Run `.venv/bin/python -m pytest -q tests/test_native_refinement.py tests/test_native_axis_refinement.py`
+on simulated grids. See also [whole-tool event checks](functional-event-evaluation.md).
 
 Cancellation is checked during preparation and between proposal previews. Native
 preparation raises `InterruptedError` on cancellation; desktop callers should

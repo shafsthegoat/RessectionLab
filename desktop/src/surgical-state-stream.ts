@@ -1,5 +1,5 @@
-// Binary live state stream (resectionlab.state-stream.v1; src/resectionlab/surgical_state_stream.py; contract in
-// testcases/outputs/engine-continuation-20261203/contracts/STATE-STREAM.md and docs/rehearsal-performance.md).
+// Binary live state stream (resectionlab.state-stream.v1). See src/resectionlab/surgical_state_stream.py
+// and the framing rules linked from docs/episode-stream-contract.md.
 // POSE frames carry the engine's ACCEPTED, committed instrument poses, one per quantum, never interpolated or
 // throttled. FIELD frames carry the exact view delta of one committed state against the state this desktop
 // acknowledged, its bulk numeric fields as revisioned typed field records (persistent buffers edited by range or key). decodeField turns a FIELD frame back into the JSON-form

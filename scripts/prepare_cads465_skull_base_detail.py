@@ -8,7 +8,6 @@ from pathlib import Path
 from shutil import copyfile
 from tempfile import TemporaryDirectory
 
-import nibabel as nib
 import numpy as np
 
 from build_cta_native_showcases import register

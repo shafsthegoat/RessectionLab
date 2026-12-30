@@ -1,7 +1,6 @@
 """Reuse of exact-int qualification must preserve mutable public ledger semantics."""
-import ast
 import copy
-from pathlib import Path
+from types import FunctionType
 
 import numpy as np
 import pytest
@@ -101,12 +100,9 @@ def test_self_restoring_custom_predicate_cannot_certify_a_future_integer_proof(m
 
 def isolated_occupancy(**kwargs):
     namespace = isolated_admission(**kwargs)
-    tree = ast.parse(Path(module.__file__).read_text())
-    nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in
-             ('_removed_snapshot_dispatch', '_reuse_removed_snapshot')]
-    owner = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == 'SurgicalEngine')
-    nodes.append(next(n for n in owner.body if isinstance(n, ast.FunctionDef) and n.name == 'occupancy'))
-    exec(compile(ast.Module(body=nodes, type_ignores=[]), 'isolated-occupancy-proof', 'exec'), namespace)
+    # Bind the actual key implementation and both proof helpers to the same caller mapping.
+    for fn in (module._removed_snapshot_dispatch, module._reuse_removed_snapshot, SurgicalEngine._keyed_occupancy):
+        namespace[fn.__name__] = FunctionType(fn.__code__, namespace)
     # Frozen old admission and key construction, with the same caller mapping.
     exec('''def frozen_key(self):
     removed = self.state['removed']
@@ -134,9 +130,9 @@ def test_changed_caller_dispatch_keeps_frozen_key_and_exception_order(where, nam
         events.clear()
         try: result = function(engine)
         except Exception as error: return ('error', type(error), str(error)), tuple(events)
-        return ('key', engine._occupancy_cache[0] if function is namespace['occupancy'] else result), tuple(events)
+        return ('key', engine._occupancy_cache[0] if function is namespace['_keyed_occupancy'] else result), tuple(events)
     expected = outcome(namespace['frozen_key'])
-    observed = outcome(namespace['occupancy'])
+    observed = outcome(namespace['_keyed_occupancy'])
     assert observed == expected
     assert engine._removed_ids_proof is None
 
@@ -192,8 +188,8 @@ def test_replaced_len_is_not_added_to_the_legacy_dispatch():
     def forbidden(*args): raise AssertionError('added len dispatch')
     namespace['len'] = forbidden; namespace['__builtins__']['len'] = forbidden
     engine = model()
-    owner = namespace['occupancy'](engine)
-    assert namespace['occupancy'](engine) is owner
+    owner = namespace['_keyed_occupancy'](engine)
+    assert namespace['_keyed_occupancy'](engine) is owner
     assert engine._removed_ids_proof is not None
 
 

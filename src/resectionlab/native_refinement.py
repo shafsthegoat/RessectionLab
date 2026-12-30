@@ -1,4 +1,4 @@
-"""Headless desktop facade for real native-cell updates and certified selection replay."""
+"""Native route preflight and independent geometry checks for saved sequences."""
 from __future__ import annotations
 
 import json
@@ -7,12 +7,13 @@ from dataclasses import asdict
 import math
 from pathlib import Path
 import time
-from typing import Any
+from typing import Any, NoReturn
 
 import numpy as np
 
-from .worlds import content_hash
+from .data_policy import DataPolicyError, LEGACY_OPERATION_EXCLUSIONS
 from .selection_contract import has_completed_selection
+from .worlds import content_hash
 
 
 def _write(path: Path, value: Any) -> None:
@@ -287,11 +288,11 @@ def validate_native_replay(case: Any, replay: dict[str, Any]) -> bool:
     return True
 
 
-def _recheck_native_replay(case: Any, replay: dict[str, Any], *, access=None, tools=None,
+def recheck_native_replay(case: Any, replay: dict[str, Any], *, access=None, tools=None,
                          cancelled=None, candidate_count: int = 4, max_steps: int = 3,
                          max_actions: int = 7, selected_entry_mm=None,
                          selected_target_mm=None, world_generator=None, hard_exclusion=None,
-                         hard_exclusion_provenance=None) -> tuple[Any, dict[str, Any]]:
+                         hard_exclusion_provenance=None) -> dict[str, Any]:
     """Reopen disk artifacts without trusting their claimed certificate or digest.
 
     Fresh model replay must reproduce the saved native removal history. The
@@ -322,8 +323,10 @@ def _recheck_native_replay(case: Any, replay: dict[str, Any], *, access=None, to
     if content_hash(current["history"]) != content_hash(replay["metrics"]["history"]):
         raise ValueError("Saved history differs from current native action replay")
     native = template.native_config
+    # The checker resolves the case evidence itself. The simulator also uses
+    # an all-false working grid when no vessel annotation was supplied.
     certificate = independent_check_native_history(case, native.tools, current["history"],
-        tissue_mask=native.tissue_mask, access=native.access, hard_exclusion=native.hard_exclusion,
+        tissue_mask=native.tissue_mask, access=native.access, hard_exclusion=hard_exclusion,
         geometry_frame="RAS+", cancelled=cancelled)
     refreshed = copy.deepcopy(replay)
     refreshed["native_certificate"] = certificate.to_dict()
@@ -332,27 +335,13 @@ def _recheck_native_replay(case: Any, replay: dict[str, Any], *, access=None, to
     if refreshed.get("functional_assessment") is not None:
         from .native_functional_evaluation import verify_selected_native_assessment
         verify_selected_native_assessment(case, refreshed, native, cancelled=cancelled)
-    return template, refreshed
-
-
-def recheck_native_replay(case: Any, replay: dict[str, Any], **options) -> dict[str, Any]:
-    """Reproduce native geometry and any sealed functional events on reopening."""
-    return _recheck_native_replay(case, replay, **options)[1]
+    return refreshed
 
 
 def evaluate_native_refinement_candidate(case: Any, output_dir: str | Path,
                                         replay: dict[str, Any], *, cancelled=None,
-                                        on_seal=None, **options) -> dict[str, Any]:
-    """Seal and independently evaluate a fixed selected sequence, without training.
-
-    Use the run's original unused final partition. The optimizer cannot resume
-    after the seal exists, including when evaluation was interrupted.
-    """
-    from .native_functional_evaluation import (evaluate_selected_native_sequence,
-                                              partitions_from_record, replay_source_hash)
-    from .learning import load_policy, policy_hash
-    from .worlds import generate_partitions
-    started = time.perf_counter()
+                                        on_seal=None, **options) -> NoReturn:
+    """Check the saved request, then refuse unverified weights before sealing worlds."""
     directory = Path(output_dir)
     evidence = getattr(case, "functional_evidence", None)
     if evidence is None:
@@ -360,32 +349,7 @@ def evaluate_native_refinement_candidate(case: Any, output_dir: str | Path,
     request = json.loads((directory / "native-request.json").read_text())["request"]
     if request.get("case_hash") != case.semantic_hash or request.get("planning_hash") != case.planning_hash:
         raise ValueError("Native evaluation request belongs to a different case")
-    if policy_hash(load_policy(directory / "checkpoint.pt")) != replay.get("checkpoint_hash"):
-        raise ValueError("Native evaluation checkpoint differs from the selected candidate")
-    report = json.loads((directory / "native-refinement.json").read_text())
-    contract = json.loads((directory / "contract.json").read_text())
-    require_completed_selection_replay(report, contract)
-    if report.get("replay") is None or replay_source_hash(report["replay"]) != replay_source_hash(replay):
-        raise ValueError("Functional evaluation requires the retained selected native sequence")
-    partitions = partitions_from_record(json.loads((directory / "native-world-partitions.json").read_text()))
-    # These are the existing facade's prospective panel sizes, not new worlds
-    # selected after outcomes. An edited partition file cannot redirect them.
-    expected = generate_partitions(case.semantic_hash, evidence.uncertainty, request["seed"],
-        optimization=3, selection=2, final_evaluation=3, stress=2, planning_hash=case.planning_hash)
-    if content_hash(partitions.to_dict()) != content_hash(expected.to_dict()):
-        raise ValueError("Functional evaluation worlds differ from the predeclared native run")
-    template, refreshed = _recheck_native_replay(case, replay, cancelled=cancelled, **options)
-    assessment = evaluate_selected_native_sequence(case, refreshed, template.native_config,
-        partitions, directory, cancelled=cancelled, on_seal=on_seal)
-    refreshed["functional_assessment"] = assessment
-    refreshed["artifact_hash"] = replay_artifact_hash(refreshed)
-    validate_native_replay(case, refreshed)
-    report.update(replay=refreshed, functional_evaluation_status="complete",
-                  functional_evaluation_hash=assessment["assessment_hash"],
-                  functional_evaluation_seconds=time.perf_counter() - started)
-    _write(directory / "native-selection-replay.json", refreshed)
-    _write(directory / "native-refinement.json", report)
-    return report
+    raise DataPolicyError("WEIGHT_LINEAGE_UNVERIFIED", "load_policy")
 
 
 def run_native_refinement(case: Any, output_dir: str | Path, *, budget_seconds: float = 30.,
@@ -394,18 +358,15 @@ def run_native_refinement(case: Any, output_dir: str | Path, *, budget_seconds: 
                           max_steps: int = 3, max_actions: int = 7, selected_entry_mm=None,
                           selected_target_mm=None, world_generator=None, hard_exclusion=None,
                           hard_exclusion_provenance=None) -> dict[str, Any]:
-    """Train within fixed assumptions; only independently accepted replay is exposed.
+    """Preserve STOP-only preflight reports and guard historical run directories.
 
-    The budget covers optimization and selection; learner initialization, native
-    preprocessing and independent certification are separate measured costs.
-    Resume retains the original total learner budget and frozen source contract.
+    An actionable route would require the retired patient trainer. Refuse that
+    path before creating a request, partitions or checkpoint.
     """
     cancelled = cancelled or (lambda: False)
-    progress = progress or (lambda _: None)
     if type(seed) is not int or seed < 0 or not math.isfinite(budget_seconds) or budget_seconds <= 0:
         raise ValueError("Native refinement needs a nonnegative seed and positive finite budget")
     directory = Path(output_dir)
-    directory.mkdir(parents=True, exist_ok=True)
     if resume and (directory / "native-functional-freeze.json").exists():
         raise ValueError("FUNCTIONAL_EVALUATION_SEALED: independent worlds have been sealed for this candidate; optimizer resume is unavailable. Resume the same evaluation or keep the frozen result.")
     request_path = directory / "native-request.json"
@@ -440,9 +401,10 @@ def run_native_refinement(case: Any, output_dir: str | Path, *, budget_seconds: 
     preparation_seconds = time.perf_counter() - started
     if previous is not None and previous.get("route_binding") != readiness["route_binding"]:
         raise ValueError("Resume native route model changed; retained source geometry cannot be substituted")
-    if not resume:
-        _write(request_path, {"request": request, "route_binding": readiness["route_binding"]})
     if readiness["status"] == "no_actionable_moves":
+        if not resume:
+            directory.mkdir(parents=True, exist_ok=True)
+            _write(request_path, {"request": request, "route_binding": readiness["route_binding"]})
         report = {"status": "no_actionable_moves", "replay_status": "no_actionable_moves", "replay": None,
             "optimizer_mode": None, "requested_optimizer_mode": "PATIENT_SCRATCH_RL",
             "gradient_steps": 0, "optimization_environment_steps": 0, "selection_environment_steps": 0,
@@ -454,70 +416,4 @@ def run_native_refinement(case: Any, output_dir: str | Path, *, budget_seconds: 
             "clinical_deficit_probability": None}
         _write(directory / "native-refinement.json", report)
         return report
-    # Import the learner only after native geometry establishes a real action
-    # choice. A STOP-only setup never creates a policy or optimizer checkpoint.
-    from .evaluation import independent_check_native_history
-    from .learning import TrainingConfig, load_policy, rollout_policy, train_patient_policy
-    from .worlds import generate_partitions
-
-    partitions = generate_partitions(case.semantic_hash, template.config.world_generator, seed,
-        optimization=3, selection=2, final_evaluation=3, stress=2, planning_hash=case.planning_hash)
-    config = TrainingConfig(seed=seed, max_environment_steps=256, max_gradient_steps=32,
-        max_wall_seconds=float(budget_seconds), max_episode_steps=max_steps + 1,
-        episodes_per_update=2, checkpoint_interval=2, hidden_features=16)
-    if not resume:
-        _write(directory / "native-world-partitions.json", partitions.to_dict())
-    result = train_patient_policy(template.clone, partitions.optimization, partitions.selection,
-        config=config, output_dir=directory, cancelled=cancelled, progress=progress, resume=resume)
-    report = json.loads((directory / "result.json").read_text())
-    report.update(case_hash=case.semantic_hash, planning_hash=case.planning_hash,
-        role="selection", final_evaluation=False, preparation_seconds=preparation_seconds,
-        readiness=readiness, route_binding=readiness["route_binding"],
-        replay=None, replay_status="cancelled" if cancelled() else "pending_independent_check")
-    report["selection_panel_complete"] = has_completed_selection(
-        {**report, **asdict(result)}, partitions.selection.to_dict())
-    if cancelled() or result.status == "cancelled":
-        report.update(status="cancelled", replay_status="cancelled")
-        _write(directory / "native-refinement.json", report)
-        return report
-    if result.status == "failed" or not report["selection_panel_complete"]:
-        report.update(training_status=result.status,
-            status="failed" if result.status == "failed" else "incomplete_selection",
-            replay_status="failed" if result.status == "failed" else "no_completed_selection")
-        _write(directory / "native-refinement.json", report)
-        return report
-    check_started = time.perf_counter()
-    policy = load_policy(directory / "checkpoint.pt")
-    selected = rollout_policy(policy, template.clone(), seed=partitions.selection.seeds[0],
-        max_steps=config.max_episode_steps, expected_model_hash=template.decision_model_hash, interrupt=cancelled)
-    selected.metrics.update(native_partial_contact_accounting(case, selected.metrics["history"]))
-    replay = {"role": "selection", "case_hash": case.semantic_hash, "planning_hash": case.planning_hash,
-        "decision_model_hash": template.decision_model_hash, "checkpoint_hash": result.selected_checkpoint_hash,
-        "selection_partition_hash": partitions.selection.partition_hash, "actions": list(selected.actions),
-        "selection_seed": partitions.selection.seeds[0],
-        "route_binding": readiness["route_binding"],
-        "metrics": selected.metrics, "shape": list(case.mri.shape), "affine": template.config.affine.tolist(),
-        "final_evaluation": False, "scope": "native_contained_cell_structural_research",
-        "interpretation": "Independent geometric checks within rigid modeled anatomy; tissue mechanics and clinical consequences unvalidated"}
-    if evidence_request:
-        replay["evidence_and_constraints"] = evidence_request
-        replay["scope"] = ("native_contained_cell_population_prior_sensitivity_research"
-            if getattr(case, "functional_evidence", None) is not None else "native_contained_cell_structural_research")
-    # Freeze the exact candidate before any independent outcome is available.
-    _write(directory / "native-candidate-freeze.json", {**replay, "candidate_hash": content_hash(replay)})
-    native = template.native_config
-    certificate = independent_check_native_history(case, native.tools, selected.metrics["history"],
-        tissue_mask=native.tissue_mask, access=native.access, hard_exclusion=native.hard_exclusion,
-        geometry_frame="RAS+", cancelled=cancelled)
-    report["native_certificate"] = certificate.to_dict()
-    report["selection_replay_and_check_seconds"] = time.perf_counter() - check_started
-    if certificate.feasible:
-        replay["native_certificate"] = certificate.to_dict()
-        replay["artifact_hash"] = replay_artifact_hash(replay)
-        validate_native_replay(case, replay)
-        _write(directory / "native-selection-replay.json", replay)
-        report.update(replay=replay, replay_status="accepted_independent_geometry")
-    else:
-        report["replay_status"] = "rejected_independent_geometry"
-    _write(directory / "native-refinement.json", report)
-    return report
+    raise DataPolicyError(LEGACY_OPERATION_EXCLUSIONS["nativeTraining"], "train_patient_policy")

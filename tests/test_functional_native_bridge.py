@@ -5,6 +5,8 @@ import json
 import numpy as np
 import pytest
 
+from test_generated_critical_consumers import install_generated_vessel_mask
+
 from resectionlab import desktop_bridge as bridge
 from resectionlab.core import CaseData, SourceRef, array_digest
 from resectionlab.functional_evidence import FunctionalEvidence, anatomy_identity
@@ -95,12 +97,13 @@ def test_axis_binding_carries_population_evidence_and_rejects_world_override():
         inspect_axis_planning(case, **axis_options(case, world_generator=WorldGeneratorConfig()))
 
 
-def test_explicit_hard_exclusion_blocks_actual_axis_inventory_with_functional_evidence():
+def test_explicit_hard_exclusion_blocks_actual_axis_inventory_with_functional_evidence(monkeypatch):
     case = case_with_evidence()
     open_report = inspect_axis_planning(case, **axis_options(case)).to_dict()
     hard = np.ones(case.mri.shape, bool)
+    fingerprint = install_generated_vessel_mask(monkeypatch, case, hard)
     blocked = inspect_axis_planning(case, **axis_options(case, hard_exclusion=hard,
-        hard_exclusion_provenance="analytic fully blocked control; no vascular source")).to_dict()
+        hard_exclusion_provenance=fingerprint)).to_dict()
     assert open_report["legal_non_stop_actions"] > 0
     assert blocked["legal_non_stop_actions"] == 0
     assert blocked["binding"]["hard_exclusion"]["mask_hash"] == array_digest(hard)
@@ -154,75 +157,21 @@ def test_desktop_inspection_uses_case_evidence_and_accounts_for_array_memory(tmp
         runtime.close()
 
 
-def test_actual_desktop_checkpoint_disk_recheck_and_export_retain_same_evidence(tmp_path, monkeypatch):
-    """A bounded analytic integration control, not a learning benchmark."""
-    import torch
-    torch.set_num_threads(1)
+def test_desktop_training_refusal_leaves_evidence_and_run_storage_unchanged(tmp_path):
     case = case_with_evidence()
-    evidence_hash = case.functional_evidence.fingerprint
-    world_hash = case.functional_evidence.uncertainty.fingerprint
     events = []
-    runtime = bridge.BridgeRuntime(tmp_path / "transfers", events.append, run_dir=tmp_path / "runs")
-    def send(identity, operation, args):
-        runtime.submit({"id": identity, "op": operation, "args": args})
-        assert runtime.wait_idle(30)
-        rows = [row for row in events if row.get("id") == identity and row["event"] in {"result", "error"}]
-        assert len(rows) == 1 and rows[0]["event"] == "result", rows
-        return rows[0]["result"]
+    runs = tmp_path / "runs"
+    runtime = bridge.BridgeRuntime(tmp_path / "transfers", events.append, run_dir=runs)
     try:
         runtime.session._install_case(case, {}, bridge._Request("fixture"))
-        routes = send("routes", "generateNativeRoutes", {"caseHash": case.semantic_hash})
-        route = next(row for row in routes["candidates"] if row["geometry"]["feasible"])
-        trained = send("train", "trainPatient", {"caseHash": case.semantic_hash,
-            "routeId": route["route_id"], "budgetSeconds": 5, "seed": 11})
-        assert trained["training"]["gradient_steps"] > 0
-        assert trained["training"]["replay_status"] == "accepted_independent_geometry"
-        assert trained["config"]["functionalEvidenceHash"] == evidence_hash
-        run = {"caseHash": case.semantic_hash, "runId": trained["runId"]}
-        from resectionlab import native_functional_evaluation as functional
-        original_evaluate = functional._evaluate
-        def interrupt_evaluation(*args, **kwargs):
-            runtime.submit({"id": "cancel-evaluation", "op": "cancel", "args": {
-                "requestId": "evaluate-interrupted"}})
-            raise InterruptedError("analytic cancellation after the durable seal")
-        monkeypatch.setattr(functional, "_evaluate", interrupt_evaluation)
-        runtime.submit({"id": "evaluate-interrupted", "op": "evaluateCandidate", "args": run})
-        assert runtime.wait_idle(10)
-        assert [row["event"] for row in events if row.get("id") == "evaluate-interrupted"
-                and row["event"] in {"result", "error", "cancelled"}] == ["cancelled"]
-        _, sealed_manifest = runtime.session._read_run(case, trained["runId"])
-        assert sealed_manifest["evaluationSealed"] is True
-        assert sealed_manifest["functionalEvaluationStatus"] == "sealed_interrupted"
-        monkeypatch.setattr(functional, "_evaluate", original_evaluate)
-        evaluated = send("evaluate", "evaluateCandidate", run)
-        assert evaluated["evaluationSealed"] is True
-        assessment = evaluated["functionalAssessment"]
-        assert assessment["functional_evidence_hash"] == evidence_hash
-        assert assessment["event_report"]["distinct_anatomy_transforms"] == 3
-        assert assessment["event_report"]["world_partition"]["role"] == "final_evaluation"
-        repeated = send("evaluate-again", "evaluateCandidate", run)
-        assert repeated["functionalAssessment"] == assessment
-        runtime.submit({"id": "cannot-train", "op": "trainPatient", "args": {
-            "caseHash": case.semantic_hash, "resumeRunId": trained["runId"]}})
-        assert runtime.wait_idle(5)
-        rejected = next(row for row in events if row.get("id") == "cannot-train" and row["event"] == "error")
-        assert rejected["error"]["code"] == "RUN_EVALUATION_SEALED"
-        runtime.session.run_reports.clear()  # Force actual persisted checkpoint/history/event checking.
-        replayed = send("replay", "replayTraining", run)
-        assert replayed["clinicalDeficitProbability"] is None
-        assert replayed["functionalAssessment"] == assessment
-        assert replayed["functionalAssessmentScope"] == "entire_frozen_sequence_not_current_replay_prefix"
-        path = tmp_path / "candidate.json"
-        send("export", "exportCandidate", {**run, "path": str(path)})
-        exported = json.loads(path.read_text())["candidate"]
-        assert exported["functional_assessment"] == assessment
-        binding = exported["evidence_and_constraints"]
-        assert binding["functional_evidence"]["evidence_hash"] == evidence_hash
-        assert binding["world_generator_hash"] == world_hash
-        assert exported["route_binding"]["evidence_and_constraints"] == binding
-        assert exported["metrics"]["world_generator_fingerprint"] == world_hash
-        assert exported["metrics"]["functional_evidence_available"] == {"motor": True, "language": False}
-        assert exported["metrics"]["language_surrogate"] is None
-        assert exported["metrics"]["clinical_deficit_probability"] is None
+        before = {p: p.read_bytes() for p in runs.iterdir()}
+        runtime.submit({"id": "train", "op": "trainPatient", "args": {
+            "caseHash": case.semantic_hash, "budgetSeconds": 5, "seed": 11}})
+        assert runtime.wait_idle(15)
+        results = [event for event in events if event["id"] == "train"]
+        assert results[-1]["event"] == "error"
+        assert results[-1]["error"]["code"] == "RECORDED_EXPERIENCE_REQUIRED"
+        assert runtime.session.cases[case.semantic_hash].case.functional_evidence.fingerprint == case.functional_evidence.fingerprint
+        assert {p: p.read_bytes() for p in runs.iterdir()} == before
     finally:
         runtime.close()

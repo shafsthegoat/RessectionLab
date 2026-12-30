@@ -686,7 +686,7 @@ def apply_record(held, rec):
         return rec['revision'], rec['buffer']
     if held is None or held[0] != rec['base']:
         raise ValueError('STATE_STREAM_INVALID: record base revision')
-    kind, width = TYPED[field][1], TYPED[field][3]
+    width = TYPED[field][3]
     if width is None:
         width = rec['width']
         if width != held[1][1].shape[1]:

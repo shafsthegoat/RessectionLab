@@ -356,7 +356,7 @@ def contact_trace(scene, action, before_slots, preview, removed, allowed, *, his
     from scipy.spatial.transform import Rotation, Slerp
     from resectionlab.geometry import GeometryScene, capsule_voxel_indices
     from resectionlab.surgical_tools import TOOLS
-    from resectionlab.surgical_motion import envelopes, swept_envelopes
+    from resectionlab.surgical_motion import swept_envelopes
     from resectionlab.surgical_cusa_v3 import contact_limited_pose as cusa_limit
     from resectionlab.surgical_drilling_v2 import contact_limited_pose as drill_limit
 

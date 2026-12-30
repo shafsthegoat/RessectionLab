@@ -1549,7 +1549,6 @@ def d2_case(fast=False):
     on it (closed form, the unit's fit) and the same law run through the world with each bit's geometry numbers, one
     plunge per reading; the error of the world's maximum thrust at each reading."""
     import test_physics_bone as BONE
-    case = CASES['D2']
     t0 = time.time()
     ok, text, why = unit(BONE.test_calibration_reproduction)
     x, closed = BONE.d2_fit()

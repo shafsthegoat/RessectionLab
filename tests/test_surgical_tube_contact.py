@@ -25,9 +25,6 @@ from tests.test_surgical_tissue_mechanics_v4 import _run
 Q = [0., 0., 0., 1.]
 START = [13.5, 12., 10.]
 CHANNEL = [(i, j, k) for i in range(12, 16) for j in range(10, 15) for k in range(8, 13)]
-WALL = (11, 12, 10)          # the wall cell the tube presses into (x = 11.5 is its cut face)
-
-
 def configure(engine, tube=True, **options):
     extra = {'tubeContactRevision': 1} if tube else {}
     return engine.step({'slot': 'left', 'operation': 'configure', 'clockRevision': 1, 'steppingRevision': 2,

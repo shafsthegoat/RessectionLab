@@ -65,7 +65,6 @@ _OPTIONAL = ('cutBoundaryRevision', 'frazierContactRevision', 'passiveContactRev
              'backgroundShiftRevision')
 PERSISTENCE_REVISION = 1
 MULTI_PATCH_REVISION = 1
-FRACTURE_REVISION = 1
 # Revision 2 adds fragments, debris, aspiration of free tissue and tears that cut the torn boundary.
 FRACTURE_REVISIONS = (1, 2)
 _MAX_ADMISSION_ROUNDS = 64

@@ -17,7 +17,7 @@ import re
 import tempfile
 from zipfile import ZIP_STORED, ZIP_DEFLATED, ZipFile
 import numpy as np
-from .core import semantic_digest, thaw_json
+from .core import semantic_digest
 from .structural_evidence import structural_frame_hash
 from .workspace_imaging import DisplaySource, MAX_ATTACHMENT_BYTES, MAX_SERIES
 

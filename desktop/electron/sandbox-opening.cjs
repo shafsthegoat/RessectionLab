@@ -51,7 +51,7 @@ const resetFaults = ({before, reset, after}) => [
 ].filter(([fault]) => fault).map(([, why]) => why);
 
 async function opening(h, spec) {
-  const {js, q, key, holdKey, releaseAll, mouse, now, pose, freshPose, camera, pixelOf, surfaceAt, trayExchange, takeHand, bringAt,
+  const {js, key, holdKey, releaseAll, mouse, now, pose, freshPose, camera, pixelOf, surfaceAt, trayExchange, takeHand, bringAt,
     card, note, phase, sleep, out, shaft} = h;
   const report = out.opening = {spec, steps: [], stills: []};
   const delay = ms => new Promise(resolve => setTimeout(resolve, ms));

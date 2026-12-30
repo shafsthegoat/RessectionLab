@@ -98,7 +98,6 @@ def geometry_control(stress=False):
 
 
 def perform(workload, profile=None):
-    import numpy as np
     from resectionlab.core import semantic_digest
     from resectionlab.generated_cpp_fixture import cranial_generate_fixture, continuum_fixture
     from resectionlab.surgical_cranial_planning import compare_cranial_strategies

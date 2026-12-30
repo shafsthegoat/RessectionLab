@@ -1,5 +1,3 @@
-import json
-import plistlib
 from pathlib import Path
 
 import pytest

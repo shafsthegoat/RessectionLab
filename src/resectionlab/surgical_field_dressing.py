@@ -227,7 +227,7 @@ def apply(engine, action, duration, points, check):
 
 def _apply_sheet(engine, key, duration, face, anchor, check):
     """Deliver, release and press the same piece through checked physical steps."""
-    from math import ceil, cos, sin
+    from math import ceil, sin
     from .surgical_engine import _checked_operation
 
     slot = engine.state['slots'][key]

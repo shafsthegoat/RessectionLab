@@ -17,7 +17,6 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/'src'))
 import numpy as np
-from resectionlab.core import semantic_digest
 from resectionlab.surgical_engine import SurgicalEngine
 from resectionlab.surgical_environment import load_environment
 from resectionlab.surgical_task_admission import bind_admission

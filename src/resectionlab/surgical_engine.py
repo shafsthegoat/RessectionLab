@@ -31,7 +31,7 @@ from .native_backend import native_engine_copy
 from . import native_backend
 from . import reference_paths
 from . import surgical_vessel_rods as vessel_rods
-from .geometry import GeometryScene, capsule_voxel_indices, segment_segment_distance
+from .geometry import GeometryScene, capsule_voxel_indices
 from .surgical_tools import TOOLS, catalog
 from .surgical_action_contract import ACTION_FIELD_SET
 # Stepping revision 3's quantum carries its controls (validated by surgical_world_clock.validate_action).

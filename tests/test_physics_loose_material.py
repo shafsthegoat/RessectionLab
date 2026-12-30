@@ -55,11 +55,6 @@ def turned(state, x):
     return x + 2 * np.cross(q[:3], np.cross(q[:3], x) + q[3] * x)
 
 
-def lattice(dims):
-    """The samples of a block of whole cells about its middle."""
-    return np.array(list(itertools.product(*(np.arange(-d / 2 + .125, d / 2, .25) for d in dims))))
-
-
 def bone_in_piece(w, labels, dims, body=7):
     """How deep the deepest retained bone sample stands in the block (its distance to the nearest face; negative: outside)."""
     state = w.rigid.state(body)
@@ -757,7 +752,7 @@ def test_a_busy_pile_does_not_stop_a_piece_that_falls_elsewhere():
 def test_whole_jaws_take_a_rigid_plate_by_its_edge(monkeypatch, grip, aperture, degrees):
     """A bone flap of 3.7 g on its bed, its edge free. With grip 2 and aperture 2 the hold had no clamp force and raised."""
     from scipy.spatial.transform import Rotation
-    from test_physics_bone import _plate_with_free_edge, _to_edge, cut
+    from test_physics_bone import _plate_with_free_edge, _to_edge
     monkeypatch.setenv('RESECTIONLAB_NATIVE_APERTURE', str(aperture))
     w = _plate_with_free_edge(monkeypatch, 3)
     w.grasp.set_grip_revision(grip)

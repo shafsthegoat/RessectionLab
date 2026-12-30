@@ -19,7 +19,6 @@ Two oracles:
 """
 import contextlib
 import copy
-import math
 import os
 from pathlib import Path
 import struct
@@ -141,11 +140,12 @@ class Dual:
             compare(shadow, engine)
             return result
 
-        def dual_occupancy(engine):
+        def dual_occupancy(engine, *, soft_pairs=None):
             self.calls['occupancy'] += 1
+            # Recompute the reference raster independently of the engine's cached pairs.
             with reference():
                 expected = build(engine)
-            result = build(engine)
+            result = build(engine, soft_pairs=soft_pairs)
             for name in ('cleared', 'moved', 'memberships'):
                 identical(copy.deepcopy(getattr(expected, name)), copy.deepcopy(getattr(result, name)), name)
             assert np.array_equal(np.asarray(expected), np.asarray(result))

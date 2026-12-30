@@ -50,7 +50,7 @@ import {modeledAnatomy,modeledCandidates} from './modeledAnatomy';
 import {maskCell} from './nativeMaskRows';
 import {maskSurface} from './surface';
 import {nativeProbeHits, SourcePickingBvh} from './sourcePickingBvh';
-import {prepareOperativeVessel,type PreparedSurface} from './prepareSurface';
+import {prepareOperativeVessel} from './prepareSurface';
 import type {PreparedDisplaySurface} from './displaySurfaceNormals';
 import type {IncrementalSurfaceRequest} from './incrementalSurface';
 import {scanFitPoints} from './scanCameraFit';
@@ -3136,9 +3136,8 @@ export class VolumeRenderer {
   private deferredStates:{stateId:string;acceptedAt:number}[]=[];
   private deferredWaiters:(()=>void)[]=[];
   get deferredPending(){return !!this.pendingCorticalState||!!this.sourceScene?.fieldWallPending||!!this.surgicalFieldResources?.pending||!!this.admissionSlices?.size;}
-  /** Main-thread admission slices (RENDER-ADMISSION.md section 3): display work of an accepted state that may follow
-   * its first frame. Each runs in its own task after a presented frame, at most ADMISSION_SLICE_MS of slices per task
-   * (at least one), newest per key (a state admitted meanwhile replaces the older state's slice; never a backlog).
+  /** Admission slices let the main thread defer display work until after an accepted state's first frame.
+   * Each task takes at least one slice, with a budget of ADMISSION_SLICE_MS. Only the newest slice per key runs.
    * Pending slices keep the state unsettled, so stills and the harness wait for them. `kind` marks the per-frame
    * engine record of the frame that draws the result. */
   private admissionSlices?:Map<string,{run:()=>void;kind:EngineChangeKind}>;
@@ -3272,7 +3271,7 @@ export class VolumeRenderer {
       this.setDiagnosticLayer(null, null);
     }
     if (this.replayActive) this.onSurfaceStatus(0);
-    const generation = ++this.replayGeneration;
+    ++this.replayGeneration;
     this.replayWorker?.terminate();
     this.replayWorker = null;
     if (this.pendingReplayGroup) disposeObject(this.pendingReplayGroup);

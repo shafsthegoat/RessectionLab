@@ -10,7 +10,6 @@ The hidden session's bleeding step asks it (``python -m resectionlab.physics_ves
 from __future__ import annotations
 
 import json
-import math
 
 import numpy as np
 

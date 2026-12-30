@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from typing import Mapping
 import numpy as np
 
-from .core import array_digest, freeze_json, semantic_digest, thaw_json
+from .core import array_digest, freeze_json, semantic_digest
 
 VERSION='full-supplied-public-target-context-v1'
 FEATURE_WIDTH=16

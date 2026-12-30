@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import copy
-import math
 import sys
 from dataclasses import replace
 from pathlib import Path
@@ -245,7 +244,6 @@ def test_plan_opening_by_rule_prepared_candidate_mode(host_study, monkeypatch):
     monkeypatch.setattr(rule, 'settle_opening_candidate', validate_candidate)
     roles = hr.host_roles(host_study, include_source_tracts=True)[0]
     axes = rule.corridor_axes(host_study, roles)[:1]
-    normal = rule.calvarial_normal(host_study, roles, axes[0])
     attempts = []
     built = rule.evaluate_prepared(
         host_study, axes[0], 22.0, dural_margin_mm=7.0,

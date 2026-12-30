@@ -1,7 +1,6 @@
 """Temporary analytical ZIP/receipt fixtures only; real HBE members stay sealed."""
 import hashlib
 import json
-from pathlib import Path
 import zipfile
 
 import pytest
@@ -154,11 +153,9 @@ def test_numerical_bundle_rejects_bare_pass_infinite_metric_and_missing_run(tmp_
     study=study_fixture(tmp_path);report=numerical_fixture(tmp_path,study,2000)
     key=next(iter(report['runs']))
     report['runs'][key]['criteria']['force_balance']={'passed':True}
-    binding=save(tmp_path,'numerical.json',report)
     with pytest.raises(ValueError,match='numerical criterion'):a.check_numeric_report(report,fitted_mu_Pa=2000)
     with pytest.raises(ValueError):a._metric_record({'actual':0,'limit':float('inf'),'units':'N'})
     report=numerical_fixture(tmp_path,study,2000);del report['runs'][key]
-    binding=save(tmp_path,'numerical.json',report)
     with pytest.raises(ValueError,match='twenty'):a.check_numeric_report(report,fitted_mu_Pa=2000)
 
 

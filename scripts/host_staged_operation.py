@@ -411,7 +411,6 @@ def press_patty(live, hand, aim, area, *, seconds=TAMPONADE_SECONDS, label='bed'
     from host_rehearsal_actions import _survey
     aim = visible_aim(live, hand, aim)
     _survey(live, hand, aim)
-    from resectionlab.surgical_field_dressing import site
     observed = None
     reading = live.view['operatorObservationV1']['fieldInspection']
     if reading and reading['after'].get('surfaceRasMm') is not None:
@@ -1044,7 +1043,6 @@ class Aspirator:
                     break
                 index = end_group
             self._vessel_injured(first)
-        after = self.live.view['metrics']
         entry = {'line': {k: row[k] for k in ('tiltDeg', 'azimuthRad', 'endS') if k in row}, 'status': 'worked',
                  'reachedPoses': int(reached), 'plannedPoses': len(poses) + 1,
                  'tipDepthTableMm': float(tip[2]), 'tipMm': tip.tolist(), 'actionNumber': self.live.rows[-1]['index']}
@@ -1136,7 +1134,6 @@ def navigate_on_line(live, hand, direction, tip):
 
 def probe_on_line(live, hand, direction, tip, *, advance=4., step=.5):
     """Advance the subcortical probe along the line from ``tip`` until fresh electrode contact."""
-    from host_resection_plan import tool_quaternion
     settings = {'amplitudeMa': 1., 'frequencyHz': 400., 'pulseWidthUs': 500.}  # assumed-research (as the host operator)
     d = np.asarray(direction, dtype=float) / np.linalg.norm(direction)
     previous = live.view['operatorObservationV1']['mapping'].get('subcortical')
@@ -1866,8 +1863,6 @@ def extent_stages(live, left, right, plan, aspirator, state):
             'spent; the uncovered planned extent is left in place (residual in the debrief).')
 
 
-# Suction passes before the final windows while visible pools remain.
-SUCTION_ROUNDS = 4
 # assumed-research: margin added around the operator's own swept columns for the readiness footprint (mm),
 # and the widening applied when the record reports cavity columns outside the footprint (mm).
 READINESS_MARGIN_MM = 2.
@@ -2286,7 +2281,6 @@ def _reassess_paused_field(live, landmarks, left, right):
     surface, _ = corticotomy(live)
     last = next(row for row in reversed(live.rows) if row['action'].get('bedSiteRasMm') is not None)
     aim = np.asarray(live.frame.point(last['action']['bedSiteRasMm']))
-    from host_rehearsal_actions import _survey
     removed, unreachable = suction_field(live, left, aim, radius=4., label='paused bed')
     record = {'pausedAt': live.rows[-1]['index'], 'visibleFluidRemovedMm3': removed,
               'unreachablePools': [list(ij) for ij in unreachable]}

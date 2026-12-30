@@ -128,28 +128,26 @@ to head on held-out generated procedures, from treatment through debris cleanup
 and withdrawal of both instruments. Because the engine records everything,
 every decision can be replayed and audited.
 
-Next up is giving large language model agents the same toolbox: anatomical
-context, instruments, risk maps and the simulator, so they can propose a strategy,
-execute it, see what happened, and revise. The aim is a reproducible benchmark
-for AI surgical planning.
+For the current work, [Sandbox](docs/desktop-workflow.md#sandbox-open-a-prepared-patient-and-operate)
+lets an operator control both hands on an intact head or a prepared exposure.
+The simulation keeps running between inputs. [Current status](docs/current-status.md)
+tracks the open goal of one complete resection with real-time input and display.
 
 ## Under the hood
 
 | Part | What it is |
 | --- | --- |
 | Desktop app | Electron, React and TypeScript, with a Three.js volume and surface renderer |
-| Engine | Python surgical engine with an optional C++ (pybind11) backend, plus opt-in accelerated paths (`RESECTIONLAB_ACCEL`) that speed up tissue mechanics, contact and cutting kernels by roughly 2× to over 20× in Linux benchmarks, each checked against the reference implementation |
+| Simulation | Resident C++ world for Sandbox and a Python surgical engine for Rehearse and saved practice, with [optional acceleration](docs/cpp-acceleration.md) |
 | Imaging | Scan intake, registration, brain extraction, vessel and tumor reconstruction |
 | Planning | Route generation, approach comparison, search and reinforcement-learning planners |
 | Data | Public research datasets such as UCSF-PDGM, BraTS, TopCoW/TopBrain, MNI BITE, IXI, ReMIND, RESECT and the EDEN2020 synthetic cohort |
-| Testing | Hundreds of Python tests, over a thousand desktop tests, and hidden-window checks of the real app |
+| Testing | [Python and desktop suites](docs/agent-index.md#build-and-test), replay checks and hidden-window checks of the real app |
 
 Everything runs locally. No cloud service or paid infrastructure is needed, and
 no patient data is stored in this repository.
 
-## Being honest about where it stands
-
-This project tries hard not to overclaim, and the README shouldn't either.
+## Research limits
 
 - The tissue mechanics are research models. They are not calibrated against
   real brain tissue, so measured removal and deformation describe the simulator,
@@ -205,11 +203,12 @@ series; Macs use Metal. Skip `pip install -e .` there: only the Sandbox physics
 builds on Windows, and the Python reference runs in place of the rest.
 To run a script, use `node desktop\electron\python.cjs scripts\NAME.py`.
 
-The compiled extensions are optional. The world tick of stepping revision 2
-builds with `.venv/bin/python -m resectionlab.build_world_native`. Without that
-build, the Python reference tick runs and gives the same state ids. The
-[C++ acceleration record](docs/cpp-acceleration.md) covers it and the main
-backend.
+The default **Sandbox** requires the native physics extension. From the
+repository root on either platform, run
+`node desktop/electron/python.cjs -m resectionlab.build_physics_native`.
+See the [build and test guide](docs/agent-index.md#build-and-test) for checks.
+The [optional C++ backends](docs/cpp-acceleration.md)
+for the Python simulator are separate.
 
 The [developer guide](docs/developer-guide.md) has the full setup, public case
 acquisition, packaging and data rules. [AGENTS.md](AGENTS.md) indexes the docs and

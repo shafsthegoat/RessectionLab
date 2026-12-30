@@ -118,11 +118,6 @@ def settled(case):
     return engine
 
 
-def column_owner(engine, point):
-    ijk = np.rint(engine.scene.inverse[:3, :3] @ point + engine.scene.inverse[:3, 3]).astype(int)
-    return engine.occupancy()[int(np.ravel_multi_index(ijk, engine.scene.shape))]
-
-
 def test_no_property_keeps_state_view_and_raster_unchanged(case):
     base, _, _ = case
     engine = SurgicalEngine(base)

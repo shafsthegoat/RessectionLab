@@ -9,7 +9,7 @@ import pytest
 import torch
 
 from resectionlab.patient_sector_learning import (ACTION_IDS, OptionActor,
-    OBSERVATION_SCHEMA, PolicyInput, actor_choice, frozen_actor, input_digest,
+    actor_choice, frozen_actor, input_digest,
     fixed_choice, model_binding, parameter_hash, policy_input, prepare_case,
     rollout, seal_actor)
 from resectionlab.surgical_engine import SurgicalEngine

@@ -435,19 +435,20 @@ def test_factory_cannot_substitute_selected_tool_or_window(route_runtime, monkey
     assert not [path for path in instance.session.run_dir.iterdir() if path.is_dir()]
 
 
-def saved_run(instance, case):
-    """A run directory as an earlier version left it: signed by this installation, with no replay to accept.
-    Training is closed (``data_policy``), so the files are written here rather than produced by a learner."""
+def saved_run(instance, case, *, report=None, contract=None):
+    """A local historical record, with opaque checkpoint bytes and no learner."""
     run_id = str(uuid.uuid4())
     directory = instance.session.run_dir / run_id
     directory.mkdir()
-    files = {"checkpoint.pt": b"weights", "contract.json": b"{}", "native-refinement.json": json.dumps(
-        {"case_hash": case.semantic_hash, "final_evaluation": False, "replay": None}).encode()}
+    record = {"case_hash": case.semantic_hash, "final_evaluation": False, "replay": None, **(report or {})}
+    files = {"checkpoint.pt": b"weights", "contract.json": json.dumps(contract or {}).encode(),
+             "native-refinement.json": json.dumps(record).encode()}
     for name, contents in files.items():
         (directory / name).write_bytes(contents)
     instance.session._write_run(directory, {
         "schema": 1, "runId": run_id, "caseHash": case.semantic_hash, "planningHash": case.planning_hash,
         "createdAt": "2026-10-04T00:00:00Z", "status": "completed", "config": {},
+        "replayStatus": record.get("replay_status"),
         **{key: hashlib.sha256(files[name]).hexdigest() for key, name in bridge.RUN_INTEGRITY_FILES.items()
            if name in files}})
     return run_id, directory
@@ -461,6 +462,38 @@ def saved_runs(tmp_path):
     run_id, directory = saved_run(instance, instance.session.cases[case_hash].case)
     yield instance, events, case_hash, run_id, directory
     instance.close()
+
+
+@pytest.mark.parametrize("complete", [False, True])
+def test_archived_selection_lists_metadata_but_never_loads_weights_or_exports(tmp_path, complete):
+    from test_selection_contract import completed_selection
+    report, contract = completed_selection()
+    report["replay_status"] = "accepted_independent_geometry"
+    if not complete:
+        report["selection_history"] = []
+    events = []
+    instance = bridge.BridgeRuntime(tmp_path / "transfer", events.append, run_dir=tmp_path / "runs")
+    try:
+        case_hash = install(instance, tmp_path)
+        run_id, directory = saved_run(instance, instance.session.cases[case_hash].case,
+                                      report=report, contract=contract)
+        before = {p.name: p.read_bytes() for p in directory.iterdir()}
+        transfers = set(instance.session.transfers.root.iterdir())
+        listed = bridge_request(instance, events, "history", "listRuns", {"caseHash": case_hash})
+        run, = listed["result"]["runs"]
+        assert run["runId"] == run_id and run["hasAcceptedReplay"] is complete
+        destination = tmp_path / "candidate.json"
+        for operation in ("replayTraining", "evaluateCandidate", "exportCandidate"):
+            args = {"caseHash": case_hash, "runId": run_id}
+            if operation == "exportCandidate":
+                args["path"] = str(destination)
+            reply = bridge_request(instance, events, operation, operation, args)
+            assert reply["error"]["code"] == ("WEIGHT_LINEAGE_UNVERIFIED" if complete else "REPLAY_UNAVAILABLE")
+        assert not destination.exists()
+        assert {p.name: p.read_bytes() for p in directory.iterdir()} == before
+        assert set(instance.session.transfers.root.iterdir()) == transfers
+    finally:
+        instance.close()
 
 
 @pytest.mark.parametrize("changed_file", ["bridge-run.json", "checkpoint.pt", "contract.json", "native-refinement.json"])
@@ -484,9 +517,13 @@ def test_a_saved_run_changed_outside_the_desktop_is_refused_and_not_rewritten(sa
 
 @pytest.mark.parametrize("operation,code", [("trainPatient", "RECORDED_EXPERIENCE_REQUIRED"),
                                             ("nativeTraining", "RECORDED_EXPERIENCE_REQUIRED"),
+                                            ("importStructuralEvidence", "SYNTHETIC_MODEL_INELIGIBLE"),
                                             ("createSyntheticCase", "SYNTHETIC_CASE_DISABLED")])
 def test_closed_operations_are_refused_and_change_nothing(saved_runs, operation, code):
     instance, events, case_hash, run_id, directory = saved_runs
+    capabilities = bridge_request(instance, events, "available", "ping", {})["result"]["operations"]
+    assert operation not in capabilities
+    assert {"loadCase", "inspectRefinement", "listRuns", "surgicalEpisode"} <= set(capabilities)
     before = {path.name: path.read_bytes() for path in directory.iterdir()}
     for number, args in enumerate(({}, {"caseHash": case_hash, "resumeRunId": run_id, "budgetSeconds": 120},
                                    {"caseHash": case_hash, "finalEvaluationSeeds": [123], "outputDir": "/tmp/other-run"})):

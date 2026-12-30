@@ -1,4 +1,3 @@
-import type {DevelopmentEpisode} from './episode-types';
 export interface VascularContactCount {
   touched_reference_cells:number;positive_reference_cells:number;unknown_reference_cells:number;
   outside_reference_fov:boolean;annotated_positive_encounter:boolean|null;annotation_coverage_complete_for_sweep:boolean;
@@ -18,4 +17,3 @@ export interface EpisodeVascularEvaluation {
 export interface EpisodeVascularRequest {caseHash:string;episodeId:string}
 export interface EpisodeVascularResult {caseHash:string;evaluation:EpisodeVascularEvaluation;evaluationCanonicalJson:string}
 export type EpisodeVascularApi={evaluateDevelopmentEpisodeVascular?(request:EpisodeVascularRequest):Promise<EpisodeVascularResult>};
-export type EvaluatedEpisode = {episode:DevelopmentEpisode;evaluation:EpisodeVascularEvaluation};

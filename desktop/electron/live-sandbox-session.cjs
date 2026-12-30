@@ -5,7 +5,7 @@ const {loadavg} = require('node:os');
 const {shaft} = require('./live-scenario.cjs');
 const {operatorInputClocks, archivedRemoval, stepRemovals, sessionInputRows, sessionAccounting, isBoneSurface, boneStop, wetTarget, nearbyVesselSamples, observeBleeding, mixedSessionCoverage} = require('./live-session-accounting.cjs');
 const {summarizeEpisode, installSessionRecorder} = require('./live-session-page.cjs');
-const {delay: delay_, keyCodes, SESSION_TOOLS, arrowFor, sub3, dot3, norm3, lateralOf, SessionOver, arrowSolve, solve3} = require('./live-session-tools.cjs');
+const {delay: delay_, keyCodes, SESSION_TOOLS, arrowFor, sub3, dot3, norm3, lateralOf, fieldCamera, pixelOf: projectPixel, SessionOver, arrowSolve, solve3} = require('./live-session-tools.cjs');
 const {alignRendererClock} = require('./practice-performance-evidence.cjs');
 const {cardStop, stopsAt} = require('./live-card-stop.cjs');
 const {footprintRow, footprintRounds, processLedger} = require('./session-footprint.cjs');
@@ -213,7 +213,6 @@ async function sandboxSession(ctx) {
     await takeHand(slot);
     if ((await pose(slot))?.instrument === instrument) return {instrument, skipped: true};
     if (slot === 'right') { const cleared = await clearHand('left', remaining); if (!cleared.skipped) out.exchanges.push({slot: 'left', cleared, at: await now()}); await takeHand(slot); }
-    const goals = [];
     const t0 = await now();
     await wait(() => enabled(name), name + ' enabled in the tray', remaining(20000));
     const row = await phase('exchange', null, async () => {
@@ -356,14 +355,9 @@ async function sandboxSession(ctx) {
   };
   /** The tissue a cutter standing at `ref` works: the engine's stand-off (4 mm) ahead of the tip along its shaft. */
   const workSurface = ref => { const a = shaft(ref.quaternion); return ref.position.map((v, i) => v + 4 * a[i]); };
-  const camera = () => js(`(()=>{const el=document.querySelector('[data-accepted-tools][data-steer-projection]'),pr=JSON.parse(el.dataset.steerProjection),rect=el.getBoundingClientRect();
-    const sub=(a,b)=>a.map((x,i)=>x-b[i]),dot=(a,b)=>a.reduce((s,x,i)=>s+x*b[i],0),norm=a=>{const l=Math.hypot(...a);return a.map(x=>x/l)};
-    const f=norm(sub(pr.target,pr.position)),u=norm(sub(pr.up,f.map(x=>x*dot(pr.up,f)))),r=[f[1]*u[2]-f[2]*u[1],f[2]*u[0]-f[0]*u[2],f[0]*u[1]-f[1]*u[0]];
-    return {position:pr.position,forward:f,up:u,right:r,fov:pr.verticalFovDeg,rect:[rect.left,rect.top,rect.right,rect.bottom]}})()`);
+  const camera = () => fieldCamera(js);
   const pixelOf = (cam, point) => {
-    const rel = sub3(point, cam.position), depth = dot3(rel, cam.forward);
-    const scale = ((cam.rect[3] - cam.rect[1]) / 2) / Math.tan(cam.fov * Math.PI / 360) / depth;
-    const x = (cam.rect[0] + cam.rect[2]) / 2 + dot3(rel, cam.right) * scale, y = (cam.rect[1] + cam.rect[3]) / 2 - dot3(rel, cam.up) * scale;
+    const {x, y} = projectPixel(cam, point);
     return {x: Math.min(cam.rect[2] - 30, Math.max(cam.rect[0] + 30, x)), y: Math.min(cam.rect[3] - 30, Math.max(cam.rect[1] + 30, y))};
   };
   const pxPerMm = cam => (cam.rect[3] - cam.rect[1]) / 2 / Math.tan(cam.fov * Math.PI / 360) / dot3(sub3(workSurface(siteState.A0), cam.position), cam.forward);
@@ -443,7 +437,7 @@ async function sandboxSession(ctx) {
       const bed = {label, at: await now(), bedMm2: area((cut, d) => cut === 1 && d > 2), pressedInMm2: area((cut, d) => cut === 0 && d > 2), widthMm: Math.round(widths[widths.length >> 1] * 10) / 10};
       // A shelf: tissue left standing across the trough, less than 2 mm deep between deeper cut faces above and below it in the picture. Pointed at where most of it is.
       const deep = n => grid.rows[n]?.[1] === 1 && deeper[n] > 2, soft = n => grid.rows[n]?.[1] >= 0, reach = [1, 2, 3, 4, 5, 6, 7];
-      const shelf = grid.rows.map((row, n) => soft(n) && deeper[n] !== null && deeper[n] <= 2 && [29, -29].every(way => reach.some(k => deep(n + k * way))));
+      const shelf = grid.rows.map((_, n) => soft(n) && deeper[n] !== null && deeper[n] <= 2 && [29, -29].every(way => reach.some(k => deep(n + k * way))));
       const near = [-2, -1, 0, 1, 2].flatMap(j => [-2, -1, 0, 1, 2].map(i => 29 * j + i)), most = shelf.map((on, n) => on && near.every(d => soft(n + d)) ? near.filter(d => shelf[n + d]).length : 0);
       const at = most.indexOf(Math.max(...most));
       bed.shelfMm2 = Math.round(shelf.filter(Boolean).length * mm * mm * 10) / 10;
@@ -1930,7 +1924,7 @@ async function sandboxSession(ctx) {
     const visiblePiece = async (near, name) => {
       const still = await shot('ex-' + name);
       const image = require('electron').nativeImage.createFromPath(require('node:path').join(ctx.traceDirectory, still.app));
-      const {width, height} = image.getSize(), bits = image.toBitmap(), k = width / size[0];
+      const {width} = image.getSize(), bits = image.toBitmap(), k = width / size[0];
       cam = await camera();
       const mid = pixelOf(cam, near), [l, t, r, b] = cam.rect;
       const px = (b - t) / (2 * Math.tan(cam.fov * Math.PI / 360) * dot3(sub3(near, cam.position), cam.forward));
@@ -2245,7 +2239,7 @@ async function sandboxSession(ctx) {
             await sleep(550);
             for (const [a, b] of h ? [[-h, h], [h, h], [h, -h], [-h, -h], [-h, h]] : [[0, 0], [0, 0]]) {
               await aim(a, b, lap * depth / laps);
-              if (stopN(await card('Right', 'depth')) >= .1) break;
+              if (stopsAt(await card('Right', 'depth'), .1)) break;
             }
           } finally { await power(false); }
           await mark('cut-' + lap);
@@ -2282,7 +2276,7 @@ async function sandboxSession(ctx) {
               await sleep(350);
               for (const [u, v] of path) {
                 await aim(u, v, depth + .6 * layer);
-                if (stopN(await card('Right', 'depth')) >= .1) break;
+                if (stopsAt(await card('Right', 'depth'), .1)) break;
               }
             } finally { await power(false); }
             await mark('sweep-' + layer);
@@ -2326,10 +2320,10 @@ async function sandboxSession(ctx) {
               // Round a ridge, then try to cross beneath it on the last pass.
               for (const [u, v] of rim.slice(0, basal && lap === last ? 7 : 6)) {
                 await aim(u, v, lap * .6);
-                if (stopN(await card('Right', 'depth')) >= .1) break;
+                if (stopsAt(await card('Right', 'depth'), .1)) break;
               }
               // From the far end of the green edge, sweep back under the ridge at an angle.
-              if (basal && recover && lap === last && !await refused() && stopN(await card('Right', 'depth')) < .1) {
+              if (basal && recover && lap === last && !await refused() && !stopsAt(await card('Right', 'depth'), .1)) {
                 await key('ShiftLeft', true);
                 try { await holdKey('ArrowRight', 475); } finally { await key('ShiftLeft', false); }
                 await sleep(220); await move('ArrowLeft', span);
@@ -2928,15 +2922,16 @@ async function sandboxSession(ctx) {
       note('bone exercise', attempt.error ?? 'unpowered contact and powered feed sent');
     }
   };
-  const stepI = async (spec, cycleIndex = 1) => {
+  const stepI = async spec => {
     const result = {};
     await phase('pause', 'i', async () => {
       await releaseAll();
       const t0 = await now();
       // Every cycle pauses with the K key (trusted) and resumes with it too, except after the visit to Anatomy (the one-time leave), which resumes by its button.
-      const viaKey = true;
       out.pauseKeys = (out.pauseKeys ?? 0) + 1;
-      if (viaKey) { await mouse('mouseMoved', 5, size[1] - 5); await holdKey('KeyK', 60); out.pauseKey = true; } else await press('Pause');
+      await mouse('mouseMoved', 5, size[1] - 5);
+      await holdKey('KeyK', 60);
+      out.pauseKey = true;
       await wait(async () => (await ui())?.run === 'paused' && (await episode())?.paused === true, 'engine paused event', 20000);
       result.pausedMs = (await now()) - t0;
       const p0 = await episode();
@@ -2950,11 +2945,11 @@ async function sandboxSession(ctx) {
         await wait(async () => (await ui())?.run === 'paused', 'back in the Sandbox, paused', 30000);
         result.returnedText = (await ui())?.text;
         result.leftAndReturned = result.leftTab;
-      } else await sleep_(spec.pauseS * 1000);
+      } else await delay_(spec.pauseS * 1000);
       const p1 = await episode();
       result.frozen = !!p0?.newest && !!p1?.newest && p0.newest.simulatedS === p1.newest.simulatedS;
       const t1 = await now();
-      if (viaKey && !result.leftAndReturned) await holdKey('KeyK', 60); else await press('Resume');
+      if (!result.leftAndReturned) await holdKey('KeyK', 60); else await press('Resume');
       await wait(async () => (await ui())?.run === 'running' && (await episode())?.paused === false, 'engine resumed', 30000);
       result.resumedMs = (await now()) - t1;
     }, {excluded: true});
@@ -2963,7 +2958,6 @@ async function sandboxSession(ctx) {
     out.pause = result;
     return result;
   };
-  const sleep_ = async ms => { await delay_(ms); };
   const stepJ = async name => {
     const result = {name};
     await phase('reset', 'j', async () => {
@@ -3087,7 +3081,6 @@ async function sandboxSession(ctx) {
       const observe = ${observeBleeding};
       document.addEventListener('surgical-accepted-field', e => observe(records, e.detail.view, performance.now()));
     })()`);
-    await js('void(window.__episodeHarness.rightPoses=new Map())');
     const clock = await alignRendererClock(js);
     await js(`window.__episodeHarness.clock=${q(clock)}`);
     await wait(async () => (await ui())?.run === 'running' && !!(await episode())?.newest, 'Sandbox running with a pose', 300000);
@@ -3201,7 +3194,7 @@ async function sandboxSession(ctx) {
         if (ctx.mixed && native && c < 2 && !out.mixedBleeding?.some(t => t.after?.bledMm3 > t.before?.bledMm3))
           await stepBleeding();
         await run('h', () => stepH(spec));
-        await run('i', () => stepI(spec, c));
+        await run('i', () => stepI(spec));
         if (ctx.mixed && c < 2 && !out.mixedAttempt?.drill) {
           if (out.mixedAttempt) (out.failedApproaches ??= []).push(out.mixedAttempt);
           await stepBone();

@@ -222,7 +222,8 @@ def test_checkpoint_retains_in_place_dispatch_code_change(monkeypatch):
      "copy.__spec__.loader.get_code = unavailable", {'removed': [], 'debris': {}, 'nested': [1]}),
 ])
 def test_fresh_import_qualifies_stock_code_and_retains_preimport_hooks(setup, expected):
-    program = "import copy, json\nfrom scipy.spatial.transform import Rotation, Slerp\n" + setup + "\n" + '''
+    # SciPy builds its docstrings with deepcopy. Initialize it before installing the hooks.
+    program = "import copy, json\nimport scipy.ndimage, scipy.sparse.linalg, scipy.spatial.transform\n" + setup + "\n" + '''
 from resectionlab import surgical_engine as engine
 source = {'removed': [], 'debris': {}, 'nested': [1]}
 print(json.dumps({'stock': engine._engine_copy_genuine,

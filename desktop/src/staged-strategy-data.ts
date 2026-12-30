@@ -195,7 +195,7 @@ export function stagedStrategyDisplay(artifact:unknown,response:SurgicalResponse
   const rows:StagedBranch[]=[];
   const seen=new Set<string>();
   let totalTarget:number|null=null;
-  for(const [index,raw] of summary.alternatives.entries()){
+  for(const raw of summary.alternatives){
     if(!object(raw)||!text(raw.branchId)||seen.has(raw.branchId)||
         !method(raw.sourceMethod)||
         !sealed(raw.sourceAccessPlanSeal)||

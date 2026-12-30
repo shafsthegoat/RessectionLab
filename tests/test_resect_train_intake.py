@@ -1,7 +1,6 @@
 """Actual source metadata/bytes and software refusal controls; no patient generation."""
 import copy
 from email.message import Message
-import hashlib
 import importlib
 import io
 import json

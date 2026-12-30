@@ -621,7 +621,7 @@ def profile(package, config=None, *, quantum=0.025, quanta=80, seed=0, real_time
         else:
             display = Display.__new__(Display)
             display.ack_delay_s, display.bytes, display.loop = ack_delay_ms / 1000., 0, None
-        loops, rows, shown, captures = [], [], [], []
+        loops, rows, shown = [], [], []
         budget, gesture, seq = quanta, 1, 1
 
         def capture():
@@ -1344,7 +1344,7 @@ def profile_episode(package, scenario, *, mode, seed, expected=None, replay=True
                                             'maxLoadedSolverIterations': 0, 'maxLoadedResidual': None,
                                             'maxHeldCells': 0, 'fluidBefore': fluid.ledger_v4(engine),
                                             'redistributionTicksWithoutSources': 0}
-    current, sequence = None, None
+    current = None
     if tick_ids:
         report['tickStateIds'] = []
     active = set()
@@ -1369,8 +1369,7 @@ def profile_episode(package, scenario, *, mode, seed, expected=None, replay=True
             current['sequence'].append(seq)
             active.add(seq)
         phases.append(current)
-        if current['group'] != sequence:
-            print(f'{scenario}: {current["group"]} at tick {revision}', file=sys.stderr, flush=True)
+        print(f'{scenario}: {current["group"]} at tick {revision}', file=sys.stderr, flush=True)
 
     def observe_tick(loop):
         nonlocal last_fluid
@@ -1422,7 +1421,7 @@ def profile_episode(package, scenario, *, mode, seed, expected=None, replay=True
         observe_id(row)
 
     def emit(event):
-        nonlocal phase_feed, sequence
+        nonlocal phase_feed
         loop = runner.loop
         kind = event['kind']
         if kind == 'started':
@@ -1442,7 +1441,6 @@ def profile_episode(package, scenario, *, mode, seed, expected=None, replay=True
                 samples.tick(group, elapsed_ms, settled_idle)
                 observe_tick(loop)
                 observe_id(row)
-                sequence = group
                 requested = current['seconds']
                 if requested is not None:
                     done = loop.revision - current['startRevision'] >= round(requested * loop.rate)

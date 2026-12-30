@@ -1,13 +1,61 @@
 # Reproducing reports and historical audits
 
-Repository upkeep follows the [maintenance policy](../CONTRIBUTING.md): keep current-use material,
-retire obsolete code/docs/artifacts, and archive useful history outside the tracked tree.
+## Retired training entry points
 
-This note records a static inspection of tracked files, ignored paths, entry
-points and recorded source identities on October 4, 2026. No installation,
-training, application launch, test run or audit execution was performed for this
-inspection. The current Electron development workflow and synthetic fixture use
-the default Python lock without Qt or VTK; see [dependency validation](dependency-lock-separation.md).
+For the current Sandbox work start with [current status](current-status.md).
+The older patient trainer, population and procedural pretraining, checkpoint
+loaders and legacy brain extraction import are closed. Their public names
+still report the [source policy](../src/resectionlab/data_policy.py) error
+before opening a checkpoint or starting an optimizer. The PAT05 runner only
+supports declaration work. Its `--worker` and `--execute` modes refuse.
+
+The desktop omits closed operations from `ping`. Earlier clients still receive
+explicit refusal codes. The extraction file chooser and the synthetic
+training and restart verifiers have been retired.
+
+`listRuns` still checks local run metadata and identifies a recorded selection.
+`replayTraining`, `evaluateCandidate` and `exportCandidate` check run integrity,
+case identity and the selection contract before refusing unverified weights.
+These operations cannot display a checkpoint mask or export a candidate.
+The [archived-run checks](../tests/test_desktop_bridge_adversarial.py)
+use temporary signed metadata and no patient inputs. Rehearse, generated
+episode playback and recorded Sandbox takes use separate paths.
+
+Check the
+[sidecar lifecycle](../desktop/electron/sidecar-lifecycle.test.cjs) with
+`node --test desktop/electron/sidecar-lifecycle.test.cjs` after installing the
+local Python and desktop dependencies.
+
+The last pre-cleanup source on this branch is Git commit
+`632a42e2f6fb09b69cfe244b9f292b845e89a53f`. Its guards were already active.
+Use `git show 632a42e2:src/resectionlab/learning.py` or
+`git show 632a42e2:tests/test_population_learning.py` to read earlier
+implementations or retired optimizer tests without changing the checkout.
+For a particular run use its frozen source and recorded hashes below.
+
+- [Recorded patient studies](real-patient-learning.md) describe the observation
+  tracks, cohort rules and limits of the PAT05 comparison.
+- [Rollout records](learner-decision-observer.md) and [native transition
+  accounting](native-axis-accounting.md) still support deterministic test cases.
+- [Saved structural proposals](brain_extraction.md) retain their source, review
+  status and limitations. An existing review does not admit a model.
+- [Native route inspection](native-simulation.md#local-api) and independent
+  geometry checks still work without loading a learner. STOP-only preflight can
+  record its reason. An actionable request fails before writing a training run.
+
+Check the refusal codes and supported paths with the following command.
+
+```sh
+.venv/bin/python -m pytest -q tests/test_real_observation_policy.py \
+  tests/test_learning.py tests/test_population_learning.py tests/test_procedural_learning.py \
+  tests/test_policy_inputs_adversarial.py tests/test_axis_decision_recording.py \
+  tests/test_structural_evidence_io.py tests/test_native_refinement.py
+```
+
+## Historical report inputs
+
+The original inventory was recorded on October 4, 2026. For the current
+dependency set see [local development](developer-guide.md#local-development).
 
 The historical studies below have different requirements for regenerating a
 report and rerunning the full saved-artifact audit. Paths are relative to the

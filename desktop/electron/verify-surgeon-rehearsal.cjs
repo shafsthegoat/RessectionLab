@@ -86,7 +86,7 @@ app.on('browser-window-created',(_event,window)=>{
         await selectBranch('position-supine');report.supine=await effects();await capture('04-supine-gravity');
         await selectBranch('position-semisitting');report.semisitting=await effects();await capture('05-semisitting-gravity');
         assert.notDeepEqual(report.supine.effects.gravityRasMPerS2,report.semisitting.effects.gravityRasMPerS2);assert.notEqual(report.supine.effects.hydrostaticSiteMinusHeartPa,report.semisitting.effects.hydrostaticSiteMinusHeartPa);assert(report.supine.shift>0&&report.semisitting.shift>0);
-        const positioned=await effects();const currentAngle=await js(`document.querySelector('[aria-label="Viewing angle"]').value`);
+        const positioned=await effects();
         await js(`(()=>{const s=document.querySelector('[aria-label="Viewing angle"]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(s,'25');s.dispatchEvent(new Event('input',{bubbles:true}));s.dispatchEvent(new Event('change',{bubbles:true}));})()`);await ready();assert.deepEqual(await effects(),positioned,'Optical adjustment cannot change physiology');
         await click('Undo');await ready();await click('Redo');await ready();assert.deepEqual(await effects(),positioned);
         const branchBefore=await js(`document.querySelector('[aria-label="Surgical branch"]').value`);await click('Branch');await ready();assert.notEqual(await js(`document.querySelector('[aria-label="Surgical branch"]').value`),branchBefore);assert.equal((await effects()).state,positioned.state);

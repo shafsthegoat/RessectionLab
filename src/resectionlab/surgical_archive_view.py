@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 import math
 
-from .core import freeze_json, thaw_json, semantic_digest
+from .core import freeze_json, thaw_json
 from .surgical_engine import MAX_STEPS, SCHEMA, SurgicalEngine, rotation
 from .surgical_rl_protection import restore_protection_contract
 from .surgical_scene import SurgicalScene

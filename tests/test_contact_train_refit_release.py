@@ -1,5 +1,4 @@
 """Metadata-only refit publication controls; no model/task/checkpoint decode."""
-import copy
 from pathlib import Path
 import pytest
 from resectionlab import contact_train_refit_release as release

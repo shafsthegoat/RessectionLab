@@ -6,7 +6,7 @@ import pytest
 
 from resectionlab.surgical_scene import SurgicalScene
 from resectionlab.surgical_continuum import voxel_mesh
-from resectionlab.surgical_continuum_events import SourceHistoryLedger,stored_energy_by_source,source_operator_identity,contact_binding_jump
+from resectionlab.surgical_continuum_events import SourceHistoryLedger,source_operator_identity,contact_binding_jump
 
 
 def geometry(cells=range(27),cut=False):

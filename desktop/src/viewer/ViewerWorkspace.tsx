@@ -335,7 +335,7 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
     };
     const handKey=(event:globalThis.KeyboardEvent)=>{if(endsInspectionKey(event))handInput('key '+event.code);};
     const handGoal=()=>handInput('hand goal');
-    const handle=(event:Event)=>{
+    const handle=()=>{
       const id=++generation;
       const renderer=engine.current,current=latestSettings.current,view=latestSurgicalView.current;
       if(!renderer||!current.microscope||current.operativeView!=='surgeon'||!view){report('skipped',{renderer:!!renderer,microscope:!!current.microscope,view:current.operativeView,surgical:!!view});return;}

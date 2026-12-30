@@ -284,7 +284,7 @@ test('a registered submillimetre cavity follows the accepted tip radius and rest
 test('a protected source sample keeps clearance from the fitted target contour', async () => {
   const { registerOperativeSection, operativeSectionContour } = await import('./operativeSectionContour.ts');
   const { grid, mask } = sample([31, 7, 31], 0.3125, (x, _y, z) => x < 14 + Math.floor(z / 5));
-  const [nx, ny, nz] = grid.shape,
+  const [, ny, nz] = grid.shape,
     row = 3;
   grid.voxels = new Uint16Array(mask.length);
   const protectedCells = [

@@ -9,7 +9,6 @@ import sys
 import numpy as np
 import pytest
 
-from resectionlab.core import thaw_json
 from resectionlab.geometry import AccessWindow, ToolGeometry, point_segment_distances
 from resectionlab.native_cut_union import (CutUnionSpec, EvacuatedVolumeSpec, PreviewCutCoverage,
     MODE, PARENT_CLOSURE_EXPOSURE, PARENT_CLOSURE_MODE, PARENT_CLOSURE_EVACUATED_FOOTPRINT,

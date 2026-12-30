@@ -11,9 +11,6 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / 'manifests/experiments/planar-blade-contact-v2.json'
 MANIFEST_SHA256 = 'b1d8e7c18ddbc1288cc50585b2f280e4c57c3eed20caf524ccfe2b61e0525b15'
-PREDECESSOR_SHA256 = '5e0536b0c58a1eca38e1fb1096e99f0c8d4509e9580d4c3259b0648d98195dd4'
-
-
 def frozen_protocol():
     raw = MANIFEST.read_bytes()
     if hashlib.sha256(raw).hexdigest() != MANIFEST_SHA256:

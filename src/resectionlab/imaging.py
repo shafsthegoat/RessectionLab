@@ -6,8 +6,6 @@ The original label masks remain independent from reviewed working annotations.
 """
 from __future__ import annotations
 
-from .data_policy import historical_only
-
 from collections.abc import Mapping
 from dataclasses import fields, is_dataclass, replace
 from hashlib import sha256
@@ -16,14 +14,15 @@ import json
 import os
 from pathlib import Path
 import tempfile
-from typing import Any
+from typing import Any, NoReturn
 from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 
 import nibabel as nib
 import numpy as np
 from scipy.ndimage import affine_transform
 
-from .core import CaseData, PatientContext, SourceRef, array_digest
+from .data_policy import DataPolicyError
+from .core import CaseData, PatientContext, SourceRef
 
 
 BUNDLE_SCHEMA = "resectionlab.case/1"
@@ -564,102 +563,8 @@ def read_case_artifacts(path: str | Path) -> dict[str, Any]:
         raise ImagingError('INVALID_SURGICAL_ARCHIVE', str(error)) from error
 
 
-@historical_only("SYNTHETIC_MODEL_INELIGIBLE")
-def import_brain_extraction_evidence(
-    case: CaseData, *, source_image_path: str | Path, mask_path: str | Path,
-    report_path: str | Path, variant: str, evidence_id: str | None = None,
-) -> CaseData:
-    """Attach a pinned, unreviewed extraction artifact as separate display evidence.
-
-    Source-file bytes, current MRI values/frame, report identity, checkpoint and
-    mask bytes/grid must agree. The operation never sets ``brain_mask``, accepts
-    an anatomical review, or enables cortical access. Current target inclusion is
-    recomputed; a source QC report is not silently reused after target edits.
-    """
-    from .brain_extraction import ASSETS
-    from .structural_evidence import StructuralEvidence, structural_frame_hash
-
-    if variant not in {"main", "nocsf"}:
-        raise ImagingError("UNKNOWN_EXTRACTION_VARIANT", "Choose the recorded main or no-CSF extraction variant.")
-    source_image_path, mask_path, report_path = map(Path, (source_image_path, mask_path, report_path))
-    try:
-        report = json.loads(report_path.read_text(encoding="utf-8"))
-        if not isinstance(report, dict):
-            raise ValueError("Report must be a JSON object")
-    except (OSError, ValueError) as exc:
-        raise ImagingError("UNREADABLE_EXTRACTION_REPORT", f"Cannot read extraction report: {exc}") from exc
-    source_hash, mask_file_hash, report_hash = map(file_sha256, (source_image_path, mask_path, report_path))
-    source_refs = [item for item in case.source_refs if item.source_id == "structural"]
-    if len(source_refs) != 1 or source_refs[0].sha256 != source_hash:
-        raise ImagingError("EXTRACTION_SOURCE_MISMATCH", "Extraction source does not match the case's hashed structural input.")
-    if report.get("source_t1_sha256") != source_hash:
-        raise ImagingError("EXTRACTION_SOURCE_MISMATCH", "Extraction report belongs to another source image.")
-    source_qc = inspect_nifti(source_image_path)
-    source_data = _read_finite(source_image_path)
-    source_affine = np.asarray(source_qc["affine_ras_mm"])
-    if case.frame == "LPS+":
-        source_affine = np.diag([-1, -1, 1, 1]) @ source_affine
-    if (not np.array_equal(source_data, case.mri) or not np.allclose(source_affine, case.affine, rtol=0, atol=1e-5)):
-        raise ImagingError("EXTRACTION_CASE_IMAGE_CHANGED", "Case MRI values or physical frame changed since the extracted source.")
-    try:
-        variant_record = report["variants"][variant]
-        inference = variant_record["inference"]
-        model = inference["model"]
-        checkpoint_name = "synthstrip.1.pt" if variant == "main" else "synthstrip.nocsf.1.pt"
-        checkpoint_hash = model["files"][checkpoint_name]["sha256"]
-        expected_mask_hash = inference["artifact_hashes"][f"{variant}_mask.nii.gz"]
-    except (KeyError, TypeError) as exc:
-        raise ImagingError("EXTRACTION_REPORT_INCOMPLETE", "Report lacks the selected source/model/output identity.") from exc
-    if inference.get("input_sha256") != source_hash or inference.get("failure") is not None or inference.get("exit_code") != 0:
-        raise ImagingError("EXTRACTION_INFERENCE_UNVERIFIED", "Only a successful inference on this exact source may be attached.")
-    if (model.get("name") != "SynthStrip" or model.get("variant") != variant
-            or checkpoint_hash != ASSETS[checkpoint_name][1]):
-        raise ImagingError("EXTRACTION_MODEL_MISMATCH", "Report checkpoint is not the declared pinned extraction model.")
-    if expected_mask_hash != mask_file_hash:
-        raise ImagingError("EXTRACTION_MASK_HASH_MISMATCH", "Mask bytes differ from the extraction report.")
-    if any(inference.get(key) is not False for key in ("brain_reviewed", "cortical_access_permitted")):
-        raise ImagingError("EXTRACTION_REPORT_REVIEW_CLAIM", "An inference report cannot supply an accepted anatomical or cortical review.")
-    for scope in (report, variant_record.get("qc", {})):
-        if not isinstance(scope, Mapping) or any(scope.get(key, False) is not False
-                                                 for key in ("brain_reviewed", "cortex_localized", "cortical_access_permitted")):
-            raise ImagingError("EXTRACTION_REPORT_REVIEW_CLAIM", "Extraction metadata cannot grant anatomical or cortical acceptance.")
-    mask_data, _ = _aligned_mask(mask_path, source_qc)
-    if not np.isin(mask_data, [0, 1]).all() or not mask_data.any():
-        raise ImagingError("INVALID_EXTRACTION_MASK", "Extraction mask must be a nonempty binary native-grid array.")
-    mask = mask_data.astype(bool)
-    target = np.zeros(case.mri.shape, dtype=bool)
-    for compartment in case.compartments.values():
-        target |= compartment
-    outside = int(np.count_nonzero(target & ~mask))
-    flags = list(variant_record.get("qc", {}).get("flags", []))
-    if outside:
-        flags.append("CURRENT_TARGET_ANNOTATION_OUTSIDE_ESTIMATED_ENVELOPE")
-    evidence = StructuralEvidence(
-        evidence_id=evidence_id or f"synthstrip_{variant}_{report_hash[:12]}", mask=mask,
-        source_image_hash=array_digest(case.mri), source_frame_hash=structural_frame_hash(case),
-        source_file_sha256=source_hash, model_sha256=checkpoint_hash, run_sha256=report_hash,
-        method=f"SynthStrip version 1 {variant}; native-grid model-estimated whole-brain envelope",
-        provenance="estimated", metadata={
-            "evidence_kind": "whole_brain_envelope", "variant": variant,
-            "mask_source_uri": mask_path.resolve().as_uri(), "mask_file_sha256": mask_file_hash,
-            "report_source_uri": report_path.resolve().as_uri(), "model": model,
-            "inference_configuration": inference.get("configuration", {}),
-            "runtime_versions": inference.get("runtime_versions", {}),
-            "executed_runner_sha256": inference.get("executed_runner_sha256"),
-            "source_qc": variant_record.get("qc", {}), "qc_flags": sorted(set(flags)),
-            "current_target_union_hash": array_digest(target), "current_target_voxels": int(target.sum()),
-            "current_target_annotation_outside_voxels": outside,
-            "current_target_inclusion_meaning": "annotation inclusion only; not extraction accuracy or removal",
-            "cortex_localized": False, "clinical_deficit_probability": None,
-        },
-    )
-    existing = dict(case.structural_evidence)
-    if evidence.evidence_id in existing:
-        if existing[evidence.evidence_id].to_manifest() == evidence.to_manifest():
-            return case
-        raise ImagingError("EXTRACTION_EVIDENCE_ID_EXISTS", "Evidence ID already identifies different data or review; retain a separate version.")
-    existing[evidence.evidence_id] = evidence
-    return case.revised(structural_evidence=existing)
+def import_brain_extraction_evidence(*args: Any, **kwargs: Any) -> NoReturn:
+    raise DataPolicyError("SYNTHETIC_MODEL_INELIGIBLE", "import_brain_extraction_evidence")
 
 
 def create_synthetic_case(shape: tuple[int, int, int] = (64, 64, 64)) -> CaseData:

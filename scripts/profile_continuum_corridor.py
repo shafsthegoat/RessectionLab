@@ -9,7 +9,6 @@ from resectionlab.surgical_continuum_corridor import corridor_partition
 from resectionlab.surgical_continuum_topology import SourceDomain
 from resectionlab.surgical_closed_loop import CoupledPreparation,CusaContinuumEpisode,hold_contacts
 from resectionlab.surgical_continuum_events import SourceHistoryLedger
-from resectionlab.surgical_continuum_program import field_hash
 from closed_loop_source import seed
 from qualify_continuum_exterior import field_metrics
 from qualify_continuum_closed_loop import CappedOutput

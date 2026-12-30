@@ -5,8 +5,10 @@ What the persistent episode (stepping revision 3) publishes to the desktop, as i
 in `desktop/src/surgical-episode.ts`, `surgical-episode-run.ts` and `desktop/src/viewer/materialBoundarySurface.ts`.
 The base message contract (commands, POSE and FIELD framing, acknowledgement) is in
 [rehearsal performance](rehearsal-performance/06-scenario-mode-of-the-hidden-harness.md#the-episode-through-the-sidecar-message-contract-stable-pial-rows-and-measurements-december-11).
-This page holds the additions of December 12 in three parts: the stream records, the cavity-wall rows under the
-label boundary as the renderer reads them, and the engine functions that produce the wall and its change journal.
+For the [live state stream](rehearsal-performance/05-occupancy-and-pial-edit-checks-during-a-register.md#live-state-stream-december-3),
+see the original POSE and FIELD framing. This page covers the persistent
+episode decoder, input timing, [pause and reset](#pause-resume-and-reset),
+[material wall rows](#material-wall-stream-api) and [hand samples](#hand-samples-in-operate).
 
 ## Episode stream additions for the desktop decoder
 
@@ -1307,7 +1309,7 @@ The current `cutBoundaryTransportV1` packet supplies a majority element id per s
 Use these four functions in `resectionlab.surgical_material_boundary` for the declared label boundary, on the episode writer thread after acceptance. The owned mask publisher shares the cursor and change functions and retains its mask-specific row packing.
 
 - `wall_cells(engine)` returns the sorted, unique `int64[K]` source ids in the current wall. It unions the band, the displaced bodies and the skin rows of their vacant neighbours.
-- `wall_rows(engine, cells)` returns `(label, vacant, f, g, carrier)` in the supplied cell order, including an empty input. The dtypes and shapes are `uint16[K]`, `bool[K]`, and three `int8[K,S]` arrays, where S = n³. A displaced row retains its original label and has `vacant=True`. Use the encoded f and g directly. Carrier values are -1 (not carried), -2 (no carrier) or a fine-lattice offset index 0–63. See RENDERER-V3.md.
+- `wall_rows(engine, cells)` returns `(label, vacant, f, g, carrier)` in the supplied cell order, including an empty input. The dtypes and shapes are `uint16[K]`, `bool[K]`, and three `int8[K,S]` arrays, where S = n³. A displaced row retains its original label and has `vacant=True`. Use the encoded f and g directly. Carrier values are -1 (not carried), -2 (no carrier) or a fine-lattice offset index 0–63. See the [material boundary view](#material-boundary-view-schema-v3).
 - `wall_cursor(engine)` returns an opaque cursor for the state used to build the current full wall. Keep it only as long as you hold the rows of that publication. Call without an intervening mutation between reading the rows and taking the cursor.
 - `wall_changes(engine, cursor)` returns `(cells, kinds, box, cursor)` or `None`. Ids are sorted, unique `int64[K]` and kinds are `uint8[K]` OR flags. The `int32[6]` box is inclusive `[minI,minJ,minK,maxI,maxJ,maxK]` and is `[0,0,0,-1,-1,-1]` when there are no changes. Flags are MASK=1 (mask, presence, newly published), EMPTIED=2, UNCUT=4, VACANT=8 (vacant row or its carrier dependency), DROPPED=16 (a possibly evicted wall row or a reconciled field row). With DROPPED, check current membership using `wall_cells(engine)` once and delete only absent ids. A reconciled row can still be published. `None` means rebuild in full after an independent fork, restore, an untracked field replacement, history eviction, or with `material-journal` selected.
 

@@ -11,6 +11,7 @@ const install = `(()=>{if(window.__episodeHarness)return;const h=window.__episod
   window.resectionApi?.onEvent?.(e=>{if(e?.event==='live'&&e.live?.kind==='holdEnded')h.holdsEnded.push({at:performance.now(),episodeId:e.id,slot:e.live.slot,reason:e.live.reason});});
   document.addEventListener('surgical-accepted-pose',e=>{
     const {loopId,quantum,slots,receivedAt}=e.detail;
+    // Only --cut-revisit needs a past tip position indexed by the accepted cut revision.
     if(h.rightPoses&&slots.right?.inserted) {
       if(h.poseEpisode!==loopId){h.rightPoses.clear();h.poseEpisode=loopId;}
       h.rightPoses.set(quantum,slots.right.position);
@@ -70,7 +71,7 @@ const install = `(()=>{if(window.__episodeHarness)return;const h=window.__episod
           .map(b=>[b.id,b.drawn,b.levelMm,b.cells,b.bloodShare]))}}:{}),
       slots:eng.slots,removal:eng.settledStateId?eng.removal:null});
     h.submittedPose={serial:d.serial,episodeId:run.id,revision:eng.poseRevision??-1};
-    if(h.rightPoses&&eng.slots?.right)h.lastDrawnFrame={serial:d.serial,poseRevision:eng.poseRevision,
+    if(eng.slots?.right)h.lastDrawnFrame={serial:d.serial,poseRevision:eng.poseRevision,
       wallRevision:d.episodeWall?.wallRevision,settled:!!eng.settledStateId,slots:eng.slots,removal:eng.removal};
     if(eng.poseRevision!==null)for(const [slot,hand] of Object.entries(eng.slots??{})){
       const s=h.motion[slot]??={position:hand.position,maxMm:0};

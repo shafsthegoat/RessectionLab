@@ -3,7 +3,6 @@
 import argparse
 from dataclasses import replace
 from hashlib import sha256
-import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.request import Request, urlopen

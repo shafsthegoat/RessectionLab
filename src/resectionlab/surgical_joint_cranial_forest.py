@@ -194,7 +194,7 @@ def search_opening_forest(roots, *, budget, horizon=5, beam_width=3,
     adapter; this function cannot confer it or construct a missing opening.
     """
     from .surgical_joint_cranial_search import (
-        checked_joint_sequence_search, freeze_joint_resection_goal, _dominates, _key, _physical_key)
+        checked_joint_sequence_search, freeze_joint_resection_goal, _dominates, _key)
     from .surgical_joint_cranial_skills import freeze_joint_cranial_limits
     from .surgical_cranial_planning_roots import source_binding
     from .surgical_procedure_policy import PROPERTY as PROCEDURE_PROPERTY

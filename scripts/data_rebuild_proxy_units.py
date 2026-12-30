@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
 """Preserve v1 internal proxies and supply explicit, source-bound mm headers."""
 import gzip
-import hashlib
 import json
-from pathlib import Path
 import shutil
 from zipfile import ZipFile
 

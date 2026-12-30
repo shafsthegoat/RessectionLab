@@ -21,8 +21,8 @@ The source and current-target omission flags are retained. These counts describe
 overlap with a thresholded source annotation, not anatomical accuracy or removed
 tissue. No estimated mask was corrected to improve that overlap.
 
-The established `import_brain_extraction_evidence`, `save_case` and `load_case`
-pipeline required no source changes. Both saved cases reopened at their new full
+The historical import is [closed](brain_extraction.md). The saved proposals
+remain inspectable with `load_case`. Both saved cases reopened at their new full
 semantic identities, while their planning hashes, MRI, physical frame, active
 and original annotations, source references and existing metadata remained
 unchanged. Revision increased from 2 to 4 because two proposals were attached.

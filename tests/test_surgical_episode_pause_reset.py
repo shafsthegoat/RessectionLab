@@ -3,7 +3,6 @@
 The generated thermal coupon with the CUSA and suction-traction profiles added (a practice control declared for the
 test): its right hand cuts, its left hand takes a suction hold. Everything runs on the one engine of the one writer.
 """
-import copy
 import json
 import threading
 import time

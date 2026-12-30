@@ -20,7 +20,7 @@ from resectionlab.surgical_continuum_topology import SourceDomain
 from resectionlab.surgical_continuum_events import SourceHistoryLedger
 from closed_loop_source import seed
 from qualify_continuum_exterior import field_metrics
-from profile_continuum_exterior import bound,sha,write
+from profile_continuum_exterior import sha,write
 from febio_runtime import supervise
 
 PROTOCOL=ROOT/'manifests/experiments/continuum-closed-loop-profile-v1.json'

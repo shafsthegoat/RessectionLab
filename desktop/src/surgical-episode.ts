@@ -321,14 +321,6 @@ function slerp(a:readonly number[],b:readonly number[],t:number):[number,number,
   return a.map((v,i)=>sa*v+sb*b[i]) as [number,number,number,number];
 }
 
-/** The goal of `slot` that the drawn state does not show yet: sent and not consumed by the drawn tick (`consumed`
- * false), or consumed and not ended (an engine goal event ends it). Draw it apart from the tool. */
-export function pendingGoal(sender:EpisodeGoalSender,slot:EpisodeSlot,drawnInputSeq:number,ended:ReadonlySet<number>){
-  const last=sender.lastGoal(slot);
-  if(!last||last.refused||last.seq!==null&&ended.has(last.seq))return null;
-  return {goal:last.goal!,seq:last.seq,consumed:last.seq!==null&&drawnInputSeq>=last.seq};
-}
-
 // --- measurement ----------------------------------------------------------------------------------------------------
 const quantile=(values:number[],q:number)=>{if(!values.length)return null;const s=[...values].sort((a,b)=>a-b);return s[Math.min(s.length-1,Math.max(0,Math.ceil(q*s.length)-1))];};
 

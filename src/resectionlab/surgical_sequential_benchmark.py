@@ -8,10 +8,10 @@ from types import SimpleNamespace
 import numpy as np
 
 from .core import array_digest
-from .surgical_sequential_task import (COMMON_CONFIG, execute_skill, endpoint_assessment,
+from .surgical_sequential_task import (execute_skill, endpoint_assessment,
     observation, available_mask, training_admission, SequentialPrimitiveAdapter, SkillExecutionInterrupted)
 from .surgical_procedure_policy import evaluate_procedure_sequence
-from .surgical_joint_cranial_search import _retain_beam, _key, _dominates
+from .surgical_joint_cranial_search import _retain_beam, _dominates
 from .surgical_consequences import procedure_priority_choice
 
 

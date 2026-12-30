@@ -8,7 +8,6 @@ from contextlib import contextmanager
 import time
 from dataclasses import dataclass
 import numpy as np
-import nibabel as nib
 from scipy import ndimage as ndi
 from .patient_anatomy import affine, world, digest, file_hash, reconstruction_lock, projection_or_localizer
 

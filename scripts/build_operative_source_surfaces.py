@@ -162,9 +162,7 @@ def preview(asset, case, host_paths, path):
 
     header = asset['header']
     affine = np.asarray(header['workingGrid']['affine'], float)
-    shape = header['workingGrid']['shape']
     lateral, toward_hinge, outward = (affine[:3, a] / np.linalg.norm(affine[:3, a]) for a in range(3))
-    centre_ijk = np.array([(shape[0] - 1) / 2, (shape[1] - 1) / 2, 0.])
     declaration = sources.operative_context(case)['declaration']
     entry = np.asarray(declaration['entry']['entryRasMm'], float)
     superior = -toward_hinge

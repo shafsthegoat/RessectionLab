@@ -6,7 +6,6 @@ segmentation or generated anatomy. This is display QC, not clinical review.
 """
 from __future__ import annotations
 
-import hashlib
 import json
 from pathlib import Path
 

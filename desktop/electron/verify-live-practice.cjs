@@ -40,7 +40,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const {createHash} = require('node:crypto');
-const {execFile, execFileSync, spawn} = require('node:child_process');
+const {execFileSync, spawn} = require('node:child_process');
 const {app, BrowserWindow, dialog, ipcMain, Menu} = require('electron');
 const {alignRendererClock, findCompletion, installPerformanceEvidence, observeSidecar} = require('./practice-performance-evidence.cjs');
 const liveRender = require('./live-render-metrics.cjs');
@@ -1187,7 +1187,7 @@ app.once('browser-window-created', (_, win) => {   // the app's own; the recorde
       return run;
     };
     // --scenario (live-scenario.cjs): one unrecorded free-manipulation session through the production controls.
-    const runScenario = async ({aim, tools, setv, paint}) => {
+    const runScenario = async ({aim, tools}) => {
       const sc = Object.assign(report.scenario, {segments: [], commits: [], gestures: [], stills: [], solver: [], captures: [], setup: null, completed: false});
       const stateSection = "document.querySelector('[aria-label=\"Current rehearsal state\"]')";
       const targetsNow = () => js(`JSON.parse((${stateSection})?.dataset.fieldTargets??'null')`);
@@ -2160,11 +2160,11 @@ app.once('browser-window-created', (_, win) => {   // the app's own; the recorde
           report.sandboxBring = await require('./live-episode-session.cjs').sandboxBring({js, q, press, wait, send, shot, log: (...a) => console.log(...a), size: [width, height], world: bringCheck});
         } else if (usabilityMode) {
           await chooseFieldDisplay();
-          report.sandboxUsability = await require('./live-episode-session.cjs').sandboxUsability({js, q, press, until, wait, send, shot,
-            ipcRows: () => report.ipc, log: (...a) => console.log(...a), size: [width, height]});
+          report.sandboxUsability = await require('./live-episode-session.cjs').sandboxUsability({js, q, press, wait, send, shot,
+            log: (...a) => console.log(...a), size: [width, height]});
         } else {
           await chooseFieldDisplay();
-          report.sandbox = await require('./live-episode-session.cjs').sandbox({js, q, press, until, wait, send, byName, choose, hand, shot,
+          report.sandbox = await require('./live-episode-session.cjs').sandbox({js, q, press, wait, send, byName, hand, shot,
             ipcRows: () => report.ipc, log: (...a) => console.log(...a)});
         }
         persist();
@@ -2403,7 +2403,7 @@ app.once('browser-window-created', (_, win) => {   // the app's own; the recorde
           } catch (error) { outcome.error = String(error.stack ?? error); }
         }
         persist();
-      } else if (scenario) await runScenario({aim, tools, setv, paint});
+      } else if (scenario) await runScenario({aim, tools});
       else if (gripPlan) {
         await press(plan.slot + ' hand');
         const tool = (await tools())[plan.slot];

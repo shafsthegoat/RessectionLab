@@ -5,9 +5,9 @@ from dataclasses import replace
 import numpy as np
 import pytest
 from resectionlab.public_surface_contact import (PublicSurfaceGoal, SurfaceContactTask, SurfaceContactObservation,
-    SurfaceContactDevelopmentContext, make_contact_task, seal_complete_strategy,
-    verify_complete_strategy, OBSERVATION_VERSION)
-from resectionlab.core import array_digest, semantic_digest
+    make_contact_task, seal_complete_strategy,
+    verify_complete_strategy)
+from resectionlab.core import semantic_digest
 from resectionlab.data_policy import GeneratedDevelopmentContext
 from resectionlab.development_episode import make_development_task, _select, TOOLS
 from resectionlab.native_spatial_task import NativeSpatialTask

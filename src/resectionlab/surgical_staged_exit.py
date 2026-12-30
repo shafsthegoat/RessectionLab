@@ -427,8 +427,6 @@ def find_checked_exit(engine, route, *, hand, limits, meter, check):
                             if len(active.actions) >= effective.max_native_actions or \
                                     appended >= MAX_EXIT_ACTIONS:
                                 active_failure = 'NATIVE_ACTION_BUDGET'; break
-                            remaining = _distance(_point(active, hand),
-                                                  waypoint['position'])
                             if _matches_slot_pose(active, hand, waypoint):
                                 break
                             action = {'slot': hand, 'operation': 'apply',

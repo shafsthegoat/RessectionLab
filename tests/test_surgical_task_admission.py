@@ -15,7 +15,7 @@ from resectionlab.surgical_engine import SurgicalEngine
 from resectionlab.surgical_environment import load_environment
 from resectionlab.surgical_patient import prepare_surgical_environment
 from resectionlab.surgical_interactive_planning import (generate_interactive_approaches,
-    interactive_planning_availability, materialize_interactive_approach, validate_saved_interactive_report)
+    interactive_planning_availability, validate_saved_interactive_report)
 
 
 def step(engine, operation, *, slot='right', **values):
@@ -321,6 +321,14 @@ def test_historical_acquired_v2_reports_reopen_without_public_contract_promotion
     assert reports and all(r['schema'].endswith('.v2') for r in reports)
     assert all('publicObservation' not in r and 'publicPlanSeal' not in r for r in reports)
     monkeypatch.setattr(admission, '_DECLARATIONS_ROOT', Path(__file__).resolve().parents[1]/'testcases/downloaded-datasets')
+    native = Path(reports[0]['taskAdmission']['verification']['nativeCollectionPath'])
+    manifest = native / 'patient-anatomy.json'
+    if not manifest.exists():
+        with pytest.raises(ValueError, match='TASK_ADMISSION: native source evidence is unavailable') as exc:
+            validate_workspace(scene, record, case.semantic_hash)
+        assert isinstance(exc.value.__cause__, FileNotFoundError)
+        assert Path(exc.value.__cause__.filename) == manifest
+        pytest.skip(f'Historical V2 reopen requires original source manifest {manifest}')
     assert validate_workspace(scene, record, case.semantic_hash)
 
 

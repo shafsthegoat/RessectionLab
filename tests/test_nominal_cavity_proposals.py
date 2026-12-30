@@ -5,7 +5,6 @@ import warnings
 import numpy as np
 import pytest
 
-from resectionlab.core import array_digest
 from resectionlab.geometry import AccessWindow
 from resectionlab.native_proposals import (
     DEFAULT_COLUMN_OFFSETS, NominalCavityProposalConfig, PreparedNominalCavityProposer,

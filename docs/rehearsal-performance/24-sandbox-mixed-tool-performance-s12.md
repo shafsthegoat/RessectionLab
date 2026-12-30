@@ -128,6 +128,10 @@ see: its row is marked as a privileged check and is not an operator's action.
 Choose a visible point after the microscope turn. Set `RESECTIONLAB_NATIVE_GRIP=2`,
 `RESECTIONLAB_NATIVE_SEPARATION=2` and `RESECTIONLAB_NATIVE_RECORD_DIR` before launch.
 `stepExtraction` in `live-sandbox-session.cjs` uses the drawn field and hand cards.
+During the initial cut, debulking rows and trench passes, a right-hand stop at or above 0.1 N or a stop with
+unresolved force ends that pass. The same reading blocks the recovery sweep under the ridge.
+Check the [card reader](../../desktop/electron/live-card-stop.cjs) with
+`node --test desktop/electron/live-card-stop.test.cjs` from the repository root.
 `--cut-only` ends after aspiration and `--grip-only` tries a short pull on the uncut field.
 `--test-pull` includes the CUSA pass and ends with an in-place release after the short pull.
 The `--extraction-take` take leaves the base for the loaded pull, stopping the trench on a normal-tissue word or after three layers. Its additional stills come from decoding the movie to avoid stalls from PNG capture.

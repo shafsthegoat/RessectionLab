@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from resectionlab.core import freeze_json, thaw_json
-from resectionlab.geometry import AccessWindow, ToolGeometry, GeometryScene
+from resectionlab.geometry import AccessWindow, ToolGeometry
 from resectionlab.native_cut_union import CutUnionSpec, PreviewCutCoverage, MODE
 from resectionlab.native_resection import NativeResectionConfig, NativeResectionEngine
 from resectionlab.evaluation import independent_check_native_history

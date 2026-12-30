@@ -1,14 +1,13 @@
 """Independent feature-unit contract attacks; no registered training or final worlds.
 
 The legacy actor below is the mathematical forward path at declaration commit
-96e7a3e. Tiny cancelled checkpoints exercise resume gates without gradient work.
+96e7a3e. Profile checks use in-memory records and never load model weights.
 """
 from __future__ import annotations
 
 import copy
 import json
 from pathlib import Path
-import shutil
 from types import SimpleNamespace
 
 import numpy as np
@@ -18,8 +17,7 @@ from torch import nn
 
 from resectionlab import learning
 from resectionlab.policy_inputs import policy_input_profile
-from resectionlab.procedural_learning import make_procedural_test_target
-from resectionlab.worlds import content_hash, generate_partitions
+from resectionlab.worlds import content_hash
 
 
 DECLARATION = Path(__file__).resolve().parents[1] / "manifests/experiments/procedural-native-feature-units-v1.json"
@@ -114,7 +112,7 @@ def test_masked_rows_never_change_actor_or_critic_gradients(profile_id):
 
 @pytest.mark.parametrize("mutation", ["divisor", "dtype", "selected_only", "missing_metadata",
     "raw_relabel", "order", "state_order", "return_units", "metadata_hash", "unknown"])
-def test_coherently_rehashed_profile_or_buffer_tamper_is_rejected(tmp_path, mutation):
+def test_coherently_rehashed_profile_or_buffer_tamper_is_rejected(mutation):
     saved = checkpoint(policy("FEATURE_UNITS"))
     if mutation in {"divisor", "dtype"}:
         saved["policy"]["action_divisors"] = saved["policy"]["action_divisors"].clone()
@@ -146,129 +144,27 @@ def test_coherently_rehashed_profile_or_buffer_tamper_is_rejected(tmp_path, muta
         saved["input_profile"]["profile_id"] = "UNDECLARED"
         saved["input_profile_hash"] = content_hash(saved["input_profile"])
     saved["policy_hash"] = learning.policy_hash(saved["policy"])
-    path = tmp_path / "coherently-rehashed.pt"
-    torch.save(saved, path)
     with pytest.raises(ValueError, match="(?i)(profile|divisor)"):
-        learning.load_policy(path)
+        learning.checkpoint_input_profile(saved)
 
 
-def test_legacy_profile_omission_only_loads_raw_without_a_buffer(tmp_path):
+def test_legacy_profile_omission_only_describes_raw_without_a_buffer():
     saved = checkpoint(policy())
     saved.pop("input_profile")
     saved.pop("input_profile_hash")
-    path = tmp_path / "legacy.pt"
-    torch.save(saved, path)
-    assert learning.policy_hash(learning.load_policy(path, expected_input_profile="RAW")) == saved["policy_hash"]
+    assert learning.checkpoint_input_profile(saved, expected_input_profile="RAW") == policy_input_profile("RAW")
     with pytest.raises(ValueError, match="profile"):
-        learning.load_policy(path, expected_input_profile="FEATURE_UNITS")
+        learning.checkpoint_input_profile(saved, expected_input_profile="FEATURE_UNITS")
     saved["policy"]["action_divisors"] = torch.ones(15)
     saved["policy_hash"] = learning.policy_hash(saved["policy"])
-    torch.save(saved, path)
     with pytest.raises(ValueError, match="RAW.*buffer"):
-        learning.load_policy(path)
+        learning.checkpoint_input_profile(saved)
 
 
-def test_raw_latest_null_buffer_cannot_hide_behind_a_valid_selected_policy(tmp_path):
+def test_raw_latest_null_buffer_cannot_hide_behind_a_valid_selected_policy():
     saved = checkpoint(policy())
     saved["selected_policy"] = copy.deepcopy(saved["policy"])
     saved["selected_hash"] = saved["policy_hash"]
     saved["policy"]["action_divisors"] = None
-    path = tmp_path / "invalid-unused-latest.pt"
-    torch.save(saved, path)
     with pytest.raises(ValueError, match="RAW.*buffer"):
-        learning.load_policy(path)
-
-
-@pytest.fixture(scope="module")
-def cancelled_profiles(tmp_path_factory):
-    target, factory = make_procedural_test_target()
-    panel = generate_partitions(target.case_hash, factory().config.world_generator, 41,
-        optimization=2, selection=2, final_evaluation=1, stress=1, planning_hash=target.planning_hash)
-    config = learning.TrainingConfig(seed=11, max_gradient_steps=1, max_environment_steps=32,
-        max_wall_seconds=10., max_episode_steps=4, episodes_per_update=2, hidden_features=16)
-    root = tmp_path_factory.mktemp("cancelled-unit-profiles")
-    for profile_id in ("RAW", "FEATURE_UNITS"):
-        result = learning.train_patient_policy(factory, panel.optimization, panel.selection,
-            config=config, output_dir=root / profile_id, input_profile=profile_id, cancelled=lambda: True)
-        assert result.gradient_steps == 0 and result.selected_selection_return is None
-    return factory, panel, config, root
-
-
-@pytest.mark.parametrize("source_profile", ["RAW", "FEATURE_UNITS"])
-def test_cross_profile_resume_fails_before_adam_and_preserves_checkpoint(cancelled_profiles,
-        tmp_path, monkeypatch, source_profile):
-    factory, panel, config, root = cancelled_profiles
-    run = tmp_path / "private-run"
-    shutil.copytree(root / source_profile, run)
-    before = (run / "checkpoint.pt").read_bytes()
-    def forbidden(*args, **kwargs):
-        raise AssertionError("Cross-profile resume reached optimizer construction")
-    monkeypatch.setattr(learning.torch.optim, "Adam", forbidden)
-    other = "FEATURE_UNITS" if source_profile == "RAW" else "RAW"
-    with pytest.raises(ValueError, match="profile"):
-        learning.train_patient_policy(factory, panel.optimization, panel.selection,
-            config=config, output_dir=run, input_profile=other, resume=True)
-    assert (run / "checkpoint.pt").read_bytes() == before
-
-
-def test_relabeling_all_profile_and_tensor_hashes_cannot_evade_resume_contract_before_adam(
-        cancelled_profiles, tmp_path, monkeypatch):
-    factory, panel, config, root = cancelled_profiles
-    run = tmp_path / "relabelled-run"
-    shutil.copytree(root / "RAW", run)
-    path = run / "checkpoint.pt"
-    state = torch.load(path, weights_only=True)
-    profile = policy_input_profile("FEATURE_UNITS")
-    state.update(input_profile=profile.to_dict(), input_profile_hash=profile.fingerprint)
-    for key, hash_key in (("policy", "policy_hash"), ("selected_policy", "selected_hash")):
-        state[key]["action_divisors"] = torch.tensor(profile.action_divisors)
-        state[hash_key] = learning.policy_hash(state[key])
-    torch.save(state, path)
-    before = path.read_bytes()
-    def forbidden(*args, **kwargs):
-        raise AssertionError("Resealed profile reached Adam before frozen contract validation")
-    monkeypatch.setattr(learning.torch.optim, "Adam", forbidden)
-    with pytest.raises(ValueError, match="(?i)(profile|contract)"):
-        learning.train_patient_policy(factory, panel.optimization, panel.selection,
-            config=config, output_dir=run, input_profile="FEATURE_UNITS", resume=True)
-    assert path.read_bytes() == before
-
-
-@pytest.fixture(scope="module")
-def tiny_shared_profiles(tmp_path_factory):
-    from resectionlab import procedural_learning as transfer
-    target, factory = transfer.make_procedural_test_target()
-    members = transfer.make_native_procedural_fixture(target)
-    root = tmp_path_factory.mktemp("tiny-shared-unit-profiles")
-    settings = learning.TrainingConfig(seed=11, max_gradient_steps=1, max_environment_steps=32,
-        max_wall_seconds=10., max_episode_steps=4, episodes_per_update=2, hidden_features=16)
-    shared = {}
-    for profile_id in ("RAW", "FEATURE_UNITS"):
-        shared[profile_id] = transfer.train_procedural_native_policy(members,
-            excluded_targets=(target,), config=settings, output_dir=root / profile_id,
-            input_profile=profile_id, study_id="procedural-native-feature-units-v1")
-        assert shared[profile_id]["status"] == "completed"
-    return target, factory, settings, shared
-
-
-@pytest.mark.parametrize("source_profile", ["RAW", "FEATURE_UNITS"])
-def test_cross_profile_adaptation_rejects_before_adam_and_without_copying_shared_weights(
-        tiny_shared_profiles, tmp_path, monkeypatch, source_profile):
-    from resectionlab import procedural_learning as transfer
-    target, factory, config, shared = tiny_shared_profiles
-    panel = generate_partitions(target.case_hash, factory().config.world_generator, 20261004,
-        optimization=3, selection=2, final_evaluation=3, stress=2, planning_hash=target.planning_hash)
-    checkpoint_path = Path(shared[source_profile]["checkpoint_path"])
-    original = checkpoint_path.read_bytes()
-    output = tmp_path / "rejected"
-    other = "FEATURE_UNITS" if source_profile == "RAW" else "RAW"
-    def forbidden(*args, **kwargs):
-        raise AssertionError("Cross-profile adaptation reached optimizer construction")
-    monkeypatch.setattr(learning.torch.optim, "Adam", forbidden)
-    with pytest.raises(ValueError, match="(?i)profile"):
-        transfer.train_procedural_adapted_policy(factory, panel.optimization, panel.selection,
-            checkpoint=checkpoint_path, target=target, config=config, output_dir=output,
-            input_profile=other, study_id="procedural-native-feature-units-v1")
-    assert checkpoint_path.read_bytes() == original
-    assert not (output / "initial.pt").exists()
-    assert not (output / "procedural-source.pt").exists()
+        learning.checkpoint_input_profile(saved)

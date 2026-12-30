@@ -1,14 +1,11 @@
 """Extraction contracts; synthetic fixtures do not measure clinical accuracy."""
-from hashlib import sha256
-import json
-from pathlib import Path
-import subprocess
 
 import nibabel as nib
 import numpy as np
 import pytest
 
 import resectionlab.brain_extraction as be
+from resectionlab.data_policy import DataPolicyError
 from resectionlab.imaging import load_fractional_annotation_case
 
 
@@ -19,14 +16,11 @@ def save_image(path, data, affine=None):
     return path
 
 
-def test_assets_missing_and_modified_are_named_failures_without_network(tmp_path):
-    with pytest.raises(be.BrainExtractionError, match="MODEL_ASSET_MISSING"):
-        be.ensure_model_assets(tmp_path, model="nocsf")
-    (tmp_path / "mri_synthstrip").write_text("altered checkpoint runner")
-    with pytest.raises(be.BrainExtractionError, match="MODEL_ASSET_HASH_MISMATCH"):
-        be.ensure_model_assets(tmp_path, model="nocsf")
-    with pytest.raises(be.BrainExtractionError, match="UNSUPPORTED_EXTRACTION_MODEL"):
-        be.ensure_model_assets(tmp_path, model="invented")
+def test_historical_model_fetch_is_refused_before_cache_creation(tmp_path):
+    cache = tmp_path / "cache"
+    with pytest.raises(DataPolicyError, match="SYNTHETIC_MODEL_INELIGIBLE"):
+        be.ensure_model_assets(cache, model="nocsf", allow_download=True)
+    assert not cache.exists()
 
 
 def test_mps_adapter_requires_exact_device_block_and_marks_modification():
@@ -158,105 +152,52 @@ def test_intensity_baseline_removes_thin_external_shell_but_stays_unreviewed():
         be.intensity_core_baseline(image, np.array([1, 0, 1]))
 
 
-def fake_assets(tmp_path, monkeypatch, script):
-    cache = tmp_path / "cache"
-    cache.mkdir()
-    assets = {}
-    for name, body in [("mri_synthstrip", script), ("LICENSE_FreeSurfer.txt", "synthetic fixture"),
-                       ("synthstrip.nocsf.1.pt", "synthetic fixture")]:
-        (cache / name).write_text(body)
-        assets[name] = ("https://example.invalid/unused", sha256(body.encode()).hexdigest())
-    monkeypatch.setattr(be, "ASSETS", assets)
-    original_run = subprocess.run
-    def run(command, **kwargs):
-        if len(command) > 1 and command[1] == "-c":
-            return subprocess.CompletedProcess(command, 0, json.dumps({"fixture": True}), "")
-        return original_run(command, **kwargs)
-    monkeypatch.setattr(be.subprocess, "run", run)
-    return cache
-
-
-def test_actual_child_timeout_is_recorded_and_does_not_grant_review(tmp_path, monkeypatch):
-    image = save_image(tmp_path / "t1.nii.gz", np.ones((8, 8, 8), np.float32))
-    cache = fake_assets(tmp_path, monkeypatch, "import time\ntime.sleep(20)\n")
-    output = tmp_path / "result"
-    with pytest.raises(be.BrainExtractionError, match="EXTRACTION_TIME_BUDGET_EXCEEDED"):
-        be.run_synthstrip(image, cache, output, timeout_seconds=1)
-    record = json.loads((output / "nocsf_inference_record.json").read_text())
-    assert record["exit_code"] != 0
-    assert record["brain_reviewed"] is False
-    assert record["cortical_access_permitted"] is False
-    assert record["elapsed_seconds"] < 10
-    assert not (output / "nocsf_mask.nii.gz").exists()
-
-
 @pytest.mark.parametrize("mode,expected", [
     ("frame", "EXTRACTION_DISTANCE_FRAME_MISMATCH"),
     ("shape", "EXTRACTION_DISTANCE_FRAME_MISMATCH"),
     ("nonfinite", "EXTRACTION_DISTANCE_NONFINITE"),
     ("valid", None),
 ])
-def test_child_success_requires_distance_map_geometry_and_values(tmp_path, monkeypatch, mode, expected):
-    image = save_image(tmp_path / "t1.nii.gz", np.ones((8, 8, 8), np.float32))
-    script = f'''import argparse
-import nibabel as nib
-import numpy as np
-p=argparse.ArgumentParser()
-for name in ("image", "mask", "sdt"):
-    p.add_argument("--"+name)
-args,_=p.parse_known_args()
-source=nib.load(args.image)
-mask=nib.Nifti1Image(np.ones(source.shape,np.uint8),source.affine)
-mask.header.set_xyzt_units("mm")
-nib.save(mask,args.mask)
-distance=np.linspace(-4,10,np.prod(source.shape),dtype=np.float32).reshape(source.shape)
-affine=source.affine.copy()
-if {mode!r} == "frame": affine[0,3] += 5
-if {mode!r} == "shape": distance=distance[:-1]
-if {mode!r} == "nonfinite": distance[1,1,1]=np.nan
-output=nib.Nifti1Image(distance,affine)
-output.header.set_xyzt_units("mm")
-nib.save(output,args.sdt)
-'''
-    cache = fake_assets(tmp_path, monkeypatch, script)
-    output = tmp_path / "result"
+def test_distance_map_geometry_and_values(tmp_path, mode, expected):
+    shape = (8, 8, 8)
+    image = save_image(tmp_path / "t1.nii.gz", np.ones(shape, np.float32))
+    distance = np.linspace(-4, 10, np.prod(shape), dtype=np.float32).reshape(shape)
+    affine = np.eye(4)
+    if mode == "frame":
+        affine[0, 3] += 5
+    elif mode == "shape":
+        distance = distance[:-1]
+    elif mode == "nonfinite":
+        distance[1, 1, 1] = np.nan
+    path = save_image(tmp_path / "distance.nii.gz", distance, affine)
     if expected:
         with pytest.raises(be.BrainExtractionError, match=expected):
-            be.run_synthstrip(image, cache, output)
+            be.validate_distance_map(path, image)
     else:
-        be.run_synthstrip(image, cache, output)
-    record = json.loads((output / "nocsf_inference_record.json").read_text())
-    assert record["exit_code"] == 0
-    assert record["failure"] == expected
-    assert record["brain_reviewed"] is False
-    if expected:
-        assert "artifact_hashes" not in record
-    else:
-        assert record["distance_map_qc"]["finite_values"] is True
-        assert record["distance_map_qc"]["minimum_mm"] == -4
-        assert record["distance_map_qc"]["maximum_mm"] == 10
-        assert len(record["artifact_hashes"]) == 2
+        qc = be.validate_distance_map(path, image)
+        assert qc["finite_values"] is True
+        assert qc["minimum_mm"] == -4
+        assert qc["maximum_mm"] == 10
 
 
-def test_existing_output_is_never_reused_after_failed_rerun(tmp_path, monkeypatch):
-    image = save_image(tmp_path / "t1.nii.gz", np.ones((8, 8, 8), np.float32))
-    cache = fake_assets(tmp_path, monkeypatch, "raise RuntimeError('must not execute')")
+def test_excluded_extractor_never_touches_existing_results(tmp_path):
     output = tmp_path / "result"
     output.mkdir()
-    existing = save_image(output / "nocsf_mask.nii.gz", np.ones((8, 8, 8), np.uint8))
-    digest = sha256(existing.read_bytes()).hexdigest()
-    with pytest.raises(be.BrainExtractionError, match="EXTRACTION_OUTPUT_EXISTS"):
-        be.run_synthstrip(image, cache, output)
-    assert sha256(existing.read_bytes()).hexdigest() == digest
+    existing = output / "nocsf_mask.nii.gz"
+    existing.write_bytes(b"earlier artifact")
+    with pytest.raises(DataPolicyError, match="SYNTHETIC_MODEL_INELIGIBLE"):
+        be.run_synthstrip(tmp_path / "unused.nii.gz", tmp_path / "cache", output)
+    assert list(output.iterdir()) == [existing]
+    assert existing.read_bytes() == b"earlier artifact"
 
 
-def test_cli_refuses_existing_experiment_before_overwriting_baseline(tmp_path, monkeypatch):
+def test_cli_refuses_excluded_extractor_before_overwriting_baseline(tmp_path, monkeypatch):
     output = tmp_path / "experiment"
     output.mkdir()
     marker = output / "intensity_core_baseline.nii.gz"
     marker.write_bytes(b"earlier artifact")
     monkeypatch.setattr(be.sys, "argv", ["brain_extraction", "--t1", "unused-input.nii.gz",
                                         "--cache", str(tmp_path), "--output", str(output)])
-    with pytest.raises(be.BrainExtractionError, match="EXTRACTION_OUTPUT_EXISTS"):
+    with pytest.raises(DataPolicyError, match="SYNTHETIC_MODEL_INELIGIBLE"):
         be.main()
     assert marker.read_bytes() == b"earlier artifact"

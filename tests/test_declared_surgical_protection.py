@@ -1,5 +1,4 @@
 """Generated software regressions; explicit masks are not patient validation."""
-import copy
 import json
 
 import numpy as np
@@ -9,7 +8,7 @@ from scipy.spatial.transform import Rotation
 from resectionlab.core import CaseData, SourceRef, semantic_digest, array_digest
 from resectionlab.desktop_bridge import BridgeSession, _Request
 from resectionlab.surgical_engine import SurgicalEngine
-from resectionlab.surgical_rl_protection import GuardConfig, ProtectionAnnotation, ProtectionSet
+from resectionlab.surgical_rl_protection import GuardConfig, ProtectionSet
 from resectionlab.surgical_scene import SurgicalScene, from_case
 from resectionlab.surgical_tools import TOOLS
 

@@ -10,9 +10,7 @@ from __future__ import annotations
 import argparse
 import gzip
 import hashlib
-import io
 import json
-import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -29,10 +27,6 @@ RAW = Path('testcases/downloaded-datasets/UCSF-fresh-development-20261026')
 def sha(path):
     with Path(path).open('rb') as stream:
         return hashlib.file_digest(stream, 'sha256').hexdigest()
-
-
-def digest(data):
-    return hashlib.sha256(data).hexdigest()
 
 
 def write_bytes(path, data, mode=0o644):

@@ -3,18 +3,15 @@
 These tests deliberately distinguish public planning feedback from the rich
 evaluator task. They do not assert equal actor/search representation bandwidth.
 """
-from copy import deepcopy
-from dataclasses import asdict, replace
+from dataclasses import replace
 
 import numpy as np
 import pytest
 
-from resectionlab.core import semantic_digest
 from resectionlab.geometry import AccessWindow, ToolGeometry
 from resectionlab.native_proposals import NominalCavityProposalConfig
 from resectionlab.native_resection import NativeResectionConfig, NativeResectionEngine
 from resectionlab.native_spatial_task import NativeSpatialTask, make_native_opening_task, OPENING_TOOLS
-from resectionlab.native_spatial_evaluation import evaluate_native_spatial_episode
 from resectionlab.observed_search import observed_beam_search
 from resectionlab.persistent_passive import make_passive_development_task, MOVE, INSPECT
 
@@ -52,8 +49,6 @@ def stable_cost(cost):
     # Timing is not an information-equivalence quantity.
     return {key: value for key, value in cost.items()
             if 'seconds' not in key and 'timing' not in key}
-
-
 
 
 def test_same_bounded_search_and_stop_under_private_swap():
@@ -108,38 +103,6 @@ def test_unknown_zero_cell_cannot_become_free_or_tool_clearance():
     # This is a changed public domain, not an interchangeable hidden field.
     assert NativeResectionEngine(replace(config, interaction_domain=None)).preview_stroke(
         tool.tool_id, [4, 4, 5]).feasible
-
-
-def bundle(tmp_path):
-    task = make_native_opening_task()
-    initial = task.observation().fingerprint
-    for i in range(2): task.step(opening(task, i))
-    metrics = task.metrics(); history = metrics['history']
-    nominal = deepcopy(history)
-    for row in nominal: row['outcome_scope'] = 'permitted_nominal_model'
-    context = {'patient_group': 'generated-independent-boundary'}
-    plan = dict(context_hash=semantic_digest(context), source_hash=task.case.source_hash,
-        decision_model_hash=task.decision_model_hash, initial_observation_hash=initial,
-        max_steps=2, actions=[r['action_id'] for r in history], history=nominal)
-    audit = evaluate_native_spatial_episode(task)
-    record = dict(version='patient-native-preflight-sealed-plans-v1', status='complete',
-        patient_context=context, source_hash=task.case.source_hash,
-        decision_model_hash=task.decision_model_hash, initial_observation_hash=initial,
-        tools=[asdict(t) for t in task.case.tools], expected_methods=['SEARCH', 'IL', 'RL'],
-        plans=[dict(method=m, plan=deepcopy(plan), plan_seal=semantic_digest(plan),
-            replayed_history=deepcopy(history), independent_geometry=deepcopy(audit))
-               for m in ('SEARCH', 'IL', 'RL')])
-    path = tmp_path / 'complete-plans.json'
-    reference = dict(patient_group=context['patient_group'], public_source_hash=task.case.source_hash,
-        frame_correspondence='qualified_common_RAS_mm_frame',
-        mask=np.zeros((9, 9, 7), bool), coverage=np.ones((9, 9, 7), bool),
-        affine_ras_mm=np.eye(4), source_kind='generated_control', label_name='generated-only',
-        source_sha256='a'*64)
-    return path, record, reference
-
-
-
-
 
 
 def test_current_passive_protocol_hidden_status_only_revealed_on_acquire():

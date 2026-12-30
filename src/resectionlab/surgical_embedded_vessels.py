@@ -29,8 +29,9 @@ Core numerics (no engine dependency; exercised by the analytic controls in
   incremental tie force is reciprocal.
 * Solve: Newton with an energy line search on the monolithic system
   ``[host; rod]`` (``solve_static``), or, through the Hex8 coupling seam, one
-  linearisation per world tick (``linearise``): tangent and internal force at
-  the lagged configuration, like the continuum's lagged corotation.
+  linearisation per world tick (``mechanics_block``). The internal force
+  uses the lagged displacement. The projected tangent is refreshed after
+  ``TANGENT_REFRESH_MM`` of motion.
 
 Engine coupling is in the second half of the module.
 """
@@ -390,19 +391,6 @@ def solve_static(rod, ties, *, host_matrix, host_load=None, host_fixed=None, hos
     return {'u': u.reshape(-1, 3), 'd': d.reshape(-1, 3), 'x': rod.rest + d.reshape(-1, 3), 'iterations': it,
             'residual': res, 'tieForces': ties.forces(u, d), 'energy': energy,
             'reactions': grad.reshape(-1, 3)}
-
-
-def linearise(rod, d, ties=None, support_load=None):
-    """Seam form at the lagged rod displacement ``d``: (tangent 3m x 3m, internal force 3m).
-
-    A world tick solves ``K_t (d_new - d) = f_ext - f_int(d)`` together with the
-    host, the tie matrix and the host's own lagged corotation.
-    """
-    x = rod.rest + np.asarray(d, float).reshape(-1, 3)
-    _, grad, ka, kb = rod.internal(x)
-    if support_load is not None:
-        grad = grad - support_load
-    return rod.tangent(ka, kb), grad.ravel()
 
 
 def rod_moment(points, forces, about=None):
@@ -1162,7 +1150,6 @@ def _consequences(engine, name, row, g, x, stretch, contact_rows, rod_row=None):
     """
     wound_row = row if rod_row is None else rod_row
     from . import surgical_vascular_graph as graph
-    from . import surgical_vessel_lumen as lumen
 
     section = g.section
     edge = section.row['flowEdgeId']

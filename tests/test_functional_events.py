@@ -16,8 +16,7 @@ from resectionlab.functional_events import (
     sweeps_from_native_history, _sample_covered,
 )
 from resectionlab.geometry import ToolGeometry
-from resectionlab.worlds import (FrozenDecisionModel, LatentWorld, WorldGenerator,
-                                WorldGeneratorConfig, generate_partitions)
+from resectionlab.worlds import (FrozenDecisionModel, LatentWorld, WorldGeneratorConfig, generate_partitions)
 
 
 def evidence(motor, *, language=None, coverage=None, affine=None, uncertainty=None):

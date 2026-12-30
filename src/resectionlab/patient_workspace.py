@@ -6,7 +6,6 @@ preprocessed registration is not scanner-native geometry or a clinical review.
 from __future__ import annotations
 
 from dataclasses import replace
-from hashlib import sha256
 import json
 from pathlib import Path
 import time

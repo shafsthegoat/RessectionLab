@@ -245,7 +245,7 @@ def rising(flags):
 
 
 def motion_measures(table, series):
-    t, dt = series["t"], weights(series)
+    dt = weights(series)
     total = float(dt.sum())
     drawn = series["source"] == "drawn frames"
     sampled = f"sampled at {series['source']}" + (" (a chord between frames, so slightly short)" if drawn else "")

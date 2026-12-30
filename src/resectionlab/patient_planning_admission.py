@@ -195,27 +195,6 @@ def validate_post_exposure_select013_inference(protocol, *, checkpoint_lineage,
     return trained
 
 
-def qualified_full_support_domain(manifest, manifest_sha256):
-    """Bind an all-known Ds derivation to public coverage metadata, not a fake file."""
-    shape = manifest.get("shape_xyz")
-    _need(isinstance(shape, (list, tuple)) and len(shape) == 3
-          and all(type(n) is int and n > 0 for n in shape), "exact_full_domain_shape_required")
-    cells = shape[0]*shape[1]*shape[2]
-    _need(manifest.get("patient_id") == UNION_SELECT_SUBJECT and manifest.get("role") == "SELECT"
-          and manifest.get("public_only") is True
-          and manifest.get("public_support_domain_fully_covered") is True
-          and manifest.get("public_grid_selection", {}).get("all_output_cell_corners_inside_public_source_domain") is True
-          and manifest.get("public_label_resampling", {}).get("cerebrum", {}).get("saved_volume_summary", {}).get("saved_domain_voxels") == cells,
-          "qualified_full_source_coverage_required_before_payload")
-    _digest(manifest_sha256)
-    return {"version": "qualified_full_support_domain_v1", "rule": "all_true_from_bound_full_source_coverage",
-        "public_manifest_sha256": manifest_sha256, "shape_xyz": list(shape), "known_voxels": cells,
-        "source_support_file_sha256": manifest["input_files"]["supplied_support"]["sha256"],
-        "planning_affine_hash": array_digest(np.asarray(manifest["affine_ras_mm"], np.float64)),
-        "acquired_domain_file": False, "source_domain_extended": False,
-        "source_zero_is_physical_air": False}
-
-
 def _public_observation_binding(observation):
     """Static evidence and access; committed cavity/actions stay trace-bound."""
     indices = [0, 1, 2, 4, 5]

@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 
 from resectionlab.core import SourceRef, array_digest
+from resectionlab.data_policy import DataPolicyError
 from resectionlab.geometry import AccessWindow
 from resectionlab.imaging import create_synthetic_case
 from resectionlab.native_resection import native_config_from_case
@@ -34,7 +35,7 @@ def observed_fixture():
 def evidence(case, *, evidence_id="independent-envelope", mask=None):
     return StructuralEvidence(evidence_id, case.brain_mask if mask is None else mask,
                               array_digest(case.mri), structural_frame_hash(case),
-                              "a" * 64, "b" * 64, "c" * 64, "test-only model proposal")
+                              "a" * 64, None, "c" * 64, "analytic test envelope")
 
 
 def accepted(item):
@@ -101,7 +102,7 @@ def test_exact_pending_proposal_cannot_be_overridden_by_formal_assumption(observ
 
 
 @pytest.mark.parametrize("claimed_provenance", ["observed", "simulated"])
-def test_reviewed_model_provenance_cannot_be_relabelled_by_support_caller(observed_fixture, claimed_provenance):
+def test_reviewed_estimate_provenance_cannot_be_relabelled_by_support_caller(observed_fixture, claimed_provenance):
     item = accepted(evidence(observed_fixture))
     case = observed_fixture.revised(brain_mask=None, structural_evidence={item.evidence_id: item})
     record = validate_explicit_support(case, item.mask, {
@@ -110,6 +111,16 @@ def test_reviewed_model_provenance_cannot_be_relabelled_by_support_caller(observ
     assert record["evidence_type"] == item.provenance == "estimated"
     assert record["source"] == item.evidence_hash
     assert record["cortical_access_permitted"] is False
+
+
+def test_envelope_review_does_not_admit_unverified_model_weights(observed_fixture):
+    item = accepted(replace(evidence(observed_fixture), model_sha256="b" * 64))
+    selected = observed_fixture.revised(brain_mask=item.mask, structural_evidence={item.evidence_id: item})
+    with pytest.raises(DataPolicyError, match="WEIGHT_LINEAGE_UNVERIFIED"):
+        planning_brain_support(selected)
+    with pytest.raises(DataPolicyError, match="WEIGHT_LINEAGE_UNVERIFIED"):
+        validate_explicit_support(selected, item.mask, {
+            "source": item.evidence_hash, "method": item.method, "evidence_type": "estimated"})
 
 
 def test_array_descriptor_change_cannot_reuse_accepted_review(observed_fixture):

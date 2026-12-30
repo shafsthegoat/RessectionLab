@@ -1034,7 +1034,7 @@ def build_assets(operative_case, host_paths, *, check=lambda: None, log=lambda m
 
 def _frame_agreement(context, labels, label_affine):
     """Fraction of working brain and bone cells whose head-model label (nearest) is brain or bone."""
-    affine, shape = context['affine'], context['shape']
+    affine = context['affine']
     result = {}
     for key, roles, ids in (('brainAgreement', ('cortex', 'white', 'deep'), BRAIN_IDS),
                             ('boneAgreement', ('cortical_bone', 'cancellous_bone'), BONE_IDS)):
@@ -1110,7 +1110,7 @@ def _dural_sheet(context, points, faces, normals):
     empty = np.zeros((0, 3)), np.zeros((0, 3), np.int64), {}
     if not len(faces):
         return empty
-    affine, shape = context['affine'], context['shape']
+    affine = context['affine']
     region = context['bodies']['dura']['mask'] | context['bodies']['bone']['mask']
     if not region.any():
         return empty
@@ -1278,7 +1278,6 @@ def _arachnoid(context, parenchyma, arrays, rows, tolerance):
         return None
     columns = ndimage.binary_dilation(footprint.any(axis=2), iterations=int(round(ARACHNOID_MARGIN_MM / spacing)))
     ii, jj = np.nonzero(columns)
-    k = np.nonzero(parenchyma[ii.min():ii.max() + 1, jj.min():jj.max() + 1].any(axis=(0, 1)))[0]
     crop = (slice(max(ii.min() - 2, 0), ii.max() + 3), slice(max(jj.min() - 2, 0), jj.max() + 3), slice(0, shape[2]))
     field = ndimage.gaussian_filter(label_distance(parenchyma, (spacing,) * 3), REGISTRATION_SMOOTHING_MM / spacing)[crop]
     local = affine.copy()

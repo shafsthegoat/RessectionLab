@@ -20,7 +20,6 @@ const { Sidecar } = require('./sidecar.cjs');
 const { PrefixEngine } = require('./prefix-engine.cjs');
 const { createLogger } = require('./logging.cjs');
 const { assertSender, plainArgs } = require('./security.cjs');
-const { importStructuralEvidence } = require('./structural-import.cjs');
 const { importDisplaySeries } = require('./display-series-import.cjs');
 const { importDiagnosticLayer } = require('./diagnostic-import.cjs');
 const { inspectAxisPlanning } = require('./axis-inspection.cjs');
@@ -533,7 +532,7 @@ function bindOperations() {
   handle('liveInput', async args => engine.request('liveInput', plainArgs(args, ['loopId','seq','intent','release','ack','stop']), 10000));
   // Where a tool can work on the exposed cortex (desktop_bridge.sandbox_working_site): a read of the open session's scene, answered while an episode runs.
   handle('sandboxWorkingSite', async args => engine.request('sandboxWorkingSite', plainArgs(args, ['caseHash','pointRasMm','avoidRasMm','minSeparationMm','slot','rollQuaternion','touching','noPress']), 20000));
-  // Persistent revision-3 episode (surgical_live_loop.EpisodeRunner; docs-drafts/episode-bridge.md): one request runs
+  // Persistent episode (docs/episode-stream-contract.md). One surgicalEpisode request runs
   // until stopped; its JSON events are 'live' research events and its POSE and FIELD frames the binary stream. Goals,
   // acknowledgements, save and stop are episodeInput messages to its mailbox (never waiting for the engine).
   handle('surgicalEpisode', async (owner,args) => {
@@ -599,7 +598,8 @@ function bindOperations() {
   });
   handle('importDiagnosticLayer', args => importDiagnosticLayer(args, { pick, request: (...requestArgs) => engine.request(...requestArgs) }));
   handle('importDisplaySeries', args => importDisplaySeries(args, { pick, request: (...requestArgs) => engine.request(...requestArgs) }));
-  handle('importStructuralEvidence', args => importStructuralEvidence(args, { pick, request: (...requestArgs) => engine.request(...requestArgs) }));
+  // Older clients receive the policy refusal without asking the user to select files.
+  handle('importStructuralEvidence', args => engine.request('importStructuralEvidence', plainArgs(args, ['caseHash', 'variant'])));
   handle('saveCase', args => episodeIpc.withStopped('Save workspace.',async()=>{
     plainArgs(args, ['caseHash', 'workspace']);
     const practiceName=unsavedPracticeNames.get(args.caseHash);
@@ -637,12 +637,7 @@ function bindOperations() {
   handle('trainPatient', args => engine.request('trainPatient', plainArgs(args, ['caseHash', 'budgetSeconds', 'seed', 'routeId', 'resumeRunId']), 300000));
   handle('listRuns', args => engine.request('listRuns', plainArgs(args, ['caseHash'])));
   handle('replayTraining', args => engine.request('replayTraining', plainArgs(args, ['caseHash', 'runId', 'step'])));
-  handle('exportCandidate', async args => {
-    plainArgs(args, ['caseHash', 'runId']);
-    const selected = await dialog.showSaveDialog(window, { title: 'Export research candidate record', defaultPath: 'candidate.json', filters: [{ name: 'Research candidate', extensions: ['json'] }] });
-    if (selected.canceled || !selected.filePath) return null;
-    return engine.request('exportCandidate', { ...args, path: selected.filePath, overwrite: true });
-  });
+  handle('exportCandidate', args => engine.request('exportCandidate', plainArgs(args, ['caseHash', 'runId'])));
   handle('cancel', requestId => {
     if (typeof requestId !== 'string' || requestId.length > 128) throw new Error('Invalid request identifier');
     return engine.request('cancel', { requestId });

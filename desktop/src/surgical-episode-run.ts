@@ -1,6 +1,6 @@
 import {prepareLiquid} from './viewer/nativeLiquidJob.ts';
-// One running persistent episode in the desktop (surgical-episode.ts holds the stream logic; docs-drafts/episode-bridge.md
-// "Message contract for the desktop owner"). It starts `surgicalEpisode` with the binary stream, sends goals and
+// One running persistent episode. See surgical-episode.ts and docs/episode-stream-contract.md.
+// The desktop starts `surgicalEpisode` with the binary stream, sends goals and
 // acknowledgements as `episodeInput` without waiting for answers, applies POSE and FIELD frames as they arrive and
 // hands the displayed view to the app. Nothing moves without a tick: the drawn hands are the newest POSE, the drawn
 // fields the newest applied FIELD message.
@@ -56,9 +56,6 @@ export class EpisodeRun {
   /** Input to visible response (the harness feeds it the viewer's frames and fences; nothing here waits on it). */
   readonly meter:EpisodeResponseMeter;
   readonly log:EpisodeLog;
-  /** Goal events by the seq of the goal they end (when the bridge gives it) and the last per slot. */
-  readonly ended=new Set<number>();
-  readonly lastGoal=new Map<string,EpisodeGoalEvent>();
   private readonly waiting=new Map<SentCommand,(event:EpisodeGoalEvent|null)=>void>();
   private readonly outcomeBySequence=new Map<number,EpisodeGoalEvent>();
   private readonly safety=new Map<EpisodeSlot,SafetyTransition>();
@@ -475,12 +472,10 @@ export class EpisodeRun {
         outcomeClass:typeof live.outcomeClass==='string'?live.outcomeClass:null,inputSeq:sequence(live.inputSeq),setSeq:sequence(live.setSeq),at:performance.now(),
         ...(typeof live.reason==='string'?{reason:live.reason}:{})};
       if(event.setSeq!==null){
-        this.ended.add(event.setSeq);
         this.outcomeBySequence.set(event.setSeq,event);
         if(!this.measure&&this.outcomeBySequence.size>256){
           const oldest=this.outcomeBySequence.keys().next().value!;
           this.outcomeBySequence.delete(oldest);
-          this.ended.delete(oldest);
         }
         for(const entry of this.waiting.keys())this.resolveGoal(entry);
       }
@@ -489,7 +484,7 @@ export class EpisodeRun {
           reasonCode:typeof live.reasonCode==='string'?live.reasonCode:null});
         this.log.goals.push(event);
       }
-      this.lastGoal.set(event.slot,event);this.onGoal(event);
+      this.onGoal(event);
       const posted=this.sender.sent.find(entry=>entry.seq!==null&&entry.seq===event.setSeq);
       const sent=posted?.goal;
       if(posted&&sent?.kind==='letGo'&&event.status==='refused')this.sender.retire(posted);

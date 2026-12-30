@@ -7,7 +7,7 @@ No imaging arrays or bulk package payloads are opened or rehashed. External
 storage is a live NOFOLLOW stat census with AppleDouble metadata separated.
 """
 from __future__ import annotations
-import argparse,collections,datetime,hashlib,json,os,pathlib,re,stat,sys,time,zipfile,statistics,math
+import argparse,collections,datetime,hashlib,json,os,pathlib,re,stat,sys,zipfile,statistics,math
 ROOT=pathlib.Path(__file__).resolve().parents[1];sys.path[:0]=[str(ROOT/'src'),str(ROOT/'scripts')]
 from data_rebuild_inventory import UUID
 from resectionlab.data_root import checked_root
@@ -82,7 +82,7 @@ class Report:
     if not f:raise ValueError('Published person-family identity missing')
     if f!=family(decision.get('family_id',decision.get('person_id')),self.aliases):raise ValueError('Review and release family differ after known alias normalization')
     if f in self.known_roles and role!=self.known_roles[f]:raise ValueError('Known person alias role reservation differs from published role')
-    classification=str(case.get('classification',''));source=str(case.get('source',''))
+    classification=str(case.get('classification',''))
     if classification.startswith('synthetic'):kind='synthetic'
     elif f.startswith(('RESECT:','ReMIND:','RHUH:')):kind='surgical_change'
     elif f.startswith(('TopCoW:','TopBrain:')) or 'vascular' in classification.lower():kind='clinical_vascular'

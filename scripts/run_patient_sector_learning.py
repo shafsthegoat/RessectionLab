@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import argparse
 import copy
-import hashlib
 import json
 from pathlib import Path
 import platform
@@ -25,7 +24,6 @@ import numpy as np
 import scipy
 import torch
 
-from resectionlab.core import semantic_digest
 from resectionlab.imaging import save_case
 from resectionlab.patient_sector_learning import (ACTION_IDS, MAX_NATIVE_ACTIONS,
     OBSERVATION_SCHEMA, SCHEMA, DEVELOPMENT_ACCESS_METHOD, OptionActor, OptionCritic, actor_choice, fit_bc,

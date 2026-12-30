@@ -1,6 +1,5 @@
 'use strict';
 const {test}=require('node:test'),assert=require('node:assert/strict'),{Sidecar}=require('./sidecar.cjs');
-const {validateComparisonResult}=require('./episode-comparison.cjs');
 const fixture=async()=>(await import('../tests/helpers/comparison-contract-fixture.mjs')).comparisonFixture();
 const args=f=>({caseHash:f.result.case.caseHash,episodeId:f.result.episode.episodeId});
 test('sidecar preserves primary assets and exposes only accepted companion',async()=>{const f=await fixture(),sent=[],fake={closed:false,pending:new Map(),child:{stdin:{write:(data,cb)=>{sent.push(JSON.parse(data));cb?.()}}}};const response=Sidecar.prototype.request.call(fake,'inspectDevelopmentEpisodeComparison',args(f),100);const record=fake.pending.get(sent[0].id);clearTimeout(record.timeout);assert.deepEqual(record.comparisonArgs,args(f));fake.assets={clear:()=>assert.fail('primary assets cleared'),expose:async x=>x};fake.emit=()=>{};await Sidecar.prototype.handle.call(fake,{id:sent[0].id,event:'result',result:f.comparison});assert.equal(await response,f.comparison);});

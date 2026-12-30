@@ -24,7 +24,6 @@ import datetime
 import gzip
 import hashlib
 import json
-import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -213,7 +212,7 @@ def assemble_frozen_display_state(package, out_dir, *, requests=None):
     timeline indexed from the package receipt (``<package>.json``), and the bridge's own fields
     (planning admission, practice episode, practice metrics). It is labelled as assembled throughout.
     """
-    from resectionlab.desktop_bridge import BridgeSession, _Request
+    from resectionlab.desktop_bridge import BridgeSession
     from resectionlab.imaging import load_case, read_case_artifacts
     from resectionlab import surgical_practice as practice
     from resectionlab.surgical_bridge import _practice_timeline

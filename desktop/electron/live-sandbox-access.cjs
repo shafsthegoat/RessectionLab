@@ -4,50 +4,29 @@
 const {shaft} = require('./live-scenario.cjs');
 const {cardNamesContact} = require('./live-card-stop.cjs');
 const {summarizeEpisode, installSessionRecorder} = require('./live-session-page.cjs');
-const {delay, keyCodes, lateralOf, arrowSolve} = require('./live-session-tools.cjs');
+const {delay, probeControls, fieldCamera, pixelOf, dist, sub3, dot3, lateralOf, arrowSolve} = require('./live-session-tools.cjs');
 
 // --sandbox --access-check STAGE: "see it, cannot reach it, change the exposure, reach it" through the production controls (unit X1). STAGE names what to run
-// (census, steer, ...); every step records the hand cards' exact text, the status line, the episode's tick windows, load and swap, and a still.
+// (census, reach, ...); every step records the hand cards' exact text, the status line, the episode's tick windows, load and swap, and a still.
 async function sandboxAccess({js, q, press, wait, send, shot, log, size, stage, options = {}}) {
   const os = require('node:os'), {execSync} = require('node:child_process');
   const out = {stage, steps: [], stills: [], size, error: null};
-  const keyTo = (code, down) => send('dispatchKeyEvent', {type: down ? 'keyDown' : 'keyUp', code, key: keyCodes[code][0],
-    windowsVirtualKeyCode: keyCodes[code][1], nativeVirtualKeyCode: keyCodes[code][1], ...(down && keyCodes[code][0].length === 1 ? {text: keyCodes[code][0]} : {})});
-  const holdKey = async (code, ms) => { await keyTo(code, true); await delay(ms); await keyTo(code, false); };
-  const mouse = (type, x, y) => send('dispatchMouseEvent', {type, x, y, button: type === 'mouseMoved' ? 'none' : 'left', buttons: 0, clickCount: 0});
-  const now = () => js('performance.now()');
-  const ui = () => js(`(()=>{const s=document.querySelector('[aria-label="Sandbox controls"]');return s?{run:s.dataset.sandboxRun,mode:s.dataset.sandboxMode,text:s.querySelector('.sandbox-status')?.textContent??''}:null})()`);
-  const episode = () => js(`(()=>{const r=globalThis.__resectionlabEpisode;if(!r||r.finished)return null;const n=r.poses.newest;return {id:r.id,paused:r.paused,newest:n?{right:n.slots.right,left:n.slots.left}:null}})()`);
-  const pose = async slot => (await episode())?.newest?.[slot];
-  const cap = slot => slot[0].toUpperCase() + slot.slice(1) + ' hand';
-  const text = label => js(`(()=>{const e=document.querySelector('[aria-label=${q(label)}]');return e?e.textContent.trim():null})()`);
+  const {keyTo, holdKey, point, now, ui, episode, pose, cap, text, selectedHand, surfaceAt, field} = probeControls({js, q, send, wait});
   const cardText = slot => js(`(()=>{const c=[...document.querySelectorAll('.sandbox-hand')].find(e=>e.querySelector('.sandbox-hand-pick strong')?.textContent.trim().toLowerCase().startsWith(${q(slot)}));
     return c?[...c.querySelectorAll('small')].map(e=>e.textContent.trim()).filter(Boolean):null})()`);
   const selectHand = async slot => {
     const want = slot + ' hand';
-    const cur = async () => (await js(`[...document.querySelectorAll('.surgical-slots button')].find(b=>b.getAttribute('aria-pressed')==='true')?.querySelector('strong')?.textContent.trim()??null`));
-    if ((await cur()) === want) return;
+    if ((await selectedHand()) === want) return;
     await keyTo('Tab', true); await keyTo('Tab', false);
     // Tab takes the other hand from the field or the page; a button the user just clicked keeps Tab for keyboard navigation (sandboxHotkey), so the user
     // clicks the hand's card instead: the same click a user makes.
-    try { await wait(async () => (await cur()) === want, 'Tab selects the ' + slot + ' hand', 1500); return; } catch {}
+    try { await wait(async () => (await selectedHand()) === want, 'Tab selects the ' + slot + ' hand', 1500); return; } catch {}
     const r = await js(`(()=>{const b=[...document.querySelectorAll('.sandbox-hand-pick')].find(e=>e.querySelector('strong')?.textContent.trim().toLowerCase().startsWith(${q(slot)}));if(!b)return null;const r=b.getBoundingClientRect();return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)}})()`);
     if (r) for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) await send('dispatchMouseEvent', {type, x: r.x, y: r.y, button: type === 'mouseMoved' ? 'none' : 'left', buttons: type === 'mousePressed' ? 1 : 0, clickCount: type === 'mouseMoved' ? 0 : 1});
-    await wait(async () => (await cur()) === want, 'the ' + slot + ' hand card selects the hand', 10000);
+    await wait(async () => (await selectedHand()) === want, 'the ' + slot + ' hand card selects the hand', 10000);
   };
-  const surfaceAt = (x, y) => js(`(()=>{let out=null;document.dispatchEvent(new CustomEvent('operative-surface-probe',{detail:{kind:'under',x:${x},y:${y},reply:p=>{out=p}}}));return out})()`);
-  const field = () => js(`(()=>{const r=document.querySelector('[data-accepted-tools][data-steer-projection]').getBoundingClientRect();return {left:r.left,top:r.top,w:r.width,h:r.height}})()`);
-  const camera = () => js(`(()=>{const el=document.querySelector('[data-accepted-tools][data-steer-projection]'),pr=JSON.parse(el.dataset.steerProjection),rect=el.getBoundingClientRect();
-    const sub=(a,b)=>a.map((x,i)=>x-b[i]),dot=(a,b)=>a.reduce((s,x,i)=>s+x*b[i],0),norm=a=>{const l=Math.hypot(...a);return a.map(x=>x/l)};
-    const f=norm(sub(pr.target,pr.position)),u=norm(sub(pr.up,f.map(x=>x*dot(pr.up,f)))),r=[f[1]*u[2]-f[2]*u[1],f[2]*u[0]-f[0]*u[2],f[0]*u[1]-f[1]*u[0]];
-    return {position:pr.position,target:pr.target,forward:f,up:u,right:r,fov:pr.verticalFovDeg,rect:[rect.left,rect.top,rect.right,rect.bottom]}})()`);
-  const dist = (a, b) => Math.hypot(...a.map((v, i) => v - b[i]));
+  const camera = () => fieldCamera(js, true);
   const still = async name => { const row = await shot(name); out.stills.push(row); return row; };
-  const pixelOf = (cam, point) => {
-    const rel = point.map((v, i) => v - cam.position[i]), dot = (a, b) => a.reduce((s, x, i) => s + x * b[i], 0), depth = dot(rel, cam.forward);
-    const scale = ((cam.rect[3] - cam.rect[1]) / 2) / Math.tan(cam.fov * Math.PI / 360) / depth;
-    return {x: (cam.rect[0] + cam.rect[2]) / 2 + dot(rel, cam.right) * scale, y: (cam.rect[1] + cam.rect[3]) / 2 - dot(rel, cam.up) * scale};
-  };
   /** The episode's rate windows since `from` (renderer ms): the tick percentiles the engine reported, the machine's load and swap. */
   const rates = async from => {
     const rows = await js(`(globalThis.__resectionlabEpisode?.log?.rates??[]).filter(r=>r.at>=${from}).map(r=>({at:Math.round(r.at),tps:r.ticksPerSecond,tick:r.tickMs,behind:r.behindTicks}))`).catch(() => []);
@@ -73,11 +52,10 @@ async function sandboxAccess({js, q, press, wait, send, shot, log, size, stage, 
   };
   const probeGrid = (f, n) => js(`(()=>{const f=${q(f)},N=${n},pts=[];for(let j=0;j<N;j++)for(let i=0;i<N;i++){const x=Math.round(f.left+f.w*(i+.5)/N),y=Math.round(f.top+f.h*(j+.5)/N);let p=null;
     document.dispatchEvent(new CustomEvent('operative-surface-probe',{detail:{kind:'under',x,y,reply:v=>{p=v}}}));if(p)pts.push([x,y,p[0],p[1],p[2]]);}return pts})()`);
-  const api = {js, q, press, wait, send, shot, log, size, out, keyTo, holdKey, mouse, now, ui, pose, cardText, selectHand, surfaceAt, field, camera, dist, still, pixelOf, rates, begin, step, probeGrid, options, text, cap,
+  const api = {js, q, press, wait, send, out, keyTo, holdKey, point, now, ui, pose, cardText, selectHand, surfaceAt, field, camera, dist, still, pixelOf, begin, step, probeGrid, options, text, cap,
     effect: slot => text(cap(slot) + ' last effect'), depth: slot => text(cap(slot) + ' depth')};
   try {
     await js(`(${installSessionRecorder.toString()})(false, ${summarizeEpisode})`);
-    await js('void(window.__episodeHarness.rightPoses=new Map())');
     await wait(async () => (await ui())?.run === 'running' && !!(await episode())?.newest, 'Sandbox running with a pose', 300000);
     await wait(() => js('document.querySelector(".rl-viewer")?.dataset.surfacesPending==="0"&&!document.querySelector(".viewer-loading")&&window.__episodeHarness.frames>3'), 'viewer settled', 180000);
     await delay(1500);
@@ -105,7 +83,7 @@ async function accessCensus(a) {
 
 /** Stage layers: what the Layers control offers (names and states), tumour switched on if there is such a layer, then the picks again (census) and a still. */
 async function accessLayers(a) {
-  const {js, press, q} = a;
+  const {js, press} = a;
   await a.begin();
   await press('Layers');
   await delay(800);
@@ -143,16 +121,14 @@ const axisOfPose = p => shaft(p.quaternion);
 /** Steer a hand's tool by hand toward a RAS point with the steering keys only (arrows across the shaft, W along it), from the accepted poses: calibrate the arrows, line the
  * shaft up with the target, advance until the tool stops (contact flag, no progress) or arrives. Returns the trace and the end state. */
 async function steerByHand(a, slot, target, {maxAdvanceMs = 40000, tolMm = 1.2, alignMm = tolMm} = {}) {
-  const {keyTo, holdKey, pose, dist} = a;
+  const {holdKey, pose, dist} = a;
   await a.selectHand(slot);
-  const sub = (u, v) => u.map((x, i) => x - v[i]), dot = (u, v) => u.reduce((s, x, i) => s + x * v[i], 0);
   // The arrows move the tip along the view's right and up at 5 mm/s (live-manipulation heldVelocity). Read from the camera: a tool resting on something slides when an arrow is
   // pressed, so a press does not measure what that arrow does once the tool is clear.
   const cam = await a.camera(), cal = {right: cam.right.map(v => v * 5), up: cam.up.map(v => v * 5)};
   const trace = [];
-  const lateralOf = (delta, axis) => { const d = dot(delta, axis); return delta.map((v, i) => v - d * axis[i]); };
   for (let i = 0; i < 14; i++) {
-    const p = await pose(slot), axis = axisOfPose(p), delta = lateralOf(sub(target, p.position), axis);
+    const p = await pose(slot), axis = axisOfPose(p), delta = lateralOf(sub3(target, p.position), axis);
     const err = Math.hypot(...delta);
     trace.push({phase: 'align', i, tip: p.position, lateralErrMm: err, dist: dist(p.position, target), contact: !!p.contact});
     // A try that brought it no closer ends the lining up: the tool is held off, or is not going where it is sent.
@@ -168,7 +144,7 @@ async function steerByHand(a, slot, target, {maxAdvanceMs = 40000, tolMm = 1.2, 
   const began = Date.now();
   let last = null, still = 0, end = null;
   while (Date.now() - began < maxAdvanceMs) {
-    const p = await pose(slot), d = dist(p.position, target), ahead = dot(sub(target, p.position), axisOfPose(p));
+    const p = await pose(slot), d = dist(p.position, target), ahead = dot3(sub3(target, p.position), axisOfPose(p));
     trace.push({phase: 'advance', tip: p.position, dist: d, ahead, contact: !!p.contact, limited: !!p.contactLimited, effect: await a.effect(slot), depth: await a.depth(slot)});
     if (d <= tolMm || ahead <= 0) { end = 'arrived'; break; }
     if (last !== null && last - d < .15) { if (++still >= 3) { end = p.contact || p.contactLimited ? 'stopped in contact' : 'stopped (no progress)'; break; } } else still = 0;
@@ -204,7 +180,7 @@ async function accessReach(a) {
 }
 
 /** The reach of a hand over a fixed sample of tumour surface points, by the engine's own bridge query (what the F key asks): per point clear / pressing / the refusal code. */
-async function reachOver(a, ask, sample, slot) {
+async function reachOver(ask, sample, slot) {
   const rows = [];
   for (const point of sample) {
     let answer = null;
@@ -226,7 +202,7 @@ async function accessProgress(a) {
   const depthOf = p => -((p[0] - start.position[0]) * axis[0] + (p[1] - start.position[1]) * axis[1] + (p[2] - start.position[2]) * axis[2]) * -1;
   const snapshot = async (label) => {
     await a.begin();
-    const t0 = await a.now(), reach = await reachOver(a, ask, sample, 'right'), ms = (await a.now()) - t0;
+    const t0 = await a.now(), reach = await reachOver(ask, sample, 'right'), ms = (await a.now()) - t0;
     const grid = await a.probeGrid(f, n);
     const tip = (await a.pose('right')).position;
     a.out.stages = a.out.stages ?? {}; a.out.stages[label] = {reach, grid, tip, deepestAlongAxisMm: depthOf(tip), countMs: ms};
@@ -277,7 +253,7 @@ async function accessRetract(a) {
   const f = await a.field(), n = a.options.grid ?? 60;
   const snap = async label => {
     await a.begin();
-    const t0 = await a.now(), reach = await reachOver(a, ask, sample, 'right'), ms = (await a.now()) - t0;
+    const t0 = await a.now(), reach = await reachOver(ask, sample, 'right'), ms = (await a.now()) - t0;
     const grid = await a.probeGrid(f, n), deform = await deformationDump(js);
     a.out.stages = a.out.stages ?? {}; a.out.stages[label] = {reach, grid, deform, countMs: ms};
     await a.step(label, {reach: {tally: reach.tally, offered: reach.offered, clear: reach.clear}, moved: deform?.moved ?? null, countMs: ms, picks: grid.length}, 'x1-' + label.replace(/\W+/g, '-'));
@@ -308,7 +284,7 @@ async function accessRetract(a) {
   await press('Withdraw right hand');
   await wait(async () => (await a.pose('right'))?.inserted === false, 'right withdrawn', 60000);
   await a.selectHand('left');
-  await a.mouse('mouseMoved', target.x, target.y); await delay(250);
+  await a.point(target.x, target.y); await delay(250);
   await a.holdKey('KeyF', 60); await delay(700);
   await wait(async () => !(await a.cardText('left'))?.some(t => /Switching|Moving|Bringing/.test(t)), 'retractor brought', 90000);
   await a.step('the CUSA withdrawn; the retractor brought to the cortex beside the column', {target, left: await a.pose('left')}, 'x1-retractor-brought');
@@ -329,7 +305,7 @@ async function accessRetract(a) {
   await a.begin();
   await a.selectHand('right');
   const cam2 = await a.camera(), c1 = a.pixelOf(cam2, work);
-  await a.mouse('mouseMoved', Math.round(c1.x), Math.round(c1.y)); await delay(250);
+  await a.point(Math.round(c1.x), Math.round(c1.y)); await delay(250);
   await a.holdKey('KeyF', 60); await delay(700);
   await wait(async () => !(await a.cardText('right'))?.some(t => /Switching|Moving|Bringing|Moving out/.test(t)), 'CUSA brought back', 90000);
   await delay(1500);
@@ -349,7 +325,7 @@ async function accessBoth(a) {
   await a.step('the CUSA at its working point; the suction withdrawn', {work, pointer: px, hit}, 'x1-both-start');
   await a.selectHand('left');
   const from = await js('(window.__episodeHarness.bring??[]).length');
-  await a.mouse('mouseMoved', Math.round(px.x), Math.round(px.y)); await delay(250);
+  await a.point(Math.round(px.x), Math.round(px.y)); await delay(250);
   await a.begin();
   const t0 = await a.now();
   await a.holdKey('KeyF', 60); await delay(700);
@@ -409,7 +385,7 @@ async function accessBone(a) {
   await wait(async () => (await a.pose('right'))?.instrument === 'cranial_drill', 'drill exchanged', 90000);
   await wait(async () => !(await a.cardText('right'))?.some(t => /Switching|Withdrawing|Exchanging|Bringing|Moving/.test(t)), 'tool change finished', 90000);
   await a.step('the cranial drill taken', {right: await a.pose('right')}, 'x1-bone-drill-taken');
-  await a.mouse('mouseMoved', bone.px.x, bone.px.y); await delay(250);
+  await a.point(bone.px.x, bone.px.y); await delay(250);
   await a.holdKey('KeyF', 60); await delay(700);
   await wait(async () => !(await a.cardText('right'))?.some(t => /Switching|Moving|Bringing/.test(t)), 'drill brought', 90000);
   await a.step('the drill brought to the bone', {bone, right: await a.pose('right')}, 'x1-bone-drill-brought');
@@ -436,7 +412,7 @@ async function accessDura(a) {
   await press('Dural scissors');
   await wait(async () => (await a.pose('right'))?.instrument === 'dural_scissors', 'scissors exchanged', 90000);
   await wait(async () => !(await a.cardText('right'))?.some(t => /Switching|Withdrawing|Exchanging|Bringing|Moving/.test(t)), 'tool change finished', 90000);
-  await a.mouse('mouseMoved', dura.px.x, dura.px.y); await delay(250);
+  await a.point(dura.px.x, dura.px.y); await delay(250);
   await a.holdKey('KeyF', 60); await delay(700);
   await wait(async () => !(await a.cardText('right'))?.some(t => /Switching|Moving|Bringing/.test(t)), 'scissors brought', 90000);
   await a.step('the dural scissors brought to the dura', {dura, right: await a.pose('right')}, 'x1-dura-scissors-brought');
@@ -454,7 +430,7 @@ async function accessDura(a) {
  * toward the hidden point and the name of what stopped it, the retractor placed and held with the CUSA withdrawn, the CUSA brought back and the reach counted before and after.
  * Verdicts at the end; the duration is in out.durationS. */
 async function accessAccess(a) {
-  const t0 = Date.now(), {js, q} = a;
+  const t0 = Date.now();
   await accessReach(a);
   const stopStep = a.out.steps.find(s => s.steer);
   await accessRetract(a);
@@ -522,7 +498,6 @@ async function resetSandbox(a) {
 
 // ---- stage angles: one material landmark, two declared angles from one baseline, and what limits each --------------------------------------------------------
 const STIFF_NAMES = /Vein|Artery|Vessel|bone|Diploe|Dura/i;
-const dot3 = (u, v) => u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
 const unit3 = v => { const n = Math.hypot(...v); return v.map(x => x / n); };
 const turned = (v, about, rad) => { const k = unit3(about), c = Math.cos(rad), s = Math.sin(rad), d = dot3(k, v) * (1 - c);
   const x = [k[1] * v[2] - k[2] * v[1], k[2] * v[0] - k[0] * v[2], k[0] * v[1] - k[1] * v[0]];
@@ -752,4 +727,4 @@ async function accessAngles(a) {
   if (failed.length) throw Error('access check failed: ' + failed.join(', '));
 }
 
-module.exports = {sandboxAccess, touching, orbit};
+module.exports = {sandboxAccess};

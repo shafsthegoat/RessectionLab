@@ -510,7 +510,6 @@ def select_arms(live, truth, rule, sag_cells):
     arms = {'A': {'name': rule['armA']['name'], 'entryTableXY': entry_a.tolist(), 'axisTable': [0., 0., -1.]}}
     radius = dural_opening_radius(live) - rule['armB']['rimMarginMm']
     clearance = ShaftClearance(live)
-    sp = truth.scene.spacing
     candidates = []
     for x in np.arange(-radius, radius + 1e-9, 1.):
         for y in np.arange(-radius, radius + 1e-9, 1.):
@@ -652,7 +651,7 @@ class EngineShaftAdmissibility:
     """
 
     def __init__(self, live, *, margin_mm=SHAFT_CLEARANCE_MARGIN_MM):
-        from glioma_walkthrough_actions import DOWN, pose
+        from glioma_walkthrough_actions import DOWN
         from host_rehearsal_actions import _aspirator_settings, hands
         self.margin_mm = float(margin_mm)
         self.capsule_slack_mm = float(np.linalg.norm(live.scene.spacing)) / 2. + self.margin_mm
@@ -869,7 +868,6 @@ def straight_tool_reach(scene, tumour_mask, vessel_mask, rigid_mask, *, axis=(0.
     flat_r, flat_v = d_rigid.ravel().astype(np.float32), d_vessel.ravel().astype(np.float32)
     need_shaft = SHAFT_RADIUS_MM + slack
     need_handpiece = HANDPIECE[2] + slack
-    shaft_mask = s <= HANDPIECE[0]
     reachable = np.zeros(len(tips_ijk), dtype=bool)
 
     dural_z_idx = None

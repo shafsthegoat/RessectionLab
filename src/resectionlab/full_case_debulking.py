@@ -99,11 +99,11 @@ def local_debulking_candidates(engine, *, slot='left', limit=6, radius_mm=1.5):
                 'assumptions':assumptions,**extra}
 
     records=[]
-    active_radius=None;pocket=None
+    active_radius = None
     for trial in allowed_radii:
-        trial_count=stationary_pocket(current,trial)
-        if trial_count is not None:
-            active_radius=trial;pocket=trial_count;break
+        if stationary_pocket(current, trial) is not None:
+            active_radius = trial
+            break
     if active_radius is not None:
         checked=validate([{'position':current.tolist(),'quaternion':q}],active_radius)
         if checked and checked[1]:

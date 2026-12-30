@@ -189,7 +189,6 @@ app.on('browser-window-created',(_event,window)=>{
       console.log('Captured '+name);
       return view.frame;
     };
-    const serial=()=>js('window.surfaceVerification.frames.at(-1)?.serial??-1');
     const smooth=async(enabled)=>{
       await click('Appearance');
       await js(`(()=>{const c=document.querySelector('input[aria-label="Smooth 3D surfaces"]');if(c.checked!==${enabled})c.click()})()`);

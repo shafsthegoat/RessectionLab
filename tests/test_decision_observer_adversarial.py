@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from collections import Counter
-import copy
 from dataclasses import replace
 import json
 from types import SimpleNamespace
@@ -18,7 +17,7 @@ from resectionlab.native_axis_accounting import AccountingReceiptError, AxisTrai
 from resectionlab.native_axis_simulation import AxisColumnNativeSimulator, CommittedTransitionInterrupted
 from resectionlab.native_proposals import AxisColumnProposalConfig
 from resectionlab.native_resection import NATIVE_GENERIC_TOOLS, NativeResectionConfig
-from resectionlab.worlds import WorldGeneratorConfig, WorldPartitionManifest, WorldRole
+from resectionlab.worlds import WorldGeneratorConfig
 from resectionlab.worlds import generate_partitions
 
 
@@ -91,74 +90,6 @@ class TraceSimulator:
     def metrics(self):
         self.reads["metrics"] += 1
         return {"return_surrogate": self.total, "fixture": "observer_synthetic_only"}
-
-
-def panels():
-    generator = WorldGeneratorConfig()
-    return (
-        WorldPartitionManifest(WorldRole.OPTIMIZATION, TraceSimulator.case_hash, generator, (7, 13)),
-        WorldPartitionManifest(WorldRole.SELECTION, TraceSimulator.case_hash, generator, (107, 113)),
-    )
-
-
-def settings(**kwargs):
-    return replace(learning.TrainingConfig(seed=17, hidden_features=8,
-        max_gradient_steps=2, max_environment_steps=20, max_episode_steps=3,
-        max_wall_seconds=60., episodes_per_update=2, checkpoint_interval=1), **kwargs)
-
-
-def assert_nested_equal(left, right):
-    if isinstance(left, torch.Tensor):
-        assert torch.equal(left, right)
-    elif isinstance(left, dict):
-        assert left.keys() == right.keys()
-        for key in left:
-            assert_nested_equal(left[key], right[key])
-    elif isinstance(left, (list, tuple)):
-        assert len(left) == len(right)
-        for a, b in zip(left, right):
-            assert_nested_equal(a, b)
-    else:
-        assert left == right
-
-
-def test_observer_preserves_actual_updates_rng_forward_calls_and_simulator_reads(tmp_path, monkeypatch):
-    actual_forward = learning.MaskedPatientPolicy.forward
-    forwards = []
-
-    def traced_forward(self, observation, **kwargs):
-        result = actual_forward(self, observation, **kwargs)
-        forwards.append(tuple(t.detach().clone() for t in result))
-        return result
-
-    monkeypatch.setattr(learning.MaskedPatientPolicy, "forward", traced_forward)
-    outcomes = []
-    for observed in (False, True):
-        trace, reads, records = [], Counter(), []
-        forwards.clear()
-        directory = tmp_path / ("observed" if observed else "default")
-        options = {"decision_observer": records.append} if observed else {}
-        before_rng = torch.get_rng_state().clone()
-        result = learning.train_patient_policy(lambda: TraceSimulator(trace, reads), *panels(),
-            config=settings(), output_dir=directory, **options)
-        assert torch.equal(before_rng, torch.get_rng_state()), "Logging or learning consumed global RNG"
-        checkpoint = torch.load(directory / "checkpoint.pt", map_location="cpu", weights_only=True)
-        outcomes.append((result, trace, reads, records, copy.deepcopy(forwards), checkpoint))
-    left, right = outcomes
-    assert left[0].gradient_steps == right[0].gradient_steps == 2
-    assert left[0].latest_checkpoint_hash == right[0].latest_checkpoint_hash
-    assert left[0].selected_checkpoint_hash == right[0].selected_checkpoint_hash
-    assert left[1] == right[1], "The observer changed reset/transition execution"
-    assert left[2] == right[2], "The observer reread observations or called simulator methods"
-    assert len(left[4]) == len(right[4])
-    for a, b in zip(left[4], right[4]):
-        assert_nested_equal(a, b)
-    for field in ("policy", "selected_policy", "optimizer", "random_state"):
-        assert_nested_equal(left[5][field], right[5][field])
-    assert right[3]
-    assert len(right[3]) == sum(row[0] == "step" for row in right[1])
-    for record in right[3]:
-        json.dumps(record.to_dict(), allow_nan=False)
 
 
 class TensorProbeSimulator:
@@ -288,61 +219,7 @@ def test_forced_rollout_stop_does_not_invent_uncomputed_logits_or_value(monkeypa
     assert record.selected_index == 0 and record.selected_action_id == "STOP"
 
 
-def test_optimization_forced_stop_retains_existing_forward_and_budget_override(tmp_path):
-    trace, reads, records = [], Counter(), []
-    result = learning.train_patient_policy(lambda: TraceSimulator(trace, reads), *panels(),
-        config=settings(max_environment_steps=1, max_gradient_steps=1, max_episode_steps=1,
-                        episodes_per_update=1), output_dir=tmp_path, decision_observer=records.append)
-    optimization = [r for r in records if r.context.role == "optimization"]
-    assert result.gradient_steps == result.optimization_environment_steps == len(optimization) == 1
-    decision = optimization[0]
-    assert decision.forward_evaluated and decision.logits is not None and decision.value is not None
-    assert decision.decision_rule == "forced_stop" and decision.selected_index == 0
-    assert set(decision.forced_reason.split("+")) == {"episode_step_limit", "optimization_transition_budget"}
-    assert decision.context.update == decision.context.episode == 0
-    assert decision.seed == panels()[0].seeds[0]
-    for record in records:
-        if record.context.role == "selection":
-            assert not record.forward_evaluated
-            assert record.context.update in (0, 1)
-            assert record.seed == panels()[1].seeds[record.context.episode]
-
-
-def test_observer_failure_precedes_execution_and_cannot_publish_complete_selection(tmp_path):
-    trace, reads, records = [], Counter(), []
-    failure = OSError("synthetic decision journal disk failure")
-    def observe(record):
-        records.append(record)
-        raise failure
-    with pytest.raises(OSError) as caught:
-        learning.train_patient_policy(lambda: TraceSimulator(trace, reads), *panels(),
-            config=settings(), output_dir=tmp_path, decision_observer=observe)
-    assert caught.value is failure
-    assert len(records) == 1 and records[0].context.role == "selection"
-    assert not any(row[0] == "step" for row in trace)
-    assert not (tmp_path / "result.json").exists()
-    assert not (tmp_path / "checkpoint.pt").exists()
-    assert json.loads((tmp_path / "failures.jsonl").read_text().splitlines()[-1])["status"] == "failed"
-
-
-def test_partial_selection_journal_does_not_supply_a_missing_panel_score(tmp_path):
-    trace, reads, records, cancelled = [], Counter(), [], {"value": False}
-    class InterruptAfterOne(TraceSimulator):
-        def step(self, action):
-            transition = super().step(action)
-            cancelled["value"] = True
-            return transition
-    result = learning.train_patient_policy(lambda: InterruptAfterOne(trace, reads), *panels(),
-        config=settings(), output_dir=tmp_path, decision_observer=records.append,
-        cancelled=lambda: cancelled["value"])
-    assert result.status == "cancelled" and result.gradient_steps == 0
-    assert result.initial_selection_return is result.selected_selection_return is None
-    assert result.selection_environment_steps == len(records) == 1
-    assert records[0].context.role == "selection" and records[0].context.panel == 0
-    assert json.loads((tmp_path / "result.json").read_text())["selection_history"] == []
-
-
-def native_session(tmp_path):
+def native_session(tmp_path, *, record_decisions=True):
     tissue = np.ones((7, 7, 8), dtype=bool)
     labels = np.zeros(tissue.shape, dtype=np.int16)
     labels[1:6, 1:6, 2:7] = 1
@@ -360,7 +237,8 @@ def native_session(tmp_path):
         optimization=1, selection=1, final_evaluation=1, stress=1)
     owner = AxisTrainingAccounting(factory, worlds.optimization, worlds.selection,
         receipt_path=tmp_path / "axis-decision-audit.json", expected_model_hash=template.decision_model_hash)
-    owner.enable_decision_recording()
+    if record_decisions:
+        owner.enable_decision_recording()
     simulator = owner.recorded_factory()
     # A real deterministic actor prefers every available cut over STOP. No
     # gradients, source labels, or optimization are used to choose this policy.
@@ -416,6 +294,8 @@ def test_axis_postcommit_interrupt_links_used_decision_to_executed_unreturned_cu
     assert decision["decision_id"] == transition["decision_id"]
     assert decision["payload"]["selected_action_id"] == transition["action_id"]
     assert transition["native_commit"] and transition["executed_transition"]
+    assert decision["payload"]["selected_action_id"] == caught.value.info["action_id"]
+    assert simulator._raw.engine.revision == 1
     assert not transition["returned_to_learner"] and not transition["next_observation_complete"]
     assert receipt["totals"]["selection"]["committed_but_unreturned"] == 1
     assert receipt["totals"]["selection"]["returned_transitions"] == 0

@@ -38,3 +38,32 @@ test('stop cleans transfer files after a child that never spawned without waitin
   await engine.stop();
   await assert.rejects(fs.stat(transferDir), {code:'ENOENT'});
 });
+
+const { python, sourcePath } = require('./python.cjs');
+
+test('the sidecar advertises route inspection and refuses retired operations without starting a run',
+  { skip: !require('node:fs').existsSync(python), timeout: 30000 }, async () => {
+    const transferDir = await fs.mkdtemp(path.join(os.tmpdir(), 'sidecar-capabilities-'));
+    const runDir = path.join(transferDir, 'runs');
+    const engine = new Sidecar({ python, sourcePath, transferDir, runDir, cwd: os.tmpdir() });
+    try {
+      const { operations } = await engine.request('ping');
+      for (const operation of ['inspectRefinement', 'listRuns', 'loadCase', 'surgicalEpisode'])
+        assert.ok(operations.includes(operation), operation);
+      for (const operation of ['replayTraining', 'evaluateCandidate', 'exportCandidate'])
+        assert.ok(!operations.includes(operation), operation);
+      const before = await fs.readdir(runDir);
+      for (const [operation, code] of [
+        ['trainPatient', /RECORDED_EXPERIENCE_REQUIRED/],
+        ['nativeTraining', /RECORDED_EXPERIENCE_REQUIRED/],
+        ['createSyntheticCase', /SYNTHETIC_CASE_DISABLED/],
+        ['importStructuralEvidence', /SYNTHETIC_MODEL_INELIGIBLE/],
+      ]) {
+        assert.ok(!operations.includes(operation), operation);
+        await assert.rejects(engine.request(operation), code);
+      }
+      assert.deepEqual(await fs.readdir(runDir), before);
+    } finally {
+      await engine.stop();
+    }
+  });

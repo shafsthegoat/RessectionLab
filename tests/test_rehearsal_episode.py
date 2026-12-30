@@ -8,7 +8,7 @@ import pytest
 
 from resectionlab.core import CaseData, SourceRef, array_digest, semantic_digest
 from resectionlab.geometry import ToolGeometry, ToolPose
-from resectionlab.rehearsal_episode import (AUTHORITY, _synchronized_collision, create_episode,
+from resectionlab.rehearsal_episode import (_synchronized_collision, create_episode,
                                            execute_alternatives, restore_episode)
 
 

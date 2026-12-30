@@ -65,7 +65,7 @@ export async function bench({right='tumor_forceps',left='cusa',traySeed={jawOpen
     slots:{left:{...hand,instrument:left},right:{...hand,instrument:right,parameters:{...traySeed}}},metrics:{elapsedSeconds:0},removed:[],moved:[],history:[],flapComponents:[],...(episodeDisplay?{episodeDisplay}:{})};
   const result={caseHash:'case',branchId:'episode',position:1,branches:[{id:'episode',steps:1}],view,outcome:null,
     practiceEpisode:{episodeId:'episode',parent:{branchId:'main',position:0,stateId:'editable',checkpointSeal:'seal'}}};
-  const posted=[];let listener=null,stream=null;const listeners=[];
+  const posted=[],listeners=[];let stream=null;
   const api={sandboxWorkingSite,async surgicalRehearsal(){return result;},surgicalEpisode:()=>new Promise(()=>{}),
     async episodeInput(args){posted.push(args);return {episodeId:args.episodeId,accepted:true,inputSeq:posted.length};},
     episodeFieldConsumed(){},onEvent:cb=>{listeners.push(cb);return()=>{};},onStream:cb=>{stream=cb;return()=>{};}};

@@ -1,4 +1,4 @@
-"""Local imaging intake and reviewable rigid registration."""
+"""Local imaging intake and landmark review. Automatic alignment lives in anatomy_alignment."""
 
 from pathlib import Path
 import hashlib
@@ -6,7 +6,7 @@ import json
 import re
 from tempfile import TemporaryDirectory
 import numpy as np
-from .patient_anatomy import affine, world, reconstruction_lock, file_hash, digest, nifti_geometry, nifti_geometry_issue, projection_or_localizer
+from .patient_anatomy import affine, world, file_hash, digest, nifti_geometry, nifti_geometry_issue, projection_or_localizer
 
 
 MRI_SEQUENCES = {
@@ -505,11 +505,6 @@ def _dicom_sources(directory, selected_series=None):
         yield details, first, files
 
 
-def inspect_dicom_series(directory):
-    """List each image series for explicit selection and ambiguous sequence review."""
-    return [details for details, _, _ in _dicom_sources(directory)]
-
-
 def import_dicom(collection, directory, *, modality=None, sequence_by_series=None, timepoint="preoperative",
                  selected_series=None, source_patient_id=None, visit_id=None):
     import SimpleITK as sitk
@@ -616,76 +611,6 @@ def import_dicom(collection, directory, *, modality=None, sequence_by_series=Non
         if key in staged.document:
             c.document[key] = staged.document[key]
     return imported
-
-
-def rigid_registration(collection, moving_id, *, cancelled=lambda: False):
-    import SimpleITK as sitk
-
-    moving = collection.series(moving_id)
-    fixed = collection.series(collection.document["reference_series"])
-    if moving["timepoint"] != fixed["timepoint"]:
-        raise ValueError(
-            "Different timepoints require separate registration review; automatic rigid fusion withheld"
-        )
-    for row in [moving, fixed]:
-        if (
-            file_hash(collection.path(row["original"]["path"]))
-            != row["original"]["sha256"]
-        ):
-            raise ValueError("Original source changed before registration")
-        collection.require_native_geometry(row)
-    with reconstruction_lock():
-        f = sitk.ReadImage(
-            str(collection.path(fixed["original"]["path"])), sitk.sitkFloat32
-        )
-        m = sitk.ReadImage(
-            str(collection.path(moving["original"]["path"])), sitk.sitkFloat32
-        )
-        initial = sitk.CenteredTransformInitializer(
-            f,
-            m,
-            sitk.Euler3DTransform(),
-            sitk.CenteredTransformInitializerFilter.GEOMETRY,
-        )
-        registration = sitk.ImageRegistrationMethod()
-        registration.SetMetricAsMattesMutualInformation(50)
-        registration.SetMetricSamplingStrategy(registration.RANDOM)
-        registration.SetMetricSamplingPercentage(0.02, 20261014)
-        registration.SetInterpolator(sitk.sitkLinear)
-        registration.SetOptimizerAsGradientDescent(1.0, 100, 1e-6, 10)
-        registration.SetOptimizerScalesFromPhysicalShift()
-        registration.SetShrinkFactorsPerLevel([4, 2, 1])
-        registration.SetSmoothingSigmasPerLevel([2, 1, 0])
-        registration.SmoothingSigmasAreSpecifiedInPhysicalUnitsOn()
-        registration.SetInitialTransform(initial, inPlace=False)
-        registration.AddCommand(
-            sitk.sitkIterationEvent,
-            lambda: registration.StopRegistration() if cancelled() else None,
-        )
-        result = registration.Execute(f, m)
-        if cancelled():
-            raise InterruptedError("Registration cancelled")
-        # ITK transform samples fixed -> moving in LPS. Store moving -> fixed RAS.
-        origin = np.array(result.TransformPoint((0.0, 0.0, 0.0)))
-        matrix = np.eye(4)
-        matrix[:3, 3] = origin
-        for axis in range(3):
-            matrix[:3, axis] = (
-                np.array(result.TransformPoint(tuple(np.eye(3)[axis]))) - origin
-            )
-        lps = np.diag([-1.0, -1.0, 1.0, 1.0])
-        matrix = lps @ np.linalg.inv(matrix) @ lps
-        collection.set_registration(
-            moving_id,
-            matrix,
-            status="unreviewed",
-            method="Mattes MI rigid; independent landmarks pending",
-        )
-        return {
-            "matrix": matrix.tolist(),
-            "metric": float(registration.GetMetricValue()),
-            "status": "unreviewed",
-        }
 
 
 def registration_landmarks(

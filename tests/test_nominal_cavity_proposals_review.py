@@ -7,7 +7,7 @@ import pytest
 from resectionlab.geometry import AccessWindow
 from resectionlab.native_proposals import NominalCavityProposalConfig
 from resectionlab.native_resection import NativeResectionEngine
-from resectionlab.native_spatial_task import NativeSpatialCase, NativeSpatialTask, make_native_opening_task
+from resectionlab.native_spatial_task import NativeSpatialTask, make_native_opening_task
 from resectionlab.observed_search import observed_beam_search
 from resectionlab.simulation import InvalidActionError
 

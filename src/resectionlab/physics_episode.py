@@ -59,7 +59,7 @@ from . import physics_world, reference_paths
 from . import surgical_state_stream as stream
 from .surgical_episode_loop import CATCH_UP_POLICY, CHECKPOINT_PERIOD_S, SCHEMA as LOOP_SCHEMA
 from .surgical_live_loop import (EPISODE_COMMANDS, EPISODE_MAX_WALL_S, EPISODE_RATE_WINDOW_S, EPISODE_STREAM,
-                                 FIELD_RESEND_TICKS, EpisodeViewFields, FieldPublisher, VIEW_FIELD_INTERVAL_S,
+                                 EpisodeViewFields, FieldPublisher, VIEW_FIELD_INTERVAL_S,
                                  _episode_instruments, _goal_outcome, _number, _percentiles, _requested_view)
 
 ENGINE = 'native'
@@ -2166,7 +2166,6 @@ class _Publication:
         keep the Python view's shapes (``removed``: emptied cells, ``holds``: {hand: {cells}}, ``fluid``: {name:
         {volumeMm3}}, ``cusaV4.removalFieldV1.removedSubSamples``) and add what only the native world has:
         ``nativeWorldV1`` (digest, baseline digest, the placed instruments, the liquid ledger, clock)."""
-        native = physics_world.module()
         trace = os.environ.get('RESECTIONLAB_NATIVE_VIEW_TRACE') == '1'
         began = time.perf_counter()
         marks = []

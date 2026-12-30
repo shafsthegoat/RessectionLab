@@ -21,7 +21,8 @@ have actually completed exterior withdrawal and cleanup. Residual target stays
 in the complete-sequence outcome. Procedure v3 episode snapshots are explicitly
 incompatible because they lack this fixed-space STOP codec; legacy generated v2
 episodes retain their original operation IDs. Existing physics/training holds
-remain active. See the [next experiment proposal](motor-risk-and-planning-evaluation-next.md).
+remain active. See the [generated comparison results](sequential-milestone-results.md)
+and the separate [motor evidence proposal](decision-system-progress.md#motor-evidence-and-encounter-proposal).
 
 The [older verification receipt](surgical-rl-verification.json) records historical
 source hashes and software trajectories. Its patient episodes do not establish

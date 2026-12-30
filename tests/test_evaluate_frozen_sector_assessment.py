@@ -41,10 +41,10 @@ def test_executor_refuses_before_any_pixel_access_without_go(tmp_path):
 
 
 def test_source_patient_and_revision_are_bound_to_protocol():
-    from prepare_frozen_ucsf_assessment import REVISION
+    from prepare_frozen_ucsf_assessment import REVISION, output_root
 
     package_root = ROOT / "testcases"
-    source = assessment.output_root(package_root) / assessment.CASE / "frozen-access-comparison.ressectionlab"
+    source = output_root(package_root) / assessment.CASE / "frozen-access-comparison.ressectionlab"
     case = SimpleNamespace(metadata={"surgical_adapter": {
         "sourcePatient": "UCSF-PDGM-0009", "sourceManifest": {
             "patient_id": "UCSF-PDGM-0009",

@@ -544,7 +544,6 @@ def replay_once(recording, workers=4, permute=False, restore_at=None, detail=Tru
                 metadata=None, contact_history=None, audit_inversions=False):
     """One unpaced replay of a recorded native episode; returns (ticks, final digest, recorded digest, final archive)."""
     import pickle
-    import time
     from resectionlab import physics_world
     native = physics_world.module()
     if native is None:

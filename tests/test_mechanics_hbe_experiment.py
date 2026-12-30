@@ -1,5 +1,4 @@
 """Orchestration-only temporary fixtures: no tissue data or FEBio execution."""
-import io
 import importlib.util
 import json
 import os

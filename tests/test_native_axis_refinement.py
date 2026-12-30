@@ -5,6 +5,8 @@ import json
 import numpy as np
 import pytest
 
+from test_generated_critical_consumers import install_generated_vessel_mask
+
 from resectionlab.core import CaseData, SourceRef, array_digest
 from resectionlab.geometry import AccessWindow
 from resectionlab.native_axis_refinement import inspect_axis_planning
@@ -123,13 +125,14 @@ def test_real_unreviewed_brain_is_not_promoted_by_acknowledgements():
         inspect_axis_planning(case, **options(case, acknowledge_estimated_support=True))
 
 
-def test_fallback_ledger_retains_both_attempts_and_exact_accepted_geometry():
+def test_fallback_ledger_retains_both_attempts_and_exact_accepted_geometry(monkeypatch):
     case = fixture()
     barrier = np.zeros(case.mri.shape, bool)
     barrier[3, 3, 5] = True
+    fingerprint = install_generated_vessel_mask(monkeypatch, case, barrier)
     report = inspect_axis_planning(case, **options(case,
         proposal_config=AxisColumnProposalConfig(((0, 0),), 2),
-        hard_exclusion=barrier, hard_exclusion_provenance="explicit analytic distal obstacle")).to_dict()
+        hard_exclusion=barrier, hard_exclusion_provenance=fingerprint)).to_dict()
     attempts = report["inventory"]["attempts"]
     assert [a["phase"] for a in attempts] == ["primary", "fallback", "primary", "fallback"]
     assert all(not a["feasible"] for a in attempts if a["phase"] == "primary")
@@ -143,10 +146,12 @@ def test_fallback_ledger_retains_both_attempts_and_exact_accepted_geometry():
     assert report["binding"]["hard_exclusion"]["mask_hash"] == array_digest(barrier)
 
 
-def test_complete_all_rejected_inventory_is_not_unsupported_success():
+def test_complete_all_rejected_inventory_is_not_unsupported_success(monkeypatch):
     case = fixture()
-    report = inspect_axis_planning(case, **options(case, hard_exclusion=np.ones(case.mri.shape, bool),
-        hard_exclusion_provenance="analytic full barrier")).to_dict()
+    barrier = np.ones(case.mri.shape, bool)
+    fingerprint = install_generated_vessel_mask(monkeypatch, case, barrier)
+    report = inspect_axis_planning(case, **options(case, hard_exclusion=barrier,
+        hard_exclusion_provenance=fingerprint)).to_dict()
     assert report["status"] == "no_actionable_moves" and report["inventory_complete"]
     assert report["legal_non_stop_actions"] == 0
     assert report["inventory"]["attempts"] and all(not a["feasible"] for a in report["inventory"]["attempts"])
@@ -193,10 +198,16 @@ def test_cancellation_during_preview_publishes_nothing_and_does_not_commit(monke
     assert flag["previews"] == 1
 
 
-def test_hard_exclusion_requires_its_own_provenance():
+def test_hard_exclusion_requires_its_own_provenance(monkeypatch):
     case = fixture()
-    with pytest.raises(ValueError, match="own provenance"):
-        inspect_axis_planning(case, **options(case, hard_exclusion=np.zeros(case.mri.shape, bool)))
+    empty = np.zeros(case.mri.shape, bool)
+    with pytest.raises(ValueError, match="differs from source-bound case evidence"):
+        inspect_axis_planning(case, **options(case, hard_exclusion=empty))
+    install_generated_vessel_mask(monkeypatch, case, empty)
+    for invalid in (None, "unverified"):
+        with pytest.raises(ValueError, match="provenance differs from canonical critical evidence"):
+            inspect_axis_planning(case, **options(case, hard_exclusion=empty,
+                                                 hard_exclusion_provenance=invalid))
 
 
 def test_existing_selected_route_readiness_remains_exact_after_expanded_inspection():

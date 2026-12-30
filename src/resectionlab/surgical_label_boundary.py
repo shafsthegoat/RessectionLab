@@ -272,10 +272,6 @@ class LabelNet:
         self.tree = cKDTree(self.centroids) if len(tri) else None
         self.indicator = indicator
 
-    def nbytes(self):
-        return int(self.vertices.nbytes + self.faces.nbytes + self.centroids.nbytes + self.indicator.nbytes
-                   + len(self.centroids) * 48)
-
     def values(self, cells, offsets, affine, clamp, quantum):
         """Quantised phi (k, len(offsets)) int8 at index coordinates ``cell + offsets`` (sign: module docstring)."""
         from .surgical_material_boundary import _closest_points
@@ -351,8 +347,3 @@ def net(engine, group):
             while len(_nets) > _MAX_NETS:
                 _nets.pop(next(iter(_nets)))
     return built
-
-
-def nets_built():
-    """Build cost bookkeeping for reports: (vertices, triangles, bytes) of the held nets."""
-    return [(len(n.vertices), len(n.faces), n.nbytes()) for n in _nets.values()]

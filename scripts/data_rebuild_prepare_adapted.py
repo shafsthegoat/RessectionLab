@@ -7,7 +7,6 @@ This adapter records its own lineage and never changes native primary geometry.
 import argparse
 from dataclasses import replace
 import json
-import os
 from pathlib import Path
 
 import nibabel as nib

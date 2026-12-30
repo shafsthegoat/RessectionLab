@@ -10,7 +10,7 @@ pytest.importorskip('gymnasium')
 
 from resectionlab.core import array_digest
 from resectionlab.surgical_rl_env import (BUDGET_METRICS, CLEANUP_METRICS,
-    OBS_METRICS, PARAMETERS, PARAMETER_LOW)
+    OBS_METRICS, PARAMETER_LOW)
 from resectionlab.surgical_skills import SkillTask, propose_skill
 from resectionlab import surgical_skill_options as options
 

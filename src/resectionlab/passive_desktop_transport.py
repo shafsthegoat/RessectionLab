@@ -8,7 +8,6 @@ from __future__ import annotations
 from dataclasses import asdict
 import json
 
-import numpy as np
 
 from .core import CaseData, SourceRef, array_digest, semantic_digest
 from .persistent_passive import (PersistentPassiveTask, VERSION,

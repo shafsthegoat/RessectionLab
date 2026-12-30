@@ -4,7 +4,7 @@ Part of [Current status](../current-status.md).
 
 ## Sandbox
 
-**Sandbox** in the left rail is the free-operation mode of Rehearse: it opens the case's prepared field, starts the
+**Sandbox** in the left rail opens either an intact head or a prepared exposure for free operation. It starts the
 persistent episode with no goal so physics runs while idle, and gives direct mouse and keyboard control of both hands
 with Pause, Resume and Reset. No script, procedure setup, score or recording is required. It runs on the resident C++
 world; without a usable native build it refuses to start and says how to build one, and the Python engine is used only
@@ -24,7 +24,8 @@ deactivate, release and Stop always pass; replaced path `native-input-immediate`
 held drag survives the other hand's tool change and every command carries the time of the input it answers, native
 tool keys that no planned line steers, and a gate meter over sliding ten-second windows
 (`desktop/scripts/summarize-live-practice.mjs --windows`, `scripts/native_session_budget.py --clocks`).
-An unpointed Bring still aims at planned starts; automated takes must point first.
+That build could aim an unpointed Bring at planned starts. The [current display rules](../../desktop/src/field-display.ts)
+limit planned targets to Assisted. In Unassisted, point at the field before either hand has worked.
 
 Apple M2 Pro 16 GB, PTNT_9458, hidden window at 1050 × 720, ordinary automated inputs at 1x, machine otherwise idle
 unless a row says otherwise. Recordings, films, scores and reviews are on the owner's drive under
@@ -75,24 +76,21 @@ evening of December 26 with outcomes 2, 3 and 4 unmet; a narrower goal follows. 
    Windows branch laid over a pin. That branch was merged at close-out (`82477c12`), and it also changes how Bring
    tests its way against stiff anatomy, which the sessions did not have: the measurement has not been repeated on
    the merged build. In three of eight holds read on every tick the retractor's shaft lay at a vein's contact skin
-   throughout; the load on the blade was soft tissue in all eight. The engine now publishes what each tool touches
-   (`c5b887c2`), and the card does not read it yet. The card does say what each cut took by layer (`5fc05e56`).
+   throughout; the load on the blade was soft tissue in all eight. At that point the engine published what each tool touched
+   (`c5b887c2`). The card reported cuts by layer (`5fc05e56`) but did not display the contact fields.
 
-**Left unlanded at close-out,** as patch files with a hand-over note beside each, under the ignored
-`testcases/outputs/sandbox-20261222/`:
-- `e1/wall-fix-bc.patch` (`e1/HANDOFF.md`): the page side of the engine's wall, with the head openings built on the
-  worker. Its suites pass; every live run with it missed the 100 ms clock where one run without it passed, cause
-  not settled; no Windows build, no independent review of its last part. The engine's wall therefore stays off by
-  default, and after a scalp, bone or dura cut the page still goes back to its own wall.
-- `t1/` (`t1/HANDOFF.md`): the force of a shaft held by its turn should read UNKNOWN and reads a small number; a
-  tool stopped by a loose piece over bone names the bone.
-- `p1/stop-words.UNCHECKED.patch` (`p1/HANDOFF.md`): the card and tag reading what each tool touches from the
-  engine's fields; written, never type-checked, tested or run.
-- `e1/nw/shader-draft.diff`: the first bone cut of a session stalls three times for 0.3 to 0.4 s while shader
-  programs compile, with the wall on or off; the draft shortens only the first.
-Also open: the engine process grows by about 180 to 200 MiB over the 180 s operation, mostly in its first 40 s
-(freed blocks the allocator keeps and small allocations whose owner is not known); the formal 180 s qualification
-has not been run on any build since `b0b62c43`; no film of the build as it now stands has been made or reviewed.
+**December 26 development patches.** The ignored folder
+`testcases/outputs/sandbox-20261222/` holds the original notes and drafts for
+the cavity wall, shaft loads, contact labels and shader compilation. They describe
+that build only. The worker-built wall missed the 100 ms limit in every measured
+run. Shaft loads could appear known when they were unknown and a loose piece
+could be reported as bone. The first bone cut stalled three times for 0.3 to
+0.4 s during shader compilation. The contact-label draft was untested.
+
+The engine process grew by about 180 to 200 MiB over the 180 s operation,
+mostly in the first 40 s. The formal 180 s qualification and film review had
+not been repeated on the merged build. The December 27 measurements above
+cover the later cavity wall through head openings.
 
 Evidence build `b0b62c43` (engine as `d0a0c704`, native library `f3c589b3…`; viewer as `9e512346`; the operation's driver as of `b0b62c43`, its no-retractor baseline `147118e5`),
 Apple M2 Pro 16 GB, the prepared exposure of PTNT_9458, default app, ordinary keys and pointer in a hidden window at 1050 × 720; runs of December 26. Three corrections to
@@ -110,7 +108,7 @@ and local under `testcases/outputs/sandbox-20261222/lead/` ([storage ledger](../
 | 4 Real time | 180 s continuous at 1050 × 720 without reset: every 10 s window 40 Hz within 1 % and at least 30 completed fps; tick p95 at most 25 ms; input to tool and input to drawn effect each p95 under 100 ms; no lost or unexplained input, growing backlog, skipped work or quality cut; footprint at most 8 GiB; at most 10 MiB/min per process over at least 120 s; ten warmed Resets each within 2 s and at most 100 MiB in total | **FAIL** | **December 26, the engine's cavity wall** (`324332d7`, off by default, `episode-engine-wall`; four 180 s runs on a quiet machine, off, on, on, off; [table](../rehearsal-performance/24-sandbox-mixed-tool-performance-s12.md)): with it both clocks pass, input to the drawn tool 52.7 / 81.9 and 51.4 / 84.0 ms and to the drawn physical change 62.2 / 89.3 and 67.6 / 90.1 ms (median / p95), with 66 and 57 stale frames of about 9,000 and 42.6 completed fps; without it they miss on the same build, 101.3 and 102.5 ms, 120.3 and 130.6 ms, about 2,500 to 2,900 stale frames. It is not the default, so this is not the gate: an independent review holds it back (a read out of bounds at the grid's x faces; the page back on its own wall after the first scalp, bone or dura cut, or after one rejected record), the engine process grows 8 to 23 MiB a minute against 10, and step f was refused in two of the four runs. **The same day, build `b0b62c43`, wall off** (recording off, the 180 s operation, about 2.5 cores of other work on the machine, so indicative): all nine steps with the hold. **Passing:** every 10 s window at least 39.88 ticks/s; at most 8 ticks owed and no growth; tick p95 21.3 ms; 44.9 completed fps (worst window 41.7); 430 inputs, none lost or unexplained; highest footprint 4,361 MiB. **Failing:** input to the drawn tool 60.1 / 124.9 ms and to the drawn physical change 87.6 / 138.2 ms (median / p95); stale geometry 2,343 of 10,165 frames; the memory line (renderer +66.1 MiB/min in this first pass, 1,783 → 1,922 MiB). The same with the retractor placed upright: one window at 39.2 ticks/s in the setup cuts, tick p95 18.8 ms, 48.4 fps, clocks 54.4 / 105.4 and 77.2 / 120.8 ms, stale 3,085 of 13,239, sidecar +22.5 MiB/min; replayed alone, a tick under the upright hold costs 20 to 30 % more than under the leaned one (12.6 / 17.5 ms while cutting). **Reset memory by the reading of December 26** (twenty Resets after the footprint has levelled, 17 warm-ups at most): one run, −7.2 ± 10.1 MiB over ten and +79 in the worst ten, PASS by that reading, with the first Resets of a session growing by up to 118 over ten; whether that counts as warmed is the owner's reading. **The quiet run of the build before:** one continuous operation of 219 s on a quiet machine, recording off, from the set before the last (the final driver differs by one line that acts only when the cutter arrives stopped): all nine steps, the hold kept (12.7 → 10.2 mN) through 13 loaded strokes. **Passing:** every 10 s window at least 39.97 ticks/s; at most one tick owed and no growth; tick p95 15.0 ms; 49.3 completed fps (worst window 47.4); 451 inputs, none lost or unexplained; highest footprint 4,425 MiB against 8 GiB (4,556 in the memory runs); Reset to a visible baseline in 1.09 to 1.16 s; memory with use in that run, from its start and with the hold: renderer −20.4, GPU +3.9, main +2.4 MiB/min and the sidecar falling; on a warmed second pass in one session (208 s, the driver before the blade-line rule, so no hold in either pass): renderer −11.8, GPU −1.5, main +2.1, sidecar +2.9 MiB/min. On a warmed second pass with the hold kept in both passes (one run, swap in use, so indicative) the renderer reads +29.0 MiB/min by the gate's low-point meter, over the 10 allowed, on a weak fit (−15.3 by a plain fit; 1,531 → 1,725 MiB where the first pass began at 1,805), GPU +2.8, main +3.5 and the sidecar falling, highest footprint 4,786 MiB: that run neither passes the gate nor shows a leak. **Failing: both response clocks.** Input to the drawn tool 67.1 / 131.1 ms and input to the drawn physical change 88.2 / 140.7 ms (median / p95); moving a tool in view takes 58.2 / 80.6 ms, a cut in tissue already touched 97.5 / 156.1 ms through tick wait, tick, wall worker, install, frame and GPU fence. **Failing: stale geometry**, 2,867 of 10,904 frames. **Failing by the earlier reading of Reset memory** (ten Resets after one warm-up): +228 MiB retained (175 to 332 over six runs on four builds); the Reset between the two passes gave nothing back, and the renderer stood 150 to 300 MiB higher in the second pass than in the first. The same workload completed all nine steps in every timed run of the last three sets; on the final driver it ran while other work used the machine (rate, backlog and frames passing, clocks 147 and 171 ms; not a qualifying run). [Clocks, Reset and memory](../rehearsal-performance/33-contact-round-trip-on-the-default-renderer-r2.md) |
 | 5 Reusable foundation | inputs to outcomes, refusals, clean reset, recorded state reproduced; one resident C++ authority; no Python in a physics step; idle advances, Pause freezes, Resume has no catch-up | **PASS** | On the final build, one job at a time. **No Python on the tick thread:** none in the native and release gates, none in a 576-tick probe with a hold, bleeding, cutting, irrigation, suction and refusals. **Recorded state reproduced:** all 14 frozen recordings, and one recording under each revision of the flap law, replay to their recorded digests with 1, 4 and 6 workers and after a restore. **Inputs to outcomes:** a stroke's target moved 6 mm changes 77 cells and an unaltered replay none; every input kind ends in one outcome and a refusal is named (55 tests, the refused placement among them; on the folded dura 11 of 24 placements are refused as occupied and all 13 presses from the others are refused by name). **Idle advances, Pause freezes, Resume has no catch-up** (6 tests). **Reset:** the baseline state id with no cut, hold or pending move, ten times in the app, visible in 0.93 to 1.00 s. A request that fails, times out or is cancelled does not end an episode it does not own, and 222 of 222 ordinary controls in two app sessions with a held retractor keep the episode, the clock and the hold. Those sessions' probe expected only frame acknowledgements while a tool rests; the hand card re-asks what a resting tool touches every 30 s (a read-only query that keeps the card true, asserted by a page test), so that expectation was out of date, not the app. The operation's hidden driver is steered by no engine-only value (one declared exception: it points at the first site's own pixel when no cut face is in sight); the other session kinds still act on engine values and are not operator-only runs. The mixed session of the earlier programme fails its own steps and gates, as it did before the flap law. Stated limit: a stop, acknowledgement or release sent during a Space press waits for the press. [Episode contract](../episode-stream-contract.md) |
 
-**What a surgeon can do with it today, and how far each answer goes.**
+**What the foundation checks demonstrated on this exposure**
 
 - Compare two approach angles to one place on the modelled margin from the same baseline and read on the hand's card
   what stops each one. Geometry is on a 1 mm grid; the vessel outline is a model estimate within 1 mm of the

@@ -179,7 +179,6 @@ class GridModel:
 
     def assemble(self, mu, kappa):
         """Unrotated global stiffness, CSR (3n x 3n)."""
-        e = len(self.elements)
         vals = (mu[:, None, None] * self.ref['k_dev'] + kappa[:, None, None] * self.ref['k_vol']).ravel()
         rows = np.repeat(self.element_dofs, 24, axis=1).ravel()
         cols = np.tile(self.element_dofs, (1, 24)).ravel()

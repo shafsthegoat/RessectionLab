@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 
 from resectionlab import surgical_fluid_hydrostatic as hydrostatic
-from test_surgical_fluid_container import SHAPE, act, assert_ledger, carve, cell, irrigate, make_engine, make_scene
+from test_surgical_fluid_container import act, assert_ledger, carve, cell, irrigate, make_engine, make_scene
 
 SURFACE_J = 13
 POCKET = np.s_[9:12, 8:10, 6:9]          # an unlabelled space enclosed by tissue, beside the pit wall at j = 8..9

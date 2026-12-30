@@ -1,36 +1,54 @@
 # C++ acceleration acceptance record
 
-The C++17 backend is integrated into the Python simulator. Earlier signed Mac
-delivery and the resident engine's frozen source comparison are distinct
-acceptance records. That frozen comparison exceeds the original
-**2× complete fresh planning target**. The user explicitly ended further
-optimization and requested a working closeout and commit. Remaining physics ports
-are deferred; the unchanged small-control regression is recorded separately.
-All controls are generated engineering cases. Patient validation is unavailable;
-the project still has zero completed patient tumor tasks and makes no clinical claim.
+This record covers the Python simulator's optional C++ extensions. For the
+current Sandbox runtime and its separate `_physics_cpp` world, start with
+[Sandbox status](current-status/01-sandbox.md#sandbox) and the
+[developer guide](developer-guide.md#find-a-feature-and-its-tests).
 
-The resident source increment is `2e7b4211`, followed by compatibility/replay
-closeout `ea8dbac2`; the v11 helper increment is `4aab223e`. The
+## Replay compatibility on the full-resection branch
+
+The resident simulator in `_geometry_cpp` predates the live scopes in
+`surgical_engine.py`. Its stock-code check compares the wrapped functions
+with the undecorated source. With those scopes present the adapter falls back
+to Python even when individual C++ kernels load. This affects the legacy
+simulator, separate from the Sandbox world in `_physics_cpp`.
+
+Before changing that selection, run [resident replay checks](../tests/test_cpp_resident.py)
+and [bone transport checks](../tests/test_surgical_bone_transport.py). In a
+guarded forceps placement the two paths can encode a jaw request as `0` and
+`0.0`, producing different state IDs. They also disagree on a synthetic
+placement with unknown attachment evidence. Compare every recorded state
+with [the segment benchmark](../scripts/engine_segment_bench.py). Keep the
+historical checkpoint and the missing-evidence assertion intact.
+
+## Scope of the November measurements
+
+The signed Mac delivery and the resident engine's frozen source comparison
+were separate checks. The frozen comparison exceeded the **2× complete fresh
+planning target** on generated engineering cases. The small control regressed.
+These checks provided no patient validation.
+
+The resident source increment was `2e7b4211`, followed by compatibility and
+replay fixes in `ea8dbac2`. The v11 helper increment was `4aab223e`. The
 [November 13 engineering closeout](../artifacts/decision-system-closeout-20261113.json)
-records current final-source delivery checks. The v12 record below is historical;
-v9 delivery does not qualify the resident engine. Earlier failed runs and all selected
-benchmark samples remain available.
+records the delivery checks. The v9 delivery did not qualify the resident
+engine. Earlier failed runs and all selected benchmark samples remain available.
 
 ## November 13 final delivery verification
 
-The current delivery passes all 23 final verifier gates, including 20 runtime
+The November 13 delivery passed all 23 verifier gates, including 20 runtime
 variants across source, clean installed wheel, frozen sidecar and signed app.
-The actual hidden C++ and reference applications each complete fresh Generate →
-Compare → Rehearse → Save → cold Open; accepted snapshots and canonical
-comparisons match exactly. Strict deep signature verification passes afterward.
-The app source revision is `c11f6a33`; frozen inputs are `5d66273e`. Their captured
-inputs match the checkout. The linked closeout receipt records full source and
-binary identities, commands, raw receipt hashes and the separate patient smoke.
+The hidden C++ and reference applications each completed fresh Generate →
+Compare → Rehearse → Save → cold Open with identical accepted snapshots and
+canonical comparisons. Strict signature verification passed afterward. The
+app source revision was `c11f6a33` with frozen inputs from `5d66273e`. The
+receipt records full source and binary identities, commands, raw receipt hashes
+and the separate patient smoke test.
 
-Current checks pass 1,120 C++ tests / 77 optional-helper skips, 390 reference tests /
-one compiled-only skip, and 1,317 desktop tests. TypeScript and production build
-pass. The 77 skips require separate older thermal/prefix C build receipts; they
-do not skip the resident C++ delivery checks.
+That build passed 1,120 C++ tests with 77 optional-helper skips, 390 reference
+tests with one compiled-only skip, 1,317 desktop tests, TypeScript and the
+production build. The 77 skips required older thermal and prefix C build receipts.
+All resident C++ delivery checks ran.
 
 Closeout fixes preserve the source-inspection refusal before resident preparation,
 record contained Homebrew framework directory links without weakening target or
@@ -44,10 +62,8 @@ This is local ad hoc signing, without notarization. The notice inventory retains
 six explicit attribution gaps (five numerical/runtime and one renderer); complete
 notice closure and public distribution approval are not claimed.
 
-## Historical v12 user-requested closeout
+## Historical v12 closeout
 
-The user accepted stopping with the reported remaining RL slowdown and requested
-commit/push. No more ports, profiling or millisecond tuning will be performed.
 The [closeout receipt](../artifacts/cpp-acceleration-v1/resident-closeout-v12.json)
 retains every selected paired sample, correctness evidence, failed gates and scope.
 
@@ -59,9 +75,9 @@ retains every selected paired sample, correctness evidence, failed gates and sco
 | M4: source/wheel/frozen delivery | Final source packaging pending; earlier source/wheel probes passed before replay fix |
 | M5: review/application workflow | Scoped independent review GO; final signed app lifecycle pending |
 | Original planning performance | 17.156064 → 4.274005 s, **4.01405×**, five alternating pairs; before closeout guard fixes |
-| Small-control regression | 1.792 → 2.575 ms; unchanged 10% gate fails, user declined further tuning |
+| Small-control regression | 1.792 → 2.575 ms; unchanged 10% gate fails |
 | Complete simulation, previous C++ | 1.036964 → 1.053625 s; exact, latency/memory gates pass |
-| Complete six RL episodes, previous C++ | 1.060244 → 1.254298 s; exact/memory pass, unchanged latency gate fails (+18.3%); user accepts stopping |
+| Complete six RL episodes, previous C++ | 1.060244 → 1.254298 s; exact/memory pass, unchanged latency gate fails (+18.3%) |
 
 Simulation/RL values are five alternating frozen-source pairs with one warmup per
 role. Source comparison includes bindings/conversions/copies and complete episodes.
@@ -91,12 +107,9 @@ is local ignored evidence); use a new output directory to preserve all samples:
 PYTHONPATH=src .venv/bin/python scripts/benchmark_cpp_acceleration.py --baseline-source outputs/cpp-acceleration-v1/baseline/source/src --output outputs/cpp-acceleration-v1/next-comparison
 ```
 
-At the v12 stop, original complete engineering acceptance was **not claimed**:
-final packaged Mac verification was pending and two latency gates failed. The
-user accepted those latency regressions; they are not new optimization tasks.
-Current package status is recorded in the November 13 receipt linked above.
-Remaining native physics work and patient validation are deferred. The user-approved deliverable
-is the correct, reviewed working increment committed to the requested branch.
+The v12 source comparison left the packaged Mac verification pending and
+failed two latency gates. The November 13 receipt records the later packaging
+checks. Native physics coverage and patient validation remained incomplete.
 
 ## Top-three native pass v11 — verified source increment
 
@@ -171,8 +184,7 @@ Generate, **4.01405×**, with exact output/work traces and passing memory gates.
 All 370 evaluations / 7,820 substeps remain native. Standard-physics refusal is
 1.389210 → 1.088771 s and stress is 0.973256 → 0.534825 s, also exact with passing
 latency/memory gates. The small control regresses **0.001792 → 0.002575 s**, failing
-the unchanged 10% gate. The user explicitly waived pursuing sub-millisecond
-savings. No samples were removed or repetitions extended. This pre-closeout
+the unchanged 10% gate. No samples were removed or repetitions extended. This pre-closeout
 working comparison is retained separately from final measurements.
 [Compact receipt](../artifacts/cpp-acceleration-v1/resident-working-increment-v12.json)
 retains all samples, variability, hashes, counters and the failed gate.
@@ -291,12 +303,12 @@ replaced by cached successful outcomes.
 
 Qualified implementation: `2d9712f80f7152ef03aae7d6234cbfd256f00dcd`.
 Capture began with parent `c5cc16ed` plus the implementation diff; **all 335 captured
-inputs byte-match the implementation commit and current checkout**. Thus its
+inputs matched the implementation commit byte for byte**. Thus its
 older capture revision is not an assertion that the old executor was packaged.
 Captured source digest `61fd3511…0c2f9`, executor header `15473d8e…1044`, source/wheel
 native `2a491260…e543`, frozen/signed native `cb962b37…56f2`, engine
 `81bb09fd…1953c`, app CDHash `7093e40168def00ea62ede60978fba6e4aeea777`.
-[Complete delivery receipt](../testcases/outputs/cpp-executor-reviewed-verification-v9/verification.json)
+Complete delivery receipt (local file `testcases/outputs/cpp-executor-reviewed-verification-v9/verification.json`)
 SHA256 `8347b18c5a834b8a76fae81f250be23c2f4b94168d5907c507e9a981f246b725`.
 The separate longer desktop control exports 119 actions; its complete warm flows
 were 28.973 s C++ / 41.708 s reference, with cold flows 7.226 / 9.575 s. These UI
@@ -336,15 +348,12 @@ performance gate is explicitly open.
 | Current predicate increment retention | passed | Ten planning pairs 1.03013×; five complete simulation/RL pairs 1.02611× / 1.02575× against preceding C++ |
 
 Host: Apple M2 Pro arm64, 16 GiB, Apple Clang 21.0.0, CPython 3.12.14 arm64.
-Use this checkout's `src` explicitly: the available development environment is
-shared with a neighboring editable checkout. System Python 3.9 is unsupported.
-All numerical pools are fixed to one thread; only one heavy job runs at a time.
+These runs used the repository's `src`, one thread per numerical pool and one heavy job at a time.
 
 ## Earlier v6 comparison and results
 
 The original comparison baseline is `27f59e85c5b0d6f5b918989bec32976789bf391a`.
-Delivery targets `origin/shaf/decision-system-v1`; it is fetched and reconciled
-before each normal push. The original manifest SHA256 remains
+The original manifest SHA256 was
 `f507080eb60f214fd4f050e1595d551bff6222b6fef6cad6d6f7b7a98abb0f67`.
 Five alternating fresh-process pairs follow one warmup per backend/workload.
 Complete fixture creation plus public computation is timed; imports, audits and
@@ -528,7 +537,7 @@ C++ and reference each complete fresh Generate → Compare → select → replay
 pause/seek → Save → terminate → cold Open. Comparison, insertion order, selected
 branch, full view/timeline, actions, ledger and source anatomy restore; reopening
 performs no planning. App signature remains valid after execution. The compact
-[current delivery receipt](../artifacts/cpp-acceleration-v1/predicate-batch-acceptance-v6.json)
+[v6 delivery receipt](../artifacts/cpp-acceleration-v1/predicate-batch-acceptance-v6.json)
 identifies actual files and retained logs. The [previous delivery receipt](../artifacts/cpp-acceleration-v1/packaged-delivery-evidence.json)
 retains the prior increment separately. A narrow legacy-CUSA request correction
 omits unsupported duty in legacy mode and retains it in V2. Both warm flows now
@@ -549,7 +558,7 @@ Gym notice pins, local desktop dependency/setup failures and a baseline test tha
 mutated frozen source. All failed receipts remain under ignored output folders;
 no workload, safety threshold or notice guard was relaxed to hide them.
 
-## Reproduction, ownership and next action
+## Reproducing the earlier comparison
 
 Use the project Python 3.12 environment and locked desktop dependencies. In a
 fresh checkout, first recreate the original reference capture (the existing capture
@@ -606,7 +615,7 @@ applied condensed display history despite fullCase=null; its original frozen
 wire already matched the full v5 view/history hashes. The corrected diagnostic
 retains every field and the initial failure. A metadata-finalizer schema-key
 correction also affected only the audit, with no runtime/measurement repeat.
-The [current acceptance packet](../artifacts/cpp-acceleration-v1/predicate-batch-acceptance-v6.json)
+The [v6 acceptance packet](../artifacts/cpp-acceleration-v1/predicate-batch-acceptance-v6.json)
 links the frozen independent review, reviewed owner snapshot and raw commands.
 No delivered-code defect remains; the original 2× gate prevents goal completion.
 
@@ -618,18 +627,10 @@ verifier, `11aaa79c` published acceptance and `a0d2cd05` motion-hook compatibili
 and timed-only profiling, `37e81bad` its acceptance, and `8438a046` guarded
 occupancy lookup, `aae12ac3` its acceptance, `43b4d6aa` the rejected owned-hash ROI
 investigation, `40693c6d` trajectory batching/guard fixes, `ce9e348d` its acceptance
-and `9da0ef8a` measured native predicate batching. Each uses author/committer `shafsthegoat <shafrir.p@gmail.com>` and the
-required `Co-authored-by: skamal23 <sayemkamal12@gmail.com>` trailer.
-
-The preceding independent increments remain in linked historical receipts,
-without pooling samples between versions. The native header is unchanged, while
-v6 changes the C++ source and binary: current numerical/boundary, source/wheel/
-frozen/signed execution and saved-case checks were repeated for those identities.
-All implementation, measurement, packaging and independent-review owners have
-finished; no heavy job remains. Future work needs a new measured seam with enough
-complete-workload return to justify its complexity. The original 2× gate remains
-incomplete. Patient validation is separately unavailable; no external-volume
-recheck or patient download is needed for engineering work.
+and `9da0ef8a` measured native predicate batching. The linked receipts keep samples separate by increment. Version 6
+changed the C++ source and binary, with the native header unchanged. Numerical
+and boundary checks, source, wheel, frozen and signed execution, and saved-case
+checks were repeated for those identities. The 2× gate was still open at v6.
 
 ## Occupancy follow-up at `8438a046`
 
@@ -924,20 +925,14 @@ actual old-v5 cross-build full restore and observed-cache namespace regeneration
 all three profile boundaries and all 100 measured / 18 warmup samples. The
 reviewed owner snapshot precedes final review-pointer annotation, avoiding a
 circular evidence hash. No delivered-code defect remains. See the
-[current acceptance receipt](../artifacts/cpp-acceleration-v1/predicate-batch-acceptance-v6.json);
+[v6 acceptance receipt](../artifacts/cpp-acceleration-v1/predicate-batch-acceptance-v6.json);
 the [feasibility receipt](../artifacts/cpp-acceleration-v1/predicate-batch-feasibility-v6.json)
 retains the bounded experiment, its limitations and prior diagnostics.
 
-Delivery target is `origin/shaf/decision-system-v1`, using a normal fast-forward
-push. Verify local/remote identity with `git rev-parse HEAD` and
-`git ls-remote origin refs/heads/shaf/decision-system-v1`. The final response
-records the verified pushed commit; binaries and bulky raw evidence remain ignored.
-
 ## Residual ROI pass after `87c97490`
 
-The preceding goal turn retained predicate batching with complete independent
-delivery/measurement acceptance and normal push. Its numerical source is
-`9da0ef8a`, accepted at `87c97490`, where this pass started. The fixed 2× planning
+The preceding predicate batching increment used source `9da0ef8a`, accepted
+at `87c97490` after independent delivery and measurement checks. The fixed 2× planning
 gate remains unmet; the preceding accepted result is 1.40702×.
 
 The next bounded pass reuses the exact v6 timed-only profile rather than rerunning
@@ -993,11 +988,9 @@ The predeclared retention protocol uses ten alternating fresh-process planning
 pairs, one warmup per role, positive median and lower 95% paired-bootstrap speedup
 above one, plus five complete simulation/RL pairs with existing exactness,
 regression and memory gates. No repeat extension, target or workload change.
-Latest user steering explicitly permits finishing this approximately 2% trial,
-then limits further optimization to credible savings of at least 0.5 s on the
-complete planning run. Existing residual profiles provide no such additional
-opportunity: the metadata and rotation ceilings precede unavoidable work, while
-occupancy's isolated estimate is only 63 ms. Stop expansion after this increment.
+The cutoff for further work in that study was a saving of at least 0.5 s on the
+complete planning run. Metadata and rotation estimates included unavoidable
+work, and occupancy's isolated estimate was only 63 ms.
 The rejected trial is preserved as `f533cb6d`. Initial focused checks passed 189
 C++ / 188 reference with one intentional native-only skip, and initial independent
 static review passed. Ten
@@ -1037,19 +1030,14 @@ symlink targets and modes match before and after promotion (4,916 distribution /
 3,673 engine / 525 notices entries). All four runtimes pass five variants. The
 restored signed C++ and reference cold Opens reproduce original-v6 full snapshots
 with zero planning; strict signature passes with original CDHash `308f8caf…4a5a`.
-No rebuild or new original/cumulative benchmark is warranted after byte-exact
-numerical rollback; accepted v6 results and 23-stage delivery remain applicable.
-Root owns the final record/push and the independent reviewer audits restoration.
-No additional optimization meets the user's 0.5 s whole-planning cutoff; stop
-expansion after this closeout, leaving 2× unmet.
+The rollback restored the accepted v6 numerical implementation byte for byte.
+The 2× planning target remained unmet.
 
 Final independent rollback/delivery and record audit passes: all installed tree
 bytes/modes/links and 334 source inputs, strict signature, 20 runtime outcomes,
 two exact cold snapshots and all 40 measured / six warmup trial receipts. Its
 frozen review is `ff960aeb…0d12c`; the reviewed owner snapshot precedes only final
-status/review-pointer annotation, avoiding a circular hash. No production defect
-remains. The trial remains rejected, accepted v6 results remain unchanged, and
-further optimization stops at the requested cutoff after a normal verified push.
+status/review-pointer annotation, avoiding a circular hash. The trial was rejected and accepted v6 results remained unchanged.
 
 ## Opt-in acceleration paths (`RESECTIONLAB_ACCEL`), November 26
 

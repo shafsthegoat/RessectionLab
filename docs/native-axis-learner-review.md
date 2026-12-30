@@ -1,10 +1,9 @@
-# RAW learner review of the native axis adapter
+# Historical RAW learner review of the native axis adapter
 
-Reviewed the separately committed adapter `072dd5e` and the existing masked
-REINFORCE learner. This review changes neither implementation. Tiny analytic
-checks exercise integration; no patient training or patient timing is performed.
-The separate public preflight, including its untrained seed-11 policy panel,
-must complete before an experimental training budget is chosen.
+This record describes adapter `072dd5e` and the masked REINFORCE integration
+at that revision. The [current input profiles](native-axis-input-profiles.md)
+and [transition accounting](native-axis-accounting.md) supersede its execution
+instructions. The historical training path is closed.
 
 ## Action representation and identity
 
@@ -34,11 +33,9 @@ never because the primary has low reward.
 
 ## What is learnable, and a concrete alias
 
-The RAW generic learner completes real actor updates on a small dynamic native
-fixture. This establishes callable gradient integration, not improved patient
-planning. FEATURE_UNITS and procedural transfer remain closed to this distinct
-adapter through their exact-class validation; changing those gates requires a
-separate declaration and compatibility review.
+At the reviewed revision, a small dynamic fixture completed actor updates
+using RAW inputs. FEATURE_UNITS and procedural transfer were closed to this
+adapter at that time. The result established no patient planning benefit.
 
 There is a specific representation limit even before patient timing. On the
 7×7×8 analytic fixture, certified fine-tool cuts from entries `(3,3,-.5)` and
@@ -60,47 +57,19 @@ future feature changes must be analyzed separately.
 
 The adapter identity includes its version, native anatomy/tool/access hash,
 provider and rule hashes, ordering/fallback policy, cap, horizon, physical reward,
-partial-contact semantics, feature names and world configuration. The common
-learner binds the actual source, sampler, model and optimization/selection
-partitions on every episode. A focused test rejects a factory that keeps the
-same source but substitutes another proposal cap before any completed update.
-Missing motor/language evidence remains missing, and actual contained native
-removal stays distinct from retained partial contact.
+partial-contact semantics, feature names and world configuration. Missing motor
+or language evidence remains unknown. Contained native removal stays distinct
+from retained partial contact.
 
-**Resumable patient training is not ready.** If cancellation arrives after a
-native commit while its next inventory is being prepared, the adapter raises
-`CommittedTransitionInterrupted` with the actual reward and committed history.
-The unchanged generic learner catches it only as a failure: its transition
-counter is incremented after `step()` returns, and its generic failure receipt
-does not serialize the exception's committed history/reward. This is honest
-failure, but incomplete accounting and no resumable state for that interruption.
-The analytic regression preserves this limitation explicitly. A dedicated
-experimental runner must retain raw committed state and executed-transition
-counts; any resume claim additionally needs a tested continuation contract.
+A cancellation during preparation of the next inventory can arrive after a
+native commit. `CommittedTransitionInterrupted` carries the actual reward
+and history. The old learner counted returned steps only. [Transition
+accounting](native-axis-accounting.md#transition-meaning-and-interruption)
+now reports committed but unreturned work separately.
 
 ## Timing and the next declaration gate
 
-Network inference over at most 27 rows is small, while constructor/reset,
-complete previews, whole-grid integrity scans, clones, next-state inventories
-and metrics reads all incur physical-model work. The cooperative learner checks
-its clock around these operations; it cannot interrupt an atomic preview or
-scan. An initial selection panel can exhaust the allowance before any gradient
-is possible. The prior 30-second fixed-candidate budget must not be inherited.
-
-The public preflight should report initial complete inventory cost, every cut's
-next-inventory cost, complete greedy and untrained policy panels, failed/omitted
-slots, peak memory and cancellation latency. Its reused-instance reset/panel
-timing is not automatically a generic-learner timing: the common learner also
-constructs an integrity-checked clone/factory instance before each episode.
-That cost must be measured separately or the panel estimate labeled accordingly.
-
-Only after the preflight is complete, declare a bounded RAW-only development
-comparison with the same axis model and physical actions for STOP, untrained
-seeded policy, greedy/search and scratch RL. Preserve the complete selection
-panel, source snapshot, every failed attempt, actual transition/update counts,
-setup/clone cost and atomic overshoot. A wall allowance and update/episode cap
-must be based on complete measured operations, with enough explicit allowance
-for initial selection and at least one whole optimization batch; no numeric
-budget is chosen in this review. Keep independent native geometry checks after
-candidate freeze and leave final/stress worlds unopened. No new spatial
-features, input-profile support or population arms are implied by this review.
+Complete previews, whole-grid checks, clones and inventory construction incur
+physical-model costs. The original fixed-candidate time budget cannot predict
+axis performance. See [current engine measurements](rehearsal-performance.md)
+for the branch's real-time work.

@@ -7,8 +7,7 @@ from resectionlab.native_refinement import require_completed_selection_replay
 from resectionlab.selection_contract import has_completed_selection
 
 
-@pytest.fixture
-def selected():
+def completed_selection():
     # A completed initial STOP panel is a valid zero-update negative result.
     report = {"status": "wall_time_budget", "gradient_steps": 0,
         "selected_selection_return": 0., "selected_checkpoint_hash": "initial",
@@ -16,6 +15,11 @@ def selected():
         "replay": {"checkpoint_hash": "initial", "selection_partition_hash": "frozen-worlds"}}
     selection = {"role": "selection", "seeds": [11, 22, 33], "partition_hash": "frozen-worlds"}
     return report, {"partitions": {"selection": selection}}
+
+
+@pytest.fixture
+def selected():
+    return completed_selection()
 
 
 def test_initial_zero_score_is_complete_on_the_actual_prescribed_panel(selected):

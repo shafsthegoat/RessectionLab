@@ -619,7 +619,6 @@ export class ScanVolumeRenderer {
     // Meshes and colours follow the installed tags, which stay an earlier
     // layer set until a newly requested one has been prepared.
     const names=(JSON.parse(pass.key!) as Array<[string]>).map(([name])=>name);
-    const tagged=this.layers.filter(layer=>names.includes(layer.name));
     // Both tag classes take the one vessel colour.
     pass.setLighting({
       vesselColors:[new THREE.Color(CINEMATIC_VESSEL_ALBEDO.artery),new THREE.Color(CINEMATIC_VESSEL_ALBEDO.vein)],

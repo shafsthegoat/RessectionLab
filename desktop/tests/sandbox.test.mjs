@@ -1,10 +1,10 @@
-// The Sandbox mode of Rehearse (src/sandbox.ts): which worlds open, what an exchange waits for, the status line, the
+// The Sandbox mode of Rehearse (src/sandbox.ts): which worlds open, the status line, the
 // retained baseline and, above all, the order of every transition: a hand input always ends before the engine is asked
 // to pause, reset or end, so no instrument stays energised and no steering goal outlives its state.
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
-import {exchangeBlock,isSandboxStart,plainReason,plannedOpeningSite,sandboxEntryWorld,sandboxStartInfo,sandboxWorldOptions,workingPoint,keepEngineFault,matchesResetBaseline,retryAfterEngineExit,sandboxEngineStopped,SandboxLifecycle,sandboxBaselineOf,sandboxHotkey,sandboxStatus,sandboxWorld,withinMs} from '../src/sandbox.ts';
+import {isSandboxStart,plainReason,plannedOpeningSite,sandboxEntryWorld,sandboxStartInfo,sandboxWorldOptions,workingPoint,keepEngineFault,matchesResetBaseline,retryAfterEngineExit,sandboxEngineStopped,SandboxLifecycle,sandboxBaselineOf,sandboxHotkey,sandboxStatus,sandboxWorld,withinMs} from '../src/sandbox.ts';
 
 const world=patch=>sandboxWorld({hasCase:true,viewingPrepared:false,studyBound:false,opening:false,notCached:false,savedPackage:false,...patch});
 
@@ -19,14 +19,6 @@ test('a prepared start opens; every other case says what is missing and offers P
   assert.equal(saved.reason,'saved-package');assert.equal(saved.offersPlan,false);
   assert.match(saved.message,/prepared starts only/);
   assert.equal(world({}).reason,'no-prepared-start');
-});
-
-test('an exchange names what blocks it instead of failing silently',()=>{
-  assert.equal(exchangeBlock({inserted:false,active:false},{grip:false,held:false}),null);
-  assert.match(exchangeBlock({inserted:true,active:false},{grip:false,held:false}),/withdraw it/);
-  assert.match(exchangeBlock({inserted:true,active:true},{grip:false,held:true}),/deactivate it, release the held tissue, withdraw it/);
-  assert.match(exchangeBlock({inserted:false,active:false},{grip:true,held:false}),/release the held tissue/);
-  assert.match(exchangeBlock(undefined,undefined),/unavailable/);
 });
 
 test('hotkeys belong to the Sandbox only when no field owns the key',()=>{

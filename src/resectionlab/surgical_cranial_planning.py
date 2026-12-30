@@ -379,7 +379,7 @@ def install_cranial_comparison(record, comparison, base_scene):
     record.clear(); record.update(staged)
 
 
-def _snapshot_quantities(scene, snapshot, source, history):
+def _snapshot_quantities(scene, snapshot, source):
     """Read saved native geometry, never execute or restore an acted branch."""
     from .surgical_cranial_stages import source_partition_sets
     from .surgical_scene import original_target_memberships
@@ -418,8 +418,9 @@ def _snapshot_quantities(scene, snapshot, source, history):
     # cannot be used as a native engine or grant a stage permission.
     from .surgical_engine import SurgicalEngine
     from .surgical_joint_cranial_exit import joint_exit_complete
+    from .surgical_tools import TOOLS
     view = SimpleNamespace(scene=scene, state=state, actions=snapshot['actions'],
-        _cranial_access=source._cranial_access)
+        _cranial_access=source._cranial_access, tools=TOOLS, _operative=False)
     view.parameters = lambda slot: SurgicalEngine.parameters(view, slot)
     return goal, ledger, joint_exit_complete(view)
 
@@ -477,7 +478,7 @@ def _validate_forest_selection(report, scenes, roots, *, procedure):
             sources[root_id] = SurgicalEngine.restore(scenes[root_id], roots[root_id]['sourceSnapshot'], use_cache=False)
         source = sources[root_id];snapshot = proof['snapshot'];history = proof['nativeHistory']
         view = _bound_endpoint_view(source, snapshot, history)
-        progress, native_ledger, _ = _snapshot_quantities(view.scene, snapshot, source, history)
+        progress, native_ledger, _ = _snapshot_quantities(view.scene, snapshot, source)
         ledger = copy.deepcopy(proof['ledger'])
         _require(all(ledger.get(k) == v for k,v in native_ledger.items()), 'REPORT_CANDIDATE_LEDGER_CHANGED')
         within = _within_native_caps(ledger, len(view.actions), roots[root_id]['planning']['limits'])
@@ -577,7 +578,7 @@ def validate_cranial_report(base_scene, record, report):
                 event['status'] in ('accepted', 'partial'), 'REPORT_HISTORY_CHAIN_CHANGED')
             previous = event['stateAfter']
         _require(previous == snapshot['stateId'], 'REPORT_HISTORY_ENDPOINT_CHANGED')
-        goal, ledger, outside = _snapshot_quantities(scene, snapshot, source, history)
+        goal, ledger, outside = _snapshot_quantities(scene, snapshot, source)
         _require(all(row['goalAssessment'].get(k) == v for k, v in goal.items()) and
             all(row['ledger'].get(k) == v for k, v in ledger.items()), 'REPORT_FULL_TARGET_OR_SOURCE_LEDGER_CHANGED')
         caps = roots[root_id]['planning']['limits']

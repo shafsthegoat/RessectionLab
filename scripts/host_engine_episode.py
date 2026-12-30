@@ -74,16 +74,6 @@ class EngineEpisode:
         self.saved[name] = self.engine.clone()
 
 
-def table_episode(engine, **kwargs):
-    """An EngineEpisode already in the table frame (it is its own table adapter)."""
-    episode = EngineEpisode(engine, **kwargs)
-    return episode
-
-
-def accepted_state_ids(episode):
-    return [row['stateAfter'] for row in episode.rows]
-
-
 def removal(engine):
     """Removed volume by tissue class, from the full (debrief) state."""
     scene = engine.scene

@@ -9,7 +9,7 @@ import {runInNewContext} from 'node:vm';
 import {SessionTrace} from '../electron/sandbox-session-trace.cjs';
 import {sessionAccounting,sessionInputRows,summarizeEpisode} from '../electron/live-episode-session.cjs';
 import {archivedRemoval,operatorInputClocks,stepRemovals} from '../electron/live-session-accounting.cjs';
-import {decodeEpisodeField,decodeEpisodeInputEffects,episodeInstruments,episodeOutcomeText,episodeView,episodeViewFields,episodeWall,EpisodeFieldConsumer,EpisodeGoalSender,EpisodeMaterialWall,EpisodePoseTrack,EpisodeResponseMeter,EpisodeViewFields,goalOfAction,goalOfIntent,pendingGoal} from '../src/surgical-episode.ts';
+import {decodeEpisodeField,decodeEpisodeInputEffects,episodeInstruments,episodeOutcomeText,episodeView,episodeViewFields,episodeWall,EpisodeFieldConsumer,EpisodeGoalSender,EpisodeMaterialWall,EpisodePoseTrack,EpisodeResponseMeter,EpisodeViewFields,goalOfAction,goalOfIntent} from '../src/surgical-episode.ts';
 import {EpisodeRun} from '../src/surgical-episode-run.ts';
 import {engineWalls} from '../src/viewer/nativeWallRecord.ts';
 
@@ -102,13 +102,11 @@ test('goals go out once per display frame per changed hand', () => {
   assert.equal(cancel.command,'cancelGoal');
   assert.deepEqual(sender.sent.map(s=>[s.seq,s.command]),[[1,'setGoal'],[2,'setGoal'],[3,'episodeAck'],[4,'cancelGoal']]);
   assert.equal(sender.ack(8).seq,5);
-  // A refused command is not numbered.
   assert.equal(sender.frame({}).length,0);
-  assert.equal(pendingGoal(sender,'right',5,new Set()),null);           // cancelled
-  sender.frame({right:move(3)});
-  assert.deepEqual(pendingGoal(sender,'right',5,new Set()),{goal:move(3),seq:6,consumed:false});
-  assert.equal(pendingGoal(sender,'right',6,new Set()).consumed,true);
-  assert.equal(pendingGoal(sender,'right',6,new Set([6])),null);       // the engine ended it
+  assert.equal(sender.lastGoal('right'),null); // cancelled
+  const [next]=sender.frame({right:move(3)});
+  assert.equal(sender.lastGoal('right'),next);
+  assert.equal(next.seq,6);
 });
 
 test('the tool is drawn at the engine pose; interpolation is labelled and never passes the newest pose', () => {
@@ -520,7 +518,7 @@ test('a run: goals and acknowledgements to the mailbox, views from applied field
   listeners.event({id:'episode-t',event:'live',live:{kind:'goal',revision:2,slot:'right',goal:'hold',status:'done',outcomeClass:'refused-other',setSeq:1,inputSeq:1}});
   assert.equal(command.seq,1);
   assert.equal(episodeOutcomeText(goals[0]),'No purchase. Refused.');
-  assert.equal(run.ended.has(1),true);
+  assert.equal(goals[0].setSeq,command.seq);
   run.stop('Leave.');
   const summary=await done;
   assert.equal(summary.stateId,'s1');

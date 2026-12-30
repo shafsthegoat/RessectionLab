@@ -1,20 +1,15 @@
-# Explicit input-profile compatibility for axis scratch training
+# Native axis input profiles
 
-This is a tested integration prerequisite, not a public-case experiment or a
-claim that fixed units improve planning. The existing masked REINFORCE learner
-can use the registered RAW or FEATURE_UNITS actor transform with the exact
-`AxisColumnNativeSimulator`, including its exact accounting wrapper. Other
-subclasses and lookalike wrappers do not gain FEATURE_UNITS compatibility.
-The existing fixed-native, procedural-transfer, population and PPO interfaces
-are unchanged. The axis branch permits fresh scratch training only; it does not
-authorize transfer or resume after interrupted native commits.
+The masked actor can inspect registered RAW and FEATURE_UNITS observations
+from the exact `AxisColumnNativeSimulator` and its accounting wrapper. The
+[legacy training and checkpoint entry points](artifact-reproducibility.md#retired-training-entry-points)
+remain closed, including resume and transfer.
 
 `AxisTrainingAccounting(..., input_profile="FEATURE_UNITS")` declares the
-profile before any factory or optimizer exists. `train_axis_policy` uses that
-declaration; its default remains RAW. A common-learner call requesting a
-different profile fails before Adam. The declaration is checked against the
-immutable registry, so resealing a different divisor list does not authorize it.
-Checkpoints retain the existing profile-aware load and buffer checks.
+profile before creating a simulator. RAW is the default. The validator
+compares the declared profile against the immutable registry. The separate
+`checkpoint_input_profile` check verifies metadata and divisor buffers in a
+supplied record. A matching profile conveys no permission to load weights.
 
 ## Observation and policy identities
 
@@ -50,19 +45,12 @@ chosen current action ID to the transition. It adds no inference or random draw.
 Forced STOP records without a forward retain null policy arrays. One profile
 cannot be silently logged as another.
 
-## Verification scope and next gate
+## Verification scope
 
-Focused checks use only a 7×7×8 synthetic fixture. They cover paired initial
-trainable tensors with distinct behavioral hashes, unchanged critic outputs,
-variable action counts, row permutations and masked padding, stale-ID rejection,
-identical prescribed physical transitions under both profiles, before-optimizer
-profile/transfer rejection, and one actual update per profile with same-forward
-decision receipts. These updates establish callable integration, not a learning
-benefit. Independent review and root-owned integrated regression remain separate
-gates before any new public execution declaration.
-
-The separately proposed one-update paired public comparison is not executed or
-authorized by this code. Its full initial and updated selection costs, cold
-setup, accounting and independent validation still require explicit budgets
-and a frozen source. Scaling preserves exact feature aliases and does not make
-the six-field critic or action representation Markov complete.
+[Profile tests](../tests/test_native_axis_input_profiles.py) and [independent
+checks](../tests/test_native_axis_input_profiles_review.py) use generated
+fixtures. They compare paired initial tensors, actor and critic inputs, masks,
+row order, variable inventories and identical physical transitions. They reject
+stale action IDs, mismatched profiles, resealed divisors and unauthorized
+wrappers. Scaling preserves exact feature aliases and does not establish a
+learning benefit or make the observation Markov complete.

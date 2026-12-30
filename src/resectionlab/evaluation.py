@@ -592,24 +592,6 @@ def independent_check_motion(tool: Any, start: Any, end: Any, scene: Any,
     return IndependentGeometryResult(True, unknowns=tuple(sorted(endpoint_unknowns)))
 
 
-def independent_check_route(candidate: Any, scene: Any) -> IndependentGeometryResult:
-    """Check a search route without reusing its stored planning certificate."""
-    from types import SimpleNamespace
-
-    entry = np.asarray(candidate.entry_mm, float)
-    target = np.asarray(candidate.target_mm, float)
-    direction = target - entry
-    norm = float(np.linalg.norm(direction))
-    if norm <= 1e-10:
-        return IndependentGeometryResult(False, ("zero_length_route",))
-    axis = direction / norm
-    start = SimpleNamespace(tip_mm=entry, axis_unit=axis)
-    end = SimpleNamespace(tip_mm=target, axis_unit=axis)
-    checked = independent_check_motion(candidate.tool, start, end, scene, candidate.window)
-    return IndependentGeometryResult(checked.feasible, checked.failures, checked.collision_position_mm,
-                                     unknowns=tuple(sorted(set(checked.unknowns) | set(candidate.unknowns))))
-
-
 def independent_check_sequence(factory: Callable[[], Any], actions: Sequence[str], *,
                                 seed: int = 0,
                                 cancelled: Callable[[], bool] | None = None) -> IndependentGeometryResult:

@@ -114,7 +114,6 @@ LIMITS = (
     'Tumour ooze is a per-area rate with exponential decay; brain parenchyma does not ooze.',
 )
 OOZE_FIELDS = ('faceBits', 'activeAreaMm2', 'outletCell', 'stoppedBy', 'doseActivationSeconds', 'lossMm3')
-STOPPED = {0: None, 1: 'bipolar', 2: 'haemostatic-dressing', 3: 'tamponade'}
 _DIRECTIONS = tuple((axis, sign) for axis in range(3) for sign in (-1, 1))
 _index_cache = OrderedDict()
 _calibre_cache = OrderedDict()

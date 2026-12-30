@@ -9,7 +9,7 @@ import json
 from pathlib import Path
 import time
 import numpy as np
-from resectionlab.patient_anatomy import PatientImagingCollection, digest
+from resectionlab.patient_anatomy import PatientImagingCollection
 from resectionlab.anatomy_alignment import ensure_alignment, load_grid, probe_points, displacement
 from resectionlab.anatomy_intracranial import intracranial_vessels
 from resectionlab.anatomy_workspace import read_view, save_view

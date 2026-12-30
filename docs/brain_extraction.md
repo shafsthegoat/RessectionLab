@@ -1,7 +1,16 @@
-# Estimated native brain extraction
+# Historical brain extraction measurements
 
-This research slice runs a pinned public model on the full-head BTC PAT28 T1 and
-preserves its native voxel grid. Every output remains `brain_reviewed=false` and
+The [source policy](../src/resectionlab/data_policy.py) blocks the original
+SynthStrip runner, asset acquisition and new imports from this experiment.
+Saved structural proposals remain available for inspection. See the
+[portable bundle checks](../tests/test_structural_evidence_io.py) for the
+distinction between reviewing a proposal and selecting working support.
+Check [native-grid validation](../src/resectionlab/brain_extraction.py) and the
+model exclusion with `.venv/bin/python -m pytest -q tests/test_brain_extraction.py tests/test_structural_evidence_adversarial.py`.
+The checks use generated arrays and need no model download.
+
+The PAT28 experiment used a pinned public model on a full-head BTC T1 and
+preserved its native voxel grid. Every output remains `brain_reviewed=false` and
 `cortical_access_permitted=false`. A brain-extraction envelope does not identify
 the pial surface, individual cerebral structures, safe cortical entry, or a
 clinical injury probability. Source annotation overlap measures inclusion of that
@@ -16,7 +25,7 @@ review records reviewer identity, timestamp, decision, scope and evidence hash.
 A corrected mask is a new version requiring a new review. Even an accepted
 whole-brain-envelope review does not identify cortex or grant cortical access.
 The [independent review contract](brain-extraction-independent-review.md) describes
-the tested import/save/reopen workflow.
+the original import and the continuing review requirements.
 
 ## Model and rights
 
@@ -65,7 +74,7 @@ downloaded version-1 main or no-CSF checkpoint. Exact released-checkpoint subjec
 membership and subsequent training changes remain unverified. PAT28 is therefore
 a development/QC case, not a certified held-out test of this pretrained model.
 
-## Reproduction and measured limitations
+## Historical setup and measured limitations
 
 `resectionlab.brain_extraction` bounds each child process by elapsed time and
 sampled resident memory, records failure, and refuses to reuse pre-existing
@@ -99,22 +108,10 @@ inherits the project's Torch 2.14.1, Surfa 0.6.3, SciPy 1.18.1, and NiBabel 5.4.
 The extra NumPy wheel is about 5.1 MB. Runtime versions are recorded alongside
 every inference. This compatibility profile is explicit, not an upstream patch.
 
-Create an isolated interpreter, install `numpy==2.2.6`, and add the project's
-site-packages directory through a `.pth` file after the isolated site-packages.
-Pass that interpreter using `--inference-python`. The project environment needs
-`surfa==0.6.3` (and its `xxhash` dependency), in addition to its existing Torch,
-NiBabel, NumPy, SciPy, and scikit-image dependencies.
-
-```sh
-.venv/bin/python -m resectionlab.brain_extraction \
-  --t1 data/diffusion_source/ds001226-v5.0.1/sub-PAT28/ses-preop/anat/sub-PAT28_ses-preop_T1w.nii.gz \
-  --tumor-fractional data/diffusion_source/ds001226-v5.0.1/derivatives/tumor_masks/sub-PAT28/anat/sub-PAT28_space_T1_label-tumor.nii \
-  --cache data/models/synthstrip-v1 --output artifacts/brain-extraction/PAT28-mps-v4 \
-  --inference-python .tools/synthstrip-runtime/bin/python --compare-main-model --device mps
-```
-
-Use `--allow-model-download` once to acquire the pinned public assets. No patient
-image is uploaded. Source inputs are never rewritten.
+The archived inference environment isolated `numpy==2.2.6` and used
+`surfa==0.6.3` alongside the project's Torch, NiBabel, NumPy and SciPy
+dependencies. The old command and setup are recorded at
+`632a42e2:docs/brain_extraction.md`.
 
 The comparator uses positive-intensity Otsu thresholding, a physical 2.5-mm
 opening, the largest component, hole filling, and a 1-mm erosion. It is an erosive

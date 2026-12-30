@@ -3,7 +3,10 @@
 Repository upkeep follows the [maintenance policy](../CONTRIBUTING.md): keep current-use material,
 retire obsolete code/docs/artifacts, and archive useful history outside the tracked tree.
 
-RessectionLab is a local research app. This guide follows the current Electron interface; [project status](retired-docs-20261126.md) and the [packaging records](electron-packaging.md) identify which app snapshots have been tested. A modeled geometry check does not establish clinical suitability.
+RessectionLab is a local research app. This guide follows the current Electron interface.
+[Current status](current-status.md) identifies the working paths and
+[packaging records](electron-packaging.md) identify tested app snapshots.
+A modeled geometry check does not establish clinical suitability.
 
 ## Open and inspect a study
 
@@ -144,10 +147,20 @@ The [local storage ledger](local-storage-ledger.md) locates the frozen sources, 
 
 ### Sandbox: open a prepared patient and operate
 
-**Sandbox**, directly under **Rehearse** in the rail, is Rehearse without the procedure. It opens the case's prepared start (**Prepared exposure · assumed before rehearsal**), starts the persistent episode by itself with no goal, and lets you steer a tool. The simulated clock runs and physics evolves while you do nothing. There is no script, score, recording or timeline. The mode needs a prepared start, either an open case marked `prepared_exposure_assumed` or a patient study with a cached prepared start. Without one, the Sandbox says what is missing and, for a study, offers **Open Plan** for its **Prepare for rehearsal**. A saved practice package is not a prepared start; open it in Rehearse.
+**Sandbox** opens a prepared case for free operation. Both hands are available immediately, and the simulation keeps
+running while the tools are idle. You can start with an **Intact head** (`intact_opening_planned`) or a
+**Prepared exposure** (`prepared_exposure_assumed`). For a study without a cached start, choose **Open Plan** and
+then **Prepare for rehearsal**. Open saved practice packages in **Rehearse**.
 
-- **World** (December 13). A start is either the **Prepared exposure (assumed)** or the **Intact head** (`integrated_rehearsal.stage = intact_opening_planned`: scalp, bone and dura in place, the opening authored by rule and not performed; see the *Intact start (December 13)* paragraph further down). Both are Sandbox starts everywhere: the ordinary launch, the Rehearse and Sandbox routes, `--sandbox`, Reset and the engine-restart recovery treat them alike. When the open start has a sibling for the same patient and plan (a folder beside its own with a `prepared-start.json` receipt of the same configuration digest and the same patient prefix; the main process reads only that parent folder), the panel shows a compact **World** switch, *Intact head* / *Prepared exposure (assumed)*. Choosing the other world asks once (*Switch world · this Sandbox session is discarded*), ends the session through the lifecycle owner, loads the sibling through the same load as a reopen and starts its idle episode; if the load fails the world in hand is opened again and the panel says so. Choosing **Sandbox** in the rail with no session opens the Intact head when the case has one beside it, else the field in hand. `--sandbox` keeps the case it was given. With no sibling no switch is shown. An intact start shows its own label (*Intact head · opening planned, not performed · 0 opening actions*) under the switch and in the exposure header, and one line of what is planned and not done; layers the source does not show stay UNKNOWN. The first view of the intact world is the existing **External scalp overview** (the head, the planned incision and both parked instruments), and **F** with no pointer, tip or other hand goes to the planned opening on the scalp (the plan's pilot site, projected onto the displayed surface). An opening tool that stops says why in a sentence on the hand's card (*The scalp incision is not complete here*, *The skull is still covered by scalp*, *This flap is still attached*).
-- **Tissue labels: Unassisted or Assisted** (December 27). *Field and anatomy display* has one choice, and every Sandbox opens **Unassisted**. Nothing in the window then comes from a tumour label or from which parenchymal label a cell carries: cut tissue, held pieces and free pieces are coloured from the brightness of the registered scan, the slices show the scan alone, a removal gives its volume, contacts and refusals say *brain*, and the pointer gives a position. The Sandbox does not read the authored opening plan in Unassisted. F without a pointer on the field goes only to where a tool has already worked. With both tools still outside, the card asks you to point. Alt (Option) leaves movement free, as it does off a marked line in Assisted. Bone, dura, scalp, vessels, instruments, loose pieces and liquid keep their names. **Assisted** is the labelled display with its tints, outlines, legend, layers and planned opening. The choice changes the display, F's unpointed targets and nothing in the engine, whose stream and recordings carry the labels in both. The page keeps the history of the choice in `window.__rlFieldDisplay`; a hidden run can open Assisted by setting `localStorage['rl.sandboxFieldDisplay']='assisted'` before the page loads ([rules](../desktop/src/field-display.ts), [tests](../desktop/tests/field-display.test.mjs)).
+- **Switching worlds.** The **World** switch appears when the case has both an intact head and a prepared
+  exposure. The app checks sibling folders for a `prepared-start.json` with the same configuration digest and patient
+  prefix. Choosing the other world asks you to confirm that the session will be discarded. If loading fails,
+  the app reopens the previous world and reports the failure. From the rail, **Sandbox** opens the intact head
+  when available. The `--sandbox` flag opens the start you specify.
+- **Opening the intact head.** The **External scalp overview** frames the whole head in Unassisted.
+  Assisted also shows the planned incision and marks it as unperformed. When a tool stops, the hand’s card
+  explains why. For example, it may say *This flap is still attached*.
+- **Tissue labels: Unassisted or Assisted** (December 27). *Field and anatomy display* has one choice, and the interactive Sandbox defaults to **Unassisted**. Nothing in the window then comes from a tumour label or from which parenchymal label a cell carries: cut tissue, held pieces and free pieces are coloured from the brightness of the registered scan, the slices show the scan alone, a removal gives its volume, contacts and refusals say *brain*, and the pointer gives a position. The Sandbox does not read the authored opening plan in Unassisted. F without a pointer on the field goes only to where a tool has already worked. With both tools still outside, the card asks you to point. Alt (Option) leaves movement free, as it does off a marked line in Assisted. Bone, dura, scalp, vessels, instruments, loose pieces and liquid keep their names. **Assisted** is the labelled display with its tints, outlines, legend, layers and planned opening. The choice changes the display, F's unpointed targets and nothing in the engine, whose stream and recordings carry the labels in both. The page records changes in `window.__rlFieldDisplay`. In `verify-live-practice.cjs`, use `--field-display unassisted|assisted` to override the default. The live operator defaults to Unassisted and the scripted checks default to Assisted ([rules](../desktop/src/field-display.ts), [tests](../desktop/tests/field-display.test.mjs)).
 - **What was done is drawn** (December 13). The episode stream carries the exposure bodies (`operativeExposureV1`, [item 7](episode-stream-contract.md#7-derived-and-direct-view-fields)), and the displayed view takes them like every other field: a scalpel stroke opens the scalp along the cut part of the planned line (the engine's cut seam edges, the existing incision drawing), a held or folding flap is drawn at its current pose, kerf and burr removal appear in the bone. The hand card's *N of M mm cut* and *Holding the dural flap* read the same field, with no polling.
 - **Status.** The line under the title names the actual **C++ engine** or **Python engine** once the start is confirmed, shows Running or Paused, the Sandbox clock and, when it is true, *slower than real time*. The engine confirms a pause before the line shows it. What a hand just did is on the hand's own card.
 - **Clock.** The clock is the simulated time since the prepared start. It is the engine's cumulative clock minus its value at the start, so it keeps counting across a pause, a visit to another tab and a restarted episode, and only **Reset** returns it to zero. The time chip at the bottom right of the 3D view shows the same running seconds as minutes and seconds, renewed with the status line even when the displayed anatomy has not changed.
@@ -158,7 +171,7 @@ The [local storage ledger](local-storage-ledger.md) locates the frozen sources, 
 - **Hands and the tool tray.** The two hand cards sit in the pinned band under Pause and Reset, so a hand's name is never scrolled away (at 1050 × 720 too). A card is its name and tool, one line of state (*Inserted · inactive*; *Inserted · active* while Space or Enter applies the tool or an activation is latched) with **Withdraw** and **Bring** beside it, and below them what it holds (*Holding tissue*, *Holding the dural flap*; said as soon as the engine has the hold, also when nothing moves), the progress or the reason a change stopped, its last effect, the depth line of the selected hand (below), the working space there once asked for (walk-through below) and, on the selected card, any new overload in the whole field. *New simulated overload* means the model recorded pressure or tensile strain above its limit in another cell (injury cause 256). It can appear during ordinary pressing or removal. The count alone cannot identify the responsible instrument or the site of contact, or tell you whether material was also removed. Each card scrolls independently under its hand name. Choosing a view preset or clicking a hand brings the tray back into view. The two-column tray stays in the same place as the cards change. **Tab** takes the other hand (from the field or the pad; a focused button keeps Tab for ordinary navigation); what the first hand holds down stays with it. The selected hand's tray shows the whole catalogue at 1050 × 720 and 1440 × 900. The line below each name says what the tool does. Dressing forceps place a dressing. One click changes the tool: a tool that is on is switched off, an inserted hand is withdrawn (*Withdrawing…*), the instrument is exchanged (*Exchanging…*) and the new tool is brought to the stand-off where the old one was working (*Moving out of the way…*, *Bringing it to the working point…*). **[** and **]** step through the tray. With both hands outside and no previous working point in Unassisted, a selection simply exchanges the instrument. Choosing another tool during Bring cancels that trip. The hand withdraws if needed and exchanges tools. Point and press F to bring the new tool in. The tray is off while paused and while the selected hand switches off, withdraws or exchanges its instrument. The other hand can still work.
 - **Let go** (native Sandbox). Click **Let go** on either hand card, or press **L** for the selected hand in Operate mode. Stop first to drop the tool, or keep steering as you press **L** to throw it. The last actual motion sets how it leaves your hand. Pick another tool from the tray. The released instrument remains in the world until Reset. By default the released tool collides with retained anatomy but does not press or deform soft tissue. The status shows this limit. The [experimental two-way laws](simulator-qualification/03-qualification-status-q1.md#released-instruments-and-coupled-impact-p3b) can become unstable or run slowly.
 - **Pick up a released tool.** Approach a thin shaft obliquely with open forceps. Tilt with Shift and the arrows, roll with Q or E and centre the shaft between the jaws. Check the shaft again if the approach moved it. Press G to close. Once the jaws grip, steering keeps them closed until G releases the hold. A completed stroke alone does not confirm a grip. A shaft wider than the opening will not fit.
-- **Bring to the working point** (**F**, or **Bring** on a hand card). The selected hand's tool goes to a stand-off 4 mm short of the working point along an approach the engine admits. The working point is, in order: the displayed operative surface under the pointer when it is over the 3D field (the viewer's own picking, read-only), the hand's last accepted tip in the field, the other hand's tip, and, in Assisted only, the prepared start's site (the right hand's pose at the baseline). A working point taken from another instrument's tip (the other hand, the prepared site) is shifted 12 mm toward the hand's own side so two tools do not meet at one point, and every tip-based working point is replaced by the displayed surface ahead of it along the shaft (the stand-off is 4 mm clear of the tissue, not of the tip, so bringing again or changing tools again does not back off further). **The approach keeps the field visible.** The hand's own approach (the pose it had when it was last in the field; for a hand that never was, the prepared axis leaning 20° toward its own side) is kept when seen from the operative camera its handle and proximal shaft stay out of the centre of the field. The rule (`sandbox.ts clearanceRule`): the instrument behind the tip is sampled every 5 mm from 35 mm to 190 mm (the distal 35 mm is the working part and may cross the centre); each sample is a disc in the image, of the half-width of the shaft (2.5 mm, to 80 mm) or the handle (9 mm, beyond), at its own depth, so a near handle is large, and a sample behind the camera is not drawn; the centre is a disc of 20 % of the pane height around the working point's image. If the own approach crosses it, the candidates are cones of 10° to 50° about the prepared axis at every 30° of azimuth, those that clear first (nearest the own approach first, the hand's own side of the image preferred, none within 20° of the other hand's shaft), then the rest by how much of the centre they leave free. The engine admits or refuses each sweep: the first of at most four approaches (the best ranked three and always the own approach last) that it admits is taken, a refused one is drawn back out and not tried again near the same point, and when the approach taken does not keep the centre clear the card says *No approach the engine admits keeps the centre of the field clear; this one leaves the most of it free.* Every instrument is drawn solid: one that stands between the eye and the selected hand's working point hides it, as it would under the microscope.
+- **Bring to the working point** (**F**, or **Bring** on a hand card). The selected hand's tool goes to a stand-off 4 mm short of the working point along an approach the engine admits. Pointing at the 3D field asks about the displayed surface under the pointer. With the pointer off the field, Assisted can use a planned start for an opening tool (see **Aiming from the controls in Assisted** below). Otherwise Bring tries this hand’s last tip, then the other inserted hand’s tip. Only Assisted can fall back to the planned opening or the prepared site. Forceps and flap holders never aim at a preselected grip. A working point taken from another instrument's tip (the other hand, the prepared site) is shifted 12 mm toward the hand's own side so two tools do not meet at one point, and every tip-based working point is replaced by the displayed surface ahead of it along the shaft (the stand-off is 4 mm clear of the tissue, not of the tip, so bringing again or changing tools again does not back off further). **The approach keeps the field visible.** The hand's own approach (the pose it had when it was last in the field; for a hand that never was, the prepared axis leaning 20° toward its own side) is kept when seen from the operative camera its handle and proximal shaft stay out of the centre of the field. The rule (`sandbox.ts clearanceRule`): the instrument behind the tip is sampled every 5 mm from 35 mm to 190 mm (the distal 35 mm is the working part and may cross the centre); each sample is a disc in the image, of the half-width of the shaft (2.5 mm, to 80 mm) or the handle (9 mm, beyond), at its own depth, so a near handle is large, and a sample behind the camera is not drawn; the centre is a disc of 20 % of the pane height around the working point's image. If the own approach crosses it, the candidates are cones of 10° to 50° about the prepared axis at every 30° of azimuth, those that clear first (nearest the own approach first, the hand's own side of the image preferred, none within 20° of the other hand's shaft), then the rest by how much of the centre they leave free. The engine admits or refuses each sweep: the first of at most four approaches (the best ranked three and always the own approach last) that it admits is taken, a refused one is drawn back out and not tried again near the same point, and when the approach taken does not keep the centre clear the card says *No approach the engine admits keeps the centre of the field clear; this one leaves the most of it free.* Every instrument is drawn solid: one that stands between the eye and the selected hand's working point hides it, as it would under the microscope.
 
 If **Bring** stops at the force limit, the hand card gives the remaining distance and names the contact reported at the stop when available. Another instrument in the field is only suggested as a possible obstruction when the contact is unknown.
 
@@ -501,7 +514,7 @@ and was not widened by authoring. Aiming the blade from `incisionLine` is the de
 - **Native Sandbox.** The operator chooses the stroke and roll even when the scalpel touches the planned incision.
   The arrow keys and W/S send held velocities. The plan leaves dragging, the wheel and Q/E unchanged.
   The card can still report proximity to the line.
-- **On the line** (Python-engine sessions only). In the native Sandbox the line is a mark: the card still says whether the tip is on it, but the keys, drag and wheel move and turn the scalpel exactly as anywhere else (December 26: no steering the operator did not give). On the Python engine, while the scalpel's tip is within 4 mm of the line (measured across the axis) and no more than 8 mm above the skin, steering follows the
+- **On the line** (Python-engine sessions only). While the scalpel's tip is within 4 mm of the line (measured across the axis) and no more than 8 mm above the skin, steering follows the
   line: a drag or the arrow keys move the tip along it (the request is projected onto the line, so it stays inside the ±0.5 mm corridor and a drag across the
   line does not slide it), W/S or the wheel set the depth along the axis (the hand's own depth: a drag across a tilted image plane does not change it) up to
   the published tip depth at that point and never beyond `depthRangeMm`, and the blade's flat turns to the local tangent (at 8°/s) while the tip is at least
@@ -1015,7 +1028,10 @@ learning and the RAW-only axis pilot are not included in this app. See the
 
 ## Open and inspect the source
 
-Choose **Open case** (⌘O) for a saved `.ressectionlab` workspace. **Import MRI** first asks for a structural NIfTI image, then a tumor segmentation; cancel the second chooser to open MRI only. **Open generated episode** provides a labeled software example for learning the controls.
+Use **Open** (⌘O) for a saved `.ressectionlab` workspace. **Add data**
+opens the scan workspace for the active study. With no study open, enter a
+patient ID and timepoint, then choose **Create study…**. For a software
+example, use [Research → Episode](#execute-a-generated-sequential-episode).
 
 The imaging workspace can attach additional 3D scalar NIfTI images, optionally
 with aligned source-provided or estimated annotations. Select a modality and use
@@ -1046,13 +1062,16 @@ Route category and A/B controls appear after candidate routes exist. Before sear
 | Source annotations | Target checkboxes and opacity | Supplied or explicitly threshold-derived labels; not a predicted removal. |
 | Brain-envelope estimate | **View on MRI** under Structural proposals | A separate lavender contour. **Inspect annotation outside (…)** moves to an actual annotation cell outside the estimate; the count is not segmentation accuracy. |
 | Population prior | Choose one map under **Population priors** | Registered population evidence awaiting alignment review; not patient-specific function and not used in route scoring. |
-| Modeled removal | **Inspect selection replay** after an accepted simulation check | The declared simulated effect and residual annotations; the original MRI and source labels are preserved. |
+| Modeled removal | Open **Episode** and select **Show this episode** for a generated run | The current frame shows a simulated effect. The source image and annotations stay unchanged. |
 
-**Hide estimate**, **Return to source view**, or the banner's **Source view** clears an inspection layer. Changing cases or entering removal replay also clears estimates and priors.
+**Hide estimate**, **Return to source view**, or the banner's **Source view** clears an inspection layer. Opening another case or showing an episode also clears estimates and priors.
 
 The seven stored priors distinguish motor, phonology, semantics, and speech arrest/articulation. Functional maps show unitless atlas concordance; structural maps show released-mask membership, not patient tracts. At the cursor, covered zero still means patient function is unknown. Hatching and an unavailable-sample message indicate missing atlas or interpolation support. Language dominance remains unknown.
 
-**Inspect evidence → Add brain-envelope proposal** imports the original extraction MRI, predicted mask and recorded report. Cancelling any chooser leaves the case unchanged. Viewing or importing an estimate does not accept it as working anatomy or certify cortical access; there is no acceptance shortcut in this interface.
+Open **Inspect evidence** to review the sources attached to the case. Saved
+brain-envelope estimates remain available under **Structural proposals**. Viewing
+a proposal leaves working anatomy unchanged and grants no cortical access.
+The [historical extraction import](brain_extraction.md) is closed.
 
 ## Compare complete-tool routes
 
@@ -1064,22 +1083,27 @@ Switch between **Retained alternatives**, **Dominated alternatives**, and **Reje
 
 ## Refine the selected route
 
-Choose a feasible route **A**, open **Refine**, and select **Check modeled cutting**. A route can pass static inspection yet have no legal initial cutting action. In that case training stays disabled and the reason remains visible.
+In **Research**, choose a feasible route **A**, open **Refine**, and select
+**Check modeled cutting**. The check uses the selected entry, target, access
+window and instrument. A route can pass static inspection and still have no
+legal initial cutting action. The result explains what blocked it.
 
 **Need another research geometry? → Generate additional research routes** adds alternatives with different hypothetical access windows, routes and instruments. Return to **Routes** to select one, then check it again.
 
-The historical **Learning budget**, **Seed**, and **Freeze assumptions & train**
-flow is currently guarded off at the patient-training bridge. Earlier snapshots
-performed fixed-world prototype updates, but those historical checks do not enable
-patient learning in this build.
+This check leaves the case unchanged. **Local run history** lists earlier
+runs for the case. A recorded selection can appear here even though the
+[checkpoint loader is closed](artifact-reproducibility.md#retired-training-entry-points).
+Use **Rehearse** for recorded practice sessions.
 
 ## Execute a generated sequential episode
 
-Choose **Open generated episode**, select **Scripted** or **SEARCH**, and choose
-**Execute generated episode**. This opens a generated source case, not a simulation
-derived from the previously displayed patient. The scripted sequence demonstrates
-aspiration and non-removing probe contact; SEARCH chooses its own actions under
-the same modeled task.
+In **Research → Episode**, choose **Scripted interaction sequence** or
+**Existing bounded search** and click **Execute generated episode**.
+With no case loaded, **Open generated episode** opens the same controls.
+Execution loads a separate generated case. The scripted sequence demonstrates
+aspiration and non-removing probe contact. SEARCH chooses its own actions
+under the same modeled task. If the new case opens in **Anatomy**, return
+to **Research → Episode** to see the timeline.
 
 Use the action timeline, **Previous frame**, **Next frame** and replay slider to
 inspect recorded insertion and withdrawal poses, full-tool geometry and changing
@@ -1098,14 +1122,12 @@ were not planning inputs. Contact does not establish vessel removal or injury.
 This evaluation is transient: a new or reopened episode clears it, and Save does
 not persist it. See the [integrated checks](../artifacts/integrated-episode-vascular-v1/RESULT.md).
 
-## Replay, save and resume
+## Save a case or cancel an operation
 
-If the independent check accepts the sequence, use **Inspect selection replay**. The timeline and volumes describe the last checked step. While another step loads, the pending message identifies both the requested step and the still-displayed step. STOP with zero removal is a valid recorded result. **Return to source annotations** or **Source view** restores the source display.
+**Save** (⌘S) writes the case and view settings locally. After restarting the
+app, rerun search if the sidecar cannot revalidate saved routes. Generated
+episodes keep their recorded frames. Historical training runs remain separate
+from the case bundle in [Local run history](#refine-the-selected-route).
 
-**Save** (⌘S) writes the case and view settings locally. After an app restart, saved routes may require a fresh search; their presence in a file is not renewed validation. **Export checked candidate** writes a JSON research record after the replay checks; it does not export a clinically approved plan.
-
-Use **Cancel** in the bottom operation bar to stop a running operation, and wait
-for acknowledgement before quitting. Historical training checkpoints remain in
-local run storage, separately from the case bundle. The retained resume controls
-do not bypass the current patient-training guard. Any saved replay requires its
-matching source and completed checks; incompatible or altered records can be withheld.
+Use **Cancel** in the bottom operation bar to stop a running operation and wait
+for acknowledgement before quitting.

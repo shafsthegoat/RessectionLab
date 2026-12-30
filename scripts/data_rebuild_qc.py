@@ -7,7 +7,6 @@ import argparse
 import hashlib
 from io import BytesIO
 import json
-from pathlib import Path
 import time
 from zipfile import ZipFile
 

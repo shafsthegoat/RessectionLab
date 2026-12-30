@@ -3,7 +3,7 @@ import {openingTarget,parseIncisionLine,targetBringPlan} from './sandbox-line.ts
 import type {OpeningPlan} from './sandbox-line.ts';
 import {inputBehind} from './sandbox.ts';
 import {unassisted,unassistedContacts,unassistedNames,unassistedWords} from './field-display.ts';
-import {strokeCard,answersAppliedTool,arrivalText,contactAskNeeded,spaceOffered,restedMs,contactList,contactText,stoppedOnWords,estimatedWords,regionWords,workingSpaceText,measuringText,notMeasuredText,forgetWorking,markPointed,siteFailure,bringLimits,bringWithApproaches,siteOutcome,siteQuestion,changeTool,effectNote,goalNote,HandJaws,HandNotes,heldWhat,holdEndText,keepEngineFault,matchesResetBaseline,restContactNote,overloadCells,overloadNotice,handOverload,handRotaryInjury,planBring,plainReason,plannedOpeningSite,workingPoint,sandboxAutoStart,sandboxBaselineOf,sandboxEngineStopped,SandboxLifecycle,sandboxWaits,SessionClock,sandboxStatus,shaftAxis,toolMoved,withinMs} from './sandbox.ts';
+import {strokeCard,answersAppliedTool,arrivalText,contactAskNeeded,spaceOffered,restedMs,contactList,contactText,stoppedOnWords,estimatedWords,regionWords,workingSpaceText,measuringText,notMeasuredText,forgetWorking,markPointed,siteFailure,bringLimits,bringWithApproaches,siteOutcome,siteQuestion,changeTool,effectNote,goalNote,HandJaws,HandNotes,heldWhat,holdEndText,keepEngineFault,matchesResetBaseline,restContactNote,overloadCells,overloadNotice,handOverload,handRotaryInjury,planBring,plannedOpeningSite,workingPoint,sandboxAutoStart,sandboxBaselineOf,sandboxEngineStopped,SandboxLifecycle,sandboxWaits,SessionClock,sandboxStatus,shaftAxis,toolMoved,withinMs} from './sandbox.ts';
 import type {BringPlan,BringPort,GoalResult,HandNow,HandPose,SandboxBaseline,SandboxFault,SandboxInputMode,SandboxPort,ToolChangePort,ToolChangeStage} from './sandbox.ts';
 import {fieldView,surfaceAhead} from './sandbox-probe.ts';
 import {cranialRecordedOverlay} from './cranial-recorded-geometry.ts';
@@ -32,7 +32,7 @@ import type {AcceptedPose,FieldArrays,StopBody,StreamFrame} from './surgical-sta
 import {SurgicalComparisonContext} from './surgical-comparison-context.ts';
 import {EpisodeRun} from './surgical-episode-run.ts';
 import {namedNow,stopNote} from './sandbox-touch.ts';
-import type {EpisodeApi,EpisodeControlEvent,EpisodeGoalEvent,EpisodeSummary} from './surgical-episode-run';
+import type {EpisodeApi,EpisodeGoalEvent,EpisodeSummary} from './surgical-episode-run';
 import {episodeGeometryPending,episodeOutcomeText,goalOfAction,goalOfIntent,suctionGripTransition} from './surgical-episode.ts';
 import type {EpisodeGoal,EpisodeSlot} from './surgical-episode';
 import {PointerFollower,type LinkedPointerReading} from './pointer-reading.ts';
@@ -591,8 +591,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   function receiveFrame(run:LiveLoopRun,frame:StreamFrame){
     if(frame?.loopId!==run.id||!ownsLiveRun(run)||run.finished||run.streamFailed||!run.fields)return;
     if(frame.kind==='pose'){
-      // An accepted pose: draw at once, never wait for its field state (the viewer may hold an older one).
-      // Dispatched synchronously, outside React: the viewer draws it on its next refresh (STATE-STREAM.md R1).
+      // Dispatch the accepted pose outside React so the next refresh can draw it before FIELD arrives.
       const pose=decodePose(frame),receivedAt=performance.now();
       run.poses!.set(pose.quantum,pose);
       if(run.poses!.size>64)run.poses!.delete(run.poses!.keys().next().value!);
@@ -610,7 +609,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       startEpochMs:pose?.startEpochMs??NaN,skippedBefore:header.skipped,buildMs:header.buildMs,sentAtS:NaN,delta:!header.full,
       committedEpochMs:pose?.committedEpochMs,operation:pose?.operation,reply:reply as unknown as SurgicalResponse}},receivedAt,arrays);
   }
-  // The renderer's accepted-pose event (contracts/STATE-STREAM.md R1): the engine's committed pose of one quantum.
+  // Each event carries one committed quantum. See docs/episode-stream-contract.md.
   function acceptedPoseEvent(run:{id:string;caseHash:string},pose:Omit<AcceptedPose,'slots'>&{seq:number;receivedAt:number;slots:Parameters<typeof acceptedEventSlots>[0];persistentEpisode?:true;pollEpisodeFence?:boolean;slotGeometryPending?:readonly string[]}){
     if(typeof document==='undefined')return;
     const view=current.current.result?.view;
@@ -639,7 +638,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
           grip:!!(slot as {grip?:unknown[]}).grip?.length,contact}]))});
     }
     const next=prepareLiveResult(run,checkedLiveEndpoint(current.current.result!,response,state.stateId));
-    // Typed FIELD sections for the viewer (STATE-STREAM.md R4): standalone buffers the store does not keep.
+    // The viewer owns these typed FIELD buffers. The store keeps no references.
     if(arrays)Object.defineProperty(next.view,'stateStreamArrays',{value:arrays,enumerable:false});
     run.awaiting={view:next.view,token:String((next as SurgicalResponse&{viewToken?:string}).viewToken??''),quantum:state.quantum};
     const change=surgicalViewChange(next.view);
@@ -653,8 +652,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       startEpochMs:state.startEpochMs,committedEpochMs:state.committedEpochMs??null,skippedBefore:state.skippedBefore,buildMs:state.buildMs,lagS:state.lagS,status:state.status,
       operation:state.operation??null,stop:state.stop??null,reason:next.outcome?.reason??null,...(grip?{grip}:{}),delta:!!change,changed:change?.changed.length??null,changedFields:change?.changed??null,receivedAt,mergeMs:mergedAt-receivedAt,...(arrays?{decodeMs:run.decodeMs??null}:{}),
       handedAt:performance.now()});
-    // STATE-STREAM.md R6: the merged accepted field state goes to the viewer as a document event before any React
-    // state change; React renders the panels for it in a yielding transition.
+    // Give the viewer the accepted field before React starts the panel transition.
     document.dispatchEvent(new CustomEvent('surgical-accepted-field',{detail:{loopId:run.id,quantum:state.quantum,inputSeq:state.inputSeq,
       stateId:next.view.stateId,token:run.awaiting.token,view:next.view,receivedAt,handedAt:performance.now()}}));
     startTransition(()=>setDesiredResult(next));
@@ -1334,9 +1332,8 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     setToolChange(slot,{stage:'moving',to:'',message:null});
     try{
       const mate=handNow(owner,mateOf(slot)),view=current.current.result?.view,mine=handNow(owner,slot);
-      // A pointed Bring always asks about that surface. Even in Assisted, an opening plan cannot pick a grip.
-      const target=!pointer?openingTarget(shownPlan(),mine?.instrument,pointer):null;
-      const aimed=target?.kind.endsWith('-grip')?null:target;
+      // A pointed Bring always asks about that surface, even in Assisted.
+      const aimed=pointer?null:openingTarget(shownPlan(),mine?.instrument);
       // A Bring the user did not point (F with the pointer off the field: the last tip, the other hand's tip) never takes a way through soft tissue; a pointed one may end at the first touch.
       const sited=aimed?null:await engineSitePlan(owner,slot,pointer,lastWorked(slot),pointer===null,job.signal);
       if(stale())return false;
@@ -1361,7 +1358,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       const at=result.plan??planned.plan;
       const tip=handNow(owner,slot)?.position;
       const distance=Math.hypot(...(tip??at.standoff.position).map((v,i)=>v-at.point[i]));
-      if(result.ok&&handNotes.current.take(slot,result.note?{text:result.note,tone:'none'}:{text:arrivalText(at.source,distance,at.vesselVoxels,at.surface,at.yielding,at.touchBackMm,at.pointed?at.offsetMm:undefined,!unassisted(),at.bore),tone:'effect'},performance.now()))setNotesVersion(n=>n+1);
+      if(result.ok&&handNotes.current.take(slot,result.note?{text:result.note,tone:'none'}:{text:arrivalText(at,distance,!unassisted()),tone:'effect'},performance.now()))setNotesVersion(n=>n+1);
       return result.ok;
     }finally{job.finish();}
   }

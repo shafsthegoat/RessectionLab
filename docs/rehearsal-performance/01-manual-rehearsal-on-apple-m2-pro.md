@@ -50,7 +50,7 @@ exactly. One coordinate at the first excluded stationary hold differed from
 iteration 05 by 2.84 × 10⁻¹⁴ mm. All nine processes reached the expected saved
 states, covering 244 commands. The local index binds the raw receipts,
 frozen inputs, exact driver, release and per-command paired results.
-[Same-case timing evidence](../../testcases/outputs/surgical-realism-20261128-continuation/timeline/2026-11-28-06-material-solids-and-source-lumens/measurements/interaction/same-case/index.json).
+Same-case timing evidence (local file `testcases/outputs/surgical-realism-20261128-continuation/timeline/2026-11-28-06-material-solids-and-source-lumens/measurements/interaction/same-case/index.json`).
 
 Two subsequent native changes reuse capsule geometry during collision queries
 and prove the byte budget of ordinary built-in JSON values before streaming a
@@ -74,7 +74,7 @@ respectively. The recorded camera settings matched on every recovered input.
 The maximum numeric difference across those rendered frame cameras was
 1.14 × 10⁻¹³. All nine host records found the separately monitored viewer
 absent. The focal vessel-withdrawal comparison below has a different workload.
-[Matched release measurements](../../testcases/outputs/surgical-realism-20261128-continuation/interaction-06-combined-same-case/balanced-combined-z12-result.json)
+Matched release measurements (local file `testcases/outputs/surgical-realism-20261128-continuation/interaction-06-combined-same-case/balanced-combined-z12-result.json`)
 
 ### Exposed-vessel instrument response
 
@@ -107,7 +107,7 @@ Each pair reached the same accepted state, camera and completed GPU frame
 for all seven requests. The action-293 branch snapshots matched exactly.
 The withdrawal still takes about eight seconds. The optimized median
 also exceeds the 1,061 ms recorded on the earlier 05 physics.
-[Original and clean timing evidence](../../testcases/outputs/surgical-realism-20261128-continuation/interaction/focal-owner-optimization/same-case-focal-clean-result.json)
+Original and clean timing evidence (local file `testcases/outputs/surgical-realism-20261128-continuation/interaction/focal-owner-optimization/same-case-focal-clean-result.json`)
 
 ### Cold and warm reopening of the shift-aware operation
 

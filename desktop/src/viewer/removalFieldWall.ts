@@ -268,7 +268,7 @@ function wholeCellBlend(state: FieldCells, shape: Shape3, windowLow: readonly nu
   // Only the window's inner box (inset points from each face: the chunk and its surface-net ring) is used.
   const low = windowLow.map(v => v + inset), size = windowSize.map(v => v - 2 * inset) as [number, number, number];
   const n = state.n, [nx, ny, nz] = shape, r = Math.ceil(3 * WHOLE_CELL_SIGMA) + 1;
-  const c0 = low.map((l, a) => Math.max(0, Math.floor(l / n) - r)), c1 = low.map((l, a) => Math.min(shape[a] - 1, Math.floor((l + size[a] - 1) / n) + r));
+  const c0 = low.map(l => Math.max(0, Math.floor(l / n) - r)), c1 = low.map((l, a) => Math.min(shape[a] - 1, Math.floor((l + size[a] - 1) / n) + r));
   const cs = [0, 1, 2].map(a => c1[a] - c0[a] + 1) as [number, number, number];
   const occ = new Float32Array(cs[0] * cs[1] * cs[2]), whole = new Float32Array(occ.length);
   let anyWhole = false;
@@ -357,7 +357,7 @@ const EDGES = [[0, 1], [2, 3], [4, 5], [6, 7], [0, 2], [1, 3], [4, 6], [5, 7], [
  * lies in [own0, own1). Vertices in voxel coordinates. */
 export function fieldNets(phi: Float32Array, low: readonly number[], size: [number, number, number], own0: readonly number[], own1: readonly number[], n: number,
   stride = 1) {
-  const [sx, sy, sz] = size, yz = sy * sz;
+  const [, sy, sz] = size, yz = sy * sz;
   const at = (x: number, y: number, z: number) => phi[x * yz + y * sz + z];
   // Cubes whose base is in [own0 − 1, own1) (window coordinates).
   const b0 = own0.map((v, a) => v - 1 - low[a]), b1 = own1.map((v, a) => v - low[a]);

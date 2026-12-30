@@ -2292,7 +2292,7 @@ def _dispatch(session, operation, args, request, progress):
         from .surgical_sector_planning import validate_saved_sector_comparison
         if entry is None:
             raise ValueError('Save and prepare a declared DEVELOPMENT source before staged execution')
-        role = require_staged_development(entry.case)
+        require_staged_development(entry.case)
         access, sectors = record.get('planning'), record.get('sectorPlanning')
         if (not isinstance(access, dict) or not isinstance(sectors, dict) or
                 sectors.get('sourceAccessComparisonSeal') != access.get('comparisonSeal')):

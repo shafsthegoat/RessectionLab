@@ -252,7 +252,9 @@ test('a hand card shows what it holds and its last effect, and the effect text r
   const tree=controls(c);
   assert.match(text(find(tree,'small','Right hand holding')),/^Holding tissue$/);
   assert.equal(find(tree,'small','Left hand holding'),undefined);
-  assert.equal(text(find(tree,'small','Right hand last effect')),'Removed tissue.');
+  assert.equal(text(find(tree,'small','Right hand last effect')),'Last effect · Removed tissue.');
+  const status=panel=>text(nodes(panel).find(n=>n.props?.className==='sandbox-status'));
+  assert.equal(status(tree),status(controls(controller())));
   assert.equal(find(tree,'small','Left hand last effect'),undefined);
 });
 

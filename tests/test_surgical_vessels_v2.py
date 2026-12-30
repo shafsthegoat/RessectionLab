@@ -1,6 +1,5 @@
 """Conservative engineering surrogate checks, not physiological validation."""
 from types import SimpleNamespace
-import copy
 import numpy as np
 import pytest
 from resectionlab import surgical_vessels_v2 as vessels

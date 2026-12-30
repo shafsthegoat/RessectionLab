@@ -186,9 +186,10 @@ def test_paired_public_choice_invariant_to_private_reference_and_callback(paired
     assert proof==rows[1][1] and candidate.snapshot()==rows[1][0].snapshot()
 
 
-def test_independent_full_comparison_audit_covers_installed_positive_suffix(paired_comparison):
-    import sys
-    sys.path.insert(0,str(Path.cwd()/'scripts'))
+def test_independent_full_comparison_audit_covers_installed_positive_suffix(paired_comparison, monkeypatch):
+    from tempfile import TemporaryDirectory
+    root = Path(__file__).resolve().parents[1]
+    monkeypatch.syspath_prepend(str(root / 'scripts'))
     from verify_preparation_comparison import verify
     from resectionlab.imaging import save_case
     from resectionlab.workspace_bundle import load_workspace
@@ -196,8 +197,12 @@ def test_independent_full_comparison_audit_covers_installed_positive_suffix(pair
     record={**copy.deepcopy(artifacts['surgical_toolbox']),'branches':{'main':engine.snapshot()},'branchId':'main','position':len(engine.actions),
         'parents':{'main':None},'timeline':{'main':copy.deepcopy(engine.history)}}
     item=workspace.install_report(engine,record,case.semantic_hash,report)
-    final,_=workspace.install_application(engine,record,case.semantic_hash,item,'width-1','withdraw')
-    source=native.root.parent/'paired-positive-study.ressectionlab';save_case(case,source,artifacts={'surgical_toolbox':record})
-    result=verify(source,native.root.parent/'independent-positive-study')
+    workspace.install_application(engine, record, case.semantic_hash, item, 'width-1', 'withdraw')
+    # The independent verifier confines both the saved study and its report to testcases.
+    (root / 'testcases').mkdir(exist_ok=True)
+    with TemporaryDirectory(prefix='generated-paired-audit-', dir=root / 'testcases') as folder:
+        source = Path(folder) / 'paired-positive-study.ressectionlab'
+        save_case(case, source, artifacts={'surgical_toolbox': record})
+        result = verify(source, Path(folder) / 'independent-positive-study')
     assert result['passed'] and len(result['revisions'])==1 and len(result['revisions'][0]['applications'])==1
     assert result['revisions'][0]['rows'][1]['geometry']['passed']

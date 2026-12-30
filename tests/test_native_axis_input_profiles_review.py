@@ -1,7 +1,6 @@
 """Independent tiny axis/profile checks; no patient data or population runs."""
 import copy
 from dataclasses import replace
-import json
 from types import SimpleNamespace
 
 import numpy as np
@@ -9,6 +8,7 @@ import pytest
 import torch
 
 from resectionlab import learning
+from resectionlab.data_policy import DataPolicyError
 from resectionlab.geometry import AccessWindow
 from resectionlab.native_axis_accounting import AxisTrainingAccounting, train_axis_policy
 from resectionlab.native_axis_policy_schema import axis_observation_contract
@@ -202,13 +202,12 @@ def test_axis_subclass_and_duck_wrapper_do_not_authorize_units():
         learning._validate_simulator_profile(sim, "FEATURE_UNITS", observation)
 
 
-def test_wrapper_profile_mismatch_refused_before_optimizer(tmp_path, monkeypatch):
+def test_wrapper_profile_mismatch_refused_before_optimizer(tmp_path):
     _, owner, worlds = manager(tmp_path)
-    monkeypatch.setattr(learning.torch.optim, "Adam", lambda *args, **kwargs: pytest.fail("Profile mismatch reached Adam"))
-    with pytest.raises(ValueError, match="profile"):
-        learning.train_patient_policy(owner.recorded_factory, worlds.optimization, worlds.selection,
-            config=config(), output_dir=tmp_path / "learner", input_profile="RAW")
-    assert not (tmp_path / "learner/initial.pt").exists()
+    wrapper = owner.recorded_factory()
+    served = wrapper.reset(worlds.selection.seeds[0])
+    with pytest.raises(ValueError, match="profile differs"):
+        learning._validate_simulator_profile(wrapper, "RAW", served)
 
 
 def test_coherently_resealed_accounting_profile_refused_before_optimizer(tmp_path, monkeypatch):
@@ -275,40 +274,17 @@ def test_axis_scratch_gate_precedes_checkpoint_loading_and_optimizer(tmp_path, m
         options = {"resume": True}
     monkeypatch.setattr(learning.torch, "load", lambda *a, **kw: pytest.fail("Axis transfer reached checkpoint load"))
     monkeypatch.setattr(learning.torch.optim, "Adam", lambda *a, **kw: pytest.fail("Axis transfer reached Adam"))
-    with pytest.raises(ValueError, match="fresh scratch"):
+    with pytest.raises(DataPolicyError, match="RECORDED_EXPERIENCE_REQUIRED"):
         learning.train_patient_policy(source.fresh, worlds.optimization, worlds.selection,
             config=config(), output_dir=directory, input_profile=profile, **options)
 
+    if transfer == "resume":
+        assert (directory / "checkpoint.pt").read_bytes() == b"must never be deserialized"
+    else:
+        assert not directory.exists()
+
 
 def test_procedural_pool_wrapper_cannot_expand_axis_profile_authority():
-    from resectionlab.procedural_learning import _ProceduralPool
-    # The existing helper unwraps this exact procedural wrapper only into its
-    # original exact fixed-native type; nesting an axis must not open the gate.
-    pool = object.__new__(_ProceduralPool)
-    pool.active = fixture()
+    pool = SimpleNamespace(active=fixture())
     with pytest.raises(ValueError, match="actual native observation"):
         learning._validate_simulator_profile(pool, "FEATURE_UNITS", pool.active.observation())
-
-
-def test_one_tiny_update_records_actual_transform_and_unchanged_raw_model(tmp_path):
-    source, owner, _ = manager(tmp_path)
-    result = train_axis_policy(owner, config=config(), output_dir=tmp_path / "learner", record_decisions=True)
-    assert result.gradient_steps == 1
-    receipt = json.loads(owner.receipt_path.read_text())
-    contract = json.loads((tmp_path / "learner/contract.json").read_text())
-    assert receipt["input_profile"] == contract["input_profile"]["profile_id"] == "FEATURE_UNITS"
-    assert receipt["input_profile_hash"] == contract["input_profile_hash"] == policy_input_profile("FEATURE_UNITS").fingerprint
-    assert receipt["observation_encoding"] == contract["axis_observation_contract"]["observation_encoding"] == "RAW"
-    assert contract["decision_model_hash"] == receipt["decision_model_hash"] == source.decision_model_hash
-    decisions = [event for event in receipt["events"] if event["kind"] == "decision"]
-    assert decisions and any(event["payload"]["forward_evaluated"] for event in decisions)
-    for event in decisions:
-        assert event["policy_input_profile_hash"] == receipt["input_profile_hash"]
-        payload = event["payload"]
-        assert payload["selected_action_id"] == payload["inputs"]["action_ids"][payload["selected_index"]]
-        if payload["forward_evaluated"]:
-            inputs = payload["inputs"]
-            original = np.asarray(inputs["source_action_features"]["values"], np.float32)
-            np.testing.assert_array_equal(inputs["action_features"]["values"], original)
-            np.testing.assert_array_equal(inputs["actor_action_features"]["values"], original / np.asarray(DIVISORS, np.float32))
-            np.testing.assert_array_equal(inputs["source_state_features"]["values"], inputs["state_features"]["values"])

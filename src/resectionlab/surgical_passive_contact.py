@@ -1327,7 +1327,6 @@ def tube_compliant_cells(engine, hand, position=None, quaternion=None):
     not exempt. Empty without the declaration, for other tools, or beyond the limit (the existing
     guards then apply unchanged).
     """
-    from . import surgical_cusa_flat_tip as flat_tip
     from . import surgical_frazier_contact as frazier
     from . import surgical_tissue_mechanics_v4 as revision4
     if not tube_contact_enabled(engine):
