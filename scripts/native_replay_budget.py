@@ -109,6 +109,14 @@ def observed_windows(rows):
     return {'elapsedMs': ends[-1], 'minHz': minimum_rate(ends), 'maxHz': maximum_rate(ends)}
 
 
+def meets_40hz(summary):
+    """The native tick target needs observed windows and an entire recording's tick times."""
+    observed = summary.get('observedFullReplay10s')
+    if not observed or observed['minHz'] is None or observed['maxHz'] is None:
+        raise ValueError('--require-40hz needs paired --pace runs with at least ten seconds of observations')
+    return (summary['p95Ms'] <= BUDGET_MS and observed['minHz'] >= 39.6 and observed['maxHz'] <= 40.4)
+
+
 def remainder(parent, children):
     rest = parent - math.fsum(children)
     if rest < -1e-9:
@@ -430,17 +438,24 @@ def main():
                         help='compare one candidate with an exact replay of the same recording')
     parser.add_argument('--ticks', type=int, nargs=2, metavar=('FIRST', 'LAST'),
                         help='with --against, time these ticks (one-based, inclusive) after checking the entire run')
+    parser.add_argument('--require-40hz', action='store_true',
+                        help='exit 1 if the complete paced candidate misses the tick p95 or sliding 10 s target')
     args = parser.parse_args()
+    if args.require_40hz and (not args.against or args.ticks):
+        parser.error('--require-40hz requires --against and the full run without --ticks')
     if args.ticks and not args.against:
         parser.error('--ticks requires --against')
     if args.against and len(args.receipts) != 1:
         parser.error('--against requires one candidate receipt')
     try:
         report = compare(args.against, args.receipts[0], args.ticks) if args.against else analyze(args.receipts)
+        if args.require_40hz:
+            report['native40Hz'] = {key: meets_40hz(report.get(key, {})) for key in ('baseline', 'candidate')}
     except (OSError, EOFError, KeyError, ValueError, TypeError, AttributeError) as error:
         parser.error(str(error))
     print(json.dumps(report, indent=2, allow_nan=False))
+    return 1 if args.require_40hz and not report['native40Hz']['candidate'] else 0
 
 
 if __name__ == '__main__':
-    main()
+    raise SystemExit(main())

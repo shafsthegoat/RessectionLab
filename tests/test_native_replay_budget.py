@@ -93,6 +93,42 @@ def test_model_counts_catch_up_after_a_slow_first_tick(tmp_path):
     assert pair['candidate']['modeledFastestAny10sTicksPerSecond'] == 40.3
 
 
+def test_native_target_needs_p95_and_both_observed_limits():
+    def passes(p95, low, high):
+        return budget.meets_40hz({'p95Ms': p95, 'observedFullReplay10s': {'minHz': low, 'maxHz': high}})
+
+    assert passes(25., 39.6, 40.4)
+    assert not passes(25.01, 40., 40.)
+    assert not passes(10., 39.5, 40.)
+    assert not passes(10., 40., 40.5)
+    with pytest.raises(ValueError, match='ten seconds'):
+        passes(10., None, None)
+    with pytest.raises(ValueError, match='--pace'):
+        budget.meets_40hz({'p95Ms': 10.})
+
+
+def test_native_target_cli_fails_only_on_candidate_and_rejects_a_slice(tmp_path):
+    def capture(name, first):
+        durations = [first] + [5.] * 800
+        data = dict(contact_report(name, durations), paced=True)
+        for row, end in zip(data['perTick'], budget.paced_completions(durations)):
+            row['completedMs'] = end
+        return write(tmp_path / f'{name}.json.gz', data)
+
+    def run(before, after, *extra):
+        return subprocess.run([sys.executable, budget.__file__, '--against', before, after, '--require-40hz', *extra],
+                              capture_output=True, text=True)
+
+    slow, fast = capture('slow', 238.), capture('fast', 80.)
+    passed = run(slow, fast)
+    assert passed.returncode == 0
+    assert json.loads(passed.stdout)['native40Hz'] == {'baseline': False, 'candidate': True}
+    failed = run(fast, slow)
+    assert failed.returncode == 1
+    assert json.loads(failed.stdout)['native40Hz'] == {'baseline': True, 'candidate': False}
+    assert run(slow, fast, '--ticks', '2', '800').returncode == 2
+
+
 def test_state_audit_uses_archive_bytes_and_full_precision_reactions():
     hand = {k: (1., 0., 0.) for k in ('forceN', 'torqueNmm', 'softForceN', 'softTorqueNmm')}
     region = dict(contactForces=[.2, 0.], anatomyForceN=1., layerForceN=.1)

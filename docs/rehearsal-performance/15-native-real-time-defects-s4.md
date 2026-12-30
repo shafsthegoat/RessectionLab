@@ -435,6 +435,15 @@ of the **entire** run, including stalls and catch-up. It includes the cost of
 replay bookkeeping. For the native target, check 39.6–40.4 Hz and a tick p95
 of at most 25 ms. This does not measure desktop interaction or rendering.
 
+```sh
+.venv/bin/python scripts/native_replay_budget.py --against PACED_BEFORE.json PACED_AFTER.json --require-40hz
+```
+
+The command prints the verdict for each build. Exit 0 means the candidate
+meets both limits, 1 means it misses at least one and 2 means the comparison
+is ineligible. The gate requires the full run, at least one complete
+ten-second window and matching recorded physics on both builds.
+
 For a separate accuracy run, add `--audit-states 4661 4840` to both
 unpaced capture commands and compare them with `--against`. The range
 uses one-based ticks and includes both endpoints. Each tick in the range
