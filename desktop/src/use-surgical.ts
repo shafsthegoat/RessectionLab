@@ -1,7 +1,7 @@
 import {checkPracticeReceipt,matchesPracticeParent,matchesResumedState,practiceStartIssue,practiceViewportMode} from './practice-input.ts';
 import {openingTarget,parseIncisionLine,targetBringPlan} from './sandbox-line.ts';
 import type {OpeningPlan} from './sandbox-line.ts';
-import {inputBehind} from './sandbox.ts';
+import {behindText} from './sandbox.ts';
 import {unassisted,unassistedContacts,unassistedNames,unassistedWords} from './field-display.ts';
 import {strokeCard,answersAppliedTool,arrivalText,contactAskNeeded,spaceOffered,restedMs,contactList,contactText,stoppedOnWords,estimatedWords,regionWords,workingSpaceText,measuringText,notMeasuredText,forgetWorking,markPointed,siteFailure,bringLimits,bringWithApproaches,siteOutcome,siteQuestion,changeTool,effectNote,goalNote,HandJaws,HandNotes,heldWhat,holdEndText,keepEngineFault,matchesResetBaseline,restContactNote,overloadCells,overloadNotice,handOverload,handRotaryInjury,planBring,plannedOpeningSite,workingPoint,sandboxAutoStart,sandboxBaselineOf,sandboxEngineStopped,SandboxLifecycle,sandboxWaits,SessionClock,sandboxStatus,shaftAxis,toolMoved,withinMs} from './sandbox.ts';
 import type {BringPlan,BringPort,GoalResult,HandNow,HandPose,SandboxBaseline,SandboxFault,SandboxInputMode,SandboxPort,ToolChangePort,ToolChangeStage} from './sandbox.ts';
@@ -64,7 +64,7 @@ type EpisodeOwner = {run:EpisodeRun;goalWaits:Set<()=>void>;source:ViewerVolume;
   gestures:Map<AbortSignal,{slot:EpisodeSlot;end:(reason:string,inputAt?:number)=>void;finish:(event:EpisodeGoalEvent|null)=>void;
     /** Ended from outside its own control (another command of the hand, a lifecycle step): nothing more of it is sent. */ over?:boolean}>};
 export interface EpisodeStatus {episodeId:string;message:string|null;behind:boolean;
-  inputBehind?:boolean;
+  /** The warning of a simulation that is behind, while it is. */inputBehind?:string|null;
   last:{slot:string;goal:string;status:string;outcomeClass:string|null}|null;
   /** The engine's own pause state (its `paused` and `resumed` events). */
   paused?:boolean;
@@ -496,13 +496,19 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   }
   /** The parameters of a command a hand's held input makes now (LiveManipulation, at send time): the tray's, without the jaw opening where the
    * newest engine state or the hand's own G or X says the jaws are not to be told anything. */
-  function jawParameters(slot:string,tray:Record<string,number>,apply:boolean):Record<string,number>{
+  function jawParameters(slot:string,tray:Record<string,number>,apply:boolean,finger=false):Record<string,number>{
     const owner=episode.current,view=current.current.result?.view;
-    if(!('jawOpeningMm' in tray)||!owner||owner.run.log.started?.engine!=='native')return tray;
+    if(!owner||owner.run.log.started?.engine!=='native')return tray;
     const hand=handNow(owner,slot);
-    if(!hand||view?.catalog.find(t=>t.id===hand.instrument)?.effect!=='grasp')return tray;
+    if(!hand)return tray;
+    const edit=jawEdits.current[slot]??0;
+    // A neutral take, timeout or key press has no new aperture. Preserve even
+    // a partially swept edit by omitting the old target from subsequent moves.
+    if(finger)handJaws.current.keep(slot,edit);
+    if(!('jawOpeningMm' in tray))return tray;
+    if(view?.catalog.find(t=>t.id===hand.instrument)?.effect!=='grasp'&&!handJaws.current.preserving(slot,edit))return tray;
     const body=heldWhat(view,slot);
-    return handJaws.current.parameters(slot,tray,{grip:hand.grip||hand.held||!!body&&body!=='tissue',apply,edit:jawEdits.current[slot]??0});
+    return handJaws.current.parameters(slot,tray,{grip:hand.grip||hand.held||!!body&&body!=='tissue',apply,edit});
   }
   // Live simulation loop: the sidecar steps quanta of an ordinary held action toward `intent` until a release, a
   // refusal or a limit, and streams shown states ('live' research events). Each shown state is merged into the
@@ -834,16 +840,16 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
             if(!memory.site&&name==='right')memory.site={position:[...hand.position] as HandPose['position'],quaternion:[...hand.quaternion] as HandPose['quaternion']};
           }
         }
+        const warning=behindText(pose.lagS,owner.run.log.started);
         if(now-clockAt>=250){
-          clockAt=now;setEpisodeStatus(s=>s?{...s,simulatedS:pose.simulatedS}:s);
+          clockAt=now;setEpisodeStatus(s=>s?{...s,simulatedS:pose.simulatedS,inputBehind:warning}:s);
           if(clock!==null)setClockS(clock);
         }
         acceptedPoseEvent({id:owner.run.id,caseHash:source.caseHash},{...pose,stateId:`episode:${owner.run.id}:pose:${pose.quantum}`,
           seq:pose.poseSeq,receivedAt:performance.now(),persistentEpisode:true,pollEpisodeFence:owner.run.log.started?.pollEpisodeFence===true,slotGeometryPending:owner.run.pendingSlotGeometry,
           slots:pose.slots});
         const behind=!!(pose.flags&4);
-        const warning=inputBehind(pose.lagS,owner.run.log.started);
-        setEpisodeStatus(s=>s&&(s.behind!==behind||s.inputBehind!==warning)?{...s,behind,inputBehind:warning}:s);
+        setEpisodeStatus(s=>s&&(s.behind!==behind||!s.inputBehind!==!warning)?{...s,behind,inputBehind:warning}:s);
         for(const [slot,event] of holdOutcomes){
           if(pose.quantum<event.revision)continue;
           holdOutcomes.delete(slot);
@@ -1190,7 +1196,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   /** The newest accepted state of a hand (POSE frames), with its pose. */
   function handNow(owner:EpisodeOwner,name:string):(HandNow&HandPose&{contact:boolean;contactLimited:boolean;softReactionN?:number;stiffForceN?:number|null;stopTip?:StopBody|null;stopShaft?:StopBody|null;instrumentTip?:StopBody|null;instrumentShaft?:StopBody|null;engine:{id:string;revision:number;inputSeq:number}})|null{
     const pose=owner.run.poses.newest,hand=pose?.slots[name];
-    return hand&&pose?{engine:{id:owner.run.id,revision:pose.quantum,inputSeq:pose.inputSeq},instrument:hand.instrument,inserted:hand.inserted,active:hand.active,grip:hand.grip,held:hand.held,...(hand.placed?{placed:true}:{}),position:[...hand.position] as HandPose['position'],
+    return hand&&pose?{engine:{id:owner.run.id,revision:pose.quantum,inputSeq:pose.inputSeq},instrument:hand.instrument,inserted:hand.inserted,active:hand.active,grip:hand.grip,held:hand.held,...(hand.placed?{placed:true}:{}),placedReactionN:hand.placedReactionN,position:[...hand.position] as HandPose['position'],
       quaternion:[...hand.quaternion] as HandPose['quaternion'],contact:hand.contact,contactLimited:!!hand.contactLimited,softReactionN:hand.softReactionN,
       stiffForceN:hand.stiffForceN,stopTip:hand.stopTip,stopShaft:hand.stopShaft,instrumentTip:hand.instrumentTip,instrumentShaft:hand.instrumentShaft}:null;
   }
@@ -1688,7 +1694,9 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     sandbox:{strokeProgress:(slot:EpisodeSlot)=>{
       const stroke=strokes.current[slot];
       return !stroke?null:stroke.ended!==undefined?'Checking hold…':stroke.cancelling?'Stopping stroke…':stroke.kind==='extract'?'Extracting…':'Closing…';
-    },strokeDone:(slot:EpisodeSlot)=>!!episode.current?.run.strokeDone(slot),jawParameters,strokePending:(slot:EpisodeSlot)=>strokes.current[slot]?.kind??null,stopStrokes,cancelBring,handBusy:(name:string)=>toolBusy.current.has(name),native:sandbox!==false&&episode.current?.run.log.started?.engine==='native',get incisionLine(){return unassisted()?null:planIncisionLine;},get openingPlan(){return shownPlan();},active:sandbox!==false,practiceResumed,begin:beginSandbox,mode:sandboxMode,setMode:setSandboxInputMode,exchange:exchangeSandbox,baselineRetained:!!baseline.current,intent:sandboxIntent.current,pausing,resetting,ending,
+    },strokeDone:(slot:EpisodeSlot)=>!!episode.current?.run.strokeDone(slot),jawParameters,strokePending:(slot:EpisodeSlot)=>strokes.current[slot]?.kind??null,stopStrokes,cancelBring,handBusy:(name:string)=>toolBusy.current.has(name),native:sandbox!==false&&episode.current?.run.log.started?.engine==='native',
+      /** The law a drawn scalpel follows in this session (`stroke` of a goal), or null: it asks for none. */
+      strokeLaw:(episode.current?.run.log.started as {nativeWorld?:{strokeRevision?:number}}|undefined)?.nativeWorld?.strokeRevision??null,get incisionLine(){return unassisted()?null:planIncisionLine;},get openingPlan(){return shownPlan();},active:sandbox!==false,practiceResumed,begin:beginSandbox,mode:sandboxMode,setMode:setSandboxInputMode,exchange:exchangeSandbox,baselineRetained:!!baseline.current,intent:sandboxIntent.current,pausing,resetting,ending,
       status:sandboxStatus({episode:episodeStatus,started:episode.current?.run.log.started,intent:sandboxIntent.current,pausing,resetting,ending,clockS,fault:!!fault}),fault,retry:retrySandbox,
       chooseTool,bring:bringHand,measureSpace,workingSpaceAt,spaceAskable,handState:(slot:string)=>{const owner=episode.current;return owner?handNow(owner,slot):null;},placedInstrument:(slot:string)=>placedLeft.current[slot]?.instrument??null,layers:source?.compartments,toolChanges,clockS,pointerReading:linkedPointer,handNote:(slot:string)=>handNotes.current.get(slot,performance.now()),nextNoteFadeMs:()=>handNotes.current.nextFade(performance.now()),applying:(slot:string)=>handNotes.current.applying(slot),stoppedOn,
       startIdle:startIdleEpisode,pause:pauseSandbox,leave:leaveSandbox,resume:resumeSandbox,reset:resetSandbox,end:endSandbox},

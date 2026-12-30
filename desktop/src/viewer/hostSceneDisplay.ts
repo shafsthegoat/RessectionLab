@@ -49,6 +49,9 @@ export function presentParkedTool(group: THREE.Object3D, parked: boolean, _surge
   group.visible = !parked;
 }
 
+/** Whether a hand's instrument has hold of something: closed jaws or a hook in tissue, or an instrument left where it is. */
+export const holdsTissue = (hand: {grip: boolean; held: boolean; placed?: boolean} | undefined) => !!hand && (hand.grip || hand.held || !!hand.placed);
+
 /** The planned bone flap outline carried out to the skin along the exterior
  * normal: the line a surgeon marks before the incision. Ray-marches the
  * undeformed owner grid; returns RAS points of a closed loop, or nothing. */

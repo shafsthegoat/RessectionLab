@@ -6,29 +6,16 @@
  * two numbers: outer table, diploe and inner table on bone; skin, fat, galea
  * and pericranium on scalp; a single pale band on the dura. The layer
  * thicknesses are illustrative proportions of the measured face, not
- * segmented layers. */
+ * segmented layers. Where a start names the scalp's layers, a cut's depths are
+ * moved so that the bands fall on them (`strataDepth`, `nativeHeadBand.ts`). */
 import * as THREE from 'three';
 import {operativeColors} from './operativeMaterial.ts';
 
-export type CutFaceKind = 'bone' | 'scalp' | 'dura';
+import type {CutFaceKind} from './cutFaceBands.ts';
+export {cutFaceBands, type CutFaceKind} from './cutFaceBands.ts';
 
-/** Band edges (mm from the top of the face) for a face `total` mm deep. */
-export function cutFaceBands(kind: CutFaceKind, total: number) {
-  const d = Math.max(0, total);
-  if (kind === 'bone') {
-    // Outer table about a third, inner table about a fifth of the vault, within adult ranges.
-    let outer = Math.min(2.2, Math.max(0.8, 0.32 * d)), inner = Math.min(1.5, Math.max(0.6, 0.2 * d));
-    if (outer + inner > 0.85 * d) { const s = (0.85 * d) / (outer + inner); outer *= s; inner *= s; }
-    return {outer, inner: d - inner};
-  }
-  if (kind === 'scalp') {
-    // Skin (epidermis and dermis), subcutaneous fat, galea, loose areolar tissue and pericranium.
-    const dermis = Math.min(2.2, Math.max(0.6, 0.3 * d));
-    const deep = Math.min(1.6, Math.max(0.5, 0.22 * d));
-    return {outer: Math.min(dermis, 0.5 * d), inner: Math.max(d - deep, 0.6 * d)};
-  }
-  return {outer: d, inner: d};
-}
+/** 1 while Inspect cut looks down a cut: the light then comes along the cut's own walls, so its depth is not in their shade. */
+export const cutLampUniform = {value: 0};
 
 const FINISH = `
 float cutHash(vec3 q){q=fract(q*.1031);q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}
@@ -44,7 +31,7 @@ const PALETTE: Record<CutFaceKind, string[]> = {
   // cortical outer table, cancellous diploe (red-brown marrow), cortical inner table
   bone: ['#e9dcc3', '#94573f', '#e2d3b8'],
   // epidermis, dermis, subcutaneous fat, galea, areolar tissue and pericranium
-  scalp: ['#9c5e4e', '#dcab9b', '#e0bd78', '#eee6dc', '#c79f92'],
+  scalp: ['#9c5e4e', '#dcab9b', '#e6ae7c', '#eee6dc', '#c79f92'],
   dura: ['#e8ddd8'],
 };
 
@@ -56,8 +43,10 @@ function outerBone(rest: string) {
         diffuseColor.rgb*=tint*(1.+.10*mid)*mix(1.,.72,smoothstep(.86,.95,pits));`;
 }
 
-/** Install the layered cut-face finish in a kerf-wall material (idempotent). */
-export function cutFaceFinish(material: THREE.MeshStandardMaterial, kind: CutFaceKind, preserveSurface = false) {
+/** Install the layered cut-face finish in a kerf-wall material (idempotent). `light` says how a scalp wall is lit below its
+ * edge: as a closed cut, by the measured gape of the cut (`cutGap` attribute, `cutGap.ts`), or as a face in the open. */
+export function cutFaceFinish(material: THREE.MeshStandardMaterial, kind: CutFaceKind, preserveSurface = false, light: 'closed' | 'gape' | 'open' = 'closed') {
+  const gape = light === 'gape';
   if (material.userData.cutFace === kind) return;
   material.userData.cutFace = kind;
   const colours = PALETTE[kind].map((hex) => new THREE.Color(hex));
@@ -65,10 +54,12 @@ export function cutFaceFinish(material: THREE.MeshStandardMaterial, kind: CutFac
   material.onBeforeCompile = (shader, renderer) => {
     previous.call(material, shader, renderer);
     colours.forEach((c, i) => (shader.uniforms[`uCut${i}`] = {value: c}));
-    shader.vertexShader = 'attribute float cutDepth;attribute float cutTotal;varying float vCutDepth;varying float vCutTotal;varying vec3 vCutRest;\n' +
-      shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvCutDepth=cutDepth;vCutTotal=cutTotal;vCutRest=position;');
+    if (kind === 'scalp') shader.uniforms.uCutLamp = cutLampUniform;
+    shader.vertexShader = (gape ? 'attribute float cutGap;varying float vCutGap;\n' : '') +
+      'attribute float cutDepth;attribute float cutTotal;varying float vCutDepth;varying float vCutTotal;varying vec3 vCutRest;\n' +
+      shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n' + (gape ? 'vCutGap=cutGap;' : '') + 'vCutDepth=cutDepth;vCutTotal=cutTotal;vCutRest=position;');
     if (kind==='bone') shader.uniforms.uOuterBone = {value:new THREE.Color(operativeColors.bone)};
-    const uniforms = (kind==='bone' ? 'uniform vec3 uOuterBone;' : '') + colours.map((_, i) => `uniform vec3 uCut${i};`).join('');
+    const uniforms = (kind==='bone' ? 'uniform vec3 uOuterBone;' : kind==='scalp' ? 'uniform float uCutLamp;' : '') + colours.map((_, i) => `uniform vec3 uCut${i};`).join('');
     let body: string;
     if (kind === 'bone') body = `
       float d=vCutDepth,t=max(vCutTotal,.01);
@@ -96,14 +87,15 @@ export function cutFaceFinish(material: THREE.MeshStandardMaterial, kind: CutFac
       float galea=deep+.55*(t-deep);
       c=mix(c,uCut3,smoothstep(deep-w,deep+w,d));
       c=mix(c,uCut4,smoothstep(galea-w,galea+w,d));
-      // The open wound: its edge keeps the skin's own colour, and the gap darkens with its depth below the edge (blood-wet tissue in a
-      // narrow slot that the light barely reaches), so a cut reads as a gap and not as a pale line.
-      c=mix(c,vec3(.16,.035,.035),.6*smoothstep(.25,1.1,d));
+      // Its edge keeps the skin's own colour. Light reaches a point of the wall through the mouth of the cut: a closed cut is a dark
+      // line below its lips, and the layers show as the lips are drawn apart (cutGap.ts) or are lit straight down (Inspect cut).
+      float open=${gape ? 'vCutGap/(vCutGap+d+.01)' : light === 'open' ? '1.' : '0.'};
+      c=mix(c,vec3(.16,.035,.035),(1.-smoothstep(.04,.3,open))*${gape ? '.85' : '.6'}*smoothstep(.25,1.1,d)*(1.-uCutLamp));
       diffuseColor.rgb=${preserveSurface ? 'mix(diffuseColor.rgb,c,smoothstep(0.,.15,d))' : 'c'};`;
     else body = `
       diffuseColor.rgb=uCut0*(.96+.06*cutNoise(vCutRest*4.));`;
     const condition = preserveSurface ? 'if (vCutDepth > 0.0)' : '';
-    shader.fragmentShader = 'varying float vCutDepth;varying float vCutTotal;varying vec3 vCutRest;' + uniforms + '\n' + FINISH + '\n' +
+    shader.fragmentShader = (gape ? 'varying float vCutGap;' : '') + 'varying float vCutDepth;varying float vCutTotal;varying vec3 vCutRest;' + uniforms + '\n' + FINISH + '\n' +
       shader.fragmentShader.replace('#include <color_fragment>', '#include <color_fragment>\n' + condition + '{' + body + '}');
     if (kind === 'bone') {
       // Bias only the cut bone's lamp lookup, in physical world mm. The
@@ -142,7 +134,7 @@ export function cutFaceFinish(material: THREE.MeshStandardMaterial, kind: CutFac
         #include <opaque_fragment>`);
     }
   };
-  material.customProgramCacheKey = () => key + '/cut-face-v' + (kind === 'scalp' ? 3 : 2) + '-' + kind + (preserveSurface ? '/incision' : '') + (kind === 'bone' ? '/lamp-depth' : '') + (kind === 'bone' ? '/wall-light-v4' : '');
+  material.customProgramCacheKey = () => key + '/cut-face-v' + (kind === 'scalp' ? 5 : 2) + '-' + kind + (light === 'closed' ? '' : '/' + light) + (preserveSurface ? '/incision' : '') + (kind === 'bone' ? '/lamp-depth' : '') + (kind === 'bone' ? '/wall-light-v4' : '');
   material.needsUpdate = true;
 }
 

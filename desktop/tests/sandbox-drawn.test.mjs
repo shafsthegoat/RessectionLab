@@ -83,12 +83,30 @@ function session({selected='right'}={}){
   };
   const nodes=()=>[...walk(app.tree())];
   const line=label=>{const node=nodes().find(n=>n.props['aria-label']===label);return node?text(node):'';};
-  return {state,c,accept,draw,line,right:()=>line('Right hand depth'),left:()=>line('Left hand touching'),
+  return {state,c,accept,draw,line,notice:()=>text(nodes().find(n=>n.props['aria-label']==='Inspect cut'&&n.props.role==='status')),right:()=>line('Right hand depth'),left:()=>line('Left hand touching'),
     depthState:()=>nodes().find(n=>n.props['aria-label']===(c.slot==='right'?'Right':'Left')+' hand depth')?.props['data-depth-state'],
     // A choice made in the panel: the props changed, nothing inside them did.
     redraw:()=>app.redraw(),
     tag:()=>nodes().find(n=>n.type?.name==='DepthChip')?.props.cue.text??''};
 }
+
+test('a line in hand reports drawn tissue force before parking, including on the unselected card',async()=>{
+  const s=session(),instrument='scalp_hook',label='Left hand line load';
+  s.c.view.catalog.push(tool(instrument,'Scalp hook on an elastic','retract'));
+  await s.accept(1,{left:hand({instrument})});
+  await s.draw(1,{left:{instrument,stayForceN:5.61}});
+  assert.match(s.line(label),/Line in hand · 5\.6 N/);
+  await s.draw(1,{left:{instrument,stayForceN:0}});
+  assert.match(s.line(label),/no load/);
+  await s.draw(1,{left:{instrument}});
+  assert.equal(s.line(label),'');
+  await s.draw(2,{left:{instrument,stayForceN:9}});
+  assert.equal(s.line(label),'','unmatched pose');
+  await s.accept(3,{left:hand({instrument,held:true,placedReactionN:2})});
+  await s.draw(3,{left:{instrument,stayForceN:9}});
+  assert.equal(s.line(label),'');
+  assert.match(s.line('Left hand holding'),/2\.0 N/);
+});
 
 test('a name and its force come and go on the card and the tag with the pose the viewer draws, not with the newest accepted one',async()=>{
   const s=session();
@@ -184,7 +202,7 @@ test('contact and the contact limit are said for the tick whose flags say them, 
   await s.accept(1,{right:hand({contact:true,contactLimited:true})});await s.draw(1);await later();
   assert.equal(s.right(),'Touching · held at the contact limit');
   await s.accept(2,{right:hand()});await s.draw(2);
-  assert.equal(s.right(),'Surface 0.3 mm ahead along the shaft','the flags dropped and the words with them, at once');
+  assert.equal(s.right(),'Surface 0.3 mm ahead on axis only','the flags dropped and the words with them, at once');
   assert.equal(s.tag(),s.right());
   assert.equal(s.depthState(),'above');
   // A shaft against bone with the surface ahead: the line says touching and so does its state, which the drivers read.
@@ -228,6 +246,13 @@ test('a blade describes the observed translation in its rolled plane',async()=>{
   await show(1,0);await show(2,1);assert.match(s.line('Right hand blade'),/edge leads/i);
   await show(3,2,[0,0,Math.SQRT1_2,Math.SQRT1_2]);assert.match(s.line('Right hand blade'),/flat is across/i);
   await show(4,2);assert.doesNotMatch(s.line('Right hand blade'),/leads|across/i);
+  // At a stiff stop the idle contact solver can rock the blade by a few hundredths.
+  for(const [q,x] of [[5,2.0001],[6,2.041],[7,2.01]]){
+    await show(q,x,[0,0,Math.SQRT1_2,Math.SQRT1_2]);
+    assert.doesNotMatch(s.line('Right hand blade'),/leads|across|roll/i);
+  }
+  await show(8,2.09,[0,0,Math.SQRT1_2,Math.SQRT1_2]);
+  assert.match(s.line('Right hand blade'),/flat is across/i);
 });
 
 test('a tip behind the displayed surface has no positive clearance or projected marker',async t=>{
@@ -243,6 +268,39 @@ test('a tip behind the displayed surface has no positive clearance or projected 
   assert.doesNotMatch(s.right(),/ahead/);assert.equal(s.tag(),'');
   distance=7;await s.accept(2,{right:hand({contact:true})});await s.draw(2);
   assert.equal(s.right(),'Touching');assert.doesNotMatch(s.tag(),/mm/);
+});
+
+test('a failed inspection of an old cut stops describing the field on the next hand input',()=>{
+  const s=session();
+  for(const state of ['hidden','none']){
+    document.dispatchEvent(new CustomEvent('operative-inspect-state',{detail:{state}}));
+    assert.ok(s.notice());
+    document.dispatchEvent(new CustomEvent('operative-hand-input',{detail:{slot:'left'}}));
+    assert.equal(s.notice(),'');
+  }
+});
+
+test('the native depth line measures from the closed cutting face in the drawn pose, even after tilt and exchange',async t=>{
+  const s=session(), drill={instrument:'cranial_drill'};
+  s.c.view.catalog.push(tool(drill.instrument,'Cranial drill','burr'));
+  const tube={start:[0,0,-2],end:[0,0,2],outerRadius:2,innerRadius:.1,openBore:false};
+  s.c.view.nativeWorldV1.assembliesV1=[{...drill,parts:[],flatTube:tube},
+    {instrument:'cusa',parts:[],flatTube:{...tube,openBore:true}}];
+  s.redraw();
+  // Plane at z=2.1. The ray always starts 10 mm behind the tracked point.
+  const probe=e=>{
+    const {kind,origin,direction,reply}=e.detail;
+    if(kind==='along')reply({distance:(2.1-origin[2])/direction[2],material:'skull',object:'field'});
+  };
+  document.addEventListener('operative-surface-probe',probe);
+  t.after(()=>document.removeEventListener('operative-surface-probe',probe));
+  await s.accept(1,{right:hand(drill)});await s.draw(1,{right:drill});
+  assert.equal(s.right(),'Surface 0.1 mm ahead on axis only');
+  const q=[0,Math.sin(Math.PI/6),0,Math.cos(Math.PI/6)];
+  await s.accept(2,{right:hand({...drill,quaternion:q})});await s.draw(2,{right:drill});
+  assert.equal(s.right(),'Surface 2.2 mm ahead on axis only');
+  await s.accept(3,{right:hand()});await s.draw(3);
+  assert.equal(s.right(),'Surface 2.1 mm ahead on axis only');
 });
 
 test('jaws report attached, free or mixed holds at the drawn revision even without surface contact',async()=>{

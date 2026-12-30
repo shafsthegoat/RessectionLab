@@ -32,6 +32,8 @@ NAVIGATION_BALL_RADIUS_MM = 1.25
 # Instrument geometry revision 3 keeps every revision 2 device except these two,
 # whose distal working lengths reach through real scalp and skull thickness.
 REVISION_3_PROFILES = {'scalpel': 'scalpel_long_blade', 'craniotome': 'craniotome_router'}
+# Instruments that are a hook or needle in another instrument's jaws have that instrument's body.
+CARRIED_BY = {'scalp_hook': 'needle_driver', 'stay_suture': 'needle_driver'}
 # assumed-research: a No. 10/No. 22 class blade presents roughly 20-30 mm of
 # cutting edge. 22 mm is assigned so the full scalp (up to 11 mm on the 1 mm
 # host grid) lies on the edge with the shaft outside the tissue.
@@ -53,6 +55,7 @@ CUSA_FLAT_TIP_EXACT_LENGTH_MM = 12.
 
 def operative_profile(instrument, revision):
     """Profile index of one operative instrument under an instrument geometry revision."""
+    instrument = CARRIED_BY.get(instrument, instrument)
     name = REVISION_3_PROFILES.get(instrument, instrument) if revision == 3 else instrument
     return PROFILE_INDEX[name]
 

@@ -119,7 +119,7 @@
 
     // A source cell is the unit of irreversible release shared with the attachment flood. Accumulate
     // ALL its bonded areas, even if the blade split the parent piece. Compression does no fracture work.
-    static void peel(Region& R) {
+    void peel(Region& R) const {
         struct Work { double area = 0., opening = 0.; };
         std::map<std::int64_t,Work> work;
         for (const auto& p : R.pieces) for (const auto& b : p.bonds) {
@@ -139,6 +139,8 @@
                 changed |= R.releasedTies.insert(cell).second;
         if (!changed) return;
         R.atRest = R.restHeld = R.restAdopt = false;
+        if (!rescanPeel && !fullRebuild && R.topoValid && !R.fullCheck && R.coupleLabel.empty())
+            R.peelCover = R.candidates;
         R.pendingTopologyChange = R.fullCheck = true;
         R.topoValid = false;
         R.schedule.invalidate(R.discarded);
@@ -453,7 +455,7 @@
         const bool seen = peak_displacement(R.u) > RECOVERED_MM;
         R.support = seen && norm(way) > .1 ? *R.support + .05 * way : R.centre;
         for (std::size_t n = 0; n < R.nodeLattice.size(); ++n) sum_support(R, n);
-        R.atRest = R.atRest && !seen && still_sheet(R);
+        R.atRest = R.atRest && ((!seen && still_sheet(R)) || held_layer(R));
     }
 
     void node_terms(Region& R) const {
@@ -473,12 +475,24 @@
         }
     }
 
-    void derive(Region& R, const MaterialGrid& grid) {
+    void derive(Region& R, const MaterialGrid& grid, bool peelOnly = false) {
         // A declaration may have kept exactly the old pieces (and their non-dense slot numbers).
         R.pieceIndex.assign(std::max(R.pieces.size(), R.pieceIndex.size()), -1);
         for (std::size_t p = 0; p < R.pieces.size(); ++p) {
             R.pieceIndex[R.pieces[p].slot] = static_cast<int>(p);
-            support_faces(R, grid, R.pieces[p]);
+            auto& piece = R.pieces[p];
+            if (!peelOnly) {
+                support_faces(R, grid, piece);
+            } else if (!piece.bonds.empty()) {
+                // Peel revision 2 builds tiedFaces exclusively from these bonds. A release
+                // only removes entries. All surviving face weights keep their original order.
+                auto& bonds = piece.bonds;
+                bonds.erase(std::remove_if(bonds.begin(), bonds.end(), [&](const auto& bond) {
+                    return R.releasedTies.count(bond.cell) != 0;
+                }), bonds.end());
+                piece.tiedFaces = 0;
+                for (const auto& b : bonds) piece.tiedFaces |= 1u << b.face;
+            }
         }
         R.nodeSlot.resize(R.nodeLattice.size());
         std::iota(R.nodeSlot.begin(), R.nodeSlot.end(), 0);

@@ -226,8 +226,8 @@
 .sandbox-progress{color:#9ad9c9;font-size:10px;line-height:1.35}
 .sandbox-space{color:#9ab0bc;font-size:10px;line-height:1.35}
 .sandbox-hand .sandbox-space-ask{justify-self:start;min-height:0;padding:1px 6px;font-size:10px;line-height:1.35}
-.sandbox-effect{font-size:10px;line-height:1.35;color:#c6e4df;border-left:2px solid #76d4bd;padding-left:5px}
-.sandbox-effect.is-none{color:#e6c488;border-left-color:#dcb77f}
+.sandbox-effect,.sandbox-delay{font-size:10px;line-height:1.35;color:#c6e4df;border-left:2px solid #76d4bd;padding-left:5px}
+.sandbox-effect.is-none,.sandbox-delay{color:#e6c488;border-left-color:#dcb77f}
 .sandbox-effect.is-refused{color:#f2b3a0;border-left-color:#d98b72}
 .sandbox-tray{display:grid;gap:3px;min-width:0}
 .sandbox-tray-head{font-size:11px;color:#9ab0bc}
@@ -248,6 +248,7 @@
 .sandbox-line{font-size:10px;line-height:1.35;color:#9fd4a4}
 .sandbox-line[data-on-line="on"]{color:#b8f0b0;font-weight:600}
 .sandbox-depth,.sandbox-touching,.sandbox-navigation{font-size:10px;line-height:1.35;color:#c6e4df}
+.sandbox-felt,.surgical-note.sandbox-cut-line{font-size:11px;line-height:1.35;color:#f0d9aa}
 .sandbox-depth[data-depth-state="touching"]{color:#e6c488}
 .sandbox-depth[data-depth-state="inside"]{color:#f2b3a0}
 .sandbox-depth-chip{position:fixed;z-index:20;pointer-events:none;font-size:11px;line-height:1.3;padding:2px 7px;border-radius:5px;background:rgba(10,24,30,.82);

@@ -27,7 +27,7 @@ const file=(end=500)=>['left','right'].map(slot=>({source:'A',slot,seq:1,tMs:0,k
 async function run(rows,verb,refuse=false) {
   global.window=Object.assign(new EventTarget(),{__sandboxSession:{recordHands(){}}});
   window.addEventListener('sandbox-hand-sample',({detail:r})=>{
-    const status=r.kind==='take'?'anchored':r.kind==='end'?'ended':refuse?'gap':'steered';
+    const status=r.kind==='take'?'anchored':r.kind==='end'?'ended':refuse?'jump':'steered';
     window.dispatchEvent(new CustomEvent('sandbox-hand-receipt',{detail:{...r,status}}));
   });
   try {
@@ -60,9 +60,9 @@ test('only the generated comparison trial can submit a comparison take',async()=
 });
 
 test('open hands end on normal completion',async()=>assert.equal((await run(file(125))).stopped,null));
-test('operator stops on the first refusing receipt',async()=>{
+test('operator stops both streams on a refused pose jump',async()=>{
   const result=await run(file(),null,true);
-  assert.equal(result.stopped.reason,'gap');
+  assert.equal(result.stopped.reason,'jump');
   assert.equal(result.dispatched.filter(r=>!r.automatic).length,3);
 });
 test('bridge cancellation ends both hands without a later sample',async()=>{

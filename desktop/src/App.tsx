@@ -1615,7 +1615,6 @@ export default function App() {
   );
   const imageEvidence=caseImageEvidence(payload?.metadata);
   const synthetic = imageEvidence.synthetic;
-  const dataCase=payload?.metadata.data_case as Record<string,unknown>|undefined;
   const syntheticOnAcquired=imageEvidence.onAcquiredHost;
   const geometryOnBaseline=imageEvidence.geometryOnly;
   const conditionalNotice=conditionalRehearsalNotice(payload?.metadata);

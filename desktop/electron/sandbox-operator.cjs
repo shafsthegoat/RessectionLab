@@ -34,7 +34,7 @@ const EXPOSED = [
   ['screen.selected', 'which hand card is lit, when it is in sight'],
   ['screen.hands.*.tool', 'the tool printed on the hand card'],
   ['screen.hands.*.state', 'the state printed on the hand card'],
-  ['screen.hands.*.lines.[].text', 'the other lines of the hand card in sight: holding, touching, progress, refusals, last effect, inspection, depth'],
+  ['screen.hands.*.lines.[].text', 'the other lines of the hand card in sight: holding, touching, progress, refusals, last effect, inspection, depth, and how far the simulation is behind while it is'],
   ['screen.hands.*.lines.[].kind', 'which of those lines it is (its place and colour on the card)'],
   ['screen.hands.*.lines.[].refused', 'the line is printed in the colour of a refusal'],
   ['screen.tag', 'the label printed beside the tip of the selected tool'],
@@ -216,21 +216,23 @@ function contactOf(words) {
 const stopWords = words => live(words).map(text => /stopped (?:on|at) [^·]*|held at the contact limit/i.exec(text)?.[0].trim().toLowerCase()).filter(Boolean);
 const linesOf = (hand, ...kinds) => (hand?.lines ?? []).filter(l => kinds.includes(l.kind)).map(l => l.text);
 const refusals = hand => (hand?.lines ?? []).filter(l => l.refused || l.kind === 'reason').map(l => l.text);
-const behind = words => Object.values(words?.hands ?? {}).some(hand => refusals(hand).some(text => /^simulation behind/i.test(text)));
+/** The engine started no motion because it is too far behind. While it only warns (a line of kind `delay`) it carries out what it is told, late. */
+const NOT_STARTED = /^simulation behind\b.*not started/i, OVERLOAD = 'refused, simulation behind';
 const holds = hand => linesOf(hand, 'holding').some(text => !/nothing|requested|^jaws gripping/i.test(text));
 /** What a hand holds has come away from the rest of the tissue. */
 const cameFree = (old, hand) => linesOf(old, 'holding').some(text => /^attached tissue/i.test(text)) && linesOf(hand, 'holding').some(text => /^free piece/i.test(text));
 /** What a hand's "last effect" line says it did to tissue, or null. The row and its tone come first (`installEyes`): an inspection is another element, and why
  * nothing was cut has the tone of nothing done, whatever words are in it. In the row of an effect a stop or a hold stands as well as a removal, so its head is
  * read, the only place where the card says one (HandNotes.takeEffect, appliedWords in desktop/src/sandbox.ts); what follows it is not what was done. */
-const REMOVAL = /^(?:Delivered [^·]+ · )?(Removed (?:tissue|(?:under |about )?[\d.]+ mm³)|Cut (?:along [\d.]+ mm|tissue|membrane|bone)\b|Took a bite)/, TORN = 'Hold ended · the held tissue tore';
+const REMOVAL = /^(?:Last effect · )?(?:Delivered [^·]+ · )?(Removed (?:tissue|(?:under |about )?[\d.]+ mm³)|Cut (?:along [\d.]+ mm|tissue|membrane|bone)\b|Took a bite)/, TORN = 'Hold ended · the held tissue tore';
 const tookOf = line => line.kind !== 'effect' ? null : line.tone === 'effect' ? REMOVAL.exec(line.text)?.[1] ?? null : line.tone === 'none' && line.text.startsWith(TORN) ? TORN : null;
 const took = hand => (hand?.lines ?? []).filter(tookOf);
 /** Whether a line was on the card before. The end of a long one goes out of sight and comes back as the card fills up ("…"): that is no new line. */
 const among = (lines, text) => lines.some(old => { const [a, b] = [old, text].map(t => t.replace(/\s*…$/, '')); return old === text || (a !== old && text.startsWith(a)) || (b !== text && old.startsWith(b)); });
 /** The line that says a hand has just taken tissue, or undefined. */
 const newlyTook = (old, hand) => took(hand).find(line => !took(old).some(then => tookOf(then) === tookOf(line)) && !among(linesOf(old, 'effect'), line.text));
-/** What has gone wrong between two readings of the cards, for any command: a refusal, the simulation behind, a hold lost, a tool that is no longer the one
+const newInjury = (old, hand) => linesOf(hand, 'injury').find(text => !among(linesOf(old, 'injury'), text));
+/** What has gone wrong between two readings of the cards, for any command: a refusal, a hold lost, a tool that is no longer the one
  * in the hand, held tissue that came free, an injury, tissue changed by a hand that was not to change any. `ours`: what this command itself does (`tool`, `hold`,
  * `stop`), and `power`, the hands that have or just had it. A hand that is being moved or just was (`moved`) with a tool that works by being moved (`works`,
  * BY_HAND) changes tissue by design. The other hand, one that is not moved, one the app carries (a Bring) and any other tool do not. Null while nothing has. */
@@ -239,11 +241,14 @@ function trouble(before, now, ours = {}) {
     const old = before?.hands?.[slot];
     if (!old) continue;
     const fresh = refusals(hand).find(text => !among(refusals(old), text) && !(ours.stop && /^bring cancelled by input/i.test(text)));
-    if (fresh) return /^simulation behind/i.test(fresh) ? 'simulation behind' : `refused (${slot} hand): ${fresh}`;
+    // One motion after another that is not started says the same words: the card's own time of them (`said`) tells the second.
+    const again = refusals(hand).some(text => NOT_STARTED.test(text)) && now.said?.[slot] > (before.said?.[slot] ?? Infinity);
+    if (again || NOT_STARTED.test(fresh ?? '')) return `${OVERLOAD} (${slot} hand)`;
+    if (fresh) return `refused (${slot} hand): ${fresh}`;
     if (!ours.tool && old.tool && hand.tool && old.tool !== hand.tool) return `the ${slot} hand now has ${hand.tool}`;
     if (!ours.hold && holds(old) && hand.state && !holds(hand)) return `the ${slot} hand no longer holds`;
     if (cameFree(old, hand)) return `what the ${slot} hand holds has come free`;
-    const hurt = linesOf(hand, 'injury').find(text => !among(linesOf(old, 'injury'), text));
+    const hurt = newInjury(old, hand);
     if (hurt) return `${slot} hand: ${hurt}`;
     const change = !ours.power?.includes(slot) && !(now.moved?.includes(slot) && BY_HAND.has(now.works?.[slot])) && newlyTook(old, hand);
     if (change) return `tissue was changed with no power on (${slot} hand): ${change.text}`;
@@ -253,11 +258,11 @@ function trouble(before, now, ours = {}) {
 /** Contact that was not there at the start, in words, or null. What has cut has touched: the first bite of a blade can come before any word of touching. */
 const touched = (before, now, wanted = contactOf(before) + 1) => contactOf(now) >= wanted ? 'contact: ' + (stopWords(now)[0] ?? 'touching')
   : wanted === 1 && newlyTook(before, now) ? 'contact: ' + newlyTook(before, now).text : null;
-/** What an operator is told when the engine fell behind: that this cut the command short, how far it got (`went`), and how to go on. The tool may still be on
- * its way then, so where it is comes from the next picture. */
-function fellBehind({travelledPx, ofPx, heldS, ofS, event, events, key} = {}) {
+/** What an operator is told when the engine, far behind, started a motion of the command no more: how far it got (`went`), and how to go on. The tool may still
+ * be on its way then, so where it is comes from the next picture. */
+function fellBehind(why, {travelledPx, ofPx, heldS, ofS, event, events, key} = {}) {
   const far = travelledPx !== undefined ? `after ${travelledPx}${ofPx === undefined ? '' : ` of ${ofPx}`} px` : heldS === undefined ? null : `${heldS} s into ${ofS} s${event ? `, in event ${event} of ${events}${key ? ` (${key.name} held ${key.heldS} of ${key.ofS} s)` : ''}` : ''}`;
-  return `simulation behind: the engine fell behind and this command was cut short${far ? ' ' + far : ''}. Everything is let go; the rest was not sent. Observe until the card no longer says it, then go on from where the tool is.`;
+  return `${why}: the engine is too far behind to start this motion, and the command was cut short${far ? ' ' + far : ''}. Everything is let go; the rest was not sent. Withdraw, and drawing back from what the tool leans on, still go through. Observe until the card no longer says "Simulation behind", then go on from where the tool is.`;
 }
 /** Why a bounded move of one hand ends now, from its words at the start and now, or null. */
 function interruption(before, now, {contact = false, stop = true} = {}) {
@@ -420,7 +425,7 @@ function installEyes() {
   };
   const cards = () => [...root()?.querySelectorAll('.sandbox-hand') ?? []], lit = list => list.find(b => b.getAttribute('aria-pressed') === 'true');
   const kinds = {'sandbox-holding': 'holding', 'sandbox-touching': 'touching', 'sandbox-progress': 'progress', 'sandbox-injury': 'injury', 'sandbox-reason': 'reason', 'sandbox-line': 'line',
-    'sandbox-depth': 'depth', 'sandbox-navigation': 'navigation', 'sandbox-space': 'space', 'sandbox-effect': 'effect'};
+    'sandbox-depth': 'depth', 'sandbox-navigation': 'navigation', 'sandbox-space': 'space', 'sandbox-delay': 'delay', 'sandbox-effect': 'effect'};
   const card = node => {
     const lines = [...node.querySelectorAll('small')].flatMap(line => {
       const text = printed(line), tone = ['effect', 'none', 'refused'].find(name => line.classList.contains('is-' + name));
@@ -433,6 +438,8 @@ function installEyes() {
     return row.tool || row.state || lines.length ? row : null;
   };
   const hands = () => Object.fromEntries(cards().map(node => [node.dataset.hand, card(node)]).filter(([, row]) => row));
+  /** When each card last said the refusal that stands on it, by the page's own clock. */
+  const said = () => Object.fromEntries(cards().flatMap(node => { const at = Number(node.querySelector('.sandbox-effect.is-refused')?.dataset.said); return at ? [[node.dataset.hand, at]] : []; }));
   const litIn = list => { const b = lit([...list ?? []]); return b && printed(b) ? b : null; };
   /** The scan panes as they print themselves: where the crosshair is and which slices are up. No name of a pane's image is read (its accessible name says more than it prints). */
   const scan = () => {
@@ -529,10 +536,24 @@ function installEyes() {
       ?? page?.catalog?.find(t => t.id === p.instrument)?.assembly;
     if (assembly?.parts?.length) {
       const open = p.jawOpeningMm ?? p.parameters?.jawOpeningMm ?? 2;
-      const ends = [];
+      const ends = [], caps = [];
       for (const q of assembly.parts) if (q.role === 'working') {
-        const end = [[q.a0, q.a1], [q.b0, q.b1]].map(([a, b]) => a.map((v, i) => v + open * b[i])).sort((a, b) => b[2] - a[2])[0];
-        if (end[2] + q.radius >= -EPS_MM) ends.push([placed(p, end), q.radius]);
+        const [end, base] = [[q.a0, q.a1], [q.b0, q.b1]].map(([a, b]) => a.map((v, i) => v + open * b[i])).sort((a, b) => b[2] - a[2]);
+        if (end[2] + q.radius < -EPS_MM) continue;
+        const point = placed(p, end);
+        ends.push([point, q.radius]);
+        // From the handle side the ray to a jaw centre can strike the arm.
+        // Also try the distal cap. Only a first, uncovered terminal triangle
+        // at that very pixel can qualify below.
+        if (q.a1.some(Boolean) || q.b1.some(Boolean)) {
+          const u = view.of(point), v = view.of(placed(p, base));
+          if (!u || !v) continue;
+          const dx = u.x - v.x, dy = u.y - v.y, length = Math.hypot(dx, dy);
+          if (length > 0) {
+            const scale = .67 * q.radius * u.perMm / length;
+            caps.push(view.of(placed(p, end.map((x, i) => x + (x - base[i]) * scale))));
+          }
+        }
       }
       const tube = assembly.flatTube ?? assembly.suctionMouth, candidates = [at, ...ends.map(([end]) => view.of(end))];
       if (tube) {
@@ -543,6 +564,7 @@ function installEyes() {
           candidates.push(view.of(point));
         }
       }
+      candidates.push(...caps);
       const tried = new Set();
       let reason = null;
       for (const candidate of candidates) {
@@ -654,7 +676,7 @@ function installEyes() {
   window.__operatorEyes = {
     /** What a running command goes by: the cards in sight, the label beside the tip, and the tips in sight. */
     look: () => ({hands: hands(), tag: tag(), mode: printed(litIn(root()?.querySelectorAll('[aria-label="Input mode"] button'))) || null,
-      selected: litIn(root()?.querySelectorAll('.sandbox-hand-pick'))?.closest('.sandbox-hand').dataset.hand ?? null, tips: tips(), view: pane()?.dataset.steerProjection ?? null, works: works(), moved: moved(), scan: (s => s && [s.ras, ...Object.values(s.panes).map(p => p.slice)].join())(scan()), where: Object.fromEntries(Object.entries(window.__episodeHarness?.lastDrawnFrame?.slots ?? {}).map(([slot, p]) => [slot, p?.position ?? []]))}),
+      selected: litIn(root()?.querySelectorAll('.sandbox-hand-pick'))?.closest('.sandbox-hand').dataset.hand ?? null, tips: tips(), view: pane()?.dataset.steerProjection ?? null, works: works(), moved: moved(), said: said(), scan: (s => s && [s.ras, ...Object.values(s.panes).map(p => p.slice)].join())(scan()), where: Object.fromEntries(Object.entries(window.__episodeHarness?.lastDrawnFrame?.slots ?? {}).map(([slot, p]) => [slot, p?.position ?? []]))}),
     display, tips, serial: () => window.__episodeHarness?.lastDrawnFrame?.serial ?? null,
     sinceNew: () => fresh.at === null ? null : performance.now() - fresh.at,
     /** For the record only: the clock of the status line, in sight or not. */
@@ -729,12 +751,12 @@ if (!isMainThread && workerData?.pictures) parentPort.on('message', ({id, bits, 
 // ---- two hands from a file ---------------------------------------------------------------------------------------------------------
 const HAND_FIELDS = {end: ['v', 'source', 'slot', 'seq', 'tMs', 'kind']};
 HAND_FIELDS.sample = [...HAND_FIELDS.end, 'position', 'quaternion', 'jawOpeningMm', 'active', 'action'];
-HAND_FIELDS.take = [...HAND_FIELDS.end, 'position', 'quaternion', 'jawOpeningMm', 'active', 'mapping', 'speedMmPerSecond', 'jawMotionRevision', 'poseSampleRevision'];
+HAND_FIELDS.take = [...HAND_FIELDS.end, 'position', 'quaternion', 'jawOpeningMm', 'active', 'mapping', 'speedMmPerSecond', 'jawMotionRevision', 'poseSampleRevision', 'returnPathRevision'];
 /** The rows of a two-hands file (v1, sandbox-hand-stream.cjs), or a refusal: whatever is not in that contract does not get to the page, so a file cannot
  * place a hand, change a tool or press anything else. `used`: the last seq of each source and hand, which the page does not take twice. */
 function handRows(rows, used = new Map()) {
   if (!Array.isArray(rows) || !rows.length || rows.length > 20000) throw new Refused('hands wants the rows of a two-hands file, 1 to 20000 of them');
-  const last = new Map(), wrong = (i, text) => { throw new Refused(`Row ${i + 1} of the hands file: ${text}`); }, list = (a, n) => Array.isArray(a) && a.length === n && a.every(Number.isFinite);
+  const direct = new Set(), last = new Map(), wrong = (i, text) => { throw new Refused(`Row ${i + 1} of the hands file: ${text}`); }, list = (a, n) => Array.isArray(a) && a.length === n && a.every(Number.isFinite);
   let before = 0;
   rows.forEach((r, i) => {
     if (!r || typeof r !== 'object' || !Object.hasOwn(HAND_FIELDS, r.kind ?? '')) wrong(i, 'kind is take, sample or end');
@@ -748,10 +770,23 @@ function handRows(rows, used = new Map()) {
     if (!last.has(key) && r.kind !== 'take') wrong(i, `${key} begins with a take`);
     last.set(key, r.seq);
     if (r.kind === 'end') return;
-    if (r.mapping !== undefined && r.mapping !== 'return') wrong(i, 'mapping must be return or omitted');
+    if (r.kind === 'take') {
+      if (r.mapping === 'direct') {
+        if (!r.position || !r.quaternion || r.returnPathRevision !== undefined ||
+            (r.poseSampleRevision !== undefined && r.poseSampleRevision !== 2) ||
+            (r.jawMotionRevision !== undefined && r.jawMotionRevision !== 2))
+          wrong(i, 'direct takes require a pose, single-tick motion, swept jaws and no return revision');
+        direct.add(key);
+      } else {
+        if (r.mapping !== undefined && r.mapping !== 'return') wrong(i, 'mapping must be return, direct or omitted');
+        direct.delete(key);
+      }
+    }
+    if (direct.has(key) && r.action !== undefined) wrong(i, 'direct samples carry pose, power and jaw only');
     if (r.jawMotionRevision !== undefined && ![1, 2].includes(r.jawMotionRevision)) wrong(i, 'jawMotionRevision is 1 or 2');
     if (r.poseSampleRevision !== undefined && ![1, 2].includes(r.poseSampleRevision)) wrong(i, 'poseSampleRevision is 1 or 2');
-    if (r.kind === 'take' ? r.active !== false || r.jawOpeningMm !== null : typeof r.active !== 'boolean' || !(r.jawOpeningMm === null || r.jawOpeningMm >= 0)) wrong(i, r.kind === 'take' ? 'a take is neutral: active false, jawOpeningMm null' : 'active is true or false, jawOpeningMm a number or null');
+    if (r.returnPathRevision !== undefined && ![1, 2].includes(r.returnPathRevision)) wrong(i, 'returnPathRevision is 1 or 2');
+    if (r.kind === 'take' ? r.active !== false || r.jawOpeningMm !== null : typeof r.active !== 'boolean' || !(r.jawOpeningMm === null || (Number.isFinite(r.jawOpeningMm) && r.jawOpeningMm >= 0))) wrong(i, r.kind === 'take' ? 'a take is neutral: active false, jawOpeningMm null' : 'active is true or false, jawOpeningMm a number or null');
     if (!(r.kind === 'take' && r.position === undefined && r.quaternion === undefined) && !(list(r.position, 3) && list(r.quaternion, 4) && Math.abs(Math.hypot(...r.quaternion) - 1) < .001)) wrong(i, 'position is [x, y, z] in mm, quaternion a unit [x, y, z, w]');
     if (r.action !== undefined && (r.active || !['take', 'release', 'extract'].includes(r.action))) wrong(i, 'action is take, release or extract, with active false');
   });
@@ -1025,8 +1060,6 @@ async function serve(h, {dir, record = dir + '-record', idleS = 900, display = n
     if (!down.size) deadline = Math.max(deadline, until + 500);
     for (let quiet = 0; (quiet < 3 || now() - from < 400) && now() < Math.min(until, deadline - 200);) { await delay(60); quiet = Object.values((await look()).hands).some(hand => linesOf(hand, 'progress').length) ? 0 : quiet + 1; }
   };
-  /** Not into a simulation that is behind: power, a grasp or a change of tool sent then lands on a tool that is not where it is drawn. */
-  const ready = () => { if (behind(words)) throw new Refused('Simulation behind: let it catch up (observe), or draw back with S'); };
   const run = async ({events: list, maxS, keep}) => {
     const plan = compile(list, {maxS, held: down.keys()}), stray = keep.filter(name => !plan.down.includes(name));
     if (stray.length) throw new Refused(`keep names ${stray.join(', ')}, which this timeline does not leave down`);
@@ -1059,7 +1092,7 @@ async function serve(h, {dir, record = dir + '-record', idleS = 900, display = n
     const pointing = step => { lane = lane.then(async () => { check(); await step(); }).catch(error => { failed ??= error; halt(error instanceof Refused ? error.message : error instanceof Stopped ? halted : FAULTS.window); }); };
     const consequence = control => {   // a click on a control, once it is known which
       const what = changesTool(control);
-      if (what) { ready(); ours.tool = ours.hold = true; settle = true; [bring, withdraw] = ['bring', 'withdraw'].map(word => new RegExp(`^${word} (left|right)`, 'i').exec(control.label)?.[1].toLowerCase() ?? null); }
+      if (what) { ours.tool = ours.hold = true; settle = true; [bring, withdraw] = ['bring', 'withdraw'].map(word => new RegExp(`^${word} (left|right)`, 'i').exec(control.label)?.[1].toLowerCase() ?? null); }
     };
     try {
       for (const op of plan.ops) {
@@ -1071,7 +1104,6 @@ async function serve(h, {dir, record = dir + '-record', idleS = 900, display = n
         if (op.op === 'key' && !op.down) await keyUp(op.key);
         else if (op.op === 'key') {
           await judgeKey(op.key);
-          if ([...POWER, ...CHANGES, 'g', 'x'].includes(op.key)) ready();
           if (op.key === 'escape') ours.stop = true;
           if (['g', 'x', 'l'].includes(op.key)) ours.hold = true;
           if (CHANGES.has(op.key)) { ours.tool = ours.hold = true; settle = true; if (op.key === 'f') bring = await eyes('hand()'); }
@@ -1117,7 +1149,21 @@ async function serve(h, {dir, record = dir + '-record', idleS = 900, display = n
       if (!settle && plan.ops.some(op => op.op === 'key' && op.down && ['g', 'x'].includes(op.key))) await grasped();
       return {ended: 'done'};
     } catch (error) { halt(error instanceof Refused || error instanceof Stopped ? error.message : FAULTS.window); throw failed ?? error; }
-    finally { if (halted !== null) await letting; await lane; watching.on = false; await watcher; }
+    finally {
+      await lane;
+      watching.on = false;
+      if (halted !== null) {
+        await letting;
+        // Bring is a finite move. Unlike steering, it survives key-up and mouse-up.
+        // Cancel through the same control the operator uses, before taking the next picture.
+        if (bring && events.some(e => e.down === 'f' || e.mouse === 'pressed')) {
+          down.set('escape', {timer: null, up: null, hands: []});
+          try { await keyEvent('escape', true); }
+          finally { await keyUp('escape'); }
+        }
+      }
+      await watcher;
+    }
   };
   /** Type a number where a person would: the setting clicked three times, the digits, and read back. */
   const setNumber = async ({label, value}) => {
@@ -1151,7 +1197,6 @@ async function serve(h, {dir, record = dir + '-record', idleS = 900, display = n
     }
     if (!row.hands[slot]) throw new Refused(`The card of the ${slot} hand is not in sight, so a refusal could not be seen`);
     if (sight && !row.tips[slot]) throw new Refused(`The tip of the ${slot} tool is not in sight: ${sight}`);
-    ready();
     return {...row, ...row.hands[slot]};
   };
   const free = keys => { const taken = keys.filter(name => down.has(name)); if (taken.length) throw new Refused(`${taken.join(', ')} is already down: one key is held by one hand only`); };
@@ -1178,7 +1223,6 @@ async function serve(h, {dir, record = dir + '-record', idleS = 900, display = n
       if (down.size || keep.length) throw new Refused('No key is held or kept while a hands file plays');
       for (const slot of new Set(rows.map(r => r.slot))) if (!/^inserted/i.test(words.hands[slot]?.state ?? '')) throw new Refused(`The ${slot} hand is not in the field: Bring it first`);
       const player = (play ?? (() => { try { return require('./sandbox-hand-stream.cjs').play; } catch { throw new Refused('This build plays no hands files'); } })()).toString();
-      ready();
       const from = now(), acted = rows.filter(r => r.action), near = list => { const t = now() - from; return list.some(r => r.tMs < t + 200 && t - r.tMs < 3000); };
       const pose = r => q([r.position, r.quaternion, r.jawOpeningMm]), before = {}, moving = rows.filter(r => { const last = before[r.slot], is = r.position && pose(r); if (is) before[r.slot] = is; return is && last && is !== last; });
       const mark = (list, when) => { const t = now() - from; for (const r of list) if (r.tMs < t + 200) when[r.slot] = Math.max(when[r.slot], Math.min(now(), from + r.tMs)); };
@@ -1195,10 +1239,11 @@ async function serve(h, {dir, record = dir + '-record', idleS = 900, display = n
         if (!record && !lost) { await letting; await answered(played, 3000, 'the end of a hands file').catch(error => fault('window', error)); }
         clearInterval(beat); streaming = false;
         const sent = record?.dispatched ?? [], looked = (now() - from) / 1000;
-        for (const d of sent) { const key = d.source + ' ' + d.slot; handSeq.set(key, Math.max(handSeq.get(key) ?? 0, d.seq)); report.inputs.push({command: seq, at: d.inputAt, type: 'hand sample', slot: d.slot, seq: d.seq}); }
+        for (const d of sent) { const key = d.source + ' ' + d.slot; handSeq.set(key, Math.max(handSeq.get(key) ?? 0, d.seq)); report.inputs.push({command: seq, at: d.inputAt, type: 'hand sample', slot: d.slot, source: d.source, seq: d.seq, automatic: !!d.automatic}); }
         if (!record) for (const r of rows) { const key = r.source + ' ' + r.slot; handSeq.set(key, Math.max(handSeq.get(key) ?? 0, r.seq + 1)); }   // not known how far it came
         row.played = {rows: rows.length, sent: sent.filter(d => !d.automatic).length, seconds: +looked.toFixed(1), operatorLooked: false, note: 'played from a file: the operator saw nothing between the picture it was decided on and the one after it'};
         row.receipts = handReceipts(record?.receipts ?? []);
+        if (record?.skipped?.length) row.played.skippedUntilTake = record.skipped.length;
         note({hands: seq, record, ...(lost ? {error: String(lost?.stack ?? lost)} : {})});
       }
       if (lost) throw lost;
@@ -1439,7 +1484,7 @@ async function serve(h, {dir, record = dir + '-record', idleS = 900, display = n
       } catch (error) {
         const sent = events.length > 0; if (!sent) far = undefined;
         if (halted === 'cancelled') result = {status: 'cancelled', ended: 'cancelled'};
-        else if (error instanceof Refused || error instanceof Stopped) result = {status: sent ? 'stopped' : 'REFUSED', ended: halted === 'simulation behind' && sent ? fellBehind(far) : (halted ?? error.message) + (sent && error instanceof Refused ? '. What came before it was sent; the rest was not.' : ''), ...far};
+        else if (error instanceof Refused || error instanceof Stopped) result = {status: sent ? 'stopped' : 'REFUSED', ended: halted?.startsWith(OVERLOAD) && sent ? fellBehind(halted, far) : (halted ?? error.message) + (sent && error instanceof Refused ? '. What came before it was sent; the rest was not.' : ''), ...far};
         else result = {status: 'error', ended: fault('window', error, seq)};
       }
       // Let go before anything else: before the picture is taken, encoded or stored.
@@ -1450,8 +1495,30 @@ async function serve(h, {dir, record = dir + '-record', idleS = 900, display = n
       const keepMs = Math.min(LIMITS.hardKeepMs, args.keepMs ?? LIMITS.keepMs);
       if (cmd !== 'observe') for (const key of keep) lease(key, now() + keepMs, true);
       inHand = false; deadline = Infinity;
-      if (cmd !== 'observe') { await confirm(); await delay(200); }   // the last input's answer is on screen before the picture is taken
+      // A short input can finish before its effect reaches a card. Watch any keys still down
+      // during the settling interval, and check the actual observation even for a released tap.
+      const checkInjury = async screen => {
+        if (!row.started || result.status !== 'done') return;
+        for (const [slot, card] of Object.entries(screen?.hands ?? {})) {
+          const old = words?.hands?.[slot], hurt = old && newInjury(old, card);
+          if (!hurt) continue;
+          result.status = 'stopped';
+          result.ended = `${slot} hand: ${hurt} (reported after the last input)`;
+          if (down.size) { await letGo(); await confirm(); }
+          break;
+        }
+      };
+      if (cmd !== 'observe') {
+        await confirm();
+        const until = now() + 200;
+        while (row.started && down.size && result.status === 'done' && now() + 45 < until) {
+          await delay(45);
+          await checkInjury(await eyes('look()').catch(() => null));
+        }
+        if (now() < until) await delay(until - now());
+      }
       const looked = report.ended ? {shown: null, hidden: {}} : await observe(seq).catch(error => ({shown: {fault: fault('picture', error, seq)}, hidden: {}}));
+      await checkInjury(looked.shown?.screen);
       if (notice) { result.notice = `${notice.join(', ')} let go: no command renewed it in time`; notice = null; }
       if (down.size) result.down = [...down.keys()];
       Object.assign(row, {result, events: events.map(({ackMs, ...e}) => e), observation: looked.shown?.app ? [`obs/${looked.shown.id}-app.png`, `obs/${looked.shown.id}-field.png`] : null, observationText: looked.shown, finished: new Date().toISOString()});

@@ -15,7 +15,6 @@ import {pointerText} from './pointer-reading.ts';
 import type {ScenarioLine} from './operative-scenarios.ts';
 
 export type FieldDisplay = 'unassisted' | 'assisted';
-export const FIELD_DISPLAYS: readonly FieldDisplay[] = ['unassisted', 'assisted'];
 /** `display`: what the window showed from `at` (ISO time) on; `outside-sandbox` while another workspace, with its labels, was up; `withheld` while the unassisted
  * display was chosen and could not be given (`unassistedWithheld`), so the field was covered. */
 export interface FieldDisplayChange {display: FieldDisplay | 'outside-sandbox' | 'withheld'; at: string}

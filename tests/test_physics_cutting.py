@@ -396,33 +396,69 @@ def test_b1_retained_bridge_carries_load_and_severed_attachment_transmits_nothin
     assert world.soft.report('strip')['converged']
 
 
-@pytest.mark.parametrize('name', ['scalp', 'dura'])
-def test_fresh_cut_releases_only_the_cut_lip_for_peeling(name):
-    """One fresh transverse cut across a supported strip. B1's idealized blade and fracture
-    cost isolate connectivity. The three springs have no tray clamp or slip limit."""
-    from scipy.ndimage import label
+def _strip_pass(name, x=18., *, revision=1, thin=False, end=-1., cap=None, blunt=False, toughness=.1):
+    """Straight transverse press on a supported strip. Keep B1's fracture cost and aperture."""
     from test_physics_gravity import _adhesive
 
     law = dict(name=name, labels=[1], youngPa=[physics_world.LAYER_PARAMETERS[name]['youngPa'][0]],
                poissonRatio=.45, cellsPerElement=1, tiedLabels=[2], **_adhesive(name))
-    scene = coupon_scene(dict(cuttingToughnessNPerMm=.1, wedgeResistanceMPa=0.), size=(22, 4, 1),
-                         tools=[blade(edge=5.)], soft=dict(regions=[law]))
-    w = native.World(scene, hands(right=('blade', (18., 2., 3.), ACROSS)))
+    numbers = dict(cuttingToughnessNPerMm=toughness, wedgeResistanceMPa=0.)
+    failure = {}
+    tool = blade(edge=5.)
+    if revision != 1:
+        tool['bladeRevision'] = revision
+    if thin:
+        # The thin blade and backing surface declared by the scene builder.
+        profile = physics_world.BLADE_2
+        tool.update(boneSurfaceRevision=2, edgeIncludedAngleDeg=physics_world.BLADE_WEDGE['edgeIncludedAngleDeg'][0],
+                    couplingStiffnessNPerMm=profile['couplingStiffnessNPerMm'][0],
+                    couplingForceCapN=profile['couplingForceCapN'][0])
+        tool['toolShape']['parts'][0]['radius'] = profile['radiusMm'][0]
+        if name == 'scalp':
+            layer = physics_world.SCALP_LAW_2
+            law.update(youngPa=[layer['youngPa'][0]], tensileTearStrain=layer['tensileTearStrain'][0])
+            failure = dict(failureRevision=8)
+            numbers.update(necksTear=1., outsideBone=1.)
+    if cap is not None:
+        tool['couplingForceCapN'] = cap
+    if blunt:
+        tool['toolShape']['parts'][0]['form'] = 'probe-tip'
+        tool.pop('bladeRevision', None)
+        numbers['bluntRevision'] = 2.
+    scene = coupon_scene(numbers, size=(22, 4, 1), tools=[tool], soft=dict(regions=[law], **failure))
+    w = native.World(scene, hands(right=('blade', (x, 2., 3.), ACROSS)))
     w.contact.set_parameters({'autoRegion': False})
     w.soft.declare(name, (12., 2., .5), (9., 2., 1.))
     w.tick()
     shape = np.asarray(scene.labels).shape
-    strip = np.arange(np.prod(shape)).reshape(shape)[3:25, 3:7, 5]
     assert occupancy(w, shape, (3, 3, 5), (25, 7, 6)).all()
-    for end, speed, ticks in ((-1., 1., 180), (25., 15., 80)):
-        move(w, 'right', (18., 2., end), speed=speed, q=ACROSS)
+    for z, speed, ticks in ((end, 1., 180), (25., 15., 80)):
+        move(w, 'right', (x, 2., z), speed=speed, q=ACROSS)
         for _ in range(ticks):
             w.tick()
     assert not w.contact.hand('right')['contact']
+    return w, shape
+
+
+def _strip_parts(w, shape):
+    from scipy.ndimage import label
+
+    parts, count = label(occupancy(w, shape, (3, 3, 5), (25, 7, 6)))
+    return count, bool(parts[0, 8, 2] != parts[-1, 8, 2])
+
+
+@pytest.mark.parametrize('name', ['scalp', 'dura'])
+def test_fresh_cut_releases_only_the_cut_lip_for_peeling(name):
+    """The original undeclared strip and three springs, without a tray clamp or slip limit."""
+    w, shape = _strip_pass(name)
     cut = w.grid.removed_sub_samples
     assert cut > 0 and w.cutting.ledger()['removedByLabel'] == {1: cut}
-    components, count = label(occupancy(w, shape, (3, 3, 5), (25, 7, 6)))
-    assert count == 2 and components[0, 8, 2] != components[-1, 8, 2]
+    assert _strip_parts(w, shape) == (2, True)
+    _peel_strip(w, shape, name, cut)
+
+
+def _peel_strip(w, shape, name, cut):
+    strip = np.arange(np.prod(shape)).reshape(shape)[3:25, 3:7, 5]
     # The uncut end of the strip remains continuous to the fixed bed. Pull only the near lip.
     lip = np.array([[17., y, .5] for y in (.5, 2., 3.5)])
     root = np.array([[3., 2., .5], [19., 2., .5]])
@@ -449,6 +485,80 @@ def test_fresh_cut_releases_only_the_cut_lip_for_peeling(name):
     error = np.linalg.norm(w.soft.deformed(name, lip)[1] - lip[1])
     print(f'{name} fresh lip, cut {cut}, {peak:.3f} N peak, angle {angle:.2f} degrees, released error {error:.4f} mm')
     assert error < .1 and w.soft.tie_released(name, int(strip[15, 2]))
+    assert w.grid.removed_sub_samples == cut
+
+
+def test_blade_3_is_a_recorded_opt_in(monkeypatch):
+    from types import SimpleNamespace
+
+    from resectionlab import surgical_tool_profiles as profiles
+
+    profile = dict(operativeToolProfileV1=profiles.PROFILE_INDEX['scalpel'], jawOpeningMm=0.)
+    engine = SimpleNamespace(_operative=True, parameters=lambda _: profile)
+    states = []
+    for revision in (None, 2, 3):
+        if revision is None:
+            monkeypatch.delenv('RESECTIONLAB_NATIVE_BLADE', raising=False)
+        else:
+            monkeypatch.setenv('RESECTIONLAB_NATIVE_BLADE', str(revision))
+        tool = physics_world._instrument_input(engine, 'scalpel', {'effect': 'incise'})
+        assert tool.get('bladeRevision') == revision
+        w = native.World(coupon_scene(GC1, tools=[tool]), hands(left=('scalpel', (6., 4., 7.))))
+        states.append(w.digest())
+    assert len(set(states)) == 3
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_BLADE', '4')
+    with pytest.raises(ValueError, match='RESECTIONLAB_NATIVE_BLADE'):
+        physics_world._instrument_input(engine, 'scalpel', {'effect': 'incise'})
+
+
+@pytest.mark.parametrize('thin', [False, True])
+@pytest.mark.parametrize('name', ['scalp', 'dura'])
+@pytest.mark.parametrize('offset', [0., -.125, .125, -.25, .25, -.5, .5, -1., 1.])
+def test_blade_3_separates_a_supported_strip_at_each_grid_phase(name, offset, thin):
+    w, shape = _strip_pass(name, 18. + offset, revision=3, thin=thin)
+    cut = w.grid.removed_sub_samples
+    assert _strip_parts(w, shape) == (2, True)
+    assert cut > 0 and w.cutting.ledger()['removedByFlag']['sharpEdge'] == cut
+    assert w.cutting.ledger()['removedByLabel'] == {1: cut}
+    if thin and not offset:
+        _peel_strip(w, shape, name, cut)
+
+
+@pytest.mark.parametrize('name', ['scalp', 'dura'])
+@pytest.mark.parametrize('control', [dict(end=.75), dict(end=.45), dict(cap=.01), dict(cap=.39),
+                                     dict(blunt=True), dict(toughness=50.)])
+def test_blade_3_respects_depth_load_and_blunt_contact(name, control):
+    # Ideal 4 mm engagement at 0.1 N/mm requires 0.4 N. Shallow entry can score the surface.
+    w, shape = _strip_pass(name, revision=3, thin=True, **control)
+    assert _strip_parts(w, shape) == (1, False)
+    if 'end' in control:
+        assert w.grid.removed_sub_samples > 0
+        assert occupancy(w, shape, (3, 3, 5), (25, 7, 6))[:, :, 0].all()
+    else:
+        assert w.grid.removed_sub_samples == 0
+
+
+@pytest.mark.parametrize('name', ['scalp', 'dura'])
+def test_blade_3_parts_the_strip_just_above_the_required_load(name):
+    w, shape = _strip_pass(name, revision=3, thin=True, cap=.41)
+    assert _strip_parts(w, shape) == (2, True)
+
+
+@pytest.mark.parametrize('stiffness, z, speed', [(20., 6.4, 15.), (20., 6.45, 15.), (2., 6.35, 12.)])
+def test_blade_3_does_not_charge_the_same_cut_after_a_stop(stiffness, z, speed):
+    tool = dict(blade(edge=4., stiffness=stiffness, cap=10. * stiffness), bladeRevision=3)
+    w = native.World(coupon_scene(GC1, size=(20, 10, 6), tools=[tool]), hands(left=('blade', (6., 4., z))))
+    move(w, 'left', (6., 4., z - 3.), speed)
+    for _ in range(round(3. * w.rate_hz / speed)):
+        w.tick()
+    # Unit toughness, rounded edge. At equilibrium the spring holds about 4.5 N.
+    assert abs(w.contact.hand('left')['forceN'][2]) == pytest.approx(4.5, rel=.1)
+    paid = w.cutting.hand('left')['areaTotalMm2']
+    cut = w.grid.removed_sub_samples
+    assert paid > 0 and cut > 0
+    for _ in range(8):
+        w.tick()
+    assert w.cutting.hand('left')['areaTotalMm2'] == pytest.approx(paid, abs=1.e-8)
     assert w.grid.removed_sub_samples == cut
 
 
@@ -615,6 +725,98 @@ def soft_block(numbers, young=1000., *, size=(16, 16, 10), tools=(), tear=.34):
     soft = {'regions': [{'name': 'brain', 'labels': [1], 'youngPa': [float(young)], 'poissonRatio': .495,
                          'prony': [], 'cellsPerElement': 2, 'slidingLabels': [2], 'tensileTearStrain': float(tear)}]}
     return coupon_scene(numbers, size=size, tools=list(tools), soft=soft)
+
+
+def test_oblique_cut_cache_survives_cover_changes_grid_edits_and_restore(monkeypatch):
+    """Move a probe across a previously cut strip, then change masks beside the cut and double back."""
+    def run(paths, workers):
+        monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', paths)
+        shape = dict(profileId='sphere', distalCount=1, minAperture=0., maxAperture=0., defaultAperture=0.,
+                     parts=[dict(a0=[0., 0., -60.], a1=[0., 0., 0.], b0=[0., 0., -1.], b1=[0., 0., 0.],
+                                 radius=1., role='working', form='probe-tip')])
+        soft = {'regions': [{'name': 'scalp', 'labels': [1], 'youngPa': [4.4e6], 'poissonRatio': .45,
+                             'prony': [], 'cellsPerElement': 2, 'slidingLabels': [], 'tensileTearStrain': .26}]}
+        scene = coupon_scene(dict(cuttingToughnessNPerMm=2.79, wedgeResistanceMPa=0., necksTear=2.),
+                             size=(36, 8, 4), margin=4, soft=soft, tools=[dict(id='probe', toolShape=shape)])
+        w = native.World(scene, hands(('probe', (8., 4., 7.))))
+        w.soft.set_parameters(dict(workers=workers, permuteTasks=workers > 1))
+        w.contact.set_parameters(dict(regionHalfMm=(7., 7., 7.), recentreMm=1.5))
+        cell = lambda i, j, k: int(np.ravel_multi_index((i+4, j+4, k+6), scene.labels.shape))
+        row = [cell(12+j//2, j, k) for j in range(8) for k in range(4) if j != 4 or k != 2]
+        w.external_cut(row, np.full(len(row), np.iinfo(np.uint64).max, np.uint64))
+        w.soft.set_dirichlet('scalp', 1, (14., 4., 2.), (1., 6., 3.), (.025, 0., 0.))
+        move(w, 'right', (25., 4., 7.))
+        out, changes = [], 0
+        for tick in range(76):
+            if tick == 16:
+                saved = w.snapshot()
+            if tick == 22:
+                w.external_cut([cell(14, 4, 2)], np.array([0x0FF00FF00FF00FF0], np.uint64))
+            if tick == 30:
+                w.grid.set_owner(cell(15, 4, 2), 17)
+            if tick == 34:
+                w.grid.set_journal_limit(1)
+                w.grid.set_owner(cell(15, 4, 2), 0)
+                w.external_cut([cell(11, 2, 3), cell(11, 3, 3)], np.array([1, 2], np.uint64))
+            if tick == 40:
+                w.restore(saved)
+                move(w, 'right', (6., 4., 7.))
+            w.tick()
+            report = w.soft.report('scalp')
+            changes += report['topologyChanged']
+            assert report['converged']
+            out.append((w.digest(), w.grid.removed_sub_samples, report['elements']))
+        assert changes >= 3
+        return out
+
+    expected = run('soft-rebuild-necks', 1)
+    assert run('soft-scalar-neck-faces', 2) == expected
+    assert run('', 4) == expected
+
+
+def pulled_bar(law, slant, thread, at=(8., 2., 2.)):
+    """A 16 x 4 x 4 mm bar cut across at ``slant`` degrees but for a square thread ``thread`` mm wide in its middle, one end held and the
+    other drawn off along the bar. The stretch (mm) at which nothing joins the ends any more, or None by 1.6 mm (a tenth)."""
+    from scipy import ndimage
+    size, margin = (16, 4, 4), 4
+    soft = {'regions': [{'name': 'scalp', 'labels': [1], 'youngPa': [4.4e6], 'poissonRatio': .45, 'prony': [], 'cellsPerElement': 2,
+                         'slidingLabels': [], 'tensileTearStrain': .26}]}
+    scene = coupon_scene(dict(cuttingToughnessNPerMm=2.79, wedgeResistanceMPa=0., necksTear=law), size=size, margin=margin, soft=soft)
+    w = native.World(scene, hands())
+    w.soft.declare('scalp', (8., 2., 2.), (9., 3., 3.))
+    shape = np.asarray(scene.labels).shape
+    along = np.array([np.cos(np.deg2rad(slant)), np.sin(np.deg2rad(slant)), 0.])
+    bits = {}
+    for cell in np.ndindex(size):
+        for sub in np.ndindex(4, 4, 4):
+            x = np.array(cell) + (np.array(sub) + .5) / 4 - at
+            across = abs(x[2]) < thread / 2 and abs(x[1] * along[0] - x[0] * along[1]) < thread / 2
+            if abs(x @ along) < .3 and not across:
+                index = int(np.ravel_multi_index(np.array(cell) + (margin, margin, margin + 2), shape))
+                bits[index] = bits.get(index, 0) | 1 << (16 * sub[0] + 4 * sub[1] + sub[2])
+    w.external_cut(list(bits), np.array(list(bits.values()), np.uint64))
+    w.soft.set_dirichlet('scalp', 1, (.5, 2., 2.), (.6, 3., 3.), (0., 0., 0.))
+    for step in range(1, 65):
+        w.soft.set_dirichlet('scalp', 2, (15.5, 2., 2.), (.6, 3., 3.), (.025 * step, 0., 0.))
+        w.tick()
+        left = ndimage.label(occupancy(w, shape, (margin, margin, margin + 2), tuple(np.array(size) + (margin, margin, margin + 2))))[0]
+        if not set(np.unique(left[0])) & set(np.unique(left[-1])) - {0}:
+            return .025 * step
+    return None
+
+
+@pytest.mark.parametrize('at', [(7., 1., 1.), (7., 2., 1.), (7.5, 1.5, 1.5), (7.25, 2.5, 1.75)])
+def test_the_thread_a_slanting_cut_leaves_parts_as_the_one_a_straight_cut_leaves(at):
+    """Scalp law 3 (necksTear 2): the stretch that parts a thread does not grow with the slant of the cut to the lattice."""
+    straight, *slanting = [pulled_bar(2., slant, .75, at) for slant in (0., 20., 30., 45., 60.)]
+    print(f'[necks] a .75 mm thread at {at} parts at {straight} mm of stretch, at a slant at {slanting}')
+    assert pulled_bar(1., 0., .75, at) == straight
+    assert pulled_bar(1., 45., .75, at) is None          # what law 2 leaves joined
+    assert None not in slanting and max(slanting) <= 1.25 * straight
+
+
+def test_more_than_a_quarter_of_the_section_is_no_thread():
+    assert [pulled_bar(2., slant, 3.) for slant in (0., 30., 45.)] == [None] * 3
 
 
 def test_an_edge_below_the_required_load_indents_soft_tissue_and_clears_nothing():
@@ -891,10 +1093,10 @@ def probe(radius=1.):
         distalCount=1, minAperture=0., maxAperture=0., defaultAperture=0.))
 
 
-def press(numbers, tear, ticks=60):
+def press(numbers, tear, ticks=60, **tool):
     """Press the blunt probe down into the soft block; the reaction at the first rupture of each kind (N) and the
     cells lacerated by puncture and by tear."""
-    world = native.World(soft_block(numbers, tools=[probe()], tear=tear), hands(right=('probe', (8., 8., 10.6))))
+    world = native.World(soft_block(numbers, tools=[{**probe(), **tool}], tear=tear), hands(right=('probe', (8., 8., 10.6))))
     world.contact.set_parameters({'regionHalfMm': (10., 10., 10.)})
     steer(world, 'right', (0., 0., -3.))
     peak, first = 0., None
@@ -963,6 +1165,65 @@ def test_blunt_pressure_overloads_soft_tissue_without_clearing_it(threshold):
         assert first and set(ledger['lacerated'].values()) == {256} and not ledger['removedByLabel']
     with pytest.raises(ValueError, match='bluntRevision'):
         native.World(soft_block({'bluntRevision': 3.}, tools=[probe()]), hands(right=('probe', (8., 8., 10.6))))
+
+
+def test_a_dissecting_tip_pressed_on_declared_tissue_bruises_it_and_opens_none():
+    """An elevator parts tissue at its interfaces (``peelNPerMm``). Pressed on whole tissue it used to tear it, as it still does
+    where the label does not declare ``tipOverloads``; the scalp of law 2 declares it. The tear strain is the same in both."""
+    numbers = {'bluntRevision': 2.}
+    old, _, _, torn = press(numbers, .15, bluntSeparation=1.)
+    new, first, _, kept = press({**numbers, 'tipOverloads': 1.}, .15, bluntSeparation=1.)
+    assert torn and old.cutting.ledger()['removedByLabel']
+    assert first and not kept and not new.cutting.ledger()['removedByLabel']
+    assert set(new.cutting.ledger()['lacerated'].values()) == {256}
+
+
+@pytest.mark.parametrize('x', [8., 8.5])
+def test_unloaded_candidate_is_not_an_indentation(x):
+    """Stretch a block under a hovering probe. The clearance band supplies candidate
+    rows but the solver exerts no force. A nearby probe must have the same effect as a distant one."""
+    def hover(revision, z):
+        material = dict(bluntRevision=2., tipOverloads=1.)
+        if revision is not None:
+            material['indentationRevision'] = revision
+        tool = dict(probe(), bluntSeparation=1.)
+        w = native.World(soft_block(material, tools=[tool], tear=.006), hands(right=('probe', (x, 8., z))))
+        w.contact.set_parameters({'regionHalfMm': (10., 10., 10.)})
+        w.soft.set_dirichlet('brain', 1, (0., 8., 5.), (1., 10., 6.), (0., 0., 0.))
+        w.soft.set_dirichlet('brain', 2, (16., 8., 5.), (1., 10., 6.), (.32, 0., 0.))
+        w.tick()
+        report = w.soft.report('brain')
+        assert report['solved'] and report['maxDisplacementMm'] == pytest.approx(.32)
+        assert len(report['contactForces']) == len(w.contact.row_origins(0))
+        assert bool(report['contactForces']) == (z < 11.) and not any(report['contactForces'])
+        assert not w.cutting.ledger()['removedByLabel']
+        return w.cutting.ledger()['lacerated']
+
+    old = hover(None, 10.15)
+    assert old == hover(1., 10.15) and set(old.values()) == {256}
+    assert hover(None, 13.) == hover(2., 13.) == hover(2., 10.15) == {}
+    with pytest.raises(ValueError, match='indentationRevision'):
+        hover(3., 10.15)
+
+
+@pytest.mark.parametrize('tool', [{}, {'bluntSeparation': 1.}])
+def test_loaded_indentation_still_injures_without_clearing(tool):
+    w, force, _, torn = press(dict(bluntRevision=2., tipOverloads=1., indentationRevision=2.), .15, **tool)
+    assert force and force > 0. and not torn and not w.cutting.ledger()['removedByLabel']
+    assert set(w.cutting.ledger()['lacerated'].values()) == {256}
+
+
+def test_indentation_declaration_is_opt_in_for_soft_labels(monkeypatch):
+    from types import SimpleNamespace
+    regions = [dict(id=i, material=m) for i, m in enumerate(('soft_tissue', 'dura', 'vessel', 'bone'), 1)]
+    engine = SimpleNamespace(scene=SimpleNamespace(regions=regions))
+    monkeypatch.delenv('RESECTIONLAB_NATIVE_INDENTATION', raising=False)
+    before = physics_world.cutting_properties(engine)
+    assert not any('indentationRevision' in entry for entry in before.values())
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_INDENTATION', '2')
+    after = physics_world.cutting_properties(engine)
+    assert [after[i].pop('indentationRevision') for i in (1, 2, 3)] == [2.] * 3
+    assert before == after
 
 
 def test_blunt_pressure_is_the_force_over_the_tool_section():

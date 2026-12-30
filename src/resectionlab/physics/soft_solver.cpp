@@ -5,6 +5,8 @@
 #include <chrono>
 #include <cmath>
 #include <numeric>
+#include <cstdlib>
+#include <string>
 #include <limits>
 #include <type_traits>
 #include <utility>
@@ -864,6 +866,13 @@ struct Solver::Impl {
     // subtracting old penalties preserves the summation order even for overlapping, very stiff constraints.
     std::vector<std::pair<int, M3>> fineBase;
     std::vector<std::pair<int, Mat24>> coarseBase;
+    std::vector<std::uint8_t> savedFine, savedCoarse;
+    const bool repeatRankBases = [] {
+        const auto* paths = std::getenv("RESECTIONLAB_REFERENCE_PATHS");
+        std::string names = "," + std::string(paths ? paths : "") + ",";
+        names.erase(std::remove(names.begin(), names.end(), ' '), names.end());
+        return names.find(",soft-repeat-rank-bases,") != std::string::npos;
+    }();
 
     // A rank touches eight fine block rows. Two pieces may share nodes, so
     // partition by destination node, never by piece. Append in input order
@@ -883,9 +892,17 @@ struct Solver::Impl {
         if (reuse)
             for (const auto& [slot, block] : fineBase)
                 std::copy_n(block.data(), 9, L.val.data() + 9 * slot);
-        fineBase.clear();
-        coarseBase.clear();
-        std::vector<std::uint8_t> saved(L.pieces.size());
+        // A ranks-only round has just restored the old base on both levels.
+        // Preserve those copies. Only the first rank to reach a new piece
+        // needs to gather blocks, still before any row is scattered.
+        if (!reuse || repeatRankBases || values.reference || values.serialRanks ||
+            values.synchronous || values.schedule || savedFine.size() != L.pieces.size()) {
+            fineBase.clear();
+            coarseBase.clear();
+            savedFine.assign(L.pieces.size(), 0);
+            savedCoarse.clear();
+        }
+        auto& saved = savedFine;
         for (const auto& rk : *values.ranks) {
             if (rk.piece < 0 || saved[rk.piece]) continue;
             saved[rk.piece] = 1;
@@ -1012,7 +1029,8 @@ struct Solver::Impl {
         Level& F = levels[0];
         Level& C = levels[1];
         const auto& fixed = *values.fixed;
-        std::vector<std::uint8_t> saved(C.pieces.size());
+        if (savedCoarse.size() != C.pieces.size()) savedCoarse.assign(C.pieces.size(), 0);
+        auto& saved = savedCoarse;
         for (const auto& rk : *values.ranks) {
             if (rk.piece < 0) continue;
             const auto q = F.pieceC[rk.piece];

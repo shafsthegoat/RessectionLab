@@ -56,10 +56,11 @@ installs every POSE on receipt over whatever geometry it holds.
 ``episode-dwell-ends-goal`` ends a held CUSA goal on the aspiration dwell partial (surgical_episode_loop).
 ``episode-copy-fields`` builds native record bodies and concatenates the pose and field before framing.
 ``episode-retain-mail`` retains the original input sequence history, goal metadata and static views.
+``soft-anatomy-blind`` looks for the bone a falling flap may meet in every cell within its travel, also where the scan has none.
 Native Sandbox kernel controls are read when the world is built. Use ``soft-cycle-passes``
 for separate smoother and reduction passes and the old sparse row partitions,
 ``pool-locked-dispatch`` for the worker mutex and unconditional wake, and
-``cutting-serial-front`` for the original cut sampling. Use ``fluid-scalar-pressure`` for the original
+``cutting-serial-front`` for the original cut sampling, which also works out the rows beyond reach of the tool. Use ``fluid-scalar-pressure`` for the original
 ordered sparse pressure sweeps and ``fluid-source-bfs`` for a fresh search per deposit.
 ``contact-fixed-scan`` restores the original pose-specific contact scan and cached material masks.
 ``runner-four-workers`` keeps paced Sandbox episodes at four solve workers on Apple Silicon
@@ -71,6 +72,18 @@ machines with at least six performance cores. Unpaced worlds and explicit replay
 ``soft-direct-neighbours`` checks every static neighbour for each contact sample
 and repeats the generic embedding search. The default reuses cell eligibility
 only within the current region task and checks each sample against its piece.
+``soft-scalar-neck-faces`` enumerates each retained sample on a cut plane or shared face.
+On two-cell elements the default counts the same samples in packed plane
+masks. One- and four-cell elements always use the scalar loops.
+``soft-repeat-rank-bases`` copies the unpenalised blocks again at every pressure round.
+The default keeps each touched piece's rank-free blocks until the next full
+assembly. Each round restores those blocks and scatters active rows in order.
+``soft-rescan-peel`` scans material and support faces again after each bond release.
+The default filters the remaining bonds in place only for a previously valid,
+uncoupled region with unchanged cover and grid revision. Both refresh node terms.
+``soft-rebuild-necks`` drops the geometry of oblique cuts at every cover install.
+The default retains that geometry until a nearby edit or journal overflow.
+Both paths rebuild the set of cut elements at installation and use current strains.
 Earlier controls include ``soft-scalar-kernels``,
 ``soft-search-single-piece``, ``pool-per-task-completion``, ``pool-yield``, ``contact-copy-samples``,
 ``cutting-per-row-puncture``, ``cutting-scan-heat`` and ``fluid-damage-lookup`` for the previous paths.
@@ -82,12 +95,14 @@ table retains references to the same map rows until the next box fit or archive 
 ``cutting-refit-deposits`` refits the entire warm inventory on any new wall deposit
 and computes the dry cooling factor separately at each cell.
 ``soft-publication-map`` rebuilds ordered per-row trees for native pial and deformation publication.
+``grasp-rest-search`` looks for the tissue at a grip or a stay's bite in a rest-space ball as wide as the largest displacement.
 ``attach-materialize-supported`` builds the cell rows after every global attachment flood.
 ``bridge-full-flood`` continues the candidate neck search after the opposite side is already reachable.
 ``episode-unit-allocations`` allocates a fresh desktop UNIT buffer for every native frame.
 ``episode-page-wall`` restores the viewer worker for the Sandbox cavity wall. The engine normally sends it
 with each changed unit (``physics/wall.hpp``). The old ``episode-engine-wall`` switch now selects the default.
 ``episode-units`` restores the native desktop's separate POSE and fence-paced FIELD lanes.
+``episode-single-credit`` disables the opt-in extra credit on the first removal by an input.
 ``episode-rows-unbounded`` keeps every tick row of an episode instead of the newest ``ROWS_WINDOW`` and running
 aggregates (surgical_episode_loop.TickRows; no id depends on the rows).
 
@@ -186,6 +201,10 @@ and checks support against every part. The accelerated path reuses the same smal
 queries as a moving shaft, with compact packing and a conservative face bound for the support test.
 ``rigid-hand-parts`` scans the entire held instrument against each box of a loose piece
 on every collision pass. The local-frame search reuses a conservative list for the same tick.
+``rigid-every-box`` compares every box of one loose piece with every box of another, and searches a cavity's boxes one by
+one. The accelerated path first asks larger boxes around sixteen neighbouring ones, whose face gap is never the longer.
+Smooth bone (physics/bone_surface.cpp): ``bone-every-cut`` works the heights near a cell out again at each edit of it;
+only its first cut changes them, since a height beside any cut is not given.
 Native stiff contact (physics/contact.cpp): ``contact-repeated-cover-cells`` scans all voxels in every
 station box before sorting the labelled cells, including those already read by the previous box.
 ``contact-all-cell-samples`` expands every stiff cell in the cover before testing its samples against

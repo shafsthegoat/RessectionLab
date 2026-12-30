@@ -72,6 +72,7 @@ double Soft::submerged_fraction(int region) const {
 void Soft::restored(World&) {
     for (auto& R : impl_->regions) {
         R.coverKey = {};
+        R.peelCover.clear();
         R.emptyCache.clear();
         R.fullCheck = true;
         // The grid has restored and advanced its journal before this hook.
@@ -191,6 +192,43 @@ std::vector<Vec3> Soft::velocity_at(int region, const std::vector<Vec3>& rest) c
     return out;
 }
 
+void Soft::follow_held(bool on) { impl_->followHeld = on; }
+
+bool Soft::at_rest(int region) const { return region_at(impl_->regions, region).atRest; }
+
+const HoldSpring* Soft::hold(int region, std::int64_t id) const {
+    const auto& holds = region_at(impl_->regions, region).holds;
+    const auto it = holds.find(id);
+    return it == holds.end() ? nullptr : &it->second;
+}
+
+std::vector<std::int64_t> Soft::elements_near(int region, Vec3 point, double radius) const {
+    const auto& R = region_at(impl_->regions, region);
+    std::vector<Vec3> at(R.nodeLattice.size());
+    for (std::size_t n = 0; n < at.size(); ++n)
+        at[n] = impl_->node_rest(R, R.nodeLattice[n]) + Vec3{R.u[3 * n], R.u[3 * n + 1], R.u[3 * n + 2]} - point;
+    std::vector<std::int64_t> out;
+    for (const auto& piece : R.pieces) {
+        if (!out.empty() && out.back() == piece.gid) continue;
+        double lo[3] = {1e300, 1e300, 1e300}, hi[3] = {-1e300, -1e300, -1e300};
+        for (auto n : piece.nodes) {
+            const auto& x = at[static_cast<std::size_t>(n)];
+            const double v[3] = {x.x, x.y, x.z};
+            for (int a = 0; a < 3; ++a) {
+                lo[a] = std::min(lo[a], v[a]);
+                hi[a] = std::max(hi[a], v[a]);
+            }
+        }
+        double d2 = 0.;
+        for (int a = 0; a < 3; ++a) {
+            const double d = std::max({lo[a], -hi[a], 0.});
+            d2 += d * d;
+        }
+        if (d2 <= radius * radius) out.push_back(piece.gid);
+    }
+    return out;
+}
+
 std::vector<Vec3> Soft::deformed(int region, const std::vector<Vec3>& rest) const {
     auto out = displacement_at(region, rest);
     for (std::size_t i = 0; i < out.size(); ++i) out[i] = rest[i] + out[i];
@@ -201,6 +239,22 @@ void Soft::deform_into(int region, const Vec3* rest, Vec3* moved, std::size_t co
     const auto& R = region_at(impl_->regions, region);
     for (std::size_t i = 0; i < count; ++i)
         moved[i] = rest[i] + impl_->displacement(R, impl_->embed(R, rest[i]));
+}
+
+void Soft::spread(int region, std::vector<Vec3>& points) const {
+    const auto& R = region_at(impl_->regions, region);
+    if (points.empty()) return;
+    const auto rest = points;
+    points.clear();
+    std::vector<Embedding> at;
+    for (const auto& p : rest) at.push_back(impl_->embed(R, p));
+    if (at.front().piece < 0) { points = rest; return; }
+    const auto pieces = Impl::by_gid(R.pieces, R.pieces[static_cast<std::size_t>(at.front().piece)].gid);
+    for (auto it = pieces.first; it != pieces.second; ++it)
+        for (std::size_t i = 0; i < rest.size(); ++i) {
+            at[i].piece = static_cast<std::int32_t>(it - R.pieces.begin());
+            points.push_back(rest[i] + impl_->displacement(R, at[i]));
+        }
 }
 
 std::vector<Vec3> Soft::rest_of(int region, const std::vector<Vec3>& world, std::vector<std::uint8_t>* ok, int iterations,
@@ -318,6 +372,201 @@ std::vector<std::pair<std::int64_t, int>> Soft::tear_front(int region, const Mat
                     if (std::fabs(distance) <= .5 * hs + 1e-9) out.emplace_back(cell, sub);
                 }
     }
+    return out;
+}
+
+std::vector<std::pair<std::int64_t, int>> Soft::necks(int region, const MaterialGrid& grid, bool slanting) const {
+    auto& R = impl_->regions[static_cast<std::size_t>(region)];
+    std::vector<std::pair<std::int64_t, int>> out;
+    const double limit = R.in->tensileTearStrain;
+    if (!(limit > 0.) || !R.topoValid || !R.report.solved || !R.report.converged || R.syncedRevision != grid.revision()) return out;
+    const auto& sh = scene_->shape();
+    const auto rest_bits = [&](std::int64_t gid) {
+        std::vector<std::uint64_t> bits(static_cast<std::size_t>(R.words), 0);
+        const auto e = impl_->eijk(R, gid);
+        for (int x = 0; x < R.m; ++x) for (int y = 0; y < R.m; ++y) for (int z = 0; z < R.m; ++z) {
+            const std::int64_t i = e[0] * R.s + x / 4, j = e[1] * R.s + y / 4, k = e[2] * R.s + z / 4;
+            if (i >= sh[0] || j >= sh[1] || k >= sh[2]) continue;
+            const auto cell = impl_->cell_of(i, j, k);
+            if (R.slot[scene_->labels()[static_cast<std::size_t>(cell)]] >= 0 &&
+                (grid.rest_mask(cell) >> (16 * (x % 4) + 4 * (y % 4) + z % 4) & 1u)) impl_->set_bit(bits, impl_->local(R, x, y, z));
+        }
+        return bits;
+    };
+    if (R.reindexCuts || R.cutRevision != grid.revision()) {
+        const auto since = R.cutRevision == ~std::uint64_t(0) ? JournalSince{} : grid.changes_since(R.cutRevision);
+        const auto reach = [&](std::int64_t cell) {
+            if (R.slot[scene_->labels()[static_cast<std::size_t>(cell)]] < 0) return;
+            const auto q = grid.index(cell);
+            const auto gid = Impl::gid_of(R, q[0] / R.s, q[1] / R.s, q[2] / R.s);
+            if (!R.cutElements.count(gid)) R.cutElements.emplace(gid, rest_bits(gid));
+        };
+        const bool lost = R.cutRevision == ~std::uint64_t(0) || since.overflow;
+        if (lost) R.slantNecks.clear();
+        else for (auto cell : since.cells) {
+            if (R.slantNecks.empty()) break;
+            if (R.slot[scene_->labels()[static_cast<std::size_t>(cell)]] < 0) continue;
+            const auto q = grid.index(cell);
+            for (int n = 0; n < 27 && !R.slantNecks.empty(); ++n) {   // the elements whose surroundings the cell is among
+                const std::int64_t e[3] = {q[0] / R.s + n / 9 - 1, q[1] / R.s + n / 3 % 3 - 1, q[2] / R.s + n % 3 - 1};
+                if (e[0] >= 0 && e[1] >= 0 && e[2] >= 0 && e[0] < R.E[0] && e[1] < R.E[1] && e[2] < R.E[2])
+                    R.slantNecks.erase(Impl::gid_of(R, e[0], e[1], e[2]));
+            }
+        }
+        if (lost || R.reindexCuts) {
+            R.reindexCuts = false;
+            R.cutElements.clear();
+            for (const auto& row : grid.edited()) if (row.bits != grid.rest_mask(row.cell)) reach(row.cell);
+        } else for (auto cell : since.cells) reach(cell);
+        R.cutRevision = grid.revision();
+    }
+    if (R.cutElements.empty()) return out;
+    // The pull across the planes normal to each axis (as a strain of whole tissue), from the tensile part of the piece's strain.
+    const auto pull = [&](const Piece& p) {
+        double u[24], lam[3];
+        impl_->gather(R, p, R.u, u);
+        hex8::M3 axes;
+        hex8::sym_eigen(hex8::strain(R.ref, hex8::rotation(R.ref, u), u), lam, &axes);
+        std::array<double, 3> t{};
+        if (!(lam[2] * R.m * R.m > limit)) return t;
+        for (int a = 0; a < 3; ++a) {
+            Vec3 sum;
+            for (int i = 0; i < 3; ++i) if (lam[i] > 0.) {
+                const Vec3 v{axes[i], axes[3 + i], axes[6 + i]};
+                sum = sum + lam[i] * dot(v, R.normal[a]) * v;
+            }
+            t[static_cast<std::size_t>(a)] = norm(sum) * p.stiffness;
+        }
+        return t;
+    };
+    const auto take = [&](const Piece& p, int x, int y, int z) {
+        out.emplace_back(impl_->sample_cell(R, impl_->eijk(R, p.gid), x, y, z), 16 * (x % 4) + 4 * (y % 4) + z % 4);
+    };
+    const double whole = double(R.m) * R.m;
+    const auto at = [&](int axis, int k, int i, int j) {
+        std::array<int, 3> x{};
+        x[static_cast<std::size_t>(axis)] = k;
+        x[axis == 0 ? 1 : 0] = i;
+        x[axis == 2 ? 1 : 2] = j;
+        return x;
+    };
+    // At two cells per element each plane is exactly one 64-bit mask in
+    // at(axis, k, i, j) order. Extract a word, one byte per word, or one bit
+    // per byte. Multiplication packs a column of eight low bits into a byte.
+    const bool packed = R.m == 8 && !impl_->scalarNecks;
+    const auto plane = [](const std::vector<std::uint64_t>& bits, int axis, int k) {
+        if (axis == 0) return bits[k];
+        std::uint64_t mask = 0;
+        for (int i = 0; i < 8; ++i) {
+            auto row = bits[i];
+            if (axis == 1) row = (row >> (8*k)) & 255u;
+            else row = (((row >> k) & 0x0101010101010101ULL) * 0x0102040810204080ULL) >> 56;
+            mask |= row << (8*i);
+        }
+        return mask;
+    };
+    const auto take_mask = [&](const Piece& p, int axis, int k, std::uint64_t mask) {
+        for (; mask; mask &= mask - 1) {
+            const int n = __builtin_ctzll(mask);
+            const auto x = at(axis, k, n/8, n%8);
+            take(p, x[0], x[1], x[2]);
+        }
+    };
+    // A cut runs at any slant to the lattice, and then every plane of samples still counts most of its own (Impl::slant_necks).
+    // Each element that a slanting neck touches bears its own pull on its whole section at that slant, and the neck bears it all.
+    const auto slant = [&](std::int64_t gid) {
+        auto it = R.slantNecks.find(gid);
+        if (it == R.slantNecks.end()) it = R.slantNecks.emplace(gid, impl_->slant_necks(R, grid, gid)).first;
+        for (const auto& neck : it->second) {
+            double borne = 0.;
+            for (auto e : neck.elements) {
+                double most = 0.;
+                const auto range = Impl::by_gid(R.pieces, e);
+                for (auto q = range.first; q != range.second; ++q) {
+                    double u[24], lam[3];
+                    impl_->gather(R, *q, R.u, u);
+                    hex8::M3 axes;
+                    hex8::sym_eigen(hex8::strain(R.ref, hex8::rotation(R.ref, u), u), lam, &axes);
+                    Vec3 drawn;
+                    for (int i = 0; i < 3; ++i) if (lam[i] > 0.) {
+                        const Vec3 v{axes[i], axes[3 + i], axes[6 + i]};
+                        drawn = drawn + lam[i] * dot(v, neck.across) * v;
+                    }
+                    most = std::max(most, norm(drawn) * q->stiffness);
+                }
+                borne += most * neck.section;
+            }
+            if (borne > limit * neck.faces) out.insert(out.end(), neck.samples.begin(), neck.samples.end());
+        }
+    };
+    for (const auto& [gid, before] : R.cutElements) {
+        const auto range = Impl::by_gid(R.pieces, gid);
+        for (auto it = range.first; it != range.second; ++it) {
+            const Piece& p = *it;
+            const auto t = pull(p);
+            if (slanting && it == range.first) slant(gid);
+            for (int axis = 0; axis < 3; ++axis) {
+                const double here = t[static_cast<std::size_t>(axis)];
+                if (here * whole > limit) for (int k = 0; k < R.m; ++k) {
+                    if (packed) {
+                        const auto mask = plane(p.bits, axis, k);
+                        const int left = __builtin_popcountll(mask);
+                        if (left && 4*left <= __builtin_popcountll(plane(before, axis, k)) &&
+                            here * whole / left > limit) take_mask(p, axis, k, mask);
+                        continue;
+                    }
+                    int left = 0, had = 0;
+                    for (int i = 0; i < R.m; ++i) for (int j = 0; j < R.m; ++j) {
+                        const auto x = at(axis, k, i, j);
+                        const int n = impl_->local(R, x[0], x[1], x[2]);
+                        left += impl_->bit(p.bits, n);
+                        had += impl_->bit(before, n);
+                    }
+                    if (!left || 4 * left > had || !(here * whole / left > limit)) continue;
+                    for (int i = 0; i < R.m; ++i) for (int j = 0; j < R.m; ++j) {
+                        const auto x = at(axis, k, i, j);
+                        if (impl_->bit(p.bits, impl_->local(R, x[0], x[1], x[2]))) take(p, x[0], x[1], x[2]);
+                    }
+                }
+                // The faces it meets the next element at, on both sides.
+                for (int side = 0; side < 2; ++side) {
+                    auto e = impl_->eijk(R, gid);
+                    e[static_cast<std::size_t>(axis)] += side ? 1 : -1;
+                    if (e[axis] < 0 || e[axis] >= R.E[axis]) continue;
+                    const auto other = Impl::gid_of(R, e[0], e[1], e[2]);
+                    const auto beside = Impl::by_gid(R.pieces, other);
+                    for (auto q = beside.first; q != beside.second; ++q) {
+                        int left = 0, had = 0;
+                        std::vector<std::array<int, 3>> joined;
+                        const int k = side ? R.m - 1 : 0, l = side ? 0 : R.m - 1;
+                        const auto cut = R.cutElements.find(other);
+                        if (packed) {
+                            const auto mask = plane(p.bits, axis, k) & plane(q->bits, axis, l);
+                            left = __builtin_popcountll(mask);
+                            if (!left || 4*left > 64) continue;
+                            const auto& across = cut == R.cutElements.end() ? q->bits : cut->second;
+                            had = __builtin_popcountll(plane(before, axis, k) & plane(across, axis, l));
+                            if (4 * left > had) continue;
+                            const double both = .5 * (here + pull(*q)[static_cast<std::size_t>(axis)]);
+                            if (both * whole / left > limit) take_mask(p, axis, k, mask);
+                            continue;
+                        }
+                        for (int i = 0; i < R.m; ++i) for (int j = 0; j < R.m; ++j) {
+                            const auto x = at(axis, k, i, j), y = at(axis, l, i, j);
+                            const int n = impl_->local(R, x[0], x[1], x[2]), o = impl_->local(R, y[0], y[1], y[2]);
+                            had += impl_->bit(before, n) && (cut == R.cutElements.end() ? impl_->bit(q->bits, o) : impl_->bit(cut->second, o));
+                            if (impl_->bit(p.bits, n) && impl_->bit(q->bits, o)) { ++left; joined.push_back(x); }
+                        }
+                        if (!left || 4 * left > had) continue;
+                        const double both = .5 * (here + pull(*q)[static_cast<std::size_t>(axis)]);
+                        if (both * whole / left > limit) for (const auto& x : joined) take(p, x[0], x[1], x[2]);
+                    }
+                }
+            }
+        }
+    }
+    std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end()), out.end());
     return out;
 }
 

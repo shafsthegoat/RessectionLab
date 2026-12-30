@@ -86,7 +86,7 @@ def grid_inventory(entry):
 
 def prepared_centres(entry, cells):
     """Read complete legacy positioned-cell geometry, when archived."""
-    if entry is None or entry[0] not in (13, 14, 15) or not len(cells):
+    if entry is None or entry[0] not in (13, 14, 15, 16, 17) or not len(cells):
         return {}
     data = entry[1]
     count_at = len(data) - 8 - 32 * len(cells)
@@ -110,7 +110,17 @@ def attachment_inventory(entry):
     if version < 5:
         return deferred, [], {}
     a.take(a.number() * 78)  # detachment records in archive revision 5
-    a.take(8)  # support and separation revisions
+    # Attach::save_as writes two counted uint32 label lists between the
+    # revisions under support 6, even when neither list has any entries.
+    support = a.number("I")
+    if support == 6:
+        a.rows("<u4")  # vesselLabels
+        a.rows("<u4")  # tiedLabels
+    elif not 1 <= support <= 5:
+        raise ValueError(f"unsupported attach support revision {support}")
+    separation = a.number("I")
+    if not 2 <= separation <= 4:
+        raise ValueError(f"unsupported attach separation revision {separation}")
     amounts = [("label", "<u4"), ("samples", "<i8")]
     crumbs = []
     for _ in range(a.number()):

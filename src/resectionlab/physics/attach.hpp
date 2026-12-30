@@ -199,6 +199,7 @@ public:
     // START ISLANDS, by source cell: their id (from 1) and samples. Found once per world, one pass over the scene.
     struct Island { std::uint32_t id = 0; std::uint64_t bits = 0; };
     const std::map<std::int64_t, Island>& islands(const MaterialGrid& grid) const;
+    void start_components(const MaterialGrid& grid) const;
     // Run the check now (between ticks; the tick runs it at the end of every tick).
     void check(World& world);
     // A free piece still in a hold waits as tissue and is asked about again every tick (SUPPORT).

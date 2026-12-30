@@ -196,7 +196,7 @@ assert(!sessionMode || sandboxMode, '--session is a --sandbox option');
 const resetWarmUps = Number(option('--reset-warm-ups') ?? 1), memoryWarmUpS = Number(option('--memory-warm-up-s') ?? 60);
 assert(Number.isInteger(resetWarmUps) && resetWarmUps >= 1 && resetWarmUps <= 20 && (!option('--reset-warm-ups') || Number(option('--reset-cycles') ?? 0) > 0), 'Use --reset-warm-ups between 1 and 20, with --reset-cycles');
 assert(Number.isFinite(memoryWarmUpS) && memoryWarmUpS >= 0, 'Use --memory-warm-up-s with zero or more seconds');
-const longestSession = operatorDir ? 21600 : Number(option('--reset-cycles') ?? 0) > 0 ? 2700 : 1800;
+const longestSession = operatorDir ? require('./surgical-timeout.cjs').MAX_OPERATOR_SECONDS : Number(option('--reset-cycles') ?? 0) > 0 ? 2700 : 1800;
 assert(!sessionMode || (Number.isFinite(scenarioSeconds) && scenarioSeconds >= 30 && scenarioSeconds <= longestSession), `Use --duration between 30 and ${longestSession} seconds`);
 assert(!mixedSession || (sessionMode && !sessionSteps && !(Number(option('--reset-cycles') ?? 0) > 0)), '--mixed-session requires the full Sandbox session');
 assert(!sessionRecord || sessionMode, '--record is a --sandbox --session option');

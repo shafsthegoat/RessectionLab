@@ -1,5 +1,6 @@
 """Post-take scoring with native material, synthetic poses and explicit loss events."""
 from pathlib import Path
+import struct
 import sys
 
 import numpy as np
@@ -7,7 +8,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from sandbox_material_ledger import (ASPIRATED, ATTACHED, EXTRACTED, LOOSE, TRANSIT, UNRESOLVED,
-                                       Geometry, Ledger, Volume, collateral_net_loss, families, rigid_inventory,
+                                       Geometry, Ledger, Volume, attachment_inventory, collateral_net_loss, families, rigid_inventory,
                                        write_maps)
 from resectionlab import physics_world
 
@@ -200,6 +201,22 @@ def test_tally_keeps_both_labels_and_checks_archive_schema(scene):
         families(b"bad!" + archive[4:])
     with pytest.raises(ValueError, match="truncated"):
         families(archive[:-7])
+
+
+@pytest.mark.parametrize("support, ties", [(5, ()), (6, ((), ())), (6, ((13, 16), (7, 8, 12)))])
+def test_attachment_inventory_reads_crumbs_after_support_declarations(support, ties):
+    # Attach::save_as, archive v5. Exercise a nonempty detachment ledger,
+    # both variable-length tie lists and different crumb destinations.
+    data = struct.pack("<IQqQ", 2, 1, 23, 1) + bytes(78) + struct.pack("<I", support)
+    for labels in ties:
+        data += struct.pack("<Q" + "I" * len(labels), len(labels), *labels)
+    data += struct.pack("<IQqQIqQIq", 4, 1, 42, 1, 7, 11, 1, 12, 9)
+    deferred, crumbs, aspirated = attachment_inventory((5, data))
+    assert list(deferred) == [23]
+    assert crumbs == [(42, 7, 11)]
+    assert aspirated == {12: 9}
+    with pytest.raises(ValueError, match="truncated"):
+        attachment_inventory((5, data[:-1]))
 
 
 @pytest.mark.parametrize("floor, expected", [

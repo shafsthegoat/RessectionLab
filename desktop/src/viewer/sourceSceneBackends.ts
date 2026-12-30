@@ -15,6 +15,7 @@ import {MaterialBandCore, type MaterialBandEdit, type MaterialBandInit, type Mat
 import {type BrainShiftGrid} from './brainShiftField.ts';
 import {CutBoundaryTransport, CutWallDisplay} from './cutBoundaryTransport.ts';
 import {type Piece} from './sourceSceneGeometry.ts';
+import type {LateHeadCuts} from './lateHeadCuts.ts';
 
 /** Hidden verification A/B switch: `localStorage['rl.removalFieldWall'] = 'off'` draws a removal-field state
  * with the legacy whole-cell wall (read when a state is installed; survives a studio reload). */
@@ -37,11 +38,13 @@ export type FieldWallState = {n: number; owner: Uint16Array; regions: SurgicalVi
   timing: boolean; seq: number; inFlight: number; sentAt: Map<number, {at: number; diffMs: number; cells: number; stateId?: string}>};
 export type FieldWorkerTrace = {startedAtEpochMs: number; finishedAtEpochMs: number};
 /** One entry of `OperativeSourceScene.asyncLog` (times are `performance.now()` of the renderer). */
-export type SourceAsyncEntry = {kind: 'band' | 'band-pose' | 'field'; outcome: 'applied' | 'stale' | 'failed' | 'engine-refused'; seq?: number; stateId?: string;
+export type SourceAsyncEntry = {kind: 'band' | 'band-pose' | 'field' | 'head-cut'; outcome: 'applied' | 'stale' | 'failed' | 'engine-refused'; seq?: number; stateId?: string;
   sentAt?: number; doneAt: number; firstSurfaceMs?:number; workerMs?: number; mainMs?: number; vertices?: number; triangles?: number; chunks?: number; cells?: number;
   rebuilt?: 'mesh' | 'ranges'; cause?: string; phases?: Record<string, number>; latticePoints?: number; shellCells?: number; depthQueries?: number;
   superseded?: boolean; digest?: string; edited?: number | null; build?: string;
   nativeCache?: MaterialBandResult['stats']['nativeCache'];
+  /** head-cut applied: the newest wall whose scalp, skull and dura openings are drawn. */
+  wallRevision?: number;
   /** band-pose in place: the most vertices rewritten in one attribute. */
   changed?: number;
   /** band applied: the renderer's follow-up after `doneAt` (`onAsyncChange`). */
@@ -221,6 +224,8 @@ export type MaterialBandState = {
   /** The engine's wall whose scalp, bone and dura openings the backend is building (job `seq`), and the cells of those
    * layers the backend holds. */
   engineWall?: {seq: number; result: MaterialBandResult}; headCells?: Set<number>;
+  /** Openings the picture does not wait for, the unit last sent to the backend, and the free bodies it had. */
+  lateHead?: LateHeadCuts; headSent?: {view: SurgicalView; material: MaterialBoundaryView; seq: number}; headBodies?: SurgicalView['bodyCellsV1'];
   /** A/B rebuild (`rebuildMaterialBand`): pending until a job is sent, then that job's seq. */
   rebuild?: {seq: number | null};
   target: {view: SurgicalView; material: MaterialBoundaryView} | null; sentDigest: string | null; result?: MaterialBandResult;

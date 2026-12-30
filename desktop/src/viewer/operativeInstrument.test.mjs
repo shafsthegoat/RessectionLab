@@ -8,6 +8,29 @@ import {instrumentHit,operativeInstrument} from './operativeInstrument.ts';
 import {surgicalToolGeometryKey,surgicalToolMesh,updateSurgicalToolMesh} from './surgicalGeometry.ts';
 
 const cwd=fileURLToPath(new URL('../../../',import.meta.url));
+test('thin native blade stays solid through roll at both working parts',()=>{
+  // The opt-in native assembly narrows the catalogue capsules after tool selection.
+  // The ordinary mesh tolerance alone exceeds the entire radius of that blade.
+  for(const radius of [.19,.18,.2]){
+    const zero=[0,0,0],joint=[-.55,0,-22*2.4/5.8];
+    const parts=[['blade-heel',[0,0,-22],joint],['blade-point',joint,zero]].map(([form,a0,b0])=>
+      ({form,role:'working',a0,b0,a1:zero,b1:zero,radius}));
+    const group=operativeInstrument({id:'scalpel',assembly:{parts}},{parameters:{}},false);
+    const slots=new Map([['right',{group}]]);
+    for(const {a0,b0,form} of parts){
+      const centre=new THREE.Vector3(...a0).lerp(new THREE.Vector3(...b0),.5);
+      const axis=new THREE.Vector3(...b0).sub(new THREE.Vector3(...a0)).normalize();
+      for(let i=0;i<16;i++){
+        const out=new THREE.Vector3(0,1,0).applyAxisAngle(axis,i*Math.PI/8);
+        const origin=centre.clone().addScaledVector(out,10);
+        const hit=instrumentHit(new THREE.Raycaster(origin,out.negate()),slots,[]);
+        const depth=hit&&10-hit.distance;
+        assert.ok(depth>=.9*radius&&depth<=radius+1e-6,
+          `${form} radius ${radius}, roll ${i}, drawn radius ${depth}`);
+      }
+    }
+  }
+});
 test('the ray through the tracked pole sees the front of the installed ball and only visible triangles',()=>{
   const zero=[0,0,0],centre=[0,0,-1.25];
   const tool={id:'navigation_pointer',assembly:{parts:[{form:'probe-tip',role:'working',a0:centre,b0:centre,a1:zero,b1:zero,radius:1.25}]}};

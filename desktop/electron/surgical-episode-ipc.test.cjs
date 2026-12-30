@@ -2,6 +2,22 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { SurgicalEpisodeIpc } = require('./surgical-episode-ipc.cjs');
+const { operatorEpisodeArgs, surgicalTransportLimitMs } = require('./surgical-timeout.cjs');
+
+test('a long operator take keeps its requested duration across episode admission and transport',async()=>{
+  const sent=[];
+  const ipc=new SurgicalEpisodeIpc({request:(...args)=>{sent.push(args);return {status:'stopped'};}});
+  const original={requestId:'long',sandbox:true};
+  await ipc.run({},operatorEpisodeArgs(original,21600));
+  assert.deepEqual(sent[0],['surgicalEpisode',{...original,maxWallSeconds:21720},21780000]);
+  assert.equal(operatorEpisodeArgs(original,1800),original);
+  assert.equal(operatorEpisodeArgs(original,21601),original);
+  assert.equal(operatorEpisodeArgs({...original,maxWallSeconds:45},21600).maxWallSeconds,45);
+  assert.equal(operatorEpisodeArgs({sandbox:false},21600).maxWallSeconds,undefined);
+  assert.equal(surgicalTransportLimitMs('surgicalEpisode',original),3600000);
+  assert.equal(surgicalTransportLimitMs('surgicalEpisode',{sandbox:false,maxWallSeconds:21720}),3600000);
+  assert.equal(surgicalTransportLimitMs('surgicalEpisode',{sandbox:true,maxWallSeconds:21721}),3600000);
+});
 
 function fixture() {
   const sent = [], inputs = [], changes = [];

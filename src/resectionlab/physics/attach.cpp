@@ -17,6 +17,7 @@
 #include "grasp.hpp"
 #include "rigid.hpp"
 #include "soft.hpp"
+#include "stay.hpp"
 
 namespace resectionlab::physics {
 
@@ -379,48 +380,53 @@ std::set<std::pair<std::int64_t, int>> Attach::held_samples(World& world) const 
     if (const auto* grasp = world.find<Grasp>())
         for (int slot = LEFT; slot <= RIGHT; ++slot)
             for (const auto& p : grasp->hand(slot).points) held.insert({p.cell, p.sub});
+    if (const auto* stay = world.find<Stay>())
+        for (const auto& line : stay->lines()) for (const auto& p : line.points) held.insert({p.cell, p.sub});
     return held;
+}
+
+void Attach::start_components(const MaterialGrid& grid) const {
+    if (startComponentsBuilt_) return;
+    // Face-connected cells of one rigid bond group with retained samples in the start's material; one pass over the
+    // scene, once per world (a breadth-first flood per component; samples counted from the start masks).
+    startComponentsBuilt_ = true;
+    const auto& shape = scene_->shape();
+    const auto start_mask = [&](std::int64_t c) -> std::uint64_t {
+        if (startEmptied_.count(c)) return 0;
+        const auto it = startMasks_.find(c);
+        return it != startMasks_.end() ? it->second : grid.rest_mask(c);
+    };
+    const std::int64_t n = static_cast<std::int64_t>(shape[0]) * shape[1] * shape[2];
+    std::vector<std::int64_t> queue;
+    for (std::int64_t c0 = 0; c0 < n; ++c0) {
+        const auto g = group(c0, grid);
+        if (g >= 0 || g == std::numeric_limits<std::int32_t>::min() || startComponent_.count(c0) || !start_mask(c0)) continue;
+        const auto id = static_cast<std::int32_t>(startComponentSamples_.size());
+        std::int64_t samples = 0;
+        queue.assign(1, c0);
+        startComponent_[c0] = id;
+        for (std::size_t i = 0; i < queue.size(); ++i) {
+            const auto c = queue[i];
+            samples += __builtin_popcountll(start_mask(c));
+            const auto ijk = grid.index(c);
+            for (int a = 0; a < 3; ++a)
+                for (int dir : {-1, 1}) {
+                    auto q = ijk;
+                    q[static_cast<std::size_t>(a)] += dir;
+                    if (q[static_cast<std::size_t>(a)] < 0 || q[static_cast<std::size_t>(a)] >= shape[static_cast<std::size_t>(a)]) continue;
+                    const auto o = grid.cell_of(q[0], q[1], q[2]);
+                    if (startComponent_.count(o) || group(o, grid) != g || !start_mask(o)) continue;
+                    startComponent_[o] = id;
+                    queue.push_back(o);
+                }
+        }
+        startComponentSamples_.push_back(samples);
+    }
 }
 
 std::int64_t Attach::support_limit(const MaterialGrid& grid, std::int64_t cell) const {
     if (params_.supportRevision >= 4 && islands(grid).count(cell)) return params_.farSamples;   // half of a loose chip is no support
-    if (!startComponentsBuilt_) {
-        // Face-connected cells of one rigid bond group with retained samples in the start's material; one pass over the
-        // scene, once per world (a breadth-first flood per component; samples counted from the start masks).
-        startComponentsBuilt_ = true;
-        const auto& shape = scene_->shape();
-        const auto start_mask = [&](std::int64_t c) -> std::uint64_t {
-            if (startEmptied_.count(c)) return 0;
-            const auto it = startMasks_.find(c);
-            return it != startMasks_.end() ? it->second : grid.rest_mask(c);
-        };
-        const std::int64_t n = static_cast<std::int64_t>(shape[0]) * shape[1] * shape[2];
-        std::vector<std::int64_t> queue;
-        for (std::int64_t c0 = 0; c0 < n; ++c0) {
-            const auto g = group(c0, grid);
-            if (g >= 0 || g == std::numeric_limits<std::int32_t>::min() || startComponent_.count(c0) || !start_mask(c0)) continue;
-            const auto id = static_cast<std::int32_t>(startComponentSamples_.size());
-            std::int64_t samples = 0;
-            queue.assign(1, c0);
-            startComponent_[c0] = id;
-            for (std::size_t i = 0; i < queue.size(); ++i) {
-                const auto c = queue[i];
-                samples += __builtin_popcountll(start_mask(c));
-                const auto ijk = grid.index(c);
-                for (int a = 0; a < 3; ++a)
-                    for (int dir : {-1, 1}) {
-                        auto q = ijk;
-                        q[static_cast<std::size_t>(a)] += dir;
-                        if (q[static_cast<std::size_t>(a)] < 0 || q[static_cast<std::size_t>(a)] >= shape[static_cast<std::size_t>(a)]) continue;
-                        const auto o = grid.cell_of(q[0], q[1], q[2]);
-                        if (startComponent_.count(o) || group(o, grid) != g || !start_mask(o)) continue;
-                        startComponent_[o] = id;
-                        queue.push_back(o);
-                    }
-            }
-            startComponentSamples_.push_back(samples);
-        }
-    }
+    start_components(grid);
     const auto it = startComponent_.find(cell);
     if (it == startComponent_.end()) return params_.farSamples;   // material the start did not have here
     return std::max<std::int64_t>(1, startComponentSamples_[static_cast<std::size_t>(it->second)] / 2);
@@ -919,6 +925,12 @@ bool Attach::asks_held(World& world) const {
 
 void Attach::check(World& world) {
     const double start = now_ms();
+    // Two passes over the whole start, 50 ms each and more, that hold for good: in the first tick, before a hand has done anything,
+    // not in the tick that first cuts something loose.
+    if (params_.supportRevision >= 4) if (const auto* grid = world.find<MaterialGrid>()) {
+        islands(*grid);
+        start_components(*grid);
+    }
     if (!separates()) {
         const auto entry = std::make_tuple(report_.entering, report_.adopted, report_.shared, report_.adoptMs);
         report_ = AttachReport();

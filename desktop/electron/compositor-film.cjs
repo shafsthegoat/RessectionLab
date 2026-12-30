@@ -58,7 +58,12 @@ function filmMux(width, height) {
  * machine's monotonic clock, `offset` takes that to the wall clock of this process, and `pageOffsetMs` takes the wall time of a frame to `performance.now()` of the filmed page. */
 function filmFile(filename, width, height, offset, note = null, closeLimitMs = 30000) {
   const mux = filmMux(width, height);
-  const ffmpeg = spawn('ffmpeg', ['-nostdin', '-hide_banner', '-loglevel', 'error', '-xerror', '-n', '-f', 'matroska', '-i', 'pipe:0', '-c', 'copy', ...(note ? ['-metadata', 'comment=' + note] : []), '-movflags', '+faststart', filename], {stdio: ['pipe', 'ignore', 'inherit']});
+  // Keep complete fragments readable if the recorder is killed before it can write a trailer.
+  // Hybrid mode writes an ordinary MP4 on a clean close. Older FFmpeg builds can use faststart.
+  const layout = process.env.RESECTIONLAB_RECOVERABLE_FILM === '1'
+    ? ['-movflags', '+hybrid_fragmented', '-frag_duration', '1000000', '-flush_packets', '1']
+    : ['-movflags', '+faststart'];
+  const ffmpeg = spawn('ffmpeg', ['-nostdin', '-hide_banner', '-loglevel', 'error', '-xerror', '-n', '-f', 'matroska', '-i', 'pipe:0', '-c', 'copy', ...(note ? ['-metadata', 'comment=' + note] : []), ...layout, filename], {stdio: ['pipe', 'ignore', 'inherit']});
   const written = new Promise(resolve => {
     ffmpeg.once('error', () => resolve(1));
     ffmpeg.once('close', code => resolve(code ?? 1));

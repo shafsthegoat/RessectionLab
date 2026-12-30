@@ -117,6 +117,51 @@
         return names.find(",soft-anatomy-boxes,") != std::string::npos;
     }();
 
+    // Where the scan has cells that belong to none of the region's layers, as running sums over blocks of 4^3 cells. Labels never
+    // change and edits only take material away, so a box without such a cell never holds a face to bear on: a flap that falls
+    // from 30 mm asked for every cell within the 20 mm it travels in a tick, 560 ms of one tick.
+    static constexpr std::int64_t BLOCK = 4;
+    const bool blindAnatomySearch = [] {
+        const auto* paths = std::getenv("RESECTIONLAB_REFERENCE_PATHS");
+        std::string names = "," + std::string(paths ? paths : "") + ",";
+        names.erase(std::remove(names.begin(), names.end(), ' '), names.end());
+        return names.find(",soft-anatomy-blind,") != std::string::npos;
+    }();
+    std::array<std::int64_t, 3> blocks() const {
+        const auto& sh = scene->shape();
+        return {(sh[0] + BLOCK - 1) / BLOCK + 1, (sh[1] + BLOCK - 1) / BLOCK + 1, (sh[2] + BLOCK - 1) / BLOCK + 1};
+    }
+    void build_elsewhere(Region& R) const {
+        if (R.elsewhere || blindAnatomySearch || fullAnatomySearch || anatomyRings) return;
+        const auto n = blocks();
+        const auto& sh = scene->shape();
+        const auto& labels = scene->labels();
+        std::vector<std::int32_t> sum(static_cast<std::size_t>(n[0] * n[1] * n[2]), 0);
+        const auto at = [&](std::int64_t i, std::int64_t j, std::int64_t k) -> std::int32_t& {
+            return sum[static_cast<std::size_t>((i * n[1] + j) * n[2] + k)];
+        };
+        for (std::int64_t i = 0; i < sh[0]; ++i) for (std::int64_t j = 0; j < sh[1]; ++j) for (std::int64_t k = 0; k < sh[2]; ++k) {
+            const auto label = labels[static_cast<std::size_t>(cell_of(i, j, k))];
+            if (label && R.slot[label] < 0) at(i / BLOCK + 1, j / BLOCK + 1, k / BLOCK + 1) = 1;
+        }
+        for (std::int64_t i = 1; i < n[0]; ++i) for (std::int64_t j = 1; j < n[1]; ++j) for (std::int64_t k = 1; k < n[2]; ++k)
+            at(i, j, k) += at(i - 1, j, k) + at(i, j - 1, k) + at(i, j, k - 1) - at(i - 1, j - 1, k) - at(i - 1, j, k - 1) -
+                           at(i, j - 1, k - 1) + at(i - 1, j - 1, k - 1);
+        R.elsewhere = std::make_shared<const std::vector<std::int32_t>>(std::move(sum));
+    }
+    // Whether the cells a to b, both included, may hold one.
+    bool any_elsewhere(const Region& R, const std::array<std::int64_t, 3>& a, const std::array<std::int64_t, 3>& b) const {
+        if (!R.elsewhere) return true;
+        const auto n = blocks();
+        const auto at = [&](std::int64_t i, std::int64_t j, std::int64_t k) {
+            return (*R.elsewhere)[static_cast<std::size_t>((i * n[1] + j) * n[2] + k)];
+        };
+        const std::int64_t i0 = a[0] / BLOCK, j0 = a[1] / BLOCK, k0 = a[2] / BLOCK;
+        const std::int64_t i1 = b[0] / BLOCK + 1, j1 = b[1] / BLOCK + 1, k1 = b[2] / BLOCK + 1;
+        return at(i1, j1, k1) - at(i0, j1, k1) - at(i1, j0, k1) - at(i1, j1, k0) + at(i0, j0, k1) + at(i0, j1, k0) + at(i1, j0, k0) -
+                   at(i0, j0, k0) > 0;
+    }
+
     const bool directAnatomy = [] {
         const auto* paths = std::getenv("RESECTIONLAB_REFERENCE_PATHS");
         std::string names = "," + std::string(paths ? paths : "") + ",";
@@ -157,7 +202,7 @@
 
     // The row of sample ``a`` (at its current deformed position) for an assumed travel: false when none.
     bool anatomy_row(const Region& R, const MaterialGrid& grid, const AnatomySample& a, const Vec3& motion, Neighbours* nearby, double travel, double k,
-                     ContactRow& row, std::int64_t source, Region::Face& face, MovingTargets& moving, bool skipPartner = false, bool yielding = false) const {
+                     ContactRow& row, std::int64_t source, Region::Face& face, MovingTargets& moving, bool skipPartner, bool yielding, std::vector<ContactRow>* corners) const {
         const auto& sh = scene->shape();
         const auto& labels = scene->labels();
         const auto sp = scene->spacing();
@@ -192,7 +237,8 @@
         if (localCube && !bits) return false;
         double best = std::numeric_limits<double>::infinity();
         std::array<std::int64_t, 4> bestKey{};
-        const auto it = R.sheet ? R.pairs.find(source) : R.pairs.end();
+        const bool facing = faces(R) || corners;
+        const auto it = facing ? R.pairs.find(source) : R.pairs.end();
         bool incumbent = false;
         Vec3 q;
         const auto visit = [&](std::int64_t i, std::int64_t j, std::int64_t kk) {
@@ -267,7 +313,7 @@
                     if (b[i]-a[i] > b[axis]-a[axis]) axis = i;
                 }
                 const double lower = std::sqrt(d2)*sigmaMin*(1.-1e-12);
-                if (lower > best || lower-s >= ANATOMY_MARGIN_MM+travel) return;
+                if (lower > best || lower-s >= ANATOMY_MARGIN_MM+travel || !any_elsewhere(R, a, b)) return;
                 if (b[axis]-a[axis] < 4) {
                     for (auto i=a[0]; i<=b[0]; ++i)
                         for (auto j=a[1]; j<=b[1]; ++j)
@@ -282,7 +328,7 @@
                 self(self,first ? a : right, first ? left : b);
                 self(self,first ? right : a, first ? b : left);
             };
-            const bool cache = reach > 4 && !fullAnatomySearch && !R.sheet && !skipPartner && !moving.partner;
+            const bool cache = reach > 4 && !fullAnatomySearch && !facing && !skipPartner && !moving.partner;
             // layer_labels changes all other soft labels together between ordinary and excluded (2).
             const bool layers = cache && std::find(R.sliding.begin(), R.sliding.end(), 2) != R.sliding.end();
             bool hit = false;
@@ -356,7 +402,7 @@
             }
             return k;
         };
-        if (R.sheet) {
+        if (facing) {
             // The material samples are grid-aligned boxes. Use their separating
             // face rather than the tangent of a sphere at each corner. Sliding
             // over one plane now leaves both its normal and its offset fixed.
@@ -389,6 +435,33 @@
             }
             row.rest = a.X;
             row.stiffness = pair_stiffness();
+            // At a reentrant corner there can be a supporting face on more than one axis.
+            // A single nearest target swaps between the faces rather than balancing both reactions.
+            // Only add direct face neighbours of an empty sample, never an edge or diagonal.
+            if (corners && !inside) {
+                std::array<std::int64_t, 3> centre{};
+                int j = 0;
+                for (double v : {vox.x, vox.y, vox.z}) centre[j++] = std::int64_t(std::floor((v + .5) * GRID_N));
+                for (unsigned axis = 0; axis < 3; ++axis) if (axis != face.side / 2) {
+                    for (int direction : {-1, 1}) {
+                        auto c = centre;
+                        c[axis] += direction;
+                        if (c[0] < 0 || c[1] < 0 || c[2] < 0 || c[0] >= GRID_N * sh[0] ||
+                            c[1] >= GRID_N * sh[1] || c[2] >= GRID_N * sh[2]) continue;
+                        const auto cell = cell_of(c[0] / GRID_N, c[1] / GRID_N, c[2] / GRID_N);
+                        if (!other(cell)) continue;
+                        const int sub = (c[0] % GRID_N * GRID_N + c[1] % GRID_N) * GRID_N + c[2] % GRID_N;
+                        if (!((grid.mask(cell) >> sub) & 1u) || cell * GRID_SAMPLES + sub == target) continue;
+                        const auto label = labels[cell];
+                        if (std::any_of(regions.begin(), regions.end(), [&](const auto& r) { return r.slot[label] >= 0; })) continue;
+                        const auto y = grid.sample_centre(cell, sub);
+                        const auto normal = physics::dot(p - y, R.normal[axis]) < 0. ? -1. * R.normal[axis] : R.normal[axis];
+                        const auto pitch = R.height[axis] / R.m;
+                        const auto gap = (std::round(physics::dot(a.X - y, normal) / pitch) - 1.) * pitch;
+                        corners->push_back({a.X, normal, gap, k, gap + physics::dot(normal, u) < 0.});
+                    }
+                }
+            }
             row.active = same && it->second.side == face.side ? it->second.active : row.gap + physics::dot(row.normal,u) < 0.;
             return true;
         }

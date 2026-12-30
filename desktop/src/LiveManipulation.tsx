@@ -18,12 +18,13 @@ type InputOwner = {controller: AbortController; kind: 'steer' | 'grip'; finishin
 /** One hand's input stream: what it holds (keys, a drag, a powered stroke) and the gesture that carries it to the engine.
  * A key or a drag belongs to the hand that was selected when it went down and stays with that hand until it is released;
  * Tab only changes where the next one goes. So one hand can be steered and applying while the other is steered too. */
-const newHand = (slot: string) => ({slot, stream: null as HandStream|null, sequences: new Map<string,number>(), instrument: undefined as string | undefined, params: {} as Record<string, number>,
+const newHand = (slot: string) => ({slot, stream: null as HandStream|null, sequences: new Map<string,number>(), streamAt: -Infinity,
+  instrument: undefined as string | undefined, params: {} as Record<string, number>,
   request: null as SurgicalPose | null, ghost: null as SurgicalPose | null, pivot: null as number[] | null, keys: new Set<string>(),
   drag: null as Drag | null, dragPx: [0, 0] as [number, number], wheel: 0, wheelAt: 0, wheelDirection: 0,
   owner: null as InputOwner | null, completedDrag: null as CompletedDrag | null, planarEndpoint: null as PlanarEndpoint | null,
   stroke: null as 'touch' | 'feed' | 'dwell' | null, episode: undefined as string | undefined,
-  velocity: null as [number, number, number] | null, gesture: 0, inputAt: undefined as number|undefined,
+  velocity: null as [number, number, number] | null, drawn: false, gesture: 0, inputAt: undefined as number|undefined,
   // A command carries the time of the first input it answers (`causeAt`): `batchAt` is the first drag sample or notch still in `dragPx` or
   // `wheel`, `askedAt` the first one already in `request`, `freshKeys` the presses no command has carried. Each goes with what it dates.
   batchAt: undefined as number|undefined, askedAt: undefined as number|undefined, freshKeys: new Map<string, number>(), rebase: false, lineDepth: null as number | null, sent: '', sentAt: 0, ghostAt: 0});
@@ -43,6 +44,7 @@ const steeringContext = ({result, view}: SurgicalController, slot: string) =>
 const poseOf = (slot: {position: number[]; quaternion: number[]}): SurgicalPose =>
   ({position: [...slot.position] as SurgicalPose['position'], quaternion: [...slot.quaternion] as SurgicalPose['quaternion']});
 const hasShift = (keys: ReadonlySet<string>) => keys.has('ShiftLeft') || keys.has('ShiftRight');
+const fineKey = (code: string) => code === 'AltLeft' || code === 'AltRight';
 
 function microscope(projectionJson: string | undefined, tip: number[]) {
   if (!projectionJson) return null;
@@ -125,10 +127,17 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
     return pose ? poseOf(pose) : null;
   }
 
+  /** A scalpel is drawn only where the session declares a law for it; otherwise it is steered like any other tool. */
+  function drawnBlade(s: Hand) {
+    const {c} = latest.current;
+    return c.sandbox.native && !!c.sandbox.strokeLaw && c.view?.slots[s.slot]?.instrument === 'scalpel';
+  }
+
   function clearRequest(s: Hand) {
     s.request = null;
     s.askedAt = undefined;
     s.velocity = null;
+    s.drawn = false;
     s.lineDepth = null;
     if (!s.ghost) return;
     s.ghost = null;
@@ -240,19 +249,33 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
     if (finish && (!s.request || grip || apply)) return;
     const vacuum = grip ? params.aspiration ?? c.view?.slots[s.slot]?.parameters.aspiration ??
       aspirationParameterSpecs(c.view,'frazier_suction').aspiration?.default : undefined;
-    // A grasping tool's moves say nothing of its jaws once it has closed on something, decided now from the newest engine state (use-surgical jawParameters).
-    const tray = armed === undefined ? params : c.sandbox.jawParameters?.(s.slot, params, apply) ?? params;
+    // A finger edit leaves the aperture in the hand, including after this stream ends.
+    const direct = s.stream?.direct;
+    const finger = apply && !direct ? null : s.stream?.jaw;
+    const tray = armed === undefined ? params : c.sandbox.jawParameters?.(s.slot, params, apply, finger != null) ?? params;
     // Sandbox: a held Space closes the jaws, electrodes or blades of the tools that act closed (sandbox.ts handKeys).
     let parameters = c.action(grip ? 'activate' : apply ? 'apply' : 'move',
-      vacuum===undefined ? apply && keys ? {...tray,...keys.closing} : tray : {...tray,aspiration:vacuum},liveLoopQuantumSeconds,s.slot).parameters ?? {};
-    // An explicit aperture is a new finger command, unlike the tray's remembered value.
-    if (!apply && s.stream?.jaw != null) {
-      parameters = {...parameters, jawOpeningMm:s.stream.jaw, jawMotionRevision:s.stream.take.jawMotionRevision ?? 1};
+      vacuum===undefined ? apply && keys && !direct ? {...tray,...keys.closing} : tray : {...tray,aspiration:vacuum},liveLoopQuantumSeconds,s.slot).parameters ?? {};
+    if (direct) {
+      // No remembered aperture or pedal-assisted closure. A live sample
+      // expires in the native mailbox as well as at the input boundary.
+      parameters = {...parameters,poseSampleMaxAgeMs:gapMs,releasePush:0};
+      delete parameters.jawOpeningMm;
+      delete parameters.jawMotionRevision;
     }
-    if (s.stream?.sampleParameters) parameters = {...parameters,...s.stream.sampleParameters};
+    // An explicit aperture is a new finger command, unlike the tray's remembered value.
+    if (finger != null && s.stream) {
+      parameters = {...parameters, jawOpeningMm:finger, jawMotionRevision:direct ? 2 : s.stream.take.jawMotionRevision ?? 1};
+    }
+    if (s.stream) parameters = {...parameters,...s.stream.sampleParameters,...s.stream.goalParameters};
     // On the planned line the blade turns slowly (it turns to the line's tangent while shallow): sandbox-line.ts lineLimits.rollDegPerSecond.
     const here = accepted(s), onLine = !c.sandbox.native && !!c.sandbox.incisionLine && c.view?.slots[s.slot]?.instrument === 'scalpel' && !!here &&
       !!lineCaptured(c.sandbox.incisionLine, here.position, lineSteering.free);
+    // A scalpel drawn over the image: the hand keeps its lean, the blade its own plane (episode-stream-contract `stroke`).
+    if (s.drawn && kind === 'steer') {
+      const stroke = c.sandbox.strokeLaw!;
+      parameters = {...parameters, stroke, ...(stroke === 5 && finish ? {strokeEnd:1} : {})};
+    }
     const intent = steerIntent(s.slot, s.request, s.pivot, apply, parameters, s.gesture, kind, onLine ? lineLimits.rollDegPerSecond : undefined);
     if (s.stream) intent.speedMmPerSecond = s.stream.take.speedMmPerSecond ?? steerLimits.speedMmPerSecond;
     if (s.velocity) {
@@ -368,22 +391,29 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
         say(s, 'The operative image is unavailable.');
         return;
       }
+      const scalpel = drawnBlade(s);
       if (moving || movedByPointer || s.wheel) {
         // The native world integrates held translations on its clock. Advancing a pose target on every
         // display frame resends the same key, even when contact prevents the hand reaching it.
         if (c.sandbox.native && moving && !s.drag && !s.wheelAt && !s.pivot && !dirs.roll &&
             !hasShift(s.keys)) {
-          if (s.rebase || !s.velocity) s.velocity = heldVelocity(pose, m.basis, dirs);
+          s.drawn = scalpel;
+          if (s.rebase || !s.velocity) {
+            const fine = s.keys.has('AltLeft') || s.keys.has('AltRight');
+            s.velocity = heldVelocity(pose, m.basis, dirs, scalpel, fine ? 1 : steerLimits.speedMmPerSecond);
+          }
           s.request = pose;
           s.rebase = false;
           publish(s, now, force);
           return;
         }
         s.velocity = null;
+        const tilt = !!s.drag?.tilt || hasShift(s.keys);
+        s.drawn = scalpel && movedByPointer && !tilt && !s.wheel && !s.pivot && !dirs.axial && !dirs.roll;
         if (s.rebase) s.askedAt = undefined;
         if (movedByPointer || s.wheel) { s.askedAt ??= s.batchAt; s.batchAt = undefined; }
         s.request = steerTarget(s.rebase ? pose : s.request ?? pose, pose, {dragPx: s.dragPx,
-          tilt: !!s.drag?.tilt || hasShift(s.keys), wheel: s.wheel,
+          tilt, stroke: s.drawn, wheel: s.wheel,
           planar: dirs.planar, axial: dirs.axial, roll: dirs.roll, seconds}, m.basis, m.mmPerPx, s.pivot);
         // In the native world the mark is visual only. The hand chooses the route and roll.
         const line = c.sandbox.native ? null : c.sandbox.incisionLine;
@@ -424,6 +454,7 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
     for (const s of hands()) {
       if (closed(s.slot)) { if (s.stream || s.drag || s.keys.size || s.completedDrag || s.planarEndpoint) { drop(s); signalActivity(); } continue; }
       if (s.stream) continue;
+      expireEndpoint(s, now);
       continueCompletedDrag(s, now);
       updateInput(s, now, seconds);
     }
@@ -445,13 +476,39 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
     if (!pose || !image) return;
     // The previous loop and its display admission have ended. Rebase this
     // independent gesture from the accepted pose without inheriting energy or pivot.
-    s.request = steerTarget(pose, pose, {dragPx: completed.delta, tilt: completed.tilt}, image.basis, image.mmPerPx, null);
+    s.drawn = !completed.tilt && drawnBlade(s);
+    s.request = steerTarget(pose, pose, {dragPx: completed.delta, tilt: completed.tilt, stroke: s.drawn}, image.basis, image.mmPerPx, null);
     publish(s, now, true, true, completed.at);
     clearRequest(s);
   }
 
   function interruptStream(s: Hand, at: number) {
     if (!s.stream) return;
+    endSteering(s,at);
+  }
+
+  // The final positional goal can be blocked indefinitely, e.g. across the
+  // flat of a blade. Bound its life as well as that of a queued short drag.
+  // Never replay motion accumulated against the obstruction.
+  function expireEndpoint(s: Hand, now: number) {
+    if (!s.owner?.finishing || !latest.current.c.sandbox.native || now - s.sentAt < completedDragWindowMs) return;
+    s.inputAt = undefined;
+    release(s);
+    s.owner = null;
+    s.sent = '';
+    s.completedDrag = null;
+    discardDrag(s);
+    s.rebase = true;
+    signalActivity();
+  }
+
+  // An obstructed final drag can remain live until it reaches the released
+  // pointer position. A key or wheel must be able to steer away immediately.
+  function takeManualControl(s: Hand, at: number) {
+    if (s.stream || (s.owner?.finishing && latest.current.c.sandbox.native)) endSteering(s,at);
+  }
+
+  function endSteering(s: Hand, at: number) {
     s.inputAt = at;
     stop(s);
     s.owner = null;
@@ -498,6 +555,18 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
     reconcile();
     const s = picked(), {c, armed} = latest.current, {canGrip, keys} = toolKeys(s.slot);
     const slot = c.view?.slots[s.slot];
+    // Modifier alone never takes over a stream, stops a Bring or powers a tool.
+    if (armed !== undefined && c.sandbox.native && fineKey(event.code)) {
+      event.preventDefault();
+      if (holder(event.code) || event.repeat || closed(s.slot)) return;
+      s.keys.add(event.code);
+      if (s.velocity && !s.stream) {
+        s.rebase = true;
+        s.freshKeys.set(event.code,event.timeStamp);
+        updateInput(s,performance.now(),0,true);
+      }
+      return;
+    }
     // The installed view's pose of a hand is not renewed by a move of that hand alone: a goal starts from the engine's newest one.
     const newest = accepted(s);
     const retained = !!keys?.take && !keys.take.momentary;
@@ -511,13 +580,18 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
     const interrupted = !event.repeat && c.sandbox?.cancelBring?.(s.slot as EpisodeSlot, event.timeStamp);
     if (event.code === 'Escape') {
       if (event.repeat) return;
-      if (!interrupted) stopAll(event.timeStamp);
+      // A Bring started from the opposite card does not have to be the selected hand.
+      const otherInterrupted = c.sandbox?.cancelBring?.(s.slot === 'right' ? 'left' : 'right', event.timeStamp);
+      if (!interrupted && !otherInterrupted) stopAll(event.timeStamp);
       c.sandbox?.stopStrokes?.(event.timeStamp);
       return;
     }
+    // The press that stops a Bring only stops it: the tool stands wherever the way had reached, perhaps already on tissue,
+    // and its next motion takes a press of its own. Backing out is the one motion that cannot press or cut.
+    if (interrupted && event.code !== 'KeyS') return;
     // A key already down is with the hand that took it until it is released.
     if (holder(event.code) || closed(s.slot)) return;
-    if (!event.repeat) interruptStream(s,event.timeStamp);
+    if (!event.repeat) takeManualControl(s,event.timeStamp);
     if ((event.code === gripKey && retained) || event.code === extractKey) {
       // A retained hold is a discrete goal of the hand (not a held gesture): G takes it, G again releases it, X extracts.
       if (event.repeat) return;
@@ -581,6 +655,7 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
     event.preventDefault();
     event.stopImmediatePropagation();
     s.inputAt=event.timeStamp;
+    if (fineKey(event.code) && !s.velocity) return;
     if (event.code === gripKey) {
       const releasing = s.owner?.kind === 'grip' && !s.owner.controller.signal.aborted ? s.owner : null;
       stop(s);
@@ -658,7 +733,7 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
       // The wheel goes with a drag in progress, else to the selected hand.
       const s = dragging() ?? picked();
       if (closed(s.slot)) return;
-      interruptStream(s,event.timeStamp);
+      takeManualControl(s,event.timeStamp);
       s.completedDrag = null;
       s.planarEndpoint = null;
       (event.currentTarget as HTMLElement).focus({preventScroll: true});
@@ -687,6 +762,8 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
       reconcile();
       const s = picked();
       if (closed(s.slot)) return;
+      // Successive short drags retain their endpoint ordering (see pointerUp).
+      expireEndpoint(s,performance.now());
       interruptStream(s,event.timeStamp);
       s.completedDrag = null;
       const surface = event.currentTarget as HTMLElement;
@@ -740,7 +817,8 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
         const pose = accepted(s), image = pose && microscope(endpoint.projection, pose.position);
         if (pose && image && (dx || dy)) {
           s.gesture++;
-          s.request = steerTarget(pose, pose, {dragPx: [dx, dy]}, image.basis, image.mmPerPx, null);
+          s.drawn = drawnBlade(s);
+          s.request = steerTarget(pose, pose, {dragPx: [dx, dy], stroke: s.drawn}, image.basis, image.mmPerPx, null);
           publish(s, now, true, true, endpoint.sampleAt);
           clearRequest(s);
         }
@@ -792,9 +870,14 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
       const receipt = (status: string, extra = {}) => sampleReceipt(row,status,extra);
       const stream = s.stream;
       if (seq <= (s.sequences.get(source) ?? 0) || inputAt > now+1 || (stream && inputAt < stream.at)) return receipt('out-of-order');
+      if ((stream?.direct || row.mapping === 'direct') && inputAt < s.streamAt) return receipt('out-of-order');
       s.sequences.set(source,seq);
       if (row.kind !== 'take' && source !== stream?.take.source) return receipt('not-owner');
-      if (row.kind === 'end') { interruptStream(s,inputAt); return receipt('ended'); }
+      if (row.kind === 'end') {
+        s.streamAt = inputAt;
+        interruptStream(s,inputAt);
+        return receipt('ended');
+      }
       if (now-inputAt > gapMs || (stream && row.kind !== 'take' && inputAt-stream.at > gapMs)) {
         if (stream?.take.source === source) interruptStream(s,inputAt);
         return receipt('gap');
@@ -821,12 +904,15 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
         unpivot(s);
         signalActivity();
         const anchor = poseOf(displayed);
+        s.streamAt = inputAt;
         s.stream = new HandStream(row,anchor);
         watchdog(s.stream);
         window.dispatchEvent(new CustomEvent('sandbox-hand-anchor',{detail:{source,slot,seq,inputAt,...poseOf(anchor)}}));
         return receipt('anchored',anchor);
       }
       if (!stream) return receipt('not-owner');
+      if (stream.direct && row.action !== undefined) return receipt('invalid');
+      s.streamAt = inputAt;
       const target = stream.next(row,here);
       if (!target) { interruptStream(s,inputAt); return receipt('jump'); }
       watchdog(stream);
@@ -845,14 +931,21 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
         return receipt('control',{goal});
       }
       if (c.sandbox.strokePending(slot)) return receipt('stroke-pending');
+      if (stream.retainingTarget) return receipt('unchanged',{target,reason:'pending-retreat'});
       if (stream.sampleParameters?.poseSampleAxes === 0 && !row.active && row.jawOpeningMm === null) {
-        // The last sample has one tick. A repeated neutral pose needs no
-        // follow-up goal or cancellation. Keep this stream's ownership.
+        // A direct pedal-up or stop must also supersede a sample still
+        // waiting for the next tick. Keep the calibrated source attached.
+        if (stream.direct && s.owner) {
+          release(s);
+          s.owner = null;
+          s.sent = '';
+          signalActivity();
+        }
         s.request = null;
         return receipt('unchanged');
       }
       const still = steerGap(target,here);
-      s.request = row.active && still.mm < 1e-6 && still.deg < 1e-5 ? null : target;
+      s.request = !stream.direct && row.active && still.mm < 1e-6 && still.deg < 1e-5 ? null : target;
       const previous = s.sent;
       publish(s,now,true,false,inputAt);
       receipt(s.sent !== previous ? 'steered' : 'unchanged',{target});

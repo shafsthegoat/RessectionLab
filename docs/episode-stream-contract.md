@@ -151,8 +151,10 @@ An unpowered stop or a high force alone does not establish removal.
 A separate live `overload` event carries `slot`, `instrument`, `body`, `count` and `revision`
 for cause 256. The publication thread tracks how many new cells each hand directly loaded
 past the limit. When revisions are skipped, count is the increment and the named tool and
-body are those of the last attributed contact. The event stays on that hand through a tool
-exchange. A placed tool, an indirect strain or multiple hands on a strained cell leave the
+body are those of the last attributed contact. The card labels the event *Recorded*. It can remain through a tool
+exchange or a later positive distance on the instrument axis. The forward distance is measured
+on a single ray from the displayed pose. It does not date an event or rule out side contact.
+The operator still stops on an injury or unexpected removal. See the [wording and stop tests](../desktop/tests/sandbox-operator-words.test.mjs). A placed tool, an indirect strain or multiple hands on a strained cell leave the
 global warning unassigned. A pressure event names the source of the first row to exceed
 the limit there. The ledger records the cause once per cell. These observations reset on
 restore and add no state fields. See the [native and framing tests](../tests/test_margin_readings.py)
@@ -273,7 +275,10 @@ disagrees with its POSE, or no frame past that tick leaves it `unexplained`.
 
 **The unit of the accounting.** The session's input-accounting gates count unexplained commands: one inside a press
 whose other command was drawn counts too. The classes are listed by press (one key press or pointer input), which is
-also the unit of the response clocks.
+also the unit of the response clocks. Two hand samples sharing a timestamp remain separate events.
+The [operator clock export](../desktop/electron/live-session-accounting.cjs) uses the slot with
+the acquisition time. [Regression checks](../desktop/tests/surgical-episode.test.mjs) cover a
+silent hand beside a responding one and two different frame times at the same timestamp.
 
 **Lost inputs.** Each command says what became of its send (`transport`): `acknowledged`; `mailbox-refused` (the
 receipt was negative), `send-failed` (the call threw) and `unacknowledged` (sent, never answered) are lost, counted
@@ -595,6 +600,10 @@ at frame submission, then uses that frame's completion fence. It must
 find the same accepted pose and an input effect for that hand. A tray
 choice, progress message or optimistic label cannot supply this evidence.
 
+The [hidden harness](../desktop/electron/live-session-page.cjs) keeps the latest drawn hand frame separate from
+the accepted pose stream. Only `--episode --cut-revisit` indexes previous right-hand positions by revision to
+return to a recorded cut. The [session tests](../desktop/electron/live-episode-session.test.cjs) check both paths.
+
 For a parked hand or a tool with no vertex on screen at the last
 completed frame before input, A7 can use an earlier changed tool label
 (exchange), state (place, withdraw or power change), or depth reading
@@ -757,6 +766,14 @@ Revision 7 gives brain tissue an ASSUMED viscosity, 0.1 s times its shear
 modulus. It removes the jumps of released tissue (up to 1.45 mm in a tick)
 and leaves the hold at rest as it was (56.0 mN before and 41.1 mN after the
 cuts on `op12`).
+Revision 8 is opt-in with `RESECTIONLAB_NATIVE_FAILURE=8`. Under holds
+or external contact, a supported elastic layer can bear against several
+rigid faces at a concave corner. The nearest face and each perpendicular
+face neighbour have separate unilateral rows. Extra rows are rebuilt from
+current occupancy. Each solved step still has to pass the existing rest
+test. The independent held-viscosity setting is unchanged. Earlier
+recordings retain their declared policy. See the held corner tests in
+`tests/test_physics_gravity.py`.
 Revision 3 retries a failed ordinary solver-1 linear step with a stable
 contact set once from zero free displacement at the original tolerance.
 Revision 2 retains the atomic stop without this retry.
@@ -897,6 +914,13 @@ offset when that motion carries the tip into air. Placements, free flight
 and cutting edges keep their own motion. Restore takes the revision
 and aperture declaration from the archive.
 
+`RESECTIONLAB_NATIVE_PROJECTION=5` selects Contact 17. During passive contact the hand estimates stiffness
+from the change of the complete reaction vector and retains the tangential spring in its implicit step.
+A stiff slide stops retrying once a sweep gains at most 2% of the remaining requested distance.
+Free material uses a conservative contact band of up to 0.001 mm for short advances. Closing points still
+require the ordinary impulse law and the actual gap still determines penetration. Contact 16 wraps the
+base version during a pending release, including a snapshot between cancellation and the next tick.
+
 Revision 3 adds four rules, so that a tool never moves further in a tick than its hand:
 - A first touch has a tangent, measured from the air the tool came from. Without one a cutter that squeezed tissue
   against a retractor was thrown 2 mm out and back every other tick and cut nothing.
@@ -958,6 +982,28 @@ While the tool moves, `rigidBodies` carries its centre, orientation and
 velocities on every changed tick. Recover the tip by subtracting the rotated
 offset from the centre. Reset removes the row and the mesh.
 
+Native FIELD 21 `staysV1` is keyed by the stay's id. Each float64 row holds its bite and its instrument's tip (RAS mm, six
+values), the force in N that the tissue bore in the last solved tick, 1 while a hand has the line and 0 while the
+self-retaining arm has it, and the instrument's index in `nativeWorld.assembliesV1`.
+It is present only in a scene that declares a stay (`RESECTIONLAB_NATIVE_STAY=1` through `4`) and once one has been placed. A line
+that ends is reported in `holdEnds` with hold `stay`. A continuous Apply press toggles a stay on its first tick only.
+If a steering update keeps Apply down after a release, the following accepted tick with no new effect reports
+`TOOL_STATE_ALREADY_SET`. The hand card retains the original result. An actual miss still reports the reason from the
+engine. See [the publication tests](../tests/test_physics_episode.py) for both the hook and the suture.
+
+Under `RESECTIONLAB_NATIVE_STAY=4` a new line records `stayRestRevision=2` on the bite input.
+Its initial tip-to-bite distance is slack. Pulling stretches the line under the same force, purchase
+and failure limits used after taking it back from the arm. Earlier recordings retain their initial pull.
+
+Native FIELD 23 `softPiecesV1` and FIELD 22 `softNodesV1` are the soft solver's own field, of the regions that declare
+`drawnElements` (the scalp of `RESECTIONLAB_NATIVE_SCALP_LAW=2` and `3`). They are display only: not state and not in a digest.
+Keys are stable slots with the region's index above bit 24 (1 scalp, 2 dura). A piece is 25 u32: the place of its element
+(two cells an edge) in ten bits an axis, its eight node keys (corner order z, y, x fastest first) and its 512 retained
+quarter-millimetre samples (`(x * 8 + y) * 8 + z`). A node is the f32 bits of its RAS displacement in mm; a node without a
+row is in its place. The scalp is drawn from them ([`softField.ts`](../desktop/src/viewer/softField.ts)): each point follows
+the piece that holds the nearest retained sample, so the two lips of a cut move apart as they do in the world.
+`RESECTIONLAB_REFERENCE_PATHS=native-cell-pose` keeps the earlier drawing from `deformation`, one displacement a cell.
+
 With `RESECTIONLAB_EPISODE_LATENCY=1`, each native timing row can also
 carry counts of released instruments asleep, awake with an impulse or
 soft load, or awake without either (`releasedAsleep`, `releasedInContact`,
@@ -1003,6 +1049,27 @@ requires a confirmed release after Resume and a subsequent tick.
   with a press may have zero velocity. A goal without `pressN` is unchanged, so every recording made before it replays
   to its digest (`physics/contact.cpp` PRESS, `tests/test_physics_cutting.py` press tests). The desktop sends it while
   **R** is held.
+- `stroke: 1 | 2 | 3 | 4 | 5` on a `steer` or `move` goal (native, O3) draws a tool over or through tissue the way a hand does. While the
+  tool touches, the hand keeps leaning on it along the shaft by what it last pressed with (4 to 8 N; 4 N if it never pressed;
+  lifting forgets it) and moves only across the shaft, so the tool rides up and down with what it rests on. A steer mostly
+  along the shaft is an ordinary press or lift; one that presses while it moves draws firmly (8 N). `2` to `5` are for a blade: it moves only in its own
+  plane and turns about its shaft toward the asked direction as it travels (1.5 mm of travel, at most 60 degrees/s, never on
+  the spot). `3` is `2`, except that a blade more than 20 degrees across the asked line is first rolled to it, at 240 degrees/s whatever its
+  travel: under `2` a limb begun square to an edge stood still for 0.4 s and began with a bend. A session declares its law
+  with `RESECTIONLAB_NATIVE_BLADE_STROKE` set to 2 through 5. The scene keeps it with the blade, `started.nativeWorld.strokeRevision` tells the page, and a
+  recording keeps what its goals carried. The engine sets the roll, so a `move` goal's own quaternion follows it. Where its own cut left the tool nothing to
+  rest on it is still drawn and sinks up to 1 mm to find it. The numbers are assumed, not measured on
+  a surgeon's hand. Where a law is declared the desktop sends it for a native scalpel moved by arrows or an image drag, with the motion slid along
+  the line of sight into the plane across the shaft (`live-manipulation.ts acrossShaft`). In a session that declares none it sends no `stroke`: the scalpel is steered like any other tool. A goal without it is unchanged
+  (`physics/contact.cpp` STROKE).
+  `4` is `3` with the depth left to the hand. `1` to `3` lean on the tool again every tick, so a blade drawn sideways through tissue that asks
+  less than 4 N goes down until something stops it. Under `4` a draw goes as deep as the goal's own part along the shaft takes it, with
+  up to 8 N of requested forward spring load. A rising surface can compress the spring further. Only a tool that something stiff has stopped, bearing 6 N for 0.1 s beyond what the edge pays for its cut, is drawn with a lean, the
+  one it was pressed with (up to 8 N). Where that support falls away the tool follows for 1 mm under its last rest. A lift, or a goal without
+  `stroke`, ends that. The law reads no material. To cut to bone, press until the hand is stopped and then draw, or press while drawing.
+  Under `5` the hand yields excess axial preload during a combined press and draw, up to the steering speed cap. The total reaction still includes cutting and lateral resistance.
+  On a released `move` only, `strokeEnd: 1` reports a partial stop when the remaining displacement lies across the flat below the 0.5 mm turn threshold. The blade stays in its plane.
+  The native desktop cancels a positional finish still outstanding after 750 ms and discards accumulated motion. A fresh steering key can interrupt it sooner.
 - `releasePush: 1` on a `steer`, `move` or `withdraw` goal (native) lets a tool leave what it leans on at once. The hand's
   command may stand up to the coupling cap (5 mm at 10 N) beyond a stopped tool. In the goal's first tick the part of
   that offset opposed to the goal's motion is dropped; without it the command first walks back to the tool (350 ms for a
@@ -1071,7 +1138,8 @@ before the next tick and reset the pacing anchor on resume. No solver or snapsho
 
 The live native mailbox samples debt even during an unfinished tick. Revision 2 declares `inputAdmission.warnTicks`
 (4) and `refuseTicks` (40) with the revision in the start, summary and recording. Below 4 ticks the hand takes
-input normally. At 4 through 39 the hand card says **Simulation behind**. At 40 or more a new motion or activation
+input normally. From 4 the hand card warns how far behind it is
+(**Simulation behind · 0.3 s**); up to 39 every motion is still taken. At 40 or more a new motion or activation
 gets a `SIMULATION_BEHIND` refusal with its own sequence, input effect and goal end. The card says
 **Simulation behind. Motion not started. Release and retry.** New work stays blocked until debt falls below 4.
 Cancellation, deactivation, release, letting go and Stop bypass the block. The thresholds are 100 ms and 1 s at 40 Hz.
@@ -1080,12 +1148,41 @@ The summary counts each accepted mailbox command in the warning band (`acceptedB
 `summarize-live-practice.mjs` add those counts across episodes. Either count fails a timed session's input latency
 gate, including when a refused goal has no matching frame. Recordings and untimed checks cannot qualify.
 
+### Releasing a push toward a tracked pose
+
+`releasePush` drops the whole opposed lean in a goal's first tick. That is right for a held key, a withdrawal or
+any pose farther off than the lean: the tool leaves on the first tick instead of after the command has walked back
+over up to 5 mm. A tracked hand often asks for less. With a lean of .357 mm on bone and a pose .06 mm back, the
+full release put the command .3 mm past that pose, and the next pose of the same retreat was then forward of the tool.
+
+A `move` with `trackedReturnRevision: 2` drops the lean only as far as its own pose along the step. While the pose is
+still inside the obstacle the tool stands and its load falls with the pose. Once the pose has come out the tool
+follows it. A pose farther off than the lean gives the same result as the full release. The law of the turn, the speed
+limits, the single newest goal and cancellation are unchanged. The page sets it on every goal of a stream taken with
+`returnPathRevision: 2`. Omission or 1 keeps the full release, so earlier recordings replay to their digest
+(`physics/contact.cpp` RELEASE, [the hand tests](../tests/test_physics_hand_hold.py)).
+
 ### Hand tracking under load
 
 Set `RESECTIONLAB_NATIVE_HAND_HOLD=2` before creating an operative
 scene to record `handHoldRevision=2` and the actual coupling on each instrument, including the
 navigation pointer and optional bone punch. Omission or 1 keeps the original scene. Replay uses
 the recorded scene. No environment setting rewrites an existing instrument.
+
+On a revision 2 or 3 scalpel, `RESECTIONLAB_NATIVE_BLADE_HOLD=2` alone
+changes only hand tracking. With both hold options enabled the rigid
+interface keeps the scalpel's original 4 N/mm. The two tracking settings
+do not compound. The catalogue test in
+[hand tracking](../tests/test_physics_hand_hold.py) checks both combinations.
+
+Set `RESECTIONLAB_NATIVE_HAND_ROLL=2` independently when building a new scene to declare
+`handRollRevision=2` on each instrument. At a stiff stop the hand measures angular
+deflection from the vector and scalar magnitudes of the relative quaternion using
+twice their atan2 angle. Equal orientations can otherwise produce a small apparent
+lean that limits the next steering step. The threshold stays at 1e-8 radians.
+Free motion, sweep angles, angular rate, spring stiffness and torque limits are
+unchanged. Omission or 1 keeps the original scene and the acos calculation.
+See [the hand tests](../tests/test_physics_hand_hold.py).
 
 | Tool class | Tracking stiffness N/mm | Force cap N | Maximum offset mm |
 | --- | --- | --- | --- |
@@ -1125,6 +1222,27 @@ bears load the ordinary overload block still applies. No activation or powered s
 Revision 3 counts all accepted commands from four ticks onward, including the exemptions at 40 or
 more. They still fail the timed input gate. See `tests/test_physics_episode.py -k loaded_hand_admission`.
 
+### Native admission revision 4
+
+`RESECTIONLAB_NATIVE_INPUT_ADMISSION=4` keeps revision 3's admission rules. When a cancellation is at
+least four ticks ahead of the next unsimulated boundary, the runner applies it at that boundary.
+Immediately preceding steer, move or apply goals for that hand accompany it in order, so the engine
+never samples a superseded velocity or pulse in the intervening ticks. An earlier unrelated input,
+including the other hand's, retains FIFO precedence and can delay cancellation. Ordinary timing stays
+in effect below the warning threshold. This does not skip ticks or interrupt a solve in flight.
+Replay follows the logged application revisions. `RESECTIONLAB_REFERENCE_PATHS=native-timed-release`
+restores revision 3's timing. See `tests/test_physics_world.py -k overdue`.
+
+### Native admission revision 5
+
+`RESECTIONLAB_NATIVE_INPUT_ADMISSION=5` applies a cancellation at the first unrun boundary
+once it is one full tick overdue. It preserves sub-tick sequencing and cannot undo a tick
+already in flight or work committed before a delayed event reached the engine. A withdrawal
+at least four ticks overdue also starts immediately and travels along the shaft under contact.
+While blocked, a stationary Space toggle on an in-hand line becomes an explicit release.
+The replay records the release, so a lost line cannot become a second bite. An overdue key-up
+immediately following that release waits for its one tick.
+
 ### A native Bring is a question followed by ordinary hand commands
 
 A `sandboxWorkingSite` request with a native hand asks where that tool can
@@ -1133,6 +1251,9 @@ the working site, approach, offset from that point and the stand-off. An
 authored grip is never substituted for the pointer. A registered site can
 be offset, and the material surface can differ from the displayed mesh.
 An answer does not move the tool or reserve a way through tissue.
+`routeFrom` is where the hand stood in the world that was asked. When the hand
+must be lifted over tissue (`routeLiftMm`), the desktop lifts it from there:
+the pose it last drew can be seconds old and still in a cut the blade has left.
 
 For a pointed surface near an opening cut in bone, Bring estimates the opening direction
 from a connected component of missing bone samples. It fits a cylinder to that cut in RAS
@@ -1186,6 +1307,11 @@ per-sweep runner mailbox reads. Older builds use those reads too. Actual
 motion still runs the current world's contact solver on every tick. See
 `tests/test_physics_way_ladder.py` and `tests/test_physics_way_query.py`.
 
+**Moved tissue on Bring.** The pointed place is read against deforming tissue where it stands, so a point on bone or pericranium that a
+reflected flap has uncovered is a surface. The undeformed reading still found the flap lying there and refused with `NO_SURFACE`. Tissue
+moved by 0.05 mm or more within 60 mm is posed by the soft solve's displacement; all else is the grid's own answer.
+`RESECTIONLAB_REFERENCE_PATHS=bring-tissue-at-rest` selects the undeformed reading.
+
 ## Pause, resume and reset
 
 The mailbox takes two more commands, and the bridge one more request. All three work on the one existing writer and the
@@ -1237,7 +1363,7 @@ While paused no tick runs and simulated time does not advance. `episodeAck`, `re
 `inputSeq` and the same `revision`, `simSeconds`, `stateId` and `deactivated`.
 
 **`resumeEpisode`** (no arguments) excludes the paused wall time from pacing. Python uses `EpisodeLoop.rebase`.
-Native admission revisions 2 and 3 shift the schedule only by the pause duration, preserving both pre-pause debt
+Native admission revisions 2 through 5 shift the schedule only by the pause duration, preserving both pre-pause debt
 and any tick started early before the pause. It emits `{kind: 'resumed', inputSeq, revision}`. When already running it emits the
 same event and does nothing else. The paused wall time (from the pause to the resume, or to the stop) is added to the
 summary's `pausedSeconds`: it is outside the wall budget and the rate statistics (the rate window restarts at the
@@ -1395,7 +1521,7 @@ The page answers synchronously with `sandbox-hand-anchor` carrying source, slot,
 quaternion from the drawn instrument. If a pose was supplied on take it is that device's origin at the anchor.
 A subsequent kind `sample` carries absolute tip `position` in RAS+ mm and a unit tool-to-RAS
 `quaternion` in [x,y,z,w] order, local +Z toward insertion. Set `active` for held apply,
-`jawOpeningMm` for an explicit unpowered aperture edit (including while held), or null to preserve ordinary jaw ownership. Opening deliberately can release a held piece. A single inactive sample can request an
+`jawOpeningMm` for an explicit unpowered aperture edit (including while held), or null to preserve ordinary jaw ownership. Opening deliberately can release a held piece. A finger sample leaves the measured aperture in the hand. A subsequent neutral take, keyboard motion or timeout leaves that aperture alone. A new finger command, changed tray setting, deliberate jaw action or tool change can change it. A single inactive sample can request an
 `action` of take, release or extract through the same G/X controls. Check the resulting grip before moving.
 End with kind `end` and the same identifiers and timestamps. Use Bring, Withdraw and the tray outside a stream.
 
@@ -1404,16 +1530,115 @@ timeout or a pose step over 4 mm or 20 degrees interrupts steering. Cancellation
 Set `jawMotionRevision` on take only (1 by default or 2 for swept targets). A jump in aperture alone
 does not interrupt tracking. Revision 2 admits it at the native rate, even for a step over 4 mm.
 Release or an explicit increase in aperture can open a hold. Contact and load limits still apply.
-Reversals correct for travel that the tool did not make, reducing that correction along the return to the
+For the default mapping, reversals correct for blocked travel, reducing that correction along the return to the
 anchor. Motion remains leashed to the latest reported pose. Omit `mapping` or give `return` on take.
 Only the generated hidden free and contact trials can compare absolute and incremental mappings.
 Device, operator and hand-file inputs reject those choices. Absolute steering can maintain full
 load while the controller is retreating. Incremental steering can travel past the calibrated origin
 after contact. Replay of native recordings uses the recorded goals. A take can still specify
 `speedMmPerSecond` (5 by default or 15 for trials).
+Select `returnPathRevision` only on a neutral take. Omit it or set 1 for the original Return path.
+That path discounts the reach blocked at reversal in proportion to the distance left to home.
+If spring release already moved the tool farther back, the next request can pull it towards the wall again.
+Revision 2 scales the remaining reach by the returning device fraction. Once commanded,
+a shorter reach is an upper bound even when an older outward pose is published late.
+Spring release can shorten the reach further. For example, with 2.875 mm
+remaining at the device and .2625 mm remaining at the tip, a device sample at 2.75 mm requests
+.2625 × 2.75 / 2.875 mm. Motion across the reach and roll keep their original mapping. This is
+a page calculation. Record the take to reproduce input. Native replay uses the recorded goals.
+Its goals also carry [`trackedReturnRevision=2`](#releasing-a-push-toward-a-tracked-pose).
+
+During a neutral retreat, a late outward pose can put the current target beyond the
+1.5 mm leash. If a new leashed target would extend the reach, the page retains the
+issued goal and reports `unchanged` with reason `pending-retreat`. Cancellation, power
+changes, finger control and explicit actions still take priority. The latest goal wins,
+including when several samples arrive in one tick. No extra increments are queued.
+The original pose lifetime follows that goal at the tool speed limit. An end or timeout
+can stop it short. The single-tick option below can stop short even with a continuing
+stream of identical samples.
+
 The `sandbox-hand-receipt` event reports page handling. Use the engine command record for admission,
 effects and supersession, then POSE and completed frames for motion. See
 [the page tests](../desktop/tests/sandbox-device.test.mjs).
+
+### Direct hand samples
+
+Choose `mapping: "direct"` only on a neutral take with position and unit quaternion.
+The displayed, inserted tool becomes the anchor. In RAS+ millimetres the target is the
+anchor plus the change from the input origin. Rotation is the sample quaternion
+times the inverse origin quaternion times the anchor quaternion. Reposition by
+ending, moving the source and taking again. A neutral origin sends no goal.
+The new source must acquire its own anchor. Only a matching owner may end it.
+
+Direct mode bypasses the leash, return correction, pivot, stroke, button closure
+the push-release shortcut and placement aids. Do not send an action or return revision. Both pose and jaw
+use revision 2. Each changed axis requests at most one native increment.
+A powered stationary sample carries a pose with zero motion axes. Supply an
+explicit jaw target independently of power, or null to leave aperture alone.
+A neutral stop cancels any unsampled motion or power on this hand.
+The 4 mm and 20 degree jump limits, native speed limits, sampled aperture
+sweep, tool limits and collisions still apply. A blocked instrument can remain
+behind the input even during reversal. No correction is applied for this.
+Page receipts describe dispatch only. Check native admissions and realized motion
+against the recorded commands, including any cancellations or replacements.
+
+### Two local hand sources
+
+In the primary checkout, build the desktop and start the local Electron app with
+a **prepared** package. Substitute the absolute path of that package and use a
+new directory each time.
+
+```sh
+pnpm --dir desktop build
+pnpm --dir desktop start --case "/absolute/path/to/prepared.ressectionlab" --sandbox --hand-sources "/tmp/rl-hands-$$"
+```
+
+The desktop creates that private directory (0700) and two Unix stream sockets,
+`left.sock` and `right.sock`. The directory must be absent, with a short path
+on a local filesystem supporting Unix sockets. The sockets never listen on a
+network interface. This option is off by default. Only connect trusted local
+adapters. Each source converts its pose to RAS+ millimetres and sends one UTF-8
+JSON object per line, up to 1024 bytes. Use a positive, strictly increasing
+integer sequence per connection. Timestamp each acquisition from the same
+computer's Unix epoch clock in milliseconds, without changing the timestamp
+when forwarding it. Process-relative clocks can disagree by several
+milliseconds. The broker compares with the system epoch, refusing a pose
+over 120 ms old or more than 1 ms in the future. An invalid timestamp from
+the current owner also causes a local stop. This can end a stream but
+cannot apply a pose, close a jaw or supply power. A JavaScript adapter can call this function
+on acquisition, supplying a connected socket and a measured sample.
+
+```js
+function send(socket, seq, kind, position, quaternion, active = false, jawOpeningMm = null) {
+  const row = {v: 1, kind, seq, epochMs: Date.now()};
+  if (kind !== 'end') Object.assign(row, {position, quaternion, active, jawOpeningMm});
+  socket.write(JSON.stringify(row) + '\n');
+}
+```
+
+1. Enter Operate. Insert the intended tools using ordinary controls and keep the tip
+   of each visible. Device samples never choose or bring a tool.
+2. On each socket send a neutral `take` with position, unit quaternion in xyzw order,
+   active false and jawOpeningMm null. Wait for an `anchored` response. The socket
+   assigns the hand and unique source, and requests [direct mode](#direct-hand-samples).
+3. Send `sample` with the same fields. Each reply contains just `seq` and handling
+   `status`. A `steered` receipt means dispatch, not motion or material change.
+   No image, anchor or case state returns to a source. Keep reading replies.
+4. To reposition, send `end` without motion fields, wait for `ended`, move the
+   input freely and take again. A newly connected source can transfer one hand
+   by a successful neutral take. This retires the previous writer. Neither
+   a disconnect nor a transfer ends the other hand's gesture.
+5. After a gap over 120 ms or a jump, take again from neutral. Malformed lines,
+   sequence or clock reversals, an unanswered page or an excessive queue
+   disconnect the affected writer. There are at most two connected writers,
+   12 pending rows and one outstanding page receipt per hand during normal
+   operation. Only one source owns a slot. Losing focus closes both connections.
+   A hidden automation window is for diagnostic inputs only.
+
+[Transport](../desktop/electron/sandbox-hand-sources.cjs) ·
+[Page bridge](../desktop/electron/sandbox-hand-stream.cjs) ·
+[Tests](../desktop/electron/sandbox-hand-sources.test.cjs).
+These interfaces do not establish human usability or motion-to-photon latency.
 
 ### Halting a tracked pose
 
@@ -1434,7 +1659,10 @@ The last requested position is not an arrival guarantee. Input gaps can reduce t
 catch-up. Already admitted increments retain their scheduled ticks. The hand stops at its last
 commanded increment and contact, grip, spring relaxation and time continue. A held keyboard
 direction remains continuous until release, as do ordinary goals without a sample declaration.
-See [native sample tests](../tests/test_physics_pose_sample.py).
+A fresh manual steering key or wheel turn can interrupt an unfinished native drag on that hand.
+The sender cancels the old target before steering from the current pose. It leaves mechanical holds and the other hand alone.
+Successive positional drags retain their existing order.
+See [native sample tests](../tests/test_physics_pose_sample.py) and [manual interruption tests](../desktop/tests/sandbox-two-hands.test.mjs).
 
 ### Hidden hand trials
 
@@ -1447,8 +1675,7 @@ A fresh origin is shared by both hands. File playback runs in the renderer. Alte
 `--hand-trial free|contact|stress|loaded|aperture --seed N`. The aperture trial backs away with both tools, keeps the tips stationary, requests three forceps openings and separately cycles the right tool on and off. Use at least 110 seconds of headroom for
 preparation and the loaded run. The generator uses only the starting drawn poses. Read the hand
 cards and trace to confirm that contact or a hold actually occurred. A trial name does not prove it.
-The bridge calls `play(rows)` with a 1.5 s operator lease and stops both streams on the first
-refusing receipt. Synthetic trials use `play(rows,false)` to exercise isolated interruptions.
+The bridge calls `play(rows)` with a 1.5 s operator lease. A single source's gap or watchdog stops motion and power on that hand. Its later samples are logged in `skipped` until a fresh neutral take. The other hand continues. Lease loss, late playback, other refusals and explicit cancellation stop both. Synthetic trials use `play(rows,false)`.
 
 Keep hand-input.jsonl and hand-stream.json with the private session trace. Run
 `node desktop/scripts/summarize-hand-stream.mjs OUT` for hand-samples.jsonl and hand-summary.json.

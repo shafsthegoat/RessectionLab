@@ -220,7 +220,11 @@ from the part's axis that never exceeds its radius, so a form takes metal away a
 [measured](../instrumentForms.test.mjs) for every profile, at five openings when it has jaws: whole drawn
 triangles lie at most 0.05 mm outside the solid (the contact law's touching tolerance), and the solid's surface
 lies at most 0.25 mm from drawn metal (one tissue sub-sample). Only a paddle uses the first: its flat face
-bridges the hollows between the round strips. The open mouth of the CUSA and of the Frazier tube is a declared
+bridges the hollows between the round strips. A thin native blade already has the radius of the simulated
+0.38 mm blank. The bevel preserves that thickness within the contact solid. A
+[roll test](../operativeInstrument.test.mjs) checks both faces and the tip section at three radii, since
+the general 0.25 mm tolerance alone would allow a face to disappear.
+The open mouth of the CUSA and of the Frazier tube is a declared
 difference, since contact closes it. The jaws stand at the opening POSE publishes. While POSE says that the
 engine drives the tool, the ring near the working end lights and a burr or cutter is drawn as the surface its
 edges sweep. Neither reads a key or a request. On a stream without those fields the jaws keep the opening of the

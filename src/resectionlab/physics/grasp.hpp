@@ -63,6 +63,15 @@
 
 namespace resectionlab::physics {
 
+// A retained sub-sample where it now is (region -1: outside the solve, where the scan has it).
+struct NearSample {
+    std::int64_t cell;
+    int sub, region;
+    Vec3 position;
+};
+// The retained, unowned material within ``radius`` mm of ``centre``, by ascending cell.
+std::vector<NearSample> near_samples(World&, Vec3 centre, double radius);
+
 struct GripPoint {
     std::int64_t cell;
     int sub, region;                 // -1 region: fixed anatomy or the held body, -2: another piece between the jaws with it
@@ -109,6 +118,9 @@ struct Grip {
 // An arm carries a tool independently of either hand. The archived id survives handoff.
 // holdingForceN (5 N), armMobilityMmPerNs (100 mm/(N s)) and pickupRadiusMm (3 mm)
 // are assumed research instrument numbers. Overload yields along the reaction at up to the steering cap.
+// One that carries a line (stay.hpp) slides toward 95 % of its limit once it slips, and stands from 97 % (ASSUMED: sliding
+// friction is below static). Stopping at the limit itself, it crept for minutes with the tissue it holds behind it.
+constexpr double ARM_SLIDES_AT = .95, ARM_STANDS_AT = .97;
 struct PlacedTool {
     std::uint64_t id = 0;
     std::string instrument;

@@ -50,11 +50,19 @@ Free directional ranks share one projection across the three axes.
 The serial path also restores the original per-axis projection.
 Run `pytest tests/test_physics_soft.py -k dense_contact_rank` for
 snapshot, displacement and solver comparisons across a slit.
-A blunt tool pressed on bone is probed at tens of places a tick: only
-the samples that can reach it are asked (`contact-full-admissible` asks
-all), and a blunt edge asks only the cells beside a layer that parts
-(`cutting-whole-gather` asks all). Run `pytest
-tests/test_physics_cutting.py -k probed_only` to compare them.
+For smooth bone, `bone-clear-placements` drops all cached sample
+placements after any edit of bone or its cover. A cut confined to
+the cover otherwise drops only cells that used a valid cover height.
+Bone edits, restores and journal overflow still invalidate every cell.
+Among those it drops only the ones near the cut; `bone-cover-placements`
+drops them all. A blunt tool pressed on bone is probed at tens of places
+a tick: only the samples that can reach it are asked, and a clearance
+that a lower bound settles is not worked out (`contact-full-admissible`
+restores both). A blunt edge asks only the cells beside a layer that
+parts (`cutting-whole-gather`). Run `pytest
+tests/test_physics_bone_surface.py -k probed_only` to compare them.
+Run `pytest tests/test_physics_bone_surface.py -k cover_cut_only` to
+compare each snapshot through cutting and restore, with and without cover.
 The Python controls are `episode-copy-fields,episode-retain-mail`.
 Use `scripts/native_tick_trace.py RECORDING --replay --workers 4 --out REPORT.json`
 on each of the six S11 inputs, and `--native` on the prepared package

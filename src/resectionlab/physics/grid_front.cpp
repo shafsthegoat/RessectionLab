@@ -117,6 +117,47 @@ MaterialGrid::Front MaterialGrid::tool_front(World& world, int slot, std::uint32
     // The pre-edit state is immutable until clear_cells. Each worker
     // owns complete rows, in the same order as the journal and its gaps.
     // Only fragmentation needs its points again after the stroke reduction.
+    std::vector<ToolSolid> solids;
+    bool solidsKnown = false;
+    const double shrink = cause == CAUSE_PUNCTURE ? h : 0.;
+    // Most rows near a cut are farther from the tool than a distance is kept for. Inside one element a cell's samples stay
+    // between its eight outermost ones, in whichever piece they lie, so those tell it without moving all 64. Such a row
+    // changes nothing in the record unless a lost sample of its cell has yet to be marked as lost (the reference path
+    // cutting-serial-front and the fragmentation cut ask every row).
+    const auto clear = [&](FrontRow& row, std::vector<Vec3>& corners) {
+        if (!solidsKnown) return false;
+        const auto ijk = index(row.cell);
+        corners.clear();
+        for (int s : {0, 3, 12, 15, 48, 51, 60, 63}) {
+            const auto& o = offsets_[s];
+            corners.push_back(scene_->to_ras({ijk[0] + o.x, ijk[1] + o.y, ijk[2] + o.z}));
+        }
+        if (soft) {
+            const auto material = row.donor ? row.donor : label(row.cell);
+            for (int r = 0; r < static_cast<int>(soft->region_count()); ++r) {
+                const auto& labels = soft->region_input(r).labels;
+                if (!std::binary_search(labels.begin(), labels.end(), material)) continue;
+                soft->spread(r, corners);
+                break;
+            }
+        }
+        Vec3 middle;
+        for (const auto& p : corners) middle = middle + p;
+        middle = middle * (1. / corners.size());
+        double ball = 0.;
+        for (const auto& p : corners) ball = std::max(ball, norm(p - middle));
+        for (const auto& solid : solids)
+            if (!(clearance(solid, middle, nullptr) - shrink - ball > reach + 1e-9)) return false;
+        if (!row.donor) {
+            const auto at = taken.find(row.cell);
+            const auto lost = rest_mask(row.cell) & ~(mask(row.cell) & ~(at == taken.end() ? 0 : at->second));
+            const auto old = lost ? fronts_.find(row.cell) : fronts_.end();
+            for (int s = 0; s < GRID_SAMPLES; ++s)
+                if ((lost >> s & 1u) && (old == fronts_.end() || old->second[s] > -1)) return false;
+        }
+        row.cell = -1;
+        return true;
+    };
     const auto rows = [&](auto consume) {
         if (serial) {
             for (std::size_t i = 0; i < out.size(); ++i) consume(i, points.data() + i * GRID_SAMPLES);
@@ -125,11 +166,13 @@ MaterialGrid::Front MaterialGrid::tool_front(World& world, int slot, std::uint32
         constexpr std::size_t chunk = 4;
         const auto run = [&](std::size_t t) {
             std::array<Vec3, GRID_SAMPLES> local;
+            std::vector<Vec3> corners;
             const auto end = std::min(out.size(), (t + 1) * chunk);
             for (std::size_t i = t * chunk; i < end; ++i) {
-                const auto& sample = out[i];
+                auto& sample = out[i];
                 auto* row = points.empty() ? local.data() : points.data() + i * GRID_SAMPLES;
                 const auto ijk = index(sample.cell);
+                if (clear(sample, corners)) continue;
                 for (int s = 0; s < GRID_SAMPLES; ++s) {
                     const auto& o = offsets_[s];
                     row[s] = scene_->to_ras({ijk[0] + o.x, ijk[1] + o.y, ijk[2] + o.z});
@@ -189,7 +232,6 @@ MaterialGrid::Front MaterialGrid::tool_front(World& world, int slot, std::uint32
         }
         return out;
     }
-    std::vector<ToolSolid> solids;
     if (punch) {
         // The ram has not yet closed in book(). Sample the complete paid
         // stroke in the same current frame as the retained sample query.
@@ -227,14 +269,28 @@ MaterialGrid::Front MaterialGrid::tool_front(World& world, int slot, std::uint32
     } else {
         solids = tool_solids(shape, pose, hand.aperture(shape));
     }
+    solidsKnown = !serial;
     rows([&](std::size_t i, const Vec3* row) {
+        // A distance is kept up to ``reach`` and changes no faster than the point moves, so a solid farther than that from the
+        // ball round the row's points says nothing about them (the reference path cutting-serial-front asks them all).
+        std::vector<ToolSolid> close;
+        if (!serial) {
+            Vec3 middle;
+            for (int s = 0; s < GRID_SAMPLES; ++s) middle = middle + row[s];
+            middle = middle * (1. / GRID_SAMPLES);
+            double ball = 0.;
+            for (int s = 0; s < GRID_SAMPLES; ++s) ball = std::max(ball, norm(row[s] - middle));
+            for (const auto& solid : solids)
+                if (!(clearance(solid, middle, nullptr) - (cause == CAUSE_PUNCTURE ? h : 0.) - ball > reach + 1e-9)) close.push_back(solid);
+        }
         for (int s = 0; s < GRID_SAMPLES; ++s) {
             double distance = reach;
-            for (const auto& solid : solids)
+            for (const auto& solid : serial ? solids : close)
                 distance = std::min(distance, clearance(solid, row[s], nullptr) - (cause == CAUSE_PUNCTURE ? h : 0.));
             out[i].mm[s] = distance;
         }
     });
+    out.erase(std::remove_if(out.begin(), out.end(), [](const auto& row) { return row.cell < 0; }), out.end());
     return out;
 }
 

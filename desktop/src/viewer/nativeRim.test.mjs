@@ -1195,3 +1195,28 @@ test('what a cut leaves of the layer over the cortex goes when the last tissue t
   const whole=new MaterialBandCore({...init,labels}).build({...request(rows.map(r=>r[0]===id(8,8,7)?row(8,8,7,[]):r)),nativeGapRows:true});
   for(const key of ['wall','positions','patch','hidden'])assert.deepEqual(after[key],whole[key],key);
 });
+
+test('the walk along a rim finds what going through every pair of the two loops finds',()=>{
+  // Every pair in turn, as the walk was written first.
+  const whole=(m,k,distance2,limit2)=>{
+    const cost=Array.from({length:m+1},()=>Array(k+1).fill(Infinity)),up=Array.from({length:m+1},()=>Array(k+1).fill(0));
+    for(let i=0;i<=m;i++)for(let j=0;j<=k;j++){
+      const above=i?cost[i-1][j]:Infinity,left=j?cost[i][j-1]:Infinity,best=i||j?Math.min(above,left):0,d=distance2(i%m,j%k);
+      if(best<Infinity&&d<=limit2){cost[i][j]=best+d;up[i][j]=above<left?1:0;}
+    }
+    if(cost[m][k]===Infinity)return null;
+    const path=[];
+    for(let i=m,j=k;i||j;){path.unshift(up[i][j]);if(up[i][j])i--;else j--;}
+    return Uint8Array.from(path);
+  };
+  let seed=5,found=0,none=0;
+  const random=()=>(seed=(Math.imul(seed,1103515245)+12345)>>>0)/2**32;
+  for(let trial=0;trial<300;trial++){
+    const ring=n=>Array.from({length:n},(_,i)=>[Math.cos(2*Math.PI*i/n)+.3*(random()-.5),Math.sin(2*Math.PI*i/n)+.3*(random()-.5)]);
+    const a=ring(3+Math.floor(30*random())),b=ring(3+Math.floor(30*random())),d2=(i,j)=>(a[i][0]-b[j][0])**2+(a[i][1]-b[j][1])**2,limit=(.3+random())**2;
+    const expected=whole(a.length,b.length,d2,limit);
+    assert.deepEqual(boundedRimWalk(a.length,b.length,d2,limit),expected);
+    if(expected)found++;else none++;
+  }
+  assert.ok(found>50&&none>50,`${found} with and ${none} without a walk`);
+});

@@ -62,7 +62,7 @@ def sphere(R):
 
 
 def scene_of(size, *, spacing=1., cpe=2, young=E, prony=(), tools=(), margin=2, shape_labels=None, alpha=None, contact_revision=1,
-             regions=None, fluid=None):
+             regions=None, fluid=None, drawn=False):
     """Label 1 (soft, region 'brain') fills a block of ``size`` cells; RAS = (voxel + .5 - margin) * spacing, so the
     block spans [0, size * spacing] mm. ``shape_labels(labels, margin)`` may rewrite the labels (label 2 is bone)."""
     shape = tuple(int(n) + 2 * margin for n in size)
@@ -85,6 +85,8 @@ def scene_of(size, *, spacing=1., cpe=2, young=E, prony=(), tools=(), margin=2, 
         soft['contactRevision'] = contact_revision
     if alpha is not None:
         soft['regions'][0].update(materialLaw='ogden-1', ogdenAlpha=[alpha])
+    if drawn:
+        soft['regions'][0]['drawnElements'] = True
     return native.Scene(labels, affine, regions, list(tools), material, soft, fluid=fluid)
 
 
@@ -373,7 +375,7 @@ def pushed_and_held():
     return world
 
 
-@pytest.mark.parametrize('projection', [3, 4])
+@pytest.mark.parametrize('projection', [3, 4, 5])
 def test_a_shaft_leaned_on_bone_rolls_and_turns_along_the_edge(monkeypatch, projection):
     """Contact 15 (projectionRevision 4): a shaft wound up against a bone edge rolls about itself and turns along the edge, and still
     stops when turned on into it. Under revision 3 the lean holds it."""
@@ -404,8 +406,9 @@ def test_a_shaft_leaned_on_bone_rolls_and_turns_along_the_edge(monkeypatch, proj
     across, along = handle[:2] / handle[2]
     for goal, turn in ((q * Rotation.from_euler('z', 30., degrees=True), 29.), (shaft(across, along + .4), 20.)):
         world.restore(held)
+        assert world.contact.parameters()['projectionRevision'] == projection
         short = asked(at, goal)[1]
-        assert short < 1. if projection == 4 else short > turn
+        assert short < 1. if projection >= 4 else short > turn
     world.restore(held)
     hand, short = asked(at, shaft(across + .4, along))
     assert hand['stiff'] and short > 10. and np.linalg.norm(np.subtract(hand['position'], at)) < .15
@@ -428,6 +431,82 @@ def test_pulling_back_moves_a_leaning_tool_at_once(goal, waits):
         assert ticks == expected
         step = world.contact.hand('right')['position'][2] - start
         assert step <= (.375 if goal['kind'] == 'withdraw' else .125) + 1e-9   # never faster than it was steered
+
+
+@pytest.mark.parametrize('coalesced', [False, True])
+def test_cancelled_velocity_releases_stored_push_without_moving_the_tip(coalesced):
+    """A last direction change and key-up can arrive together before the next tick."""
+    for revision in (1, 2, 3, 4):
+        world = pushed_and_held()
+        spec = dict(kind='steer', slot='right', velocityMmPerSecond=[0., 0., -5.],
+                    parameters=dict(steerReleaseRevision=revision))
+        world.set_goal(spec)
+        world.tick()
+        if coalesced:
+            world.set_goal(dict(spec, velocityMmPerSecond=[0., 5., 0.]))
+        start = world.hands()[1]['position']
+        before = world.snapshot()
+        for _ in range(2):
+            assert world.cancel_goal('right')
+            np.testing.assert_array_equal(world.hands()[1]['position'], start)
+            world.tick()
+            np.testing.assert_allclose(world.hands()[1]['position'], start, atol=1e-8)
+            force = np.linalg.norm(world.contact.hand('right')['forceN'])
+            assert force == pytest.approx(0. if revision >= 2 else 10., abs=1.e-8)
+            world.restore(before)
+
+
+@pytest.mark.parametrize('revision', [3, 4])
+def test_cancel_free_position_approach_at_its_achieved_pose(revision):
+    w = pushed_and_held()
+    h = w.hands()[1]
+    goal = dict(kind='move', slot='right', parameters={'steerReleaseRevision': revision},
+                pose=pose(np.subtract(h['commandPosition'], [0., 0., 5.]), h['quaternion']))
+    w.set_goal(goal)
+    w.tick()
+    assert w.cancel_goal('right')
+    stopped = w.hands()[1]
+    if revision == 4:
+        assert stopped['position'] == stopped['commandPosition']
+        assert stopped['quaternion'] == stopped['commandQuaternion']
+    w.tick()
+    assert np.linalg.norm(w.contact.hand('right')['forceN']) == pytest.approx(0. if revision == 4 else 10., abs=1e-8)
+
+
+@pytest.mark.parametrize('redirect', [False, True])
+def test_cancel_dissipates_only_the_first_recoil_and_yields_to_a_new_input(redirect):
+    w, _ = soft_world(size=(16, 16, 16))
+    steer = dict(kind='steer', slot='right', velocityMmPerSecond=[0., 0., -5.])
+    w.set_goal(steer)
+    for _ in range(10):
+        w.tick()
+    before = w.snapshot()
+    answers = []
+    for revision in (2, 3):
+        w.restore(before)
+        w.set_goal(dict(steer, parameters=dict(steerReleaseRevision=revision)))
+        assert w.cancel_goal('right')
+        if redirect:
+            w.set_goal(dict(steer, velocityMmPerSecond=[2., 0., 0.]))
+        pending = w.snapshot()
+        for attempt in range(2):
+            if attempt:
+                w.restore(pending)
+                assert w.snapshot() == pending
+            w.tick()
+            hand = w.contact.hand('right')
+            assert np.linalg.norm(hand['softForceN']) > 0.
+            if attempt:
+                assert w.snapshot() == answers[-1][0]
+            else:
+                answers.append((w.snapshot(), hand))
+        w.tick()
+        assert np.linalg.norm(w.contact.hand('right')['forceN']) > 0.
+    (_, a), (_, b) = answers
+    np.testing.assert_array_equal(a['position'], b['position'])
+    np.testing.assert_array_equal(a['softForceN'], b['softForceN'])
+    assert np.linalg.norm(a['forceN']) > 0.
+    np.testing.assert_array_equal(b['forceN'], a['forceN'] if redirect else np.zeros(3))
 
 
 def test_releasing_a_push_keeps_what_the_new_goal_does_not_pull_against():
@@ -1187,6 +1266,39 @@ def test_region_deadline_is_state_even_with_a_cut_and_a_delayed_worker(monkeypat
         for k in range(int(z / 2) + 1, 15):
             assert all((i * 14 + j) * 16 + k in active for i in (6, 7) for j in (6, 7))
     assert 0 < decision < due < tick
+
+
+def test_who_reads_every_change_has_what_a_new_reader_gets_when_solved_tissue_comes_and_goes():
+    # A tool sinks in and goes on sideways: tissue ahead is taken in, tissue behind is let go.
+    scene = scene_of((48, 24, 20), tools=[dict(id='probe', toolShape=sphere(1.))], drawn=True)
+    w = native.World(scene, hands(right=('probe', (12., 12., 20.25))))
+    w.contact.set_parameters({'regionHalfMm': (6.,) * 3, 'recentreMm': 1.5})
+    names, held, installs, left = ('softNodesV1', 'softPiecesV1', 'deformation'), {}, 0, 0
+
+    def take(full):
+        nonlocal left
+        publication = native.Publication()
+        w.publish(publication, w.ticks, full)
+        out = {name: {} for name in names} if full else {name: dict(held.get(name, {})) for name in names}
+        for d in publication.take():
+            if d['name'] not in names:
+                continue
+            if d['full']:
+                out[d['name']] = {}
+            for key in d['deleted'].tolist():
+                del out[d['name']][key]
+                left += 1
+            out[d['name']].update(zip(d['keys'].tolist(), (row.tobytes() for row in np.asarray(d['rows']).reshape(len(d['keys']), d['width']))))
+        return out
+
+    for step in range(240):
+        if step in (0, 24, 110):
+            move(w, 'right', {0: (12., 12., 18.75), 24: (34., 12., 18.75), 110: (34., 12., 40.)}[step], speed=15.)
+        w.tick()
+        installs += w.soft.report('brain')['installed']
+        held = take(step == 0)
+        assert held == take(True), step
+    assert installs > 2 and left > 100
 
 
 @pytest.mark.parametrize('contact_revision', [1, 4])

@@ -4,7 +4,8 @@
 // Pacing follows the declared catch-up policy of surgical_episode_loop (CATCH_UP_POLICY, run-owed-ticks): tick n is
 // due at anchor + n / rateHz on std::chrono::steady_clock; a tick is never shortened, skipped or rescaled; owed ticks
 // run back to back without sleeping; a pause freezes simulated time and its resume re-anchors pacing so nothing is
-// owed for the pause. A goal change first affects the tick due at or after its input, never older debt.
+// owed for the pause. Timed input waits for its scheduled boundary. Revision 4 permits an overdue stop
+// to end a motion before the next unrun tick.
 // An idle runner starts the next tick at once for a fresh input, at most one period before it is due; the ticks
 // after it keep the schedule, so simulated time leads the wall by one tick at most. Commands are applied only at tick
 // boundaries, and each applied command is logged with the runner revision (ticks run so far) at which it was applied:
@@ -187,7 +188,7 @@ public:
     // input_wall: event seconds from this runner's start. Paced goals default to the native receipt time.
     // An unpaced recording uses its logged revisions directly and supplies no wall times.
     std::int64_t post(Command command, std::optional<double> input_wall = std::nullopt);
-    int input_admission_revision() const { return timed_inputs_ ? 2 : 1; }
+    int input_admission_revision() const { return unload_on_debt_ ? 5 : stop_on_debt_ ? 4 : timed_inputs_ ? 2 : 1; }
     InputAdmission input_status(std::optional<double> wall = std::nullopt);
     // Unpaced only: drain + tick, n times (stops early while paused or after stop); returns ticks run.
     std::uint64_t step(std::uint64_t n);
@@ -299,6 +300,8 @@ private:
     std::uint64_t anchor_revision_ = 0;
     bool on_schedule_ = false;  // RESECTIONLAB_REFERENCE_PATHS=native-tick-on-schedule: no tick starts before it is due
     bool timed_inputs_ = true;  // native-input-immediate restores application at the next mailbox drain
+    bool stop_on_debt_ = false;
+    bool unload_on_debt_ = false;
     bool fresh_ = false;        // a goal no tick has answered; a dwell alone asks for nothing new and may be about to be replaced
     double pendingReadMs_ = 0., pendingReadLateMs_ = 0.;
     std::mutex offline_mu_;   // unpaced reads and stepping, and reads after a stop, share the caller-owned world

@@ -465,8 +465,10 @@
         const auto sp = scene->spacing();
         const double s = std::min({sp.x, sp.y, sp.z}) / GRID_N;
         auto moving = moving_targets(R);
+        build_elsewhere(R);
         const double k = anatomy_stiffness(R);
-        const bool yielding = keeps_state(R, params);
+        const bool yielding = keeps_state(R, params), facing = faces(R);
+        if (!facing) R.pairs.clear();
         const auto other = [&](std::int64_t cell) {
             const auto label = labels[static_cast<std::size_t>(cell)];
             return label && R.slot[label] < 0 && R.sliding[label] != 2 && !grid.owner(cell) && grid.mask(cell) != 0;
@@ -482,8 +484,13 @@
         };
         // Every piece reads the entering state only. The tasks' rows are joined in piece order.
         using Found = std::pair<std::vector<ContactRow>, std::vector<std::pair<std::int64_t, Region::Face>>>;
+        // Revision 9 keeps both supporting walls of the scalp bed after the last tool or hold leaves.
+        // Returning to a single radial contact here can alternate the supporting face every tick.
+        const bool scalpBed = params.failureRevision >= 9 && R.in->name == "scalp";
+        const bool supportCorners = params.failureRevision >= 8 && !moving.partner && R.mobile.empty() &&
+                                    R.ratios.empty() && !R.in->ogden() && (scalpBed || held_layer(R) || !R.contacts.empty());
         const bool fast = !directAnatomy && !fullAnatomySearch && !anatomyRings && !moving.partner;
-        const auto rows_of = [&](const Piece& piece, Found& out, Neighbours* cache) {
+        const auto rows_of = [&](const Piece& piece, Found& out, std::vector<ContactRow>* extra, Neighbours* cache) {
             if (R.free_piece(piece)) return;
             const auto e = eijk(R, piece.gid);
             for (int ci = 0; ci < R.s; ++ci)
@@ -535,9 +542,9 @@
                             ContactRow row;
                             const auto source = GRID_SAMPLES*cell+sub;
                             Region::Face face{};
-                            if (anatomy_row(R, grid, sample, u, cache, travel, k, row, source, face, moving, coupledCell, yielding)) {
+                            if (anatomy_row(R, grid, sample, u, cache, travel, k, row, source, face, moving, coupledCell, yielding, extra)) {
                                 out.first.push_back(row);
-                                if (R.sheet) out.second.emplace_back(source,face);
+                                if (facing) out.second.emplace_back(source,face);
                             }
                         }
                     }
@@ -545,10 +552,11 @@
         // A paired region counts its searches in ``moving``: one task.
         const std::size_t P = R.pieces.size(), chunk = moving.partner || serialAnatomy ? std::max<std::size_t>(1, P) : ANATOMY_CHUNK;
         std::vector<Found> found((P + chunk - 1) / chunk);
+        std::vector<std::vector<ContactRow>> extra(supportCorners ? found.size() : 0);
         lane(R).run(found.size(), [&](std::size_t t) {
             Neighbours cache;
             for (auto i = t * chunk; i < std::min(P, (t + 1) * chunk); ++i)
-                rows_of(R.pieces[i], found[t], fast ? &cache : nullptr);
+                rows_of(R.pieces[i], found[t], supportCorners ? &extra[t] : nullptr, fast ? &cache : nullptr);
         });
         std::vector<ContactRow> rows;
         R.trialPairs.clear();
@@ -556,6 +564,8 @@
             rows.insert(rows.end(), std::make_move_iterator(some.begin()), std::make_move_iterator(some.end()));
             R.trialPairs.insert(R.trialPairs.end(), pairs.begin(), pairs.end());
         }
+        // Extra faces are rebuilt from current geometry. Only the primary rows have archived pair keys.
+        for (auto& add : extra) rows.insert(rows.end(), std::make_move_iterator(add.begin()), std::make_move_iterator(add.end()));
         R.anatomyRows = static_cast<std::int32_t>(rows.size());
         R.firstAnatomyRow = R.contacts.size();
         R.contacts.insert(R.contacts.end(), rows.begin(), rows.end());
@@ -611,7 +621,7 @@
     // force) and drop them (they are rebuilt from the state every tick).
     void finish_anatomy(Region& R, std::size_t external) {
         auto& rep = R.report;
-        if (R.sheet && rep.converged) {
+        if (faces(R) && rep.converged) {
             R.pairs.clear();
             for (std::size_t i = 0; i < R.trialPairs.size(); ++i) {
                 auto& [key,face] = R.trialPairs[i];

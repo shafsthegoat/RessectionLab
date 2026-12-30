@@ -20,8 +20,12 @@ namespace resectionlab::physics {
 namespace {
 
 constexpr double INF = std::numeric_limits<double>::infinity();
+constexpr double SCRAPE_DEPTH_MM = 1.75;   // how far under a pressed edge a layer on the bone is looked for: its thickness and a step of the bone
 constexpr double DEFAULT_EDGE_RADIUS_MM = .01;        // B2's fixture wedge (not from the literature)
 constexpr double DEFAULT_INCLUDED_ANGLE_DEG = 15.;
+// ``bladeRevision`` 2: how many samples the swept volume may run ahead of what the rows have paid, once the edge has gone past them. The rows see the
+// lattice along lines and the kerf meets it in whole samples: without this a sample stays standing in the wall of the cut, or across it, here and there.
+constexpr double KERF_DEBT = 16.;
 constexpr double MAX_ADVANCE_MM = 1.;   // one tick's kerf never runs further than the contact sweep's chunk
 constexpr double WALL_N_PER_MM = 1e6;   // an edge row on material without a cutting toughness: never cut
 constexpr int MAX_TRIAL_STEPS = 64;
@@ -218,7 +222,7 @@ void HandCut::load(Reader& r, std::uint32_t version) {
         for (auto n = r.count(12); n; --n) {
             const auto label = r.u32();
             const auto volume = r.f64();
-            if (label > 65535 || !(volume >= 0.)) invalid("kerf");
+            if (label > 65535 || !(volume >= -KERF_DEBT) || !std::isfinite(volume)) invalid("kerf");
             kerfMm3[static_cast<std::uint16_t>(label)] = volume;
         }
     }
@@ -232,6 +236,7 @@ Cutting::Cutting(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) 
         globalPad_ = names.find(",cutting-global-pad,") != std::string::npos;
         allStrains_ = names.find(",cutting-all-strains,") != std::string::npos;
         fineBuckets_ = names.find(",cutting-fine-buckets,") != std::string::npos;
+        kerfRescan_ = names.find(",cutting-kerf-rescan,") != std::string::npos;
         wholeGather_ = names.find(",cutting-whole-gather,") != std::string::npos;
         serialFront_ = names.find(",cutting-serial-front,") != std::string::npos;
         perRowPuncture_ = names.find(",cutting-per-row-puncture,") != std::string::npos;
@@ -265,6 +270,14 @@ Cutting::Cutting(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) 
             if (cost < 0.) invalid("negative interface toughness");
             if (cost > 0.) interfaces_[{entry.label, adjacent.label}] = cost, parting_[entry.label] = true;
         }
+        m.scrape = number(p, "scrapeNPerMm", 0.);
+        m.scrapePress = number(p, "scrapePressN", 0.);
+        if (!(m.scrape >= 0.) || !(m.scrapePress >= 0.) || !std::isfinite(m.scrape + m.scrapePress))
+            invalid("scrape resistance of label " + std::to_string(entry.label));
+        scrapes_ |= m.scrape > 0.;
+        const double scrapeRevision = number(p, "scrapeRevision", 2.);
+        if (scrapeRevision != 2. && scrapeRevision != 3.) invalid("scrapeRevision of " + std::to_string(entry.label));
+        m.scrapeBesideCut = m.scrape > 0. && scrapeRevision == 3.;
         m.energy = number(p, "specificCuttingEnergyJPerMm3", 0.);
         m.feedMPa = number(p, "feedCoefficientMPa", 0.);
         m.exponent = number(p, "chipExponent", 1.);
@@ -287,6 +300,13 @@ Cutting::Cutting(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) 
         const double blunt = number(p, "bluntRevision", 0.);
         if (blunt != 0. && blunt != 1. && blunt != 2.) invalid("bluntRevision of label " + std::to_string(entry.label));
         m.overloads = blunt != 0.;
+        const double necks = number(p, "necksTear", 0.);
+        if (necks != 0. && necks != 1. && necks != 2.) invalid("necksTear of label " + std::to_string(entry.label));
+        m.necksTear = static_cast<int>(necks);
+        m.tipOverloads = number(p, "tipOverloads", 0.) > 0.;
+        const double indentation = number(p, "indentationRevision", 1.);
+        if (indentation != 1. && indentation != 2.) invalid("indentationRevision of label " + std::to_string(entry.label));
+        m.loadedIndentation = indentation == 2.;
         m.sectionPressure = blunt == 2.;
         m.fragmentation = number(p, "fragmentationRelativeRate", 0.);
         m.kind = static_cast<std::int32_t>(number(p, "fragmentationKind", -1.));
@@ -359,6 +379,10 @@ Cutting::Cutting(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) 
         }
         const double closing = number(entry.numbers, "closingEdgeRevision", 1.);
         if (closing != 1. && closing != 2. && closing != 3.) invalid("closingEdgeRevision of " + entry.id);
+        const double balanced = number(entry.numbers, "edgeBalanceRevision", 1.);
+        if (balanced != 1. && balanced != 2.) invalid("edgeBalanceRevision of " + entry.id);
+        const double knife = number(entry.numbers, "bladeRevision", 1.);
+        if (knife != 1. && knife != 2. && knife != 3.) invalid("bladeRevision of " + entry.id);
         if (!(edge_radius(&entry) > 0.)) invalid("edgeRadiusMm of " + entry.id);
         const double angle = number(entry.numbers, "edgeIncludedAngleDeg", DEFAULT_INCLUDED_ANGLE_DEG);
         if (!(angle > 0. && angle < 180.)) invalid("edgeIncludedAngleDeg of " + entry.id);
@@ -493,6 +517,9 @@ void Cutting::publish(World&, Publication& out, std::uint64_t revision, bool ful
 std::vector<Cutting::Point> Cutting::gather(World& world, const std::vector<std::pair<Vec3, Vec3>>& segments,
                                             double reach, const std::function<bool(std::int64_t)>& only) const {
     const auto& grid = *world.find<MaterialGrid>();
+    const auto* contact = world.find<Contact>();
+    const auto* smooth = contact ? contact->bone(grid) : nullptr;
+    if (smooth) reach += .75;   // a sample beside a step of the bone is met up to that far from its place
     auto* soft = world.find<Soft>();
     const auto& shape = scene_->shape();
     const auto& sp = scene_->spacing();
@@ -578,6 +605,8 @@ std::vector<Cutting::Point> Cutting::gather(World& world, const std::vector<std:
         const auto deformed = soft->deformed(static_cast<int>(r), softRest[r]);
         for (std::size_t i = 0; i < softIndex[r].size(); ++i) out[softIndex[r][i]].p = deformed[i];
     }
+    if (smooth)
+        for (auto& p : out) p.p = p.p + smooth->shift(grid, p.cell, p.sub);
     return out;
 }
 
@@ -677,28 +706,117 @@ Vec3 rotation_vector(Quat q0, Quat q1) {
 }
 
 // The point of {sum lambda_j a_j : 0 <= lambda_j <= 1} nearest ``f0`` in the metric diag(1 / M) (cyclic coordinate
-// descent; the problem is convex). Returns the residual f0 - f; ``lambda`` holds the multipliers.
-G3 project(const G3& f0, const std::vector<G3>& a, const G3& M, std::vector<double>& lambda) {
+// descent; the problem is convex). Returns the residual f0 - f; ``lambda`` holds the multipliers. A row resting at a
+// bound with its gradient ``g`` pushing it there stays until the residual has moved |g| / sqrt(H) in that metric, so
+// ``screened`` skips it until then: the same updates in the same order, bit for bit.
+G3 project(const G3& f0, const std::vector<G3>& a, const G3& M, std::vector<double>& lambda, bool screened) {
     G3 R = f0;
     lambda.assign(a.size(), 0.);
     std::vector<double> H(a.size());
     for (std::size_t j = 0; j < a.size(); ++j) H[j] = a[j][0] * a[j][0] / M[0] + a[j][1] * a[j][1] / M[1] + a[j][2] * a[j][2] / M[2];
     const double scale = std::sqrt(f0[0] * f0[0] / M[0] + f0[1] * f0[1] / M[1] + f0[2] * f0[2] / M[2]);
+    std::vector<double> root(a.size()), still(a.size(), -INF);
+    for (std::size_t j = 0; j < a.size(); ++j) root[j] = std::sqrt(H[j]);
+    double drift = 0.;
     for (int sweep = 0; sweep < 400; ++sweep) {
         double change = 0.;
         for (std::size_t j = 0; j < a.size(); ++j) {
-            if (!(H[j] > 0.)) continue;
+            if (!(H[j] > 0.) || drift < still[j]) continue;
             const double g = a[j][0] * R[0] / M[0] + a[j][1] * R[1] / M[1] + a[j][2] * R[2] / M[2];
             const double next = std::clamp(lambda[j] + g / H[j], 0., 1.);
             const double dl = next - lambda[j];
-            if (dl == 0.) continue;
+            if (dl == 0.) {
+                if (screened) still[j] = drift + std::fabs(g) / root[j] - 1e-9 * scale;
+                continue;
+            }
             lambda[j] = next;
             for (int c = 0; c < 3; ++c) R[c] -= a[j][c] * dl;
-            change = std::max(change, std::fabs(dl) * std::sqrt(H[j]));
+            change = std::max(change, std::fabs(dl) * root[j]);
+            drift += std::fabs(dl) * root[j];
         }
         if (change <= 1e-12 * (1. + scale)) break;
     }
     return R;
+}
+
+// The same point by Wolfe's method (instrument number ``edgeBalanceRevision`` 2): the reachable forces are a zonotope, its
+// farthest point along the residual is known at once (every row that opposes it, whole), and the nearest point is a mean
+// of at most four of those. The descent above gains slowly when many rows push nearly the same way; its 400 sweeps then
+// leave a residual, and a blade that the tissue holds creeps on it for the rest of the tick's steps.
+G3 balance(const G3& f0, const std::vector<G3>& a, const G3& M) {
+    const G3 root{std::sqrt(M[0]), std::sqrt(M[1]), std::sqrt(M[2])};
+    const G3 F{f0[0] / root[0], f0[1] / root[1], f0[2] / root[2]};
+    std::vector<G3> A(a.size());
+    for (std::size_t j = 0; j < a.size(); ++j)
+        for (int c = 0; c < 3; ++c) A[j][c] = a[j][c] / root[c];
+    const auto farthest = [&](const G3& y) {   // f0 less every row the residual pushes against
+        G3 p = F;
+        for (const auto& r : A)
+            if (dot3(r, y) > 0.) for (int c = 0; c < 3; ++c) p[c] -= r[c];
+        return p;
+    };
+    std::array<G3, 4> P{F};
+    std::array<double, 4> w{1.};
+    int n = 1;
+    G3 y = F;
+    double scale = dot3(F, F);
+    for (int round = 0; round < 200; ++round) {
+        const G3 q = farthest(y);
+        scale = std::max(scale, dot3(q, q));
+        if (dot3(y, y) - dot3(y, q) <= 1e-13 * scale || dot3(y, y) <= 1e-26 * scale) break;
+        if (n == 4) break;   // the origin is inside the tetrahedron to rounding
+        P[n] = q;
+        w[n++] = 0.;
+        while (true) {
+            // The point of the plane through the corral nearest the origin: sum v = 1, every P . y equal.
+            double m[5][6]{};
+            for (int i = 0; i < n; ++i) {
+                for (int j = 0; j < n; ++j) m[i][j] = dot3(P[i], P[j]) / scale;
+                m[i][n] = m[n][i] = 1.;
+            }
+            m[n][n + 1] = 1.;
+            for (int c = 0; c <= n; ++c) {
+                int best = c;
+                for (int i = c + 1; i <= n; ++i) if (std::fabs(m[i][c]) > std::fabs(m[best][c])) best = i;
+                std::swap(m[c], m[best]);
+                if (std::fabs(m[c][c]) < 1e-14) continue;
+                for (int i = 0; i <= n; ++i) {
+                    if (i == c) continue;
+                    const double f = m[i][c] / m[c][c];
+                    for (int j = c; j <= n + 1; ++j) m[i][j] -= f * m[c][j];
+                }
+            }
+            std::array<double, 4> v{};
+            double least = 1.;
+            for (int i = 0; i < n; ++i) {
+                v[i] = std::fabs(m[i][i]) < 1e-14 ? 0. : m[i][n + 1] / m[i][i];
+                if (v[i] <= 0.) least = std::min(least, w[i] / std::max(w[i] - v[i], 1e-300));
+            }
+            int kept = 0;
+            bool dropped = false;
+            for (int i = 0; i < n; ++i) {
+                const double next = w[i] + std::min(1., least) * (v[i] - w[i]);
+                if (v[i] <= 0. && next <= 1e-14) { dropped = true; continue; }
+                P[kept] = P[i];
+                w[kept++] = next;
+            }
+            n = kept;
+            if (!dropped) break;
+        }
+        double total = 0.;
+        for (int i = 0; i < n; ++i) total += w[i];
+        G3 next{0., 0., 0.};
+        for (int i = 0; i < n; ++i) {
+            w[i] /= total;
+            for (int c = 0; c < 3; ++c) next[c] += w[i] * P[i][c];
+        }
+        const bool gained = dot3(next, next) < dot3(y, y);
+        if (!gained) break;
+        y = next;
+    }
+    // Rounding of the mean, not a push: the rows hold the whole load.
+    if (dot3(y, y) <= 1e-24 * scale) return {0., 0., 0.};
+    return {y[0] * root[0], y[1] * root[1], y[2] * root[2]};
 }
 
 struct EdgeRow {
@@ -744,7 +862,7 @@ namespace {
 template <class Material, class Flank, class Params>
 std::vector<EdgeRow> edge_rows(const std::vector<Capsule>& caps, const std::vector<std::size_t>& sharp, const Plane& P,
                                double hs, double tol, double rho, double halfTan, Material material, Flank flank,
-                               Params params) {
+                               Params params, bool section = false) {
     auto materials_cuttable = [&](std::uint16_t label) {
         double Gc, H;
         return params(label, &Gc, &H);
@@ -761,6 +879,12 @@ std::vector<EdgeRow> edge_rows(const std::vector<Capsule>& caps, const std::vect
             for (const auto o : sharp)
                 if (o != i && capsule_clearance(caps[o].a, caps[o].b, caps[o].radius, probe, nullptr) < .5 * hs) return;
             std::uint16_t label = material(probe);
+            // The forward probe can already be across an interface while the
+            // edge itself is still in a loaded sample. Finish that sample first.
+            if (section && (!label || !materials_cuttable(label))) {
+                const auto tip = material(axis + nn * cap.radius);
+                if (tip && materials_cuttable(tip)) label = tip;
+            }
             if (!label) return;
             // A wall stops the edge where the contact family stops the tool: at the outline plus its tolerance.
             if (!materials_cuttable(label)) {
@@ -1093,10 +1217,151 @@ void Cutting::blunt_edges(World& world, int slot) {
     }
 }
 
+// A thin layer grown onto the bone (pericranium) comes off under a blunt edge that is pressed on the bone and moved along it.
+// Pressed less than the layer's ``scrapePressN`` the edge glides on it. The hand strips it once its pull along the bone
+// reaches ``scrapeNPerMm`` times the width of the front, and only where the edge goes: the layer is taken through to the bone.
+// False: the edge lies on no such layer, or too lightly, and the interfaces between other layers are asked instead.
+bool Cutting::scrape(World& world, int slot) {
+    const auto& hand = world.hands().hand[slot];
+    auto* contact = world.find<Contact>();
+    const auto* entry = scene_->instrument(hand.instrument);
+    if (!scrapes_ || !hand.inserted || !contact || !entry || !number(entry->numbers, "bluntSeparation", 0.)) return false;
+    const auto& c = contact->hand(slot);
+    const auto& grid = *world.find<MaterialGrid>();
+    const auto* bone = contact->bone(grid);
+    if (!bone || !c.tracking || c.instrument != hand.instrument) return false;
+    auto& h = hands_[slot];
+    const auto sp = scene_->spacing();
+    const double pitch = std::min({sp.x, sp.y, sp.z}) / GRID_N, step = pitch + contact->parameters().stiffToleranceMm;
+    const auto& shape = world.tool_shape(slot);
+    const auto caps = posed(shape, c.actual, hand.aperture(shape));
+    std::vector<Capsule> edge;
+    double radius = 0.;
+    for (std::size_t i = 0; i < caps.size(); ++i) {
+        if (shape.parts[i].role != Role::Working || tool_flag(shape.parts[i].form) != ToolFlag::Blunt) continue;
+        edge.push_back(caps[i]);
+        radius = std::max(radius, caps[i].radius);
+    }
+    if (edge.empty()) return false;
+    const Vec3 delta = hand.pose().position - c.actual.position;
+    // The retained samples of the layer around the edge and the working part above it, where they are drawn and met.
+    const Vec3 origin = scene_->to_ras({});
+    const double width[] = {norm(scene_->to_ras({1, 0, 0}) - origin), norm(scene_->to_ras({0, 1, 0}) - origin), norm(scene_->to_ras({0, 0, 1}) - origin)};
+    double lo[3] = {INF, INF, INF}, hi[3] = {-INF, -INF, -INF};
+    for (const auto& s : edge) for (const auto& end : {s.a, s.b}) {
+        const Vec3 v = scene_->to_voxel(end);
+        const double at[] = {v.x, v.y, v.z};
+        for (int d = 0; d < 3; ++d) {
+            const double reach = (radius + SCRAPE_DEPTH_MM + step) / width[d] + .5;
+            lo[d] = std::min(lo[d], at[d] - reach), hi[d] = std::max(hi[d], at[d] + reach);
+        }
+    }
+    std::int64_t from[3], to[3];
+    for (int d = 0; d < 3; ++d) {
+        from[d] = std::max<std::int64_t>(0, static_cast<std::int64_t>(std::ceil(lo[d])));
+        to[d] = std::min<std::int64_t>(scene_->shape()[d] - 1, static_cast<std::int64_t>(std::floor(hi[d])));
+    }
+    std::vector<Point> layer;
+    for (auto i = from[0]; i <= to[0]; ++i) for (auto j = from[1]; j <= to[1]; ++j) for (auto k = from[2]; k <= to[2]; ++k) {
+        const auto cell = grid.cell_of(i, j, k);
+        const auto bits = grid.mask(cell);
+        if (!bits || grid.owner(cell) || !(materials_[grid.label(cell)].scrape > 0.)) continue;
+        for (int sub = 0; sub < GRID_SAMPLES; ++sub)
+            if (bits >> sub & 1u) layer.push_back({cell, sub, grid.sample_centre(cell, sub) + bone->shift(grid, cell, sub)});
+    }
+    if (layer.empty()) return false;
+    Vec3 out{}, n;
+    // A nearby cut suppresses the smoothed contact height. For revision 3 use only
+    // a direction from the retained samples, and require real backing under both
+    // the edge and each affected point. Never extend the table across an opening.
+    const auto backed = [&](Vec3 p, Vec3 normal, double depth) {
+        std::int64_t cell;
+        int sub;
+        for (double z = 0.; z <= depth; z += .5 * pitch)
+            if (lookup(grid, p - normal * z, &cell, &sub) && bone->hard(grid.label(cell))) return true;
+        return false;
+    };
+    const bool allowCut = std::all_of(layer.begin(), layer.end(), [&](const Point& p) {
+        return materials_[grid.label(p.cell)].scrapeBesideCut;
+    });
+    bool besideCut = false;
+    for (const auto& s : edge) {
+        if (bone->height(grid, s.b, &n)) out = out + n;
+        else if (allowCut) {
+            if (const auto dir = bone->cut_normal(grid, s.b)) {
+                besideCut = true;
+                if (backed(s.b, *dir, BoneSurface::LIMIT_MM)) out = out + *dir;
+            }
+        }
+    }
+    if (norm(out) < 1e-9) return false;
+    out = unit(out);
+    const auto k = coupling_of(entry);
+    const double press = std::min(k.forceCap, -k.stiffness * dot(delta, out));
+    const Vec3 along = delta + out * -dot(delta, out);
+    const double drive = norm(along);
+    double needed = 0.;
+    for (const auto& p : layer) needed = std::max(needed, materials_[grid.label(p.cell)].scrapePress);
+    if (press < needed || drive < 1e-9) {
+        if (press > 0.) h.reason = press < needed ? "BELOW_SCRAPING_PRESSURE" : "NO_SCRAPING_MOVEMENT";
+        return false;
+    }
+    const Vec3 dir = unit(along), across = cross(out, dir);
+    const double travel = std::min(drive, step);
+    struct Hit { std::int64_t cell; int sub; double begin; };
+    std::vector<Hit> hits;
+    std::map<std::int64_t, double> front;   // by strip of one sample's width across the stroke: its resistance
+    for (const auto& p : layer) {
+        double begin = INF, offset = 0.;
+        for (const auto& s : edge) {
+            // The working part above the edge meets what stands beside it as the edge does: at the sample's own height.
+            const double z = dot(p.p - s.b, out), rise = dot(s.a - s.b, out);
+            if (z > s.radius + std::max(0., rise) || z < -s.radius - SCRAPE_DEPTH_MM) continue;
+            const Vec3 d = p.p - (s.b + (s.a - s.b) * (rise > 1e-9 ? std::clamp(z / rise, 0., 1.) : 0.));
+            const double y = dot(d, across), r2 = s.radius * s.radius - y * y;
+            if (r2 <= 0.) continue;
+            const double at = dot(d, dir), half = std::sqrt(r2);
+            if (at < -half || at - half >= travel) continue;
+            if (at - half < begin) begin = std::max(0., at - half);
+            offset = dot(p.p - edge.front().b, across);
+        }
+        if (begin == INF || (besideCut && !backed(p.p, out, SCRAPE_DEPTH_MM))) continue;
+        hits.push_back({p.cell, p.sub, begin});
+        auto& cost = front[std::llround(offset / pitch)];
+        cost = std::max(cost, materials_[grid.label(p.cell)].scrape * pitch);
+    }
+    if (hits.empty()) return false;
+    double load = 0.;
+    for (const auto& [strip, cost] : front) load += cost;
+    const double pull = std::min(k.forceCap, k.stiffness * drive);
+    const double advance = pull > load ? std::min(travel, drive - load / k.stiffness) : 0.;
+    h.edgeLengthMm = pitch * static_cast<double>(front.size());
+    h.edgeForce = dir * std::min(pull, load);
+    h.requiredNPerMm = load / h.edgeLengthMm;
+    h.lineLoadNPerMm = pull / h.edgeLengthMm;
+    h.advanceMm = advance;
+    // The edge goes no farther along the bone than it has stripped, and keeps the press of the hand.
+    h.front = hand.pose();
+    h.front.position = c.actual.position + out * dot(delta, out) + dir * advance;
+    contact->set_target(slot, h.front);
+    std::vector<std::pair<std::int64_t, int>> taken;
+    if (advance > 0.) for (const auto& s : hits) if (s.begin <= advance) taken.emplace_back(s.cell, s.sub);
+    if (taken.empty()) { h.reason = "BELOW_SCRAPING_LOAD"; return true; }
+    h.areaMm2 += h.edgeLengthMm * advance;
+    h.workNmm += load * advance;
+    h.areaTotalMm2 += h.areaMm2;
+    h.workTotalNmm += h.workNmm;
+    h.law = "scrape";
+    book(world, slot, edits_of(std::move(taken)), CAUSE_SEPARATION, static_cast<int>(ToolFlag::Blunt));
+    return true;
+}
+
 // Query the current sub-sample centres and then the retained mask in the reference frame.
 // The older translating edge indexes only displaced centres and falls back to the rest grid.
 // Closing revision 2 also indexes stationary active centres. A query with no nearby active
 // sample sees an empty site where a sheet has moved away. Static barriers keep priority.
+// The moving samples are listed by bin in one flat table over their bounding box; the nearest sample (lowest index on a
+// tie) does not depend on the order of a list. RESECTIONLAB_REFERENCE_PATHS=cutting-kerf-rescan keeps the hashed bins.
 struct Cutting::EdgeProbe {
     enum class Frame { Static, Displaced, Current };
     const Cutting& cutting;
@@ -1108,6 +1373,11 @@ struct Cutting::EdgeProbe {
     std::unordered_map<std::uint64_t, std::vector<std::uint32_t>> buckets;
     std::unordered_set<std::int64_t> softCells;
     std::vector<Vec3> displacement;
+    std::vector<std::uint32_t> first, listed;   // bin n holds listed[first[n] .. first[n + 1])
+    std::array<std::int64_t, 3> base{}, dims{};
+    bool flat = false;
+
+    std::int64_t bin_of(double x) const { return static_cast<std::int64_t>(std::floor(x / bin)); }
     Vec3 lo{INF, INF, INF}, hi{-INF, -INF, -INF};
 
     std::uint64_t key(Vec3 q) const {
@@ -1122,44 +1392,85 @@ struct Cutting::EdgeProbe {
           radius2(4. * hs * hs), span(c.fineBuckets_ ? 2 : 1) {
         if (frame == Frame::Static) return;
         displacement.resize(points.size());
+        std::vector<std::uint32_t> moving;
+        std::int64_t last = -1;
         for (std::size_t n = 0; n < points.size(); ++n) {
             const auto& pt = points[n];
             if (!pt.soft) continue;
-            softCells.insert(pt.cell);
+            if (pt.cell != last) softCells.insert(last = pt.cell);
             displacement[n] = pt.p - grid.sample_centre(pt.cell, pt.sub);
             if (frame == Frame::Displaced && !(norm(displacement[n]) > 1e-9)) continue;
-            buckets[key(pt.p)].push_back(static_cast<std::uint32_t>(n));
+            moving.push_back(static_cast<std::uint32_t>(n));
             lo = {std::min(lo.x,pt.p.x), std::min(lo.y,pt.p.y), std::min(lo.z,pt.p.z)};
             hi = {std::max(hi.x,pt.p.x), std::max(hi.y,pt.p.y), std::max(hi.z,pt.p.z)};
         }
+        if (moving.empty()) return;
+        base = {bin_of(lo.x), bin_of(lo.y), bin_of(lo.z)};
+        dims = {bin_of(hi.x) - base[0] + 1, bin_of(hi.y) - base[1] + 1, bin_of(hi.z) - base[2] + 1};
+        flat = !cutting.kerfRescan_ && dims[0] < 512 && dims[1] < 512 && dims[2] < 512 &&
+               dims[0] * dims[1] * dims[2] <= (std::int64_t{1} << 20);
+        if (!flat) {
+            for (const auto n : moving) buckets[key(points[n].p)].push_back(n);
+            return;
+        }
+        std::vector<std::uint32_t> at(moving.size());
+        first.assign(static_cast<std::size_t>(dims[0] * dims[1] * dims[2]) + 1, 0);
+        for (std::size_t m = 0; m < moving.size(); ++m) {
+            const auto& q = points[moving[m]].p;
+            at[m] = static_cast<std::uint32_t>(((bin_of(q.x) - base[0]) * dims[1] + bin_of(q.y) - base[1]) * dims[2] +
+                                               bin_of(q.z) - base[2]);
+            ++first[at[m] + 1];
+        }
+        for (std::size_t b = 1; b < first.size(); ++b) first[b] += first[b - 1];
+        auto next = first;
+        listed.resize(moving.size());
+        for (std::size_t m = 0; m < moving.size(); ++m) listed[next[at[m]]++] = moving[m];
+    }
+
+    // The moving sample nearest q within two sub-samples, -1 when there is none.
+    std::int64_t nearest(Vec3 q) const {
+        double best = radius2;
+        std::int64_t found = -1;
+        auto see = [&](std::uint32_t n) {
+            const Vec3 d = points[n].p - q;
+            const double dd = dot(d, d);
+            if (dd < best || (dd == best && static_cast<std::int64_t>(n) < found)) {
+                best = dd;
+                found = n;
+            }
+        };
+        if (flat) {
+            const std::int64_t x = bin_of(q.x) - base[0], y = bin_of(q.y) - base[1], z = bin_of(q.z) - base[2];
+            const auto z0 = std::max<std::int64_t>(0, z - span), z1 = std::min(dims[2] - 1, z + span);
+            if (z0 > z1) return -1;
+            for (auto i = std::max<std::int64_t>(0, x - span); i <= std::min(dims[0] - 1, x + span); ++i)
+                for (auto j = std::max<std::int64_t>(0, y - span); j <= std::min(dims[1] - 1, y + span); ++j) {
+                    const auto row = (i * dims[1] + j) * dims[2];
+                    for (auto l = first[static_cast<std::size_t>(row + z0)]; l < first[static_cast<std::size_t>(row + z1 + 1)]; ++l)
+                        see(listed[l]);
+                }
+            return found;
+        }
+        const auto here = key(q);
+        for (int dx = -span; dx <= span; ++dx)
+            for (int dy = -span; dy <= span; ++dy)
+                for (int dz = -span; dz <= span; ++dz) {
+                    const auto it = buckets.find(here + (static_cast<std::uint64_t>(static_cast<std::int64_t>(dx)) << 42) +
+                                                 (static_cast<std::uint64_t>(static_cast<std::int64_t>(dy)) << 21) +
+                                                 static_cast<std::uint64_t>(static_cast<std::int64_t>(dz)));
+                    if (it == buckets.end()) continue;
+                    for (const auto n : it->second) see(n);
+                }
+        return found;
     }
 
     bool locate(Vec3 q, std::int64_t& cell, int& sub) const {
         const bool hit = cutting.lookup(grid, q, &cell, &sub);
         if (frame == Frame::Static || (hit && !softCells.count(cell))) return hit;
-        if (buckets.empty() || (!cutting.fineBuckets_ &&
+        if ((buckets.empty() && !flat) || (!cutting.fineBuckets_ &&
             (q.x < lo.x-bin || q.x > hi.x+bin || q.y < lo.y-bin || q.y > hi.y+bin ||
              q.z < lo.z-bin || q.z > hi.z+bin))) return frame == Frame::Displaced && hit;
-        double best = radius2;
-        std::int64_t found = -1;
-        const auto base = key(q);
-        for (int dx = -span; dx <= span; ++dx)
-            for (int dy = -span; dy <= span; ++dy)
-                for (int dz = -span; dz <= span; ++dz) {
-                    const auto kk = base + (static_cast<std::uint64_t>(static_cast<std::int64_t>(dx)) << 42) +
-                                    (static_cast<std::uint64_t>(static_cast<std::int64_t>(dy)) << 21) +
-                                    static_cast<std::uint64_t>(static_cast<std::int64_t>(dz));
-                    const auto it = buckets.find(kk);
-                    if (it == buckets.end()) continue;
-                    for (const auto n : it->second) {
-                        const Vec3 d = points[n].p - q;
-                        const double dd = dot(d, d);
-                        if (dd < best || (dd == best && static_cast<std::int64_t>(n) < found)) {
-                            best = dd;
-                            found = n;
-                        }
-                    }
-                }
+        const auto found = nearest(q);
         if (found < 0) return frame == Frame::Displaced && hit;
         if (!cutting.lookup(grid, q - displacement[static_cast<std::size_t>(found)], &cell, &sub)) return false;
         return frame == Frame::Displaced || softCells.count(cell);
@@ -1182,6 +1493,7 @@ void Cutting::sharp_edges(World& world, int slot) {
     if (sharp.empty()) return;
     const Coupling k = coupling_of(entry);
     const double tol = contact->parameters().stiffToleranceMm;
+    const auto* smooth = contact->bone(grid);
     const auto& sp = scene_->spacing();
     const double hs = std::min({sp.x, sp.y, sp.z}) / GRID_N;
     const double rho = edge_radius(entry);
@@ -1211,10 +1523,18 @@ void Cutting::sharp_edges(World& world, int slot) {
     }
     h.frontValid = false;
     const G3 M{k.stiffness, k.stiffness, k.rotStiffness};
+    const bool exact = entry && number(entry->numbers, "edgeBalanceRevision", 1.) == 2.;
+    // ``bladeRevision`` 2: the rows look along the blade's own plane, so a sample standing beside that plane can lie in the
+    // way of its body with no row to pay for it, and would hold the whole hand. It is cut for its own share of the edge (its
+    // width of edge at the label's cost) out of what the hand has left over the rows, and booked like any other cut.
+    const double blade = entry ? number(entry->numbers, "bladeRevision", 1.) : 1.;
+    const bool beside = blade >= 2., section = blade == 3.;
     auto drive = [&](const Pose& at) {
         const Vec3 D = command.position - at.position;
         const Vec3 W = rotation_vector(at.quaternion, command.quaternion);
-        return G3{k.stiffness * dot(D, P.e1), k.stiffness * dot(D, P.e2), k.rotStiffness * dot(W, P.nb)};
+        const double kt = section && k.stiffness * norm(D) > k.forceCap ? k.forceCap / norm(D) : k.stiffness;
+        const double kr = section && k.rotStiffness * norm(W) > k.torqueCap ? k.torqueCap / norm(W) : k.rotStiffness;
+        return G3{kt * dot(D, P.e1), kt * dot(D, P.e2), kr * dot(W, P.nb)};
     };
     G3 f0 = drive(T);
     // v10: the hand drives the blade mostly across its own plane (the flat leads): what stops it is the orientation, not
@@ -1245,6 +1565,10 @@ void Cutting::sharp_edges(World& world, int slot) {
         if (!probe.locate(q, cell, sub)) return 0;
         if (cleared.count(static_cast<std::uint64_t>(cell) * GRID_SAMPLES + static_cast<std::uint64_t>(sub))) return 0;
         if (probe.softCells.count(cell)) onSoft = true;
+        // The corner of a cube outside the smooth skull is not there for the edge either, and an edge that rests on the
+        // skull rubs on it: contact lets it in by its tolerance, and a row looks half a sample beyond the edge.
+        if (smooth && smooth->hard(grid.label(cell)))
+            if (const auto high = smooth->height(grid, q); high && *high > -(hs + tol)) return 0;
         return grid.label(cell);
     };
     auto flank = [&](Vec3 q) {
@@ -1260,15 +1584,33 @@ void Cutting::sharp_edges(World& world, int slot) {
         *H = m.wedgeMPa;
         return true;
     };
+    // Blade 3. Edge rows price a band of width 2r swept by the outline in the blade plane.
+    // Rasterise that same band. A round contact cover inset by the collision tolerance
+    // can miss a whole layer next to a backing surface, especially between sample lines.
+    const auto kerf = [&](const Capsule& cap, Vec3 p) {
+        if (!section) return capsule_clearance(cap.a, cap.b, cap.radius, p, nullptr);
+        const double side = dot(p - cap.a, P.nb);
+        return std::max(std::fabs(side), point_segment(p - side * P.nb, cap.a, cap.b)) - cap.radius;
+    };
+    const double inset = section ? 0. : tol;
     // Points by their clearance from the sharp capsules at the start: a step only reaches those within the travel.
     std::vector<std::pair<double, std::size_t>> order;
     for (std::size_t n = 0; n < points.size(); ++n) {
         if (!materials_[grid.label(points[n].cell)].edgeCuttable) continue;
         double best = INF;
-        for (const auto i : sharp) best = std::min(best, capsule_clearance(caps[i].a, caps[i].b, caps[i].radius, points[n].p, nullptr));
+        for (const auto i : sharp) best = std::min(best, kerf(caps[i], points[n].p));
         order.emplace_back(best, n);
     }
-    std::sort(order.begin(), order.end());
+    // The edge travels MAX_ADVANCE_MM at most, so the samples beyond that are put in order only if a turn reaches them.
+    auto near = order.end();
+    if (!kerfRescan_)
+        near = std::partition(order.begin(), order.end(), [](const auto& o) { return o.first <= MAX_ADVANCE_MM; });
+    std::sort(order.begin(), near);
+    std::size_t sorted = static_cast<std::size_t>(near - order.begin());
+    // A capsule's surface moves by at most the larger motion of its two ends, so a sample measured clear of the kerf
+    // needs no second look before the ends have moved that far (``due``, on the ends' accumulated motion ``moved``).
+    std::vector<double> due(kerfRescan_ ? 0 : order.size(), -INF);
+    double moved = 0.;
     double radiusMax = 0.;
     for (const auto i : sharp) radiusMax = std::max(radiusMax, caps[i].radius);
     double turned = 0.;
@@ -1279,7 +1621,7 @@ void Cutting::sharp_edges(World& world, int slot) {
     bool any = false;
     std::vector<double> lambda;
     for (int step = 0; step < MAX_TRIAL_STEPS; ++step) {
-        const auto rows = edge_rows(caps, sharp, P, hs, tol, rho, halfTan, material, flank, params);
+        const auto rows = edge_rows(caps, sharp, P, hs, tol, rho, halfTan, material, flank, params, section);
         force = {0., 0., 0.};
         engaged = 0.;
         if (rows.empty()) break;   // no material at the edge: the contact family moves the tool
@@ -1287,7 +1629,11 @@ void Cutting::sharp_edges(World& world, int slot) {
         f0 = drive(T);
         std::vector<G3> a(rows.size()), g(rows.size());
         for (std::size_t j = 0; j < rows.size(); ++j) {
-            g[j] = generalized(P, T.position, rows[j].x, rows[j].n);
+            // An edge on the smooth skull is opposed by the skull's own slope, not by the direction it looks in: along the bone
+            // it goes free, and only what goes into the bone costs bone.
+            Vec3 into = rows[j].n, outward;
+            if (smooth && smooth->hard(rows[j].label) && smooth->height(grid, rows[j].x + .5 * hs * rows[j].n, &outward)) into = -1. * outward;
+            g[j] = generalized(P, T.position, rows[j].x, into);
             for (int q = 0; q < 3; ++q) a[j][q] = rows[j].cost * rows[j].length * g[j][q];
             if (!rows[j].wall) {
                 engaged += rows[j].length;
@@ -1295,7 +1641,7 @@ void Cutting::sharp_edges(World& world, int slot) {
                 wedge = std::max(wedge, rows[j].wedge);
             }
         }
-        const G3 R = project(f0, a, M, lambda);
+        const G3 R = exact ? balance(f0, a, M) : project(f0, a, M, lambda, !kerfRescan_);
         for (int q = 0; q < 3; ++q) force[q] = f0[q] - R[q];
         const G3 d{R[0] / M[0], R[1] / M[1], R[2] / M[2]};
         double mu = 0.;
@@ -1304,6 +1650,7 @@ void Cutting::sharp_edges(World& world, int slot) {
         if (!(mu > 1e-6)) break;
         const double sigma = std::min({1., .5 * hs / mu, (MAX_ADVANCE_MM - travelled) / mu});
         if (!(sigma > 0.)) break;
+        const double beforeArea = area;
         for (std::size_t j = 0; j < rows.size(); ++j) {
             if (rows[j].wall) continue;
             const double gd = sigma * dot3(g[j], d);
@@ -1317,24 +1664,63 @@ void Cutting::sharp_edges(World& world, int slot) {
         T.quaternion = unit(qmul(about(P.nb, sigma * d[2]), T.quaternion));
         travelled += sigma * mu;
         turned += std::fabs(sigma * d[2]);
+        const auto before = caps;
         caps = posed(shape, T, aperture);
+        double most = 0.;
+        for (const auto i : sharp)
+            most = std::max({most, norm(caps[i].a - before[i].a), norm(caps[i].b - before[i].b)});
+        moved += most + 1e-12;
         // The kerf: retained cuttable samples the sharp capsules at the trial pose hold deeper than the contact
         // tolerance (the samples that would stop the tool short of it; a shallower one the tool may rest on).
+        // Motion back out of contact has residual drive but has paid no new edge.
+        double spare = beside && (!section || area > beforeArea) ? std::hypot(R[0], R[1]) : 0.;
         const double bound = travelled + turned * radiusMax;
-        for (const auto& [start, n] : order) {
+        if (sorted < order.size() && bound > MAX_ADVANCE_MM) {
+            std::sort(order.begin() + static_cast<std::ptrdiff_t>(sorted), order.end());
+            sorted = order.size();
+        }
+        for (std::size_t o = 0; o < sorted; ++o) {
+            const auto [start, n] = order[o];
             if (start > bound) break;
-            if (done[n]) continue;
-            for (const auto i : sharp)
-                if (capsule_clearance(caps[i].a, caps[i].b, caps[i].radius, points[n].p, nullptr) < -tol) {
-                    auto& volume = paid[grid.label(points[n].cell)];
-                    if (volume < sample) break;
-                    volume -= sample;
-                    done[n] = 1;
-                    cleared.insert(static_cast<std::uint64_t>(points[n].cell) * GRID_SAMPLES +
-                                   static_cast<std::uint64_t>(points[n].sub));
-                    taken.emplace_back(points[n].cell, points[n].sub);
-                    break;
+            if (done[n] || (!kerfRescan_ && moved < due[o])) continue;
+            double clearance = INF;
+            for (const auto i : sharp) {
+                clearance = std::min(clearance, kerf(caps[i], points[n].p));
+                if (clearance < -inset) break;
+            }
+            if (!(clearance < -inset)) {
+                if (!kerfRescan_) due[o] = moved + clearance + inset - 1e-9;
+                continue;
+            }
+            auto& volume = paid[grid.label(points[n].cell)];
+            // The two outermost sample columns can both lie inside the band. Charge
+            // their fractions of its thickness, rather than two full pitches.
+            double charge = sample;
+            if (section) {
+                const double side = std::fabs(dot(points[n].p - T.position, P.nb));
+                charge *= std::clamp((radiusMax - side) / hs + .5, .5, 1.);
+            }
+            const auto passed = [&] {
+                for (const auto i : sharp) {
+                    const Vec3 along = caps[i].b - caps[i].a, from = points[n].p - caps[i].a;
+                    const Vec3 at = caps[i].a + along * std::clamp(dot(from, along) / std::max(dot(along, along), 1e-12), 0., 1.);
+                    if (norm(points[n].p - at) < caps[i].radius - tol && dot(points[n].p - at, motion_of(P, T.position, at, d)) > 0.) return false;
                 }
+                return true;
+            };
+            const bool borrow = blade == 2. && !(smooth && smooth->hard(grid.label(points[n].cell))) && passed();
+            if (volume < charge - (borrow ? KERF_DEBT * sample : 0.)) {
+                const auto& m = materials_[grid.label(points[n].cell)];
+                const double width = 2. * radiusMax, cost = m.toughness + m.wedgeMPa * width;
+                if (!beside || !(cost * hs <= spare)) continue;
+                spare -= cost * hs;
+                area += charge / width;
+                work += cost * charge / width;
+            } else volume -= charge;
+            done[n] = 1;
+            cleared.insert(static_cast<std::uint64_t>(points[n].cell) * GRID_SAMPLES +
+                           static_cast<std::uint64_t>(points[n].sub));
+            taken.emplace_back(points[n].cell, points[n].sub);
         }
         if (travelled >= MAX_ADVANCE_MM - 1e-12) break;
     }
@@ -1343,9 +1729,11 @@ void Cutting::sharp_edges(World& world, int slot) {
     h.frontInstrument = hand.instrument;
     h.front = T;
     h.kerfMm3.swap(paid);
-    // On static material the tool goes where the law cut to (in the blade plane); out of the plane it follows the
-    // command as before. On soft-active tissue (or held by soft rows) the contact family's admittance moves the tool.
-    if (!c.soft && !onSoft) {
+    // Keep the tool on the paid front while cutting, including on an active
+    // layer under blade 3. Otherwise the command outruns the edge and pushes
+    // the last layer under its support before the edge reaches it. Existing
+    // soft reactions and indentation without fracture keep their admittance.
+    if (!c.soft && (!onSoft || (section && work > 0.))) {
         Pose target = T;
         target.position = T.position + P.nb * dot(command.position - T.position, P.nb);
         Vec3 W = rotation_vector(T.quaternion, command.quaternion);
@@ -1371,6 +1759,45 @@ void Cutting::sharp_edges(World& world, int slot) {
     h.law = "sharpEdge";
     h.reason.clear();
     book(world, slot, edits_of(std::move(taken)), CAUSE_EDGE, static_cast<int>(ToolFlag::SharpEdge));
+}
+
+// ``bladeRevision`` 2, from the contact sweep: samples at rest that hold a blade up. Each costs its share of the edge (a sub-sample
+// of it at the label's cost); all are cut when the hand's pull in the blade's plane, less what the edge already takes, covers
+// them together. Bone is never cut here.
+bool Cutting::nick(World& world, int slot, const std::vector<Vec3>& points, Vec3 lean) {
+    auto& h = hands_[static_cast<std::size_t>(slot)];
+    const auto& hand = world.hands().hand[static_cast<std::size_t>(slot)];
+    const auto* entry = scene_->instrument(hand.instrument);
+    if (!entry || number(entry->numbers, "bladeRevision", 1.) < 2.) return false;
+    const auto& grid = *world.find<MaterialGrid>();
+    const auto& sp = scene_->spacing();
+    const double hs = std::min({sp.x, sp.y, sp.z}) / GRID_N;
+    double radius = 0.;
+    for (const auto& part : world.tool_shape(slot).parts) if (translating_edge(part, entry)) radius = std::max(radius, part.radius);
+    if (!(radius > 0.)) return false;
+    const Plane P = plane_of(hand.quaternion);
+    std::vector<std::pair<std::int64_t, int>> taken;
+    double cost = 0.;
+    for (const auto& q : points) {
+        std::int64_t cell;
+        int sub;
+        if (!lookup(grid, q, &cell, &sub)) continue;
+        const auto& m = materials_[grid.label(cell)];
+        if (!m.edgeCuttable) return false;
+        cost += (m.toughness + m.wedgeMPa * 2. * radius) * hs;
+        taken.emplace_back(cell, sub);
+    }
+    const double pull = coupling_of(entry).stiffness * std::hypot(dot(lean, P.e1), dot(lean, P.e2));
+    if (taken.empty() || cost > std::min(pull, coupling_of(entry).forceCap) - norm(h.edgeForce)) return false;
+    const double area = static_cast<double>(taken.size()) * sp.x * sp.y * sp.z / GRID_SAMPLES / (2. * radius);
+    h.areaMm2 += area;
+    h.areaTotalMm2 += area;
+    h.workNmm += cost / hs * area / static_cast<double>(taken.size());
+    h.workTotalNmm += cost / hs * area / static_cast<double>(taken.size());
+    h.law = "sharpEdge";
+    h.reason.clear();
+    book(world, slot, edits_of(std::move(taken)), CAUSE_EDGE, static_cast<int>(ToolFlag::SharpEdge));
+    return true;
 }
 
 // A single squeeze of an upbiting punch. The shoe and ram are blunt in
@@ -1722,7 +2149,9 @@ void Cutting::failure(World& world) {
     const auto& shape = scene_->shape();
     // What a hand's tool may clear by failure on a label with a ``bluntRevision``: a sharp edge, a dissecting tip, or
     // (revision 2) a turning burr.
-    std::array<bool, 2> sharp{}, dissects{}, turning{};
+    // ``bladeRevision`` 2: a blade parts tissue with its edge alone (sharp_edges). Pressure on its flanks and tension beside it
+    // clear nothing; they took a band of samples on either side of a thin cut.
+    std::array<bool, 2> sharp{}, dissects{}, turning{}, edgeOnly{}, section{};
     std::array<std::vector<Capsule>, 2> drivenParts;
     std::array<bool, 2> flatFlute{};
     for (int slot : {LEFT, RIGHT}) {
@@ -1736,6 +2165,9 @@ void Cutting::failure(World& world) {
             driven |= o.slot == slot_name(slot) && o.operation == "apply" && o.status != "refused";
         turning[slot] = turning[slot] && driven;
         dissects[slot] = entry && number(entry->numbers, "bluntSeparation", 0.);
+        const double blade = entry ? number(entry->numbers, "bladeRevision", 1.) : 1.;
+        edgeOnly[slot] = blade >= 2.;
+        section[slot] = blade == 3. && sharp[slot];
         if (turning[slot] && entry && number(entry->numbers, "rotaryRevision", 0.) == 3.) {
             const auto& tool = world.tool_shape(slot);
             drivenParts[slot] = posed(tool, world.tool_pose(slot), world.hands().hand[slot].aperture(tool));
@@ -1830,6 +2262,7 @@ void Cutting::failure(World& world) {
                 const auto& src = sources[i];
                 const auto& m = materials_[grid.label(src.cell)];
                 if (!m.punctures || !(forces[i] / (src.area > 0. ? src.area : area) > m.punctureMPa)) continue;
+                if (!src.placedId && edgeOnly[src.slot]) continue;
                 if (revision_ >= 7 && !src.placedId && dissects[src.slot])
                     continue;  // no point puncture; bulk failure still uses tensile tear below
                 if (m.overloads && (src.placedId || !(sharp[src.slot] || (m.sectionPressure && cuttingSurface(src.slot, src.world))))) {
@@ -1883,8 +2316,11 @@ void Cutting::failure(World& world) {
                 ? ToolFlag::RotaryCutter : ToolFlag::Blunt;
             book(world, slot, edits_of(std::move(list)), CAUSE_PUNCTURE, static_cast<int>(flag));
         }
-        // Tear: elements past the region's tensile tear strain split along their plane of maximum tension.
         const auto& in = soft->region_input(region);
+        if (std::any_of(in.labels.begin(), in.labels.end(), [&](auto label) { return materials_[label].necksTear; }))
+            if (auto thin = soft->necks(region, grid, std::any_of(in.labels.begin(), in.labels.end(), [&](auto label) { return materials_[label].necksTear == 2; })); !thin.empty())
+                book(world, -1, edits_of(std::move(thin)), CAUSE_TEAR, static_cast<int>(ToolFlag::Blunt));
+        // Tear: elements past the region's tensile tear strain split along their plane of maximum tension.
         if (!(in.tensileTearStrain > 0.) || !(report.maxDisplacementMm > 0.)) continue;
         std::vector<std::pair<std::int64_t, int>> torn;
         const std::int64_t s = in.cellsPerElement;
@@ -1895,24 +2331,38 @@ void Cutting::failure(World& world) {
         };
         // Elements a sharp or dissecting tool of a hand (revision 2: or a turning burr) rests on. Elsewhere a label with a
         // ``bluntRevision`` is cleared by tension only in a grip: a blunt or placed tool overloads it.
-        std::unordered_set<std::int64_t> cleared, burred;
+        std::unordered_set<std::int64_t> cleared, dissected, burred;
+        // Rows are generated across a clearance band. A passive hold can strain the tissue
+        // below an approaching tip before that tip exerts any force. Only a loaded row
+        // then identifies indentation. Leave the separate bulk tear law unchanged.
+        const auto bears = [&](std::size_t i) {
+            return !materials_[grid.label(sources[i].cell)].loadedIndentation ||
+                   forces.size() != sources.size() || forces[i] > 0.;
+        };
         bool pressed = false;   // a blunt or placed tool is on this region
-        for (const auto& src : sources) {
+        for (std::size_t i = 0; i < sources.size(); ++i) {
+            if (soft->parameters().lawRevision < 3 && !bears(i)) continue;
+            const auto& src = sources[i];
             const bool spinning = !src.placedId && cuttingSurface(src.slot, src.world);
-            pressed |= src.placedId || !(sharp[src.slot] || dissects[src.slot] || spinning);
+            pressed |= src.placedId || !(sharp[src.slot] || spinning ||
+                                         (dissects[src.slot] && !materials_[grid.label(src.cell)].tipOverloads));
             if (src.placedId) continue;
-            if (sharp[src.slot] || dissects[src.slot]) cleared.insert(element(src.cell));
+            if (sharp[src.slot] && !edgeOnly[src.slot]) cleared.insert(element(src.cell));
+            if (dissects[src.slot]) dissected.insert(element(src.cell));
             if (spinning) burred.insert(element(src.cell));
         }
         const auto* holds = world.find<Grasp>();
         const auto* attach = world.find<Attach>();
         // Separation revision 2 (attach.hpp): tension clears nothing but under an edge, a dissecting tip or a burr.
-        const auto parts = [&](std::int64_t gid) {
-            return attach && attach->separates() && !cleared.count(gid) && !burred.count(gid);
+        const auto open = [&](std::int64_t cell, std::int64_t gid) {
+            return cleared.count(gid) || (dissected.count(gid) && !materials_[grid.label(cell)].tipOverloads);
+        };
+        const auto parts = [&](std::int64_t cell, std::int64_t gid) {
+            return attach && attach->separates() && !open(cell, gid) && !burred.count(gid);
         };
         const auto overloads = [&](std::int64_t cell, std::int64_t gid) {
             const auto& m = materials_[grid.label(cell)];
-            return m.overloads && !cleared.count(gid) && !(m.sectionPressure && burred.count(gid)) &&
+            return m.overloads && !open(cell, gid) && !(m.sectionPressure && burred.count(gid)) &&
                    !(holds && holds->loaded(region, gid));
         };
         if (soft->parameters().lawRevision >= 3) {
@@ -1924,7 +2374,7 @@ void Cutting::failure(World& world) {
                     (!materials_[grid.label(t.first)].sectionPressure || pressed ||
                      (known != lacerated_.end() && known->second & CAUSE_OVERLOAD));
                 if (spared) overload(t.first);
-                return spared || parts(element(t.first));
+                return spared || parts(t.first, element(t.first));
             }), torn.end());
             if (!torn.empty()) {
                 for (const auto& src : sources) {
@@ -1940,7 +2390,13 @@ void Cutting::failure(World& world) {
         // Revision 9 localises blunt indentation failure. Sharp contacts retain
         // the v8 element split coupled to the swept edge and its kerf ledger.
         std::unordered_set<std::int64_t> indent;
-        for (const auto& src : sources) {
+        for (std::size_t i = 0; i < sources.size(); ++i) {
+            if (!bears(i)) continue;
+            const auto& src = sources[i];
+            // Blade 3 pays fracture at the edge. Do not also indent-split a
+            // whole element under it. Neck and bulk tensile failure above
+            // remain independent, as do other tools on the same element.
+            if (!src.placedId && section[src.slot]) continue;
             under.push_back(element(src.cell));
             if (revision_ >= 9 && !src.placedId && !sharp[src.slot]) indent.insert(under.back());
         }
@@ -2015,7 +2471,7 @@ void Cutting::failure(World& world) {
                             if (bits) overload(cell);
                             continue;
                         }
-                        if (parts(e.gid)) continue;
+                        if (parts(cell, e.gid)) continue;
                         for (int sub = 0; sub < GRID_SAMPLES; ++sub) {
                             if (!(bits >> sub & 1u) ||
                                 std::fabs(dot(grid.sample_centre(cell, sub) - centre, n)) > .5 * hs + 1e-9) continue;
@@ -2077,7 +2533,7 @@ void Cutting::edges(World& world) {
         // intact material or leave the shown jaws ahead of the cut.
         if (entry && number(entry->numbers, "biteRevision", 0.) == 1.) jaw_bite(world, slot, *entry);
         else if (guarded_scissors(entry)) closing_jaws(world, slot);
-        if (revision_ >= 7) blunt_edges(world, slot);
+        if (!scrape(world, slot) && revision_ >= 7) blunt_edges(world, slot);
         rotary(world, slot);
         hand.position = requested.position;
         hand.quaternion = requested.quaternion;

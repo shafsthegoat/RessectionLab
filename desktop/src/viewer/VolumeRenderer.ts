@@ -23,6 +23,7 @@ import type {SurfaceDiagnostics} from './surfacePolicy';
 import {applyTubeVesselColor,applyWetVesselFinish,SurgicalFieldResources,SurgicalWetting} from "./surgicalFieldOptics";
 import {InstrumentsInField,leftRows,releasedRows} from "./releasedInstruments";
 import {prepareInstruments} from "./operativeInstrument";
+import {Stays} from "./stays";
 import {surgicalToolMesh,surgicalEffectGroup,surgicalToolGeometryKey,updateSurgicalToolMesh,updateSurgicalToolAnimation} from "./surgicalGeometry";
 import {instrumentHit} from "./operativeInstrument";
 import {surgicalFlowGroup,updateSurgicalFlowAnimation} from './surgicalFlowGeometry';
@@ -41,7 +42,7 @@ import {LabelTextureUpdates} from './labelTextureUpdates';
 import {MAX_ENGINE_REFERENCE_BYTES} from './engineImplicitSurface';
 import type {EnginePartitionRequest,EngineSurfaceReference} from './engineImplicitSurface';
 import {HOST_BRAIN_KINDS,HOST_HEAD_KINDS} from './hostSurfaceFairing';
-import {installCropSection,presentParkedTool} from './hostSceneDisplay';
+import {holdsTissue,installCropSection,presentParkedTool} from './hostSceneDisplay';
 import {fillsView} from '../sandbox.ts';
 import {isLesionLayer,unassisted} from '../field-display.ts';
 import {LABEL_ONLY_KINDS} from './scanTissue.ts';
@@ -63,6 +64,8 @@ import {advectScoreWallLighting,displaySurfaceNormals,scoreWallLighting} from '.
 import {applyCtaVesselFinish,ctaDisplayKind,applyVesselDepthMaterial,setVesselDepthAppearance,createVesselInspectionFocus,setVesselInspectionFocus,
   vesselInspectionContains,vesselWallFinish,type VesselInspectionFocus} from './anatomySurfaceMaterial';
 import {microscopeFov} from './microscope';
+import {cutLampUniform} from './sourceCutFace';
+import type {CutLine} from './cutInspection';
 import {applyOperativeSurface,ARACHNOID_OPACITY,neutralLesionAppearance,SourcePalette} from './operativeMaterial';
 /** The wet coat follows cavity floors of up to this many displayed triangles (a large debulking cavity). */
 /** Floor triangles the wet coat copies at most: a removal-field wall (sub-sample lattice) of a stage-4 cavity has
@@ -1274,6 +1277,9 @@ export class VolumeRenderer {
       const parked=group.userData.parked===true;
       presentParkedTool(group,parked&&(!live||surgeon));
     }
+    if(!this.instrumentsHidden)return;
+    const hands=(interaction?.preview??interaction?.view)?.episodeDisplay?.hands;
+    for(const [name,{group}] of this.surgicalSlots??[])if(!holdsTissue(hands?.[name]))group.visible=false;
   }
   /** A host head is a modeled engine scene whose layers declare provenance. */
   private hostScene(){return !!modeledAnatomy(this.volume)&&this.volume.compartments.some(layer=>layer.provenance);}
@@ -1949,6 +1955,7 @@ export class VolumeRenderer {
 
   private nativeLamp=false;
   private updateOperativeLight():void {
+    this.placeCutMarks();
     if(!this.operativeLight)return;
     this.operativeLight.position.copy(this.camera.position);
     // A small optical lighting offset reveals true descending walls. Shadow
@@ -1963,6 +1970,12 @@ export class VolumeRenderer {
         // A fixed 6.6-degree lamp baseline. Offset perpendicular to
         // a side-entering shaft as well. Zoom does not move the light.
         const distance=this.camera.position.distanceTo(this.controls.target);
+        if(this.cutInView){
+          const along=new THREE.Vector3(...this.cutInView.along).projectOnPlane(direction).normalize();
+          this.operativeLight.position.addScaledVector(along,distance*.115);
+          this.operativeLight.target.position.copy(this.controls.target);
+          return;
+        }
         this.operativeLight.position.addScaledVector(right,-distance*.095);
         this.operativeLight.position.addScaledVector(right.crossVectors(direction,right),distance*.065);
       }else this.operativeLight.position.addScaledVector(right,field*.05);
@@ -2229,6 +2242,8 @@ export class VolumeRenderer {
     this.requestRender();
   }
 
+  /** Width to height of the operative picture. */
+  fieldAspect(): number { return this.camera.aspect; }
   getCameraState(): ViewerCameraState {
     return {position:this.camera.position.toArray() as Point3,target:this.controls.target.toArray() as Point3,up:this.camera.up.toArray() as Point3};
   }
@@ -2696,6 +2711,7 @@ export class VolumeRenderer {
   private surgicalAnimationKey:string|null=null;
   private releasedInstruments?:InstrumentsInField;
   private leftInstruments?:InstrumentsInField;
+  private stays?:Stays;
   private surgicalSlots = new Map<string,{key:string;group:THREE.Group;instrument?:string}>();
   /** What the engine changed in the drawn picture since the last submitted frame (`engineFrameTrace.ts`). */
   private engineTraceState?:EngineFrameTrace;
@@ -2805,7 +2821,7 @@ export class VolumeRenderer {
     // geometry resident while the ghost and recorded tools move by transforms.
     if(!interaction?.view){
       this.surgicalFieldResources?.clear();this.fieldOptics=null;this.surgicalWetting?.update(null,false);
-      disposeObject(this.surgicalGroup);this.surgicalGroup.clear();this.surgicalSlots?.clear();this.releasedInstruments=this.leftInstruments=undefined;
+      disposeObject(this.surgicalGroup);this.surgicalGroup.clear();this.surgicalSlots?.clear();this.releasedInstruments=this.leftInstruments=this.stays=undefined;
       if(this.panes?.anatomy){
         const data=this.panes.anatomy.dataset;
         for(const key of ['releasedTools','renderedToolSlots','surgicalStateId','removedCells','positionEffects','maxShiftMm','acceptedTools','steerProjection'])delete data[key];
@@ -2904,6 +2920,7 @@ export class VolumeRenderer {
       if(this.panes?.anatomy)this.panes.anatomy.dataset.releasedTools=JSON.stringify([...released.drawn].map(([id,{group,slot}])=>
         ({id,instrument:slot.instrument,position:group.position.toArray(),quaternion:group.quaternion.toArray(),revision:view.episodeDisplay?.fieldRevisions.rigidBodies})));
     }
+    if(view.staysV1||this.stays)(this.stays??=new Stays()).update(this.surgicalGroup,view,disposeObject);
     const override=!interaction.preview&&interaction.practiceHud?this.posePacket:null;
     this.showLeftInstruments(view,override?.persistentEpisode?override.left:view.leftInstruments);
     const retained=new Set<string>();
@@ -3968,21 +3985,62 @@ export class VolumeRenderer {
   }
   private surfaceAlongHeld?: {key: string; revision: number; hit: {distance: number; material: string | null; object: string} | null};
   /** Sandbox, read-only: the latest cut as drawn (rim, floor samples, ray test against the drawn surfaces), or null. */
-  inspectionGeometry(preferBone = false) { return this.sourceScene?.inspectionGeometry(preferBone) ?? null; }
-  /** The inspection view looks at the tissue: the drawn instruments (and their effect marks) are not drawn while it is on (a handpiece on the bore's axis fills the
-   * view and hides the cut); they are drawn again on return. Only their drawing changes; poses, contact and the engine are untouched. */
+  inspectionGeometry(preferBone = false, near: Point3 | null = null) { return this.sourceScene?.inspectionGeometry(preferBone, near) ?? null; }
+  /** The inspection view looks at the tissue. An instrument that holds tissue is drawn, since the wound is open because of it, and so are lines and
+   * instruments left in the field. A hand's instrument that holds nothing is not drawn (a handpiece on the bore's axis fills the view and hides
+   * the cut), nor are the effect marks; both are drawn again on return. Only the drawing changes; poses, contact and the engine are untouched. */
   setInstrumentsHidden(hidden: boolean): void {
     this.instrumentsHidden = hidden;
+    this.presentParkedTools();
     this.showInstruments();
     this.requestRender(false);
   }
   private instrumentsHidden = false;
+  /** Inspect cut looks along this cut (null: no longer): the lamp stands off the view along the cut and not across it, where one lip would shade
+   * the other and the floor. A length of 5 mm is shown at the depth looked at. In the assisted display
+   * (viewer.css) its depth stands beside the cut at even steps. */
+  setCutInView(line: CutLine | null): void {
+    this.cutInView = line;
+    cutLampUniform.value = line ? 1 : 0;
+    this.cutMarks?.remove(); this.cutMarks = undefined;
+    if (line) {
+      const marks = this.cutMarks = document.createElement('div'), add = (name: string, text: string) => {
+        const mark = document.createElement('div'); mark.className = name; mark.textContent = text; marks.append(mark); return mark;
+      };
+      marks.className = 'inspect-marks';
+      add('inspect-scale', '5 mm').setAttribute('aria-label', 'Scale: 5 mm');
+      for (const {depthMm} of line.probes) add('inspect-depth', depthMm.toFixed(1)).setAttribute('aria-label', `Depth ${depthMm.toFixed(1)} mm`);
+      this.panes.anatomy.append(marks);
+    }
+    this.updateOperativeLight();
+    this.requestRender(false);
+  }
+  private cutInView: CutLine | null = null;
+  private cutMarks?: HTMLElement;
+  private placeCutMarks(): void {
+    const line = this.cutInView;
+    if (!line || !this.cutMarks) return;
+    const {clientWidth: width, clientHeight: height} = this.panes.anatomy, point = new THREE.Vector3();
+    const heightMm = 2 * this.camera.position.distanceTo(this.controls.target) * Math.tan(THREE.MathUtils.degToRad(this.camera.fov) / 2);
+    const [scale, ...depths] = Array.from(this.cutMarks.children) as HTMLElement[];
+    scale.style.width = `${(5 * height / heightMm).toFixed(1)}px`;
+    this.camera.updateMatrixWorld();
+    const at = line.probes.map(probe => { point.set(...probe.at).project(this.camera); return [(point.x + 1) * width / 2, (1 - point.y) * height / 2]; });
+    depths.forEach((mark, i) => {
+      // Off the line, on the side that is upper in the picture.
+      const from = at[Math.max(0, i - 1)], to = at[Math.min(at.length - 1, i + 1)], long = Math.hypot(to[0] - from[0], to[1] - from[1]) || 1;
+      const side = to[0] < from[0] ? -1 : 1, x = at[i][0] + 18 * side * (to[1] - from[1]) / long, y = at[i][1] - 18 * side * (to[0] - from[0]) / long;
+      mark.style.transform = `translate(${Math.max(14, Math.min(width - 14, x)).toFixed(1)}px,${y.toFixed(1)}px) translate(-50%,-50%)`;
+      mark.style.visibility = x > 0 && x < width && y > 0 && y < height ? '' : 'hidden';
+    });
+  }
   /** A flight past an instrument's body draws the instruments again as soon as none of them fills the view, at the latest when it ends. */
   private showInstruments(): void {
     if (!this.surgicalGroup) return;
     const pane = this.panes.anatomy, view = {camera: {position: this.camera.position.toArray(), target: this.controls.target.toArray(), up: this.camera.up.toArray(),
       verticalFovDeg: this.camera.fov}, pane: {width: pane.clientWidth, height: pane.clientHeight}};
-    this.surgicalGroup.visible = !this.instrumentsHidden && !(this.flight && [...this.surgicalSlots?.values() ?? []].some(({group}) =>
+    if (this.surgicalEffects) this.surgicalEffects.visible = !this.instrumentsHidden;
+    this.surgicalGroup.visible = !(this.flight && [...this.surgicalSlots?.values() ?? []].some(({group}) =>
       fillsView(view, {tip: group.position.toArray(), axis: new THREE.Vector3(0, 0, 1).applyQuaternion(group.quaternion).toArray()})));
   }
   /** Move the camera, target, up and field of view to a state over `ms` (ease in-out); `done` runs once at the end. Any other camera
@@ -4013,10 +4071,12 @@ export class VolumeRenderer {
     // wall is still building. Accelerate the ray on the *displayed* meshes
     // then too, without using the pending geometry for the answer.
     const native=view?.nativeWorldV1?view:this.pendingCorticalState?.interaction.view??this.modelStage?.interaction?.view;
-    const hits=native?.nativeWorldV1?nativeProbeHits(this.pickRay,this.pickTargets()):this.pickRay.intersectObjects(this.pickTargets(), false);
+    const shown=(item:THREE.Intersection)=>item.object !== this.sourcePlane && planes.every(plane => plane.distanceToPoint(item.point) >= 0);
+    const whole=useReference('native-ray-through');
+    const hits=native?.nativeWorldV1?nativeProbeHits(this.pickRay,this.pickTargets(),whole?undefined:shown):this.pickRay.intersectObjects(this.pickTargets(), false);
     if(native?.nativeWorldV1)measureEpisodeField('native-surface-ray',started,
       {episodeId:native.episodeDisplay?.episodeId,revision:native.episodeDisplay?.revision,rows:hits.length});
-    return hits.find(item => item.object !== this.sourcePlane && planes.every(plane => plane.distanceToPoint(item.point) >= 0)) ?? null;
+    return hits.find(shown) ?? null;
   }
   /** A click on displayed source MRI/surfaces updates the same RAS cursor. */
   pick(clientX: number, clientY: number, onLayer?: (name: string | null) => void): Point3 | null {
@@ -4390,7 +4450,9 @@ export class VolumeRenderer {
           ![tip.x,tip.y,tip.z].every(value=>Math.abs(value)<=1)?'tip off screen':null;
         // A4: with the tip off screen, whether any vertex of the drawn tool mesh is inside the view (the first visible response).
         const inView=hidden==='tip off screen'&&renderedView?.nativeWorldV1?this.toolMeshInView(name):undefined;
-        return [name,{...slot,visible:!hidden,...(renderedView?.nativeWorldV1&&hidden?{hidden}:{}),...(inView===undefined?{}:{inView})}];
+        const stayForceN=main&&renderedView?.nativeWorldV1?this.stays?.loadAt(slot):undefined;
+        return [name,{...slot,visible:!hidden,...(renderedView?.nativeWorldV1&&hidden?{hidden}:{}),...(inView===undefined?{}:{inView}),
+          ...(stayForceN===undefined?{}:{stayForceN})}];
       }));
     }
     // R2: each drawn tool's tip on screen (normalised device coordinates) and whether its mesh is drawn, for the hidden app's tool-pixel
@@ -4556,6 +4618,7 @@ export class VolumeRenderer {
     this.resultInspection?.dispose();
     this.picking?.dispose();
     if (this.disposed) return;
+    if (this.cutInView) { cutLampUniform.value = 0; this.cutMarks?.remove(); }
     this.surgicalFieldResources?.dispose();this.fieldOptics=null;this.surgicalWetting?.update(null,false);
     this.vesselInspectionFocus?.path.dispose();
     this.vesselSlabContext?.dispose();

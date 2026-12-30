@@ -12,15 +12,17 @@ and a new observation: its "id", "app" (PNG of the window) and "field" (PNG of t
 buttons and tools; "…" stands for words that are cut off or covered) and "drawn" (the pixel of each tool's tip; null when the tip is not in sight).
 "samePicture": the field picture is pixel for pixel the one you were given before. "pictureAgeMs": how long the window had drawn nothing newer when it was taken. The world has gone on
 meanwhile: if that is seconds, what you did last may not be on the picture yet, and the next one can look different at once.
-The tip of a tool with jaws is the point midway between their ends. A grasping tool shows it with one jaw in sight: if the other is buried, that point can lie under tissue.
+For a tool with jaws the tip pixel may be on one visible jaw. The shaft depth describes the centre. A jaw can touch before the centre does.
 Points are [x, y] in window pixels = pixels of the app PNG. From a pixel (a, b) of the field PNG: x = pane[0] + a / fieldScale, y = pane[1] + b / fieldScale.
 
 Look at the picture, then decide. A command that acts names the observation you decided on: --on ID. It is sent only if that is the newest one, not older than "staleS"
 (30, at most 120), and the field and both hands still look like it; otherwise nothing is sent and you get STALE with a new picture.
-status: done (exit 0) · stopped: it ended early, all of it that was held is let go and the rest was not sent (exit 3) · REFUSED: nothing was sent (exit 3) · STALE (exit 4) · cancelled (exit 5) · error (exit 1).
-Any command ends at the first refusal, "Simulation behind", hold lost, tool that is not the one you had, injury, or tissue changed with no power on.
+status: done (exit 0) · stopped: held keys released, remaining inputs cancelled, possibly after the last input if a new injury appears in the reply (exit 3) · REFUSED: nothing was sent (exit 3) · STALE (exit 4) · cancelled (exit 5) · error (exit 1).
+Any command ends at the first refusal, hold lost, tool that is not the one you had, injury, or tissue changed with no power on.
 A scalpel, scissors, a dissector, an elevator or a grasping forceps works without power: what it does to tissue in the hand you are moving ends nothing. In the other hand, or in one at rest, it does.
-After "Simulation behind" the result says how far the command got: observe until the card no longer says it, then go on from where the tool is.
+"Simulation behind · 0.3 s" on a hand card is a warning and ends nothing: the engine does what you send, that much late, and the picture is as late. Stop if you want to see first.
+"Simulation behind. Motion not started." is a refusal (more than a second behind) and ends the command: the result says how far it got. Withdraw, and drawing back from what the tool
+leans on, still go through. Observe until the warning is gone, then go on from where the tool is.
 
 observe                 look. '{"pointer":[600,400]}' first moves the pointer there.
 act '{"events":[...]}'  a timeline of inputs, up to 5 s ("maxS" up to 15). Events follow one another; "t" (ms from the start) lets them overlap:
@@ -46,17 +48,32 @@ stroke '{"hand":"right","path":[[630,390],[650,400]],"apply":true}'  carry the t
 hold   '{"hand":"left","keys":["space"],"ms":1500}'                  hold keys, watching; with power only while the tip is in sight; "through":true as above
 hands  FILE.jsonl  or  '{"file":"FILE.jsonl","maxS":40}'
                         play both hands from a file of two-hands rows (v1: take, sample, end; docs/episode-stream-contract.md), up to 15 s, or "maxS" up to 60. Both hands are in the field first.
-                        Omit mapping or use "return" on take. On take only, poseSampleRevision 2 limits each changed pose to one tick. It defaults to 1.
-                        You see nothing while it plays. It ends at the first row the app refuses and at what ends any command; both hands then stop where they are and a hold stays.
+                        Omit mapping or use "return" on take. On take only, returnPathRevision 2 bounds the retreat while poses arrive late. poseSampleRevision 2 limits each changed pose to one tick. Both default to 1.
+                        There is no new picture during playback. A gap or watchdog stops motion and power on that hand. Its samples are skipped until a fresh neutral take. The other hand continues.
+                        Other refusals, late playback, lease loss or cancellation stop both hands. Passive holds stay.
                         A file or a timeline that takes a hold answers when the jaws have stopped, 4 s at most.
                         "receipts" tells what became of the rows, equal ones together: "seq":[first,last]; a take that was "anchored" gives the pose it began at.
-cancel                  let go of everything held by hand now, also while a command runs; what waits behind it is not sent. A hold taken with G stays, and a tool
-                        on its way (Bring) goes on: stop that with act '{"events":[{"key":"escape"}]}'. Escape by itself is sent whatever the picture, also without --on.
+cancel                  release held keys and discard queued inputs. An interrupted Bring also receives Escape. A passive hold stays.
+                        To stop remaining travel, act '{"events":[{"key":"escape"}]}'. Escape alone is sent whatever the picture, also without --on.
 end                     finish the take.
 history [N]             your last N commands and results (default 20).
 
+On a scalp hook or stay suture, Space hooks or unhooks tissue at the tip. Moving the hand changes the pull. G parks the line on its arm or takes it back.
+“Line in hand” is the tissue force on the displayed line. If the reading disappears, recheck. A load alone does not tell you how much of the edge is mobile.
+An arm can be parked unloaded. Check load and tissue motion for purchase. A brain retractor can also be parked with G. Withdraw removes that support.
+To leave a parked tool in place, choose another tool from the tray for that hand. Forceps hold only in the hand, and the tray refuses a change until G has let go.
+A clip that was applied stays by itself.
+Depth is measured from the tip along the shaft to the drawn surface. The side of a tool can touch first. Read the location of a stop on the card.
+When a scalpel moves, its edge or flat can lead depending on roll. I inspects the visible cut. Arrows and drags draw across the shaft.
+Depth is manual. A sideways stroke can ride up a slope or lose contact on the far side. W/S change depth. With a scalpel you can hold W and an arrow
+together for an oblique cutting stroke, or S and an arrow to ease out. W during a pointer drag uses free motion. A fresh key or wheel
+input can interrupt a drag still trying to reach its endpoint. Watch contact in short increments. A visible line can be shallow or interrupted.
+Native Operate: hold alt (Option) for 1 mm/s keyboard translation on that hand, including W and an arrow together. Release it for 5 mm/s.
+To overlap keys, use {"down":"w"}, a timed arrow, then {"up":"w"}. Two successive timed keys move separately.
+A line can keep the same pull as the hand moves away. Check motion of the tissue as well as the line load.
+
 Keys: left right up down (tip across the picture), W S (in, out), Q E (roll), shift + arrows (tilt), space or enter (apply), tab (other hand),
-G (take or release a hold; a suction holds only while G is down), X (extract), F (bring to the pointer), L (let go of the tool), I (inspect the cut), M (Operate / Navigate), P (pivot), [ ] (tray), alt (steer free of the marked line), escape (stop both hands).
+G (take or release a hold; a suction holds only while G is down), X (extract), F (bring to the pointer), L (let go of the tool), I (inspect the cut), M (Operate / Navigate), P (pivot), [ ] (tray), alt (fine translation in native, free of the marked line otherwise), escape (stop both hands).
 Any command may carry "why":{"cue":"...","decision":"...","expect":"...","abort":"..."}: your own words, kept in the record.
 Keys are let go at the end of a command unless "keep":["space"] names them; a kept key is let go "keepMs" (3000, at most 10000) after it unless another command that acts names it in "keep" again. Looking does not renew it.
 Refused in a take: Reset, Pause, the World switch, Save, other tabs, display layers, the layout of the panes, the tissue-label display, anything outside the window.`;

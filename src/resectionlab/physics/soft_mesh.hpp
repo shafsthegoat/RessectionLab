@@ -295,6 +295,198 @@
         return points;
     }
 
+    // Whether a node of the element stands more than ``mm`` from the scan.
+    static bool displaced(const Region& R, std::int64_t gid, double mm) {
+        const auto range = by_gid(R.pieces, gid);
+        return std::any_of(range.first, range.second, [&](const Piece& piece) {
+            return std::any_of(std::begin(piece.nodes), std::end(piece.nodes), [&](auto n) {
+                const double* u = &R.u[3 * static_cast<std::size_t>(n)];
+                return norm(Vec3{u[0], u[1], u[2]}) > mm;
+            });
+        });
+    }
+
+    // The thin joints left by cuts in and round one element (its samples and four more on every side). The two sides of a cut are
+    // what is left one or two samples back from all that cuts have cleared; each keeps the samples nearest to it, and the faces
+    // where two of them meet are the neck. A side that ends within the box is a crumb and bears nothing. One bit a sample: a row
+    // runs along the third axis.
+    std::vector<Region::SlantNeck> slant_necks(const Region& R, const MaterialGrid& grid, std::int64_t gid) const {
+        constexpr int AROUND = 4;
+        const int W = R.m + 2 * AROUND;
+        using Rows = std::vector<std::uint32_t>;
+        const auto e = eijk(R, gid);
+        const auto& sh = scene->shape();
+        const std::int64_t origin[3] = {e[0] * R.s - 1, e[1] * R.s - 1, e[2] * R.s - 1};
+        const auto cell_at = [&](int i, int j, int k) -> std::int64_t {
+            const std::int64_t c[3] = {origin[0] + i, origin[1] + j, origin[2] + k};
+            for (int a = 0; a < 3; ++a) if (c[a] < 0 || c[a] >= sh[a]) return -1;
+            const auto cell = cell_of(c[0], c[1], c[2]);
+            return R.slot[scene->labels()[static_cast<std::size_t>(cell)]] >= 0 ? cell : -1;
+        };
+        Rows left(static_cast<std::size_t>(W * W), 0), cleared = left;
+        bool any = false;
+        for (int i = 0; i < W / 4; ++i) for (int j = 0; j < W / 4; ++j) for (int k = 0; k < W / 4; ++k) {
+            const auto cell = cell_at(i, j, k);
+            if (cell < 0) continue;
+            const auto rest = grid.rest_mask(cell), now = grid.owner(cell) ? 0 : grid.mask(cell);
+            any = any || now != rest;
+            for (int a = 0; a < 4; ++a) for (int b = 0; b < 4; ++b) {
+                const auto row = static_cast<std::size_t>((4 * i + a) * W + 4 * j + b);
+                left[row] |= static_cast<std::uint32_t>(now >> (16 * a + 4 * b) & 15u) << (4 * k);
+                cleared[row] |= static_cast<std::uint32_t>((rest & ~now) >> (16 * a + 4 * b) & 15u) << (4 * k);
+            }
+        }
+        std::vector<Region::SlantNeck> out;
+        if (!any) return out;
+        const auto grown = [&](const Rows& x) {
+            Rows y(x.size());
+            for (int i = 0; i < W; ++i) for (int j = 0; j < W; ++j) {
+                const auto n = static_cast<std::size_t>(i * W + j), w = static_cast<std::size_t>(W);
+                y[n] = x[n] | x[n] << 1 | x[n] >> 1 | (i ? x[n - w] : 0u) | (i + 1 < W ? x[n + w] : 0u) | (j ? x[n - 1] : 0u) |
+                       (j + 1 < W ? x[n + 1] : 0u);
+            }
+            return y;
+        };
+        Rows core = left, gone = cleared;
+        for (int back = 0; back < 2 && out.empty(); ++back) {
+            gone = grown(gone);
+            for (std::size_t n = 0; n < core.size(); ++n) core[n] &= ~gone[n];
+            std::vector<Rows> sides;
+            Rows open = core;
+            for (std::size_t n = 0; n < open.size(); ++n) while (open[n]) {
+                Rows side(open.size(), 0);
+                side[n] = open[n] & (~open[n] + 1u);
+                for (bool more = true; more;) {
+                    auto next = grown(side);
+                    more = false;
+                    for (std::size_t r = 0; r < next.size(); ++r) {
+                        next[r] &= core[r];
+                        more = more || next[r] != side[r];
+                    }
+                    side = std::move(next);
+                }
+                for (std::size_t r = 0; r < open.size(); ++r) open[r] &= ~side[r];
+                bool leaves = false;
+                for (int i = 0; i < W && !leaves; ++i) for (int j = 0; j < W; ++j) {
+                    const auto row = side[static_cast<std::size_t>(i * W + j)];
+                    leaves = leaves || (row && (i == 0 || j == 0 || i == W - 1 || j == W - 1)) || (row & (1u | 1u << (W - 1)));
+                }
+                if (leaves) sides.push_back(std::move(side));
+            }
+            if (sides.size() < 2) continue;
+            Rows taken(core.size(), 0);
+            for (const auto& side : sides) for (std::size_t r = 0; r < taken.size(); ++r) taken[r] |= side[r];
+            for (bool more = true; more;) {
+                more = false;
+                std::vector<Rows> next;
+                for (const auto& side : sides) next.push_back(grown(side));
+                for (std::size_t q = 0; q < sides.size(); ++q) for (std::size_t r = 0; r < taken.size(); ++r) {
+                    const auto fresh = next[q][r] & left[r] & ~taken[r];
+                    sides[q][r] |= fresh;
+                    taken[r] |= fresh;
+                    more = more || fresh;
+                }
+            }
+            for (std::size_t p = 0; p < sides.size(); ++p) for (std::size_t q = p + 1; q < sides.size(); ++q) {
+                const auto &A = sides[p], &B = sides[q];
+                Region::SlantNeck neck;
+                double n[3] = {};
+                bool here = false;
+                std::set<std::array<int, 3>> low, high;
+                const auto meet = [&](int i, int j, std::uint32_t bits, int axis, bool forward) {
+                    for (; bits; bits &= bits - 1) {
+                        int k = 0;
+                        while (!(bits >> k & 1u)) ++k;
+                        const std::array<int, 3> x{i, j, k};
+                        auto y = x;
+                        ++y[static_cast<std::size_t>(axis)];
+                        (forward ? low : high).insert(x);
+                        (forward ? high : low).insert(y);
+                        ++neck.faces;
+                        n[axis] += forward ? 1. : -1.;
+                        here = here || std::all_of(x.begin(), x.end(), [&](int v) { return v >= AROUND && v < AROUND + R.m; });
+                    }
+                };
+                for (int i = 0; i < W; ++i) for (int j = 0; j < W; ++j) {
+                    const auto r = static_cast<std::size_t>(i * W + j), w = static_cast<std::size_t>(W);
+                    meet(i, j, A[r] & B[r] >> 1, 2, true);
+                    meet(i, j, B[r] & A[r] >> 1, 2, false);
+                    if (j + 1 < W) { meet(i, j, A[r] & B[r + 1], 1, true); meet(i, j, B[r] & A[r + 1], 1, false); }
+                    if (i + 1 < W) { meet(i, j, A[r] & B[r + w], 0, true); meet(i, j, B[r] & A[r + w], 0, false); }
+                }
+                const Vec3 across = n[0] * R.normal[0] + n[1] * R.normal[1] + n[2] * R.normal[2];
+                const double size = norm(across);
+                if (!here || !(size > 0.)) continue;
+                neck.across = (1. / size) * across;
+                neck.section = R.m * R.m * (std::fabs(n[0]) + std::fabs(n[1]) + std::fabs(n[2])) / size;
+                std::set<std::int64_t> touched;
+                for (const auto* side : {&low, &high}) for (const auto& x : *side) {
+                    std::int64_t f[3];
+                    bool inside = true;
+                    for (int a = 0; a < 3; ++a) {
+                        f[a] = e[a] + (x[static_cast<std::size_t>(a)] < AROUND ? -1 : x[static_cast<std::size_t>(a)] >= AROUND + R.m ? 1 : 0);
+                        inside = inside && f[a] >= 0 && f[a] < R.E[a];
+                    }
+                    if (inside) touched.insert(gid_of(R, f[0], f[1], f[2]));
+                }
+                neck.elements.assign(touched.begin(), touched.end());
+                if (4 * neck.faces > neck.section * static_cast<double>(neck.elements.size())) continue;   // no thread
+                for (const auto& x : low.size() <= high.size() ? low : high)
+                    neck.samples.emplace_back(cell_at(x[0] / 4, x[1] / 4, x[2] / 4), 16 * (x[0] % 4) + 4 * (x[1] % 4) + x[2] % 4);
+                out.push_back(std::move(neck));
+            }
+        }
+        return out;
+    }
+
+    // HELD TISSUE (soft.hpp ``follow_held``): what a grip or a stay has drawn off its place, as far as it is joined to the
+    // hold, and HELD_RING elements beyond it, so that a layer comes away ahead of the pull and none of it is dropped. Beyond
+    // them the far-field springs stand for the layer. Drawn off is a hundredth of the greatest displacement, from 0.005 mm (a
+    // stiff strip under a small pull has to come free of those springs) to LOADED_BY_MM (counted from 0.03 mm, a scalp flap
+    // drew in the tissue 40 mm behind its hinge, 3,100 of 6,500 elements). An element once drawn off counts as such down to half
+    // of that: at a single threshold those at the edge left the solve, gave way for it and came back, every nine ticks.
+    static constexpr int HELD_RING = 2;
+    static std::int64_t element_at(const Region& R, const Scene& scene, Vec3 rest) {
+        const Vec3 v = scene.to_voxel(rest);
+        const std::int64_t e[3] = {static_cast<std::int64_t>(std::floor((v.x + .5) / R.s)), static_cast<std::int64_t>(std::floor((v.y + .5) / R.s)),
+                                   static_cast<std::int64_t>(std::floor((v.z + .5) / R.s))};
+        for (int a = 0; a < 3; ++a) if (e[a] < 0 || e[a] >= R.E[a]) return -1;
+        return gid_of(R, e[0], e[1], e[2]);
+    }
+    void include_held(Region& R) const {
+        const auto were = std::move(R.drawn);
+        R.drawn.clear();
+        if (!followHeld || R.holds.empty()) return;
+        R.heldOut = true;
+        std::map<std::int64_t, int> beyond;   // element -> steps past displaced tissue
+        std::vector<std::int64_t> queue;
+        const double drawn = std::clamp(.01 * peak_displacement(R.u), .005, LOADED_BY_MM);
+        const auto visit = [&](std::int64_t gid, int steps) {
+            if (steps > HELD_RING || !labelled(R, gid)) return;
+            if (R.topoValid && displaced(R, gid, std::binary_search(were.begin(), were.end(), gid) ? .5 * drawn : drawn)) steps = 0;
+            const auto [it, fresh] = beyond.emplace(gid, steps);
+            if (!fresh && it->second <= steps) return;
+            it->second = steps;
+            queue.push_back(gid);
+        };
+        for (const auto& [id, hold] : R.holds) if (const auto gid = element_at(R, *scene, hold.rest); gid >= 0) visit(gid, HELD_RING);
+        while (!queue.empty()) {
+            const auto gid = queue.back();
+            queue.pop_back();
+            const int steps = beyond.at(gid);
+            const auto e = eijk(R, gid);
+            for (int a = 0; a < 3; ++a) for (int d : {-1, 1}) {
+                auto f = e;
+                f[a] += d;
+                if (f[a] >= 0 && f[a] < R.E[a]) visit(gid_of(R, f[0], f[1], f[2]), steps + 1);
+            }
+        }
+        for (const auto& [gid, steps] : beyond) {
+            R.candidates.push_back(gid);
+            if (!steps) R.drawn.push_back(gid);
+        }
+    }
+
     static Leaving* leaving_entry(Region& R, std::int64_t gid) {
         const auto it = std::lower_bound(R.leaving.begin(), R.leaving.end(), gid, [](const Leaving& a, std::int64_t b) { return a.gid < b; });
         return it != R.leaving.end() && it->gid == gid ? &*it : nullptr;
@@ -485,6 +677,7 @@
             ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
             ids.erase(std::remove_if(ids.begin(), ids.end(), empty), ids.end());
         };
+        include_held(R);
         compact();
         if (ids == old && ids.size() <= static_cast<std::size_t>(maxElements)) return;
         // Hysteresis: keep old elements within one more edge of the shafts or support box.
@@ -503,15 +696,7 @@
         // Failure 7: an element that leaves the cover displaced stays until ``age_leaving`` and the step have led it back.
         // Elements that are back leave together, about once a second. Dropped at once they went to rest in one tick. Near
         // a tool that presses or holds, displaced tissue stays as it is: dropping it changed the load the tool feels.
-        const auto displaced = [&](std::int64_t gid, double mm) {
-            const auto range = by_gid(R.pieces, gid);
-            return std::any_of(range.first, range.second, [&](const Piece& piece) {
-                return std::any_of(std::begin(piece.nodes), std::end(piece.nodes), [&](auto n) {
-                    const double* u = &R.u[3 * static_cast<std::size_t>(n)];
-                    return norm(Vec3{u[0], u[1], u[2]}) > mm;
-                });
-            });
-        };
+        const auto displaced = [&](std::int64_t gid, double mm) { return Impl::displaced(R, gid, mm); };
         const auto points = load_points(R);
         const auto loaded = [&](std::int64_t gid) {
             const auto x = element_centre(R, gid);
@@ -521,6 +706,11 @@
         std::vector<Leaving> added;
         for (auto gid : trailing) {
             if (covered(gid)) {
+                ids.push_back(gid);
+                continue;
+            }
+            if (followHeld && !keepRecovering && R.topoValid && displaced(gid, R.holds.empty() ? RECOVERED_MM : LOADED_BY_MM)) {
+                R.heldOut = true;   // let go, it springs back in the solve and leaves once it is there
                 ids.push_back(gid);
                 continue;
             }
@@ -595,6 +785,18 @@
                 }
             }
         }
+        // Releasing supports leaves the canonical piece sequence intact when neither the
+        // grid nor the cover changed. Rebuild the same node terms and solver invalidations.
+        if (!R.peelCover.empty()) {
+            const bool same = R.syncedRevision == grid.revision() && R.peelCover == R.candidates &&
+                              R.coupleLabel.empty() && !R.restoredAt;
+            R.peelCover.clear();
+            if (same) {
+                R.fullCheck = false;
+                derive(R, grid, true);
+                return false;
+            }
+        }
         // Reference path, initial declaration, changed box or density, restore or journal overflow.
         const double scan = traceContacts ? now_ms() : 0.;
         const auto restoredAt = std::exchange(R.restoredAt, std::nullopt);
@@ -640,6 +842,46 @@
     }
 
     std::int64_t maxElements = 8000;
+    bool followHeld = false;
+    // A held layer (failure revision 10: any elastic one) rests once its tissue as a whole stands still: the root mean square travel by mass is below HELD_STILL_MM in
+    // this tick and over the last three. A chip of a few samples in a crease of a flap goes on changing the corner of the bed it
+    // bears on for ever, and kept two thousand elements awake.
+    static bool held_still(const Region& R) {
+        const auto rms = [&](const std::vector<double>& a, const std::vector<double>& b) {
+            double sum = 0., mass = 0.;
+            for (std::size_t i = 0; i < a.size(); ++i) {
+                sum += R.nodeMassKg[i / 3] * (a[i] - b[i]) * (a[i] - b[i]);
+                mass += R.nodeMassKg[i / 3] / 3.;
+            }
+            return mass > 0. ? std::sqrt(sum / mass) : 0.;
+        };
+        const auto& h = R.history;
+        return h.size() >= 4 && h[3].size() == h[0].size() && h[1].size() == h[0].size() && R.nodeMassKg.size() * 3 == h[0].size() &&
+               rms(h[0], h[1]) <= HELD_STILL_MM && rms(h[0], h[3]) <= HELD_STILL_MM;
+    }
+    // An elastic layer that a hold keeps off its place.
+    bool held_layer(const Region& R) const { return followHeld && !R.holds.empty() && R.ratios.empty() && !R.in->ogden(); }
+    // Which rows a layer bears on retained material with. By default the nearest retained sub-sample gives a row its
+    // normal, so a point that slides a fraction of a sub-sample turns its own support. A held layer bears on the
+    // separating face of its partner instead, and keeps the partner while the two are equally near (the rows of sheet
+    // revision 2, without that revision's bending modes).
+    bool faces(const Region& R) const { return R.sheet || held_layer(R); }
+    static void write_faces(Writer& w, const Region& R) {
+        w.u64(R.pairs.size());
+        for (const auto& [sample,face] : R.pairs) {
+            w.i64(sample); w.i64(face.target); w.u32(face.side); w.boolean(face.active);
+        }
+    }
+    void read_faces(Reader& r, Region& R) const {
+        const auto end = std::int64_t(scene->labels().size())*GRID_SAMPLES;
+        for (auto n = r.count(21); n; --n) {
+            const auto sample = r.i64();
+            Region::Face face{r.i64(),r.u32(),r.boolean()};
+            if (sample < 0 || sample >= end || face.target < 0 || face.target >= end ||
+                face.side >= 6 || !R.pairs.emplace(sample,face).second)
+                throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: sheet contact");
+        }
+    }
     bool anatomyRings = false, serialAnatomy = false, serialRegions = false;
     bool restoreScanOnly = false;
     bool fullRebuild = false, fullRounds = false, powerBounds = false, singleGramSchmidt = false, wakeRows = false, unrelaxedSettle = false;

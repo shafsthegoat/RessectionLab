@@ -94,6 +94,8 @@ struct Soft::Impl {
     };
     std::uint64_t tick = 0;
     double margin = 3.;
+    bool rescanPeel = false;
+    bool scalarNecks = false;
     bool immediate = false;
     int delayMs = 0;
 
@@ -158,6 +160,7 @@ struct Soft::Impl {
         bool settleDue = true;               // settle under the body force when the region next becomes active
         bool atRest = false;                 // u is the settled equilibrium and nothing has acted since
         bool restKept = false;               // derived: this tick's cover change left a resting sheet at rest (failure 6)
+        std::vector<std::int64_t> drawn;     // elements that a hold has drawn off their place (``follow_held``, archived with it)
         // S5: the region rests under acting contact rows (``contacts``, with the solve's active flags): the rows it
         // came to rest with, unchanged since (``rowsReplaced`` false). Both archived (version 7).
         bool restHeld = false;
@@ -219,12 +222,28 @@ struct Soft::Impl {
         } coverKey;
         // S5 (derived): the cover's emptiness of elements (retained, unowned region material), valid for the grid at
         // ``emptyRevision``; edits invalidate the elements of their cells through the grid's journal.
+        // (derived) The elements that edits have reached, and the sample bits they had before any: what ``necks`` looks at.
+        std::map<std::int64_t, std::vector<std::uint64_t>> cutElements;
+        std::uint64_t cutRevision = ~std::uint64_t(0);
+        bool reindexCuts = false;  // a new cover needs the edited elements, even with unchanged masks
+        // (derived) What slanting cuts have left joined at each of them; an element without an entry is looked at when needed.
+        struct SlantNeck {
+            int faces = 0;                                        // sample faces that still join the two sides
+            double section = 0.;                                  // of one element across the neck, in sample faces
+            Vec3 across;                                          // unit normal of the neck
+            std::vector<std::int64_t> elements;                   // that it touches
+            std::vector<std::pair<std::int64_t, int>> samples;    // (cell, sub-sample) of the side with fewer at it
+        };
+        std::map<std::int64_t, std::vector<SlantNeck>> slantNecks;
         std::unordered_map<std::int64_t, bool> emptyCache;
+        std::shared_ptr<const std::vector<std::int32_t>> elsewhere;   // see build_elsewhere (soft_anatomy.hpp)
         std::uint64_t emptyRevision = 0;
         // S5 (derived, from the immutable labels): one bit per element of the lattice that holds a cell of the region's
         // labels. An element without one is empty for ever (edits only clear), so the cover never needs to test it.
         std::vector<std::uint64_t> labelBits;
         bool topoValid = false, fullCheck = true;
+        // Derived, one sync only. A peel releases bonds without changing any material masks.
+        std::vector<std::int64_t> peelCover;
         std::int64_t elements = 0;
         std::uint64_t syncedRevision = 0;
         std::optional<std::uint64_t> restoredAt;  // first scan must also see edits since restore
@@ -255,6 +274,9 @@ struct Soft::Impl {
         std::vector<std::array<std::uint32_t, 4>> pubPialRows;
         std::vector<std::int64_t> pubDefKeys;
         std::vector<std::array<double, 3>> pubDefRows;
+        std::vector<std::int64_t> pubNodeKeys, pubPieceKeys;
+        std::vector<std::array<std::uint32_t, 3>> pubNodeRows;
+        std::vector<std::array<std::uint32_t, 25>> pubPieceRows;
         RegionReport report;
         ContactTrace trace;
         std::int64_t added = 0, removed = 0, dropped = 0;
@@ -305,7 +327,7 @@ void check_soft_input(const SoftSceneInput& soft, const std::vector<std::uint16_
     if (soft.couplingRevision && (*soft.couplingRevision < 1 || *soft.couplingRevision > 3)) invalid("coupling revision");
     for (const auto k : {soft.couplingNormalNPerMm3, soft.couplingTangentialNPerMm3})
         if (k && (soft.couplingRevision.value_or(1) == 1 || !(*k > 0.) || !std::isfinite(*k))) invalid("coupling stiffness");
-    if (soft.failureRevision > 7) invalid("failure revision");
+    if (soft.failureRevision > 10) invalid("failure revision");
     const bool nonlinear = std::any_of(soft.regions.begin(), soft.regions.end(), [](const auto& g) { return g.ogden(); });
     if (soft.solverRevision >= 5 && !nonlinear)
         invalid("solver " + std::to_string(soft.solverRevision) + " requires an Ogden region");
@@ -349,7 +371,7 @@ void check_soft_input(const SoftSceneInput& soft, const std::vector<std::uint16_
             if (!std::isfinite(ratio) || ratio < 0. || !std::isfinite(tau) || tau <= 0.) invalid("region " + g.name + ": prony");
         if (g.cellsPerElement != 1 && g.cellsPerElement != 2 && g.cellsPerElement != 4)
             invalid("region " + g.name + ": cellsPerElement must be 1, 2 or 4");
-        for (double v : {g.robinCoefficient, g.slidingPenaltyRatio, g.tiedPenaltyRatio, g.contusionStrain, g.contusionDoseStrainSeconds, g.tensileTearStrain,
+        for (double v : {g.robinCoefficient, g.slidingPenaltyRatio, g.tiedPenaltyRatio, g.contusionStrain, g.contusionDoseStrainSeconds, g.tensileTearStrain, g.viscositySeconds,
                          g.immersionDensityKgPerM3})
             if (!std::isfinite(v) || v < 0.) invalid("region " + g.name + ": law constants");
     }
@@ -417,6 +439,10 @@ void write_soft_input(Writer& w, const SoftSceneInput& soft) {
             w.u32(bits);
         }
     }
+    for (const auto& g : soft.regions) if (g.viscositySeconds > 0.) {
+        w.str("viscositySeconds " + g.name);
+        w.f64(g.viscositySeconds);
+    }
     if (soft.contactRevision != 1) {
         w.str("contactRevision");
         w.u32(soft.contactRevision);
@@ -460,10 +486,13 @@ Soft::Soft(std::shared_ptr<const Scene> scene, const MaterialGrid* grid)
     if (const char* paths = std::getenv("RESECTIONLAB_REFERENCE_PATHS")) {
         std::string names = "," + std::string(paths) + ",";
         names.erase(std::remove(names.begin(), names.end(), ' '), names.end());
+        impl_->rescanPeel = names.find(",soft-rescan-peel,") != std::string::npos;
+        impl_->scalarNecks = names.find(",soft-scalar-neck-faces,") != std::string::npos;
         impl_->immediate = names.find(",soft-immediate-region,") != std::string::npos;
         impl_->powerBounds = names.find(",soft-power-bounds,") != std::string::npos;
         impl_->fullRounds = names.find(",soft-contact-rounds,") != std::string::npos;
         impl_->anatomyRings = names.find(",soft-anatomy-rings,") != std::string::npos;
+        impl_->rebuildNecks = names.find(",soft-rebuild-necks,") != std::string::npos;
         impl_->serialAnatomy = names.find(",soft-serial-anatomy,") != std::string::npos;
         impl_->serialRegions = names.find(",soft-serial-regions,") != std::string::npos;
         impl_->restoreScanOnly = names.find(",soft-restore-scan-only,") != std::string::npos;
@@ -492,13 +521,13 @@ Soft::Soft(std::shared_ptr<const Scene> scene, const MaterialGrid* grid)
     }
     params_.solverRevision = input->solverRevision;
     params_.contactRevision = input->contactRevision;
-    // A new world's failure policy: the scene's declaration, then RESECTIONLAB_NATIVE_FAILURE (1 to 7). Revision 1
+    // A new world's failure policy: the scene's declaration, then RESECTIONLAB_NATIVE_FAILURE (1 to 10). Revision 1
     // writes the model archive unwrapped, so its archives load as revision 1 like those of earlier worlds.
     if (input->failureRevision) params_.failureRevision = input->failureRevision;
     if (const char* policy = std::getenv("RESECTIONLAB_NATIVE_FAILURE"); policy && *policy) {
         const std::string value(policy);
-        if (value != "1" && value != "2" && value != "3" && value != "4" && value != "5" && value != "6" && value != "7") invalid("failure revision");
-        params_.failureRevision = static_cast<std::uint32_t>(value[0] - '0');
+        if (value != "10" && (value.size() != 1 || value[0] < '1' || value[0] > '9')) invalid("failure revision");
+        params_.failureRevision = static_cast<std::uint32_t>(std::stoul(value));
     }
     if (const char* delay = std::getenv("RESECTIONLAB_SOFT_PREPARE_DELAY_MS"))
         impl_->delayMs = std::clamp(std::atoi(delay), 0, 10000);
@@ -629,7 +658,7 @@ void Soft::set_parameters(const SoftParameters& p) {
     if (!(p.tolerance > 0.) || !std::isfinite(p.tolerance)) invalid("tolerance");
     if (p.maxIterations < 1 || p.contactRounds < 1 || p.maxElements < 1) invalid("iteration limits");
     if (p.workers < 1 || p.workers > 64) invalid("workers (1 to 64)");
-    if ((p.failureRevision < 2 || p.failureRevision > 7) &&
+    if ((p.failureRevision < 2 || p.failureRevision > 10) &&
         (p.failureRevision != 1 || params_.failureRevision != 1))
         invalid("failure revision");
     if (p.sheetRevision != 1 && p.sheetRevision != 2) invalid("sheet revision");
@@ -646,6 +675,9 @@ void Soft::set_parameters(const SoftParameters& p) {
     if (!(p.couplingNormalNPerMm3 > 0.) || !(p.couplingTangentialNPerMm3 > 0.) || !std::isfinite(p.couplingNormalNPerMm3) ||
         !std::isfinite(p.couplingTangentialNPerMm3))
         invalid("coupling stiffness");
+    // A change of layer or coupling labels invalidates the cached face tests.
+    if (p.lawRevision != params_.lawRevision || p.couplingRevision != params_.couplingRevision)
+        for (auto& R : impl_->regions) R.peelCover.clear();
     if (params_.sheetRevision != p.sheetRevision)
         for (auto& R : impl_->regions) Impl::sheet_reference(R,p.sheetRevision);
     if (p.couplingRevision != params_.couplingRevision ||
@@ -659,6 +691,10 @@ void Soft::set_parameters(const SoftParameters& p) {
     // A rest state is a fixed point of either solver revision: changing only the solver keeps it.
     if (p.lawRevision != params_.lawRevision || p.contactRevision != params_.contactRevision)
         for (auto& R : impl_->regions) R.atRest = R.restHeld = R.restAdopt = false;
+    // A resting scalp can have different supports under the new contact geometry.
+    if ((p.failureRevision >= 9) != (params_.failureRevision >= 9))
+        for (auto& R : impl_->regions)
+            if (R.in->name == "scalp") R.atRest = R.restHeld = R.restAdopt = false;
     if (params_.maxElements != p.maxElements)
         for (auto& R : impl_->regions) R.pending = {};
     if (p.failureRevision < 7)
@@ -788,7 +824,10 @@ bool Soft::follow(const MaterialGrid& grid, Vec3 centre, Vec3 half, const std::v
         // Placement or exchange can jump arbitrarily far and has no previous moving cover.
         if (placed || swept) R.pending = {};
         const bool initial = !R.automatic || placed;
-        if (!initial && R.elements <= params_.maxElements && impl_->sync_region(R, grid)) R.pendingTopologyChange = true;
+        // A reopened world has its displacements but no pieces yet, and the cover asks them which tissue is held aside: a tool
+        // exchanged in the first tick let a held flap go.
+        const bool reopened = R.automatic && impl_->followHeld && !R.topoValid && !R.candidates.empty();
+        if ((!initial || reopened) && R.elements <= params_.maxElements && impl_->sync_region(R, grid)) R.pendingTopologyChange = true;
         if (!R.pending.due) {
             const auto oldCentre = R.centre, oldHalf = R.half;
             R.declared = R.automatic = true;
@@ -847,8 +886,8 @@ bool Soft::follow(const MaterialGrid& grid, Vec3 centre, Vec3 half, const std::v
                 }
             } else if (norm(centre - oldCentre) > 0. && R.topoValid) {
                 for (std::size_t n = 0; n < R.nodeLattice.size(); ++n) impl_->sum_support(R, n);
-                // The far-field springs changed: a new equilibrium, except for a sheet that sits still.
-                R.atRest = R.atRest && params_.failureRevision >= 6 && Impl::still_sheet(R);
+                // The far-field springs changed: a new equilibrium, except for a sheet that sits still or is held.
+                R.atRest = R.atRest && ((params_.failureRevision >= 6 && Impl::still_sheet(R)) || impl_->held_layer(R));
             }
         }
         if (impl_->sync_region(R, grid)) R.pendingTopologyChange = true;
@@ -1039,8 +1078,13 @@ void Soft::after_hands(World& world, double dt) {
     const auto weighs = [&](const Impl::Region& R) {
         return weight && std::any_of(R.nodeWeightKg.begin(), R.nodeWeightKg.end(), [](double w) { return w != 0.; });
     };
+    // A spring or load that is set or removed wakes its region. Where held tissue is followed, one that is left as it is
+    // lets the region rest under it.
+    const auto unforced = [&](const Impl::Region& R) {
+        return ((R.loads.empty() && R.holds.empty()) || impl_->followHeld) && R.dirichlet.empty();
+    };
     const auto undisturbed = [&](const Impl::Region& R) {
-        return R.loads.empty() && R.holds.empty() && R.dirichlet.empty() &&
+        return unforced(R) &&
                (R.atRest && R.restHeld ? !R.rowsReplaced : impl_->rows_quiet(R));
     };
     const auto stays = [](const Impl::Region& R, std::pair<bool, bool> f) { return R.atRest && Impl::all_left(R) && (f.second || !f.first || R.restKept); };
@@ -1097,7 +1141,7 @@ void Soft::after_hands(World& world, double dt) {
         });
         // S5: a region resting under acting rows stays at rest while exactly those rows come back (a still tool on a
         // resting field): the step from the rest state under the same constraints returns it, as under its weight.
-        const bool unloaded = R.loads.empty() && R.holds.empty() && R.dirichlet.empty();
+        const bool unloaded = unforced(R);
         // S16: the partner's field at the coupled corners against the field the last solve used. A resting region
         // wakes when the partner moved there by more than the rest travel (REST_MM) or the coupled set changed.
         std::vector<Vec3> seen;
@@ -1180,16 +1224,21 @@ void Soft::after_hands(World& world, double dt) {
                 // linearisations, a period-two cycle of the field) is rest as well: the step returned, within 1e-9 mm,
                 // to the solution of two ticks before (both kept in the state's history) and moved under FLICKER_MM.
                 bool cycle = false;
-                if (!impl_->wakeRows && travel <= Impl::FLICKER_MM && R.history.size() >= 3 && R.history[0].size() == R.history[2].size()) {
+                // Failure revision 10: elastic tissue that nothing holds any more rests as held tissue does. A flap let go lay still on its
+                // bed but for eight nodes, .01 mm there and back every tick or round a loop of twelve, and those kept two and a half
+                // thousand elements in the solve for ever.
+                const bool held = impl_->held_layer(R);
+                const bool elastic = held || (params_.failureRevision >= 10 && R.ratios.empty() && !R.in->ogden());
+                if (!impl_->wakeRows && travel <= (elastic ? Impl::HELD_FLICKER_MM : Impl::FLICKER_MM) && R.history.size() >= 3 && R.history[0].size() == R.history[2].size()) {
                     double back = 0.;
                     for (std::size_t i = 0; i < R.history[0].size(); ++i)
                         back = std::max(back, std::fabs(R.history[0][i] - R.history[2][i]));
-                    cycle = back <= 1e-9;
+                    cycle = back <= (elastic ? Impl::REST_MM : 1e-9);
                 }
                 // Failure revision 6: a sheet has no creep to follow, so what is left below FLICKER_MM is contact flicker.
                 const bool flicker = params_.failureRevision >= 6 && R.ratios.empty() && R.mobile.empty() &&
                                      travel <= Impl::FLICKER_MM;
-                if (travel <= Impl::REST_MM || cycle || flicker) {
+                if (travel <= Impl::REST_MM || cycle || flicker || (elastic && params_.failureRevision >= 8 && impl_->held_still(R))) {
                     for (auto& v : R.v) v = 0.;
                     R.atRest = true;
                     R.restHeld = impl_->rowsAct &&

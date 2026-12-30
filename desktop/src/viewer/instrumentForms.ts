@@ -244,7 +244,10 @@ const plain:Partial<Record<string,(part:SolidPart,instrument:string)=>Piece>>={
 const jawOfChuck=({x,y}:Ray)=>Math.cos(3*Math.atan2(y,x))>.88;
 const arm=(part:SolidPart,ink:Ink)=>carve(part,{around:24,shape:flats(part.radius-Math.min(.17,.4*part.radius)),ink});
 function blade(part:SolidPart,point:boolean){
-  const r=part.radius,keep=r-CUT,edge=Math.asin(keep/r);
+  // Native blade revisions 2 and 3 already specify the 0.38 mm blank.
+  // Carve the wider catalogue covers down to that stock at most. Removing
+  // a fixed 0.23 mm per side from a 0.19 mm radius collapses both faces.
+  const r=part.radius,keep=Math.min(r,Math.max(.19,r-CUT)),edge=Math.asin(keep/r);
   const bevel=(side:number)=>clip(-Math.sin(edge),side*Math.cos(edge),0,keep);
   return carve(part,{around:32,rows:even(4),cap:8,shape:both(flats(keep),bevel(1),bevel(-1),...(point?[clip(1,0,1,keep)]:[])),
     ink:ray=>ray.x<-.1?bright:satin});

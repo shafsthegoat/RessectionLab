@@ -198,6 +198,161 @@ pull the new lip above its remaining hinge. The test checks the
 opposite lip, the retained root and the released bed after unloading.
 The springs have no forceps slip limit.
 
+**Supported cuts with blade revision 3.** Set `RESECTIONLAB_NATIVE_BLADE=3`
+when creating a scene to record `bladeRevision=3` on instruments with a
+blade heel or point. This uses revision 2’s 0.19 mm radius, 4 N/mm hand
+spring and 20 N cap. Absent and revision 2 declarations retain their
+previous laws. The [edge solver](../../src/resectionlab/physics/cutting.cpp)
+limits the drive, checks tissue at the edge when the forward probe sees
+air or support, and keeps the tool on its advancing cut while it spends
+fracture work. It charges the fraction of the blade width covered by
+each outer sample column. Pressing a sharp edge alone no longer splits
+a whole element by indentation. Independent tensile failure still acts.
+The fracture cost has no explicit dependence on prestress. The opening
+remains quantised by the sample pitch.
+
+`RESECTIONLAB_NATIVE_EDGE_BALANCE=2` (`edgeBalanceRevision` 2) finds the balance of the hand against all points of the edge
+directly. Revision 1 approaches it in up to 400 sweeps, and on bone what is left over lets a held blade creep, 64 steps a tick,
+about 14 ms. The strokes of one recorded session, computed natively with each: 27 and 43 ms a tick at p50 and p95 with 1, 19 and
+32 with 2 (indicative). Both sever the whole of a straight 24 mm line in one pass. Check:
+`tests/test_physics_bone_surface.py -k balance`.
+
+`RESECTIONLAB_NATIVE_BLADE_HOLD=2` holds a blade of revision 2 or 3 with 56 N/mm instead of 4 N/mm (`FIRM_BLADE_HOLD` in
+[`physics_world.py`](../../src/resectionlab/physics_world.py), ASSUMED, not a measured grip). It changes that one number; the 20 N cap stays. With
+4 N/mm the hand led the blade by 2 to 3.3 mm at 9 to 14 N in the strokes of one recorded session, so a stroke began 0.1 to 0.25 s late and
+the stretched grip drew the blade on 0.6 to 1.4 mm in the second after the key was let go, cutting. The first 100 s of the
+same keys with 56 N/mm: at most .35 mm of lead, .02 to .16 mm of run-on, no more time a tick (indicative). Dropping the
+hand's lead when it stops was tried instead: the stretched tissue then threw the blade back by up to 0.9 mm. Every other
+instrument keeps the 2 N/mm assumed for all of them, half a millimetre behind the hand for each newton; that number has not been tried again for
+them. Check: `tests/test_physics_bone_surface.py -k firm`.
+
+A stroke asked for square to the last one began late under either hold: the blade stood 81 degrees across it, moved only
+in its own plane and turned at 60 degrees/s. Stroke law 3 (`RESECTIONLAB_NATIVE_BLADE_STROKE=3`,
+[stream contract](../episode-stream-contract.md)) rolls it to the line first when it is more than 20 degrees off, at 240 degrees/s, both ASSUMED. The same recorded stroke covers 0.25 mm after 8 ticks instead of 17, and 1.9 mm in its 0.6 s instead of 0.5. Check: `-k across`.
+
+Stroke laws 1 to 3 take the depth of a cut out of the hand. They lean on the blade with 4 N or more, again every tick. Pressed 1.1 mm into the
+patient's intact scalp and then drawn sideways only, at 3 mm/s, the blade was on bone at 5.4 mm after 1.5 s; at 1 mm/s it got there within 1.3 mm of
+line. Stroke law 4 (`RESECTIONLAB_NATIVE_BLADE_STROKE=4`, opt-in) leaves the depth to the hand: the same draw stays at 1.12 mm for 18 mm, in skin
+alone. A draw is straight, so on a curved head it runs shallower as the skin falls away. To reach bone the hand presses until it feels it, or presses while
+it draws. Session 13's own commands under law 4, with each first press held until bone, cut the same line with the same kerf (0.50 mm in skin and
+0.44 mm below, median) and reach bone at 90 % of the places law 3 reached; the rest is the end of the long line, where the skull falls away. With the recorded presses,
+let go halfway down, most of the line stays shallow. A session that declares no stroke law gets none: the page then steers the scalpel like any other tool. Check: `-k "membrane or shallow or pushes or pressed_onto or slides_off or any_stiff"`.
+
+How evenly a long line reaches bone depends on where the view stands, since the blade hangs along it. The 46 mm line of session 13, one press until the hand is stopped and
+then the arrow alone: to bone along all 46 mm in 12 s with the view square to the middle of the line, along 30 mm with the view square to its beginning.
+From there the arrow with W held reaches bone along 45 mm in 17 s, and a new press every 5 mm along 40.
+
+Run `.venv/bin/python -m pytest tests/test_physics_cutting.py -k 'blade_3 or fresh_cut' -q`
+with the native extension built. The original strip and a thin blade
+on the revised support each use nine positions per tissue. The checks
+also cover the withdrawal and peel, insufficient depth or force, blunt
+contact, high fracture cost, and a stationary loaded edge. In this ideal
+fixture a 4 mm engaged edge at 0.1 N/mm needs 0.4 N. The scene’s scalp
+and dura costs differ. These tests establish neither clinical force
+thresholds nor performance with ordinary controls.
+
+**Elastic stays, research option.** Neither the scalp flap nor the dural flap of the planned routes stays open by its
+own weight (0.16 N and 0.001 N against the newtons it takes to bend them). `RESECTIONLAB_NATIVE_STAY=1` at scene creation
+puts two retaining instruments in the tray, *Scalp hook on an elastic* and *Stay suture*. They share one
+[law](../../src/resectionlab/physics/stay.hpp) and differ in numbers
+([`STAY_DEVICES`](../../src/resectionlab/physics_world.py)): an elastic line from a bite in tissue to the instrument,
+with no knowledge of which tissue it holds. Space hooks the tissue at the tip, and the line then draws it after the hand.
+G leaves the instrument on the self-retaining arm with its line drawn, and the hand is free for another tool. Choosing
+the instrument again in that hand returns to it, G takes it off its arm, and Space unhooks: the tissue springs back by
+itself. The arm holds up to its own limit (5 N, ASSUMED). Above it the arm slips, and the flap settles back with it, until
+the line pulls 5 % less than that limit. The line ends when it breaks, when the bite bears more than its tissue holds, when
+that tissue is cut away, or when a sharp edge crosses it. No tissue is removed. How strongly human scalp and dura hold a hook or a stitch is ASSUMED. The hook has no body, and the line is
+straight, meets no tool except a sharp edge, and is refused on the arm when bone is in its way. A hook goes within about
+5 mm of the edge: 9 mm in, the bond to the bone around it carries the whole pull and the flap does not lift. In such a
+scene the soft solve also covers whatever a grip or a stay has drawn off its place, wherever the tools are. Tissue that a
+stay holds still is meant to cost no solve until a tool touches it.
+
+`RESECTIONLAB_NATIVE_STAY=2` changes how a bite gathers its tissue (`stayBiteRevision` 2). Under 1 it is whatever lies inside a
+ball around the tip. The skin of a scan is rough by about a millimetre, and the same hook held 8 to 20 N at places 4 mm
+apart. Under 2 the bite takes the same amount of tissue from what lies nearest the tip, up to 1.5 times the radius away, and
+held 20 N at every place tried. Where that much tissue is not there, it still holds less.
+
+`RESECTIONLAB_NATIVE_STAY=3` keeps 2 and adds a continuous transfer (`stayTransferRevision` 2). Before, a hand that took a hook off its
+arm paid the line out to its own 12 N, and a hand that released it from afar took the line's end along: on a flap of the intact head
+held at 4.09 N the line then went to a hand 43 mm away and the scalp moved at a mean of 55 mm/s with no steering. With it the hand
+first bears what the arm bore; the pull changes only as the hand moves, up to 12 N, from where the line is paid out; a hook that
+carries a line is refused from afar (`ON_ITS_ARM`) and is taken where it stands. On that flap, arm to hand (4 s still) to arm again
+moved no node and left 4.09 N; taken at the post without it the pull went to 4.04 N and nodes moved up to 1.7 mm.
+`test_a_line_goes_from_its_arm_to_the_hand_and_back_with_its_pull` holds both.
+
+*State of 2026-12-28: development.* A U flap of 24 mm cut natively in the patient's intact scalp and hooked at 12 N comes to rest
+under failure revision 8, which scalp law 2 declares (each wall of a corner of the bone bears its own load). The app, the lift's
+cost (over 25 ms a tick), two hooks and a dural flap are NOT QUALIFIED.
+[Native checks](../../tests/test_physics_grasp.py): `-k "stay or strip or bite or arm_gives or line_peels or tissue_is_found or tool_nearby"`.
+
+Set `RESECTIONLAB_NATIVE_FAILURE=10` for a flap that is let go. In a session on the intact scalp a released flap lay still on its
+bed but for eight nodes in the hinge, .011 mm there and back every tick, and those kept 2,470 elements in the solve at 19 to
+28 ms a tick to the end. Under revision 10 elastic tissue that nothing holds rests by the criteria revision 8 gives a held flap;
+the same session then rests within 2 s of the release at about 1 ms a tick. Revision 10 includes 9. The default is unchanged.
+[Native check](../../tests/test_physics_grasp.py): `-k let_go_on_a_rough`.
+
+Set `RESECTIONLAB_NATIVE_FAILURE=9` on a new world to keep revision 8's supporting faces under the unloaded
+elastic scalp after a tool leaves. The state records `failureRevision`. A point sliding between two adjacent samples
+on a flat bed can otherwise alternate between two radial contact normals after a cut. A common face removes
+that switch. A rigid corner can carry distinct reactions on different axes. The rule excludes a region with a
+moving partner or mobile fragments. It retains the original rest criteria and makes no guarantee at a curved
+edge. The default is unchanged. [Native checks](../../tests/test_physics_gravity.py) run with
+`-k "unheld_scalp or held_corner"`. To compare the declared laws on a copy of a recording, run
+[`native_tick_trace.py`](../../scripts/native_tick_trace.py) with `--replay --law-override atomic-8` and
+`--replay --law-override atomic-9`. Each override keeps a separate expectation. Revision 9 is experimental.
+
+`RESECTIONLAB_NATIVE_SCALP_LAW=2` gives the scalp the initial modulus of measured human scalp, 4.4 MPa, in place of
+22.5 MPa, the steep end of the same tension curve. A flap is bent, not stretched, so it works at the soft start of that
+curve. Scenes without either option keep their bytes.
+
+The same law declares `tipOverloads` on every layer of the scalp: an elevator or dissector pressed on whole skin bruises it
+(recorded as an overload) and opens none; it parts layers only at their interfaces. Before, 7 to 10 N of the periosteal elevator
+on skin beside a wound tore 722 samples of skin (11 mm³) in 3 s; now 47, threads at the lip that a cut had left.
+Check: `tests/test_physics_cutting.py -k dissecting`.
+
+**Contact under traction.** Set `RESECTIONLAB_NATIVE_INDENTATION=2` before scene creation to record
+`indentationRevision` 2 on the soft labels that declare blunt injury. Under the local indentation law, only a
+contact row bearing positive force selects an element and classifies the pressing tool when forces and rows match.
+Otherwise the prior conservative contact test applies. A tool within the solver's clearance band can have many rows
+and exert zero force. The previous test could count existing strain in a retracted lip as a new indentation as
+the second tool approached. Independent tensile failure, contact resistance and pressure thresholds are unchanged.
+The default and recordings without the declaration retain the earlier rule.
+Run `tests/test_physics_cutting.py -k "indentation or blunt_pressure or dissecting"` for offset, distant, loaded
+and legacy controls.
+
+`RESECTIONLAB_NATIVE_SCALP_LAW=3` is revision 2 with three things more, for a flap larger than a strip.
+
+- *Stiffness by layer.* Under 2 the whole thickness bends as one plate of skin. The skin keeps 4.4 MPa, which was measured on
+  whole human scalp. The layer under it gets 0.56 MPa: half a millimetre of galea in four, the rest fat. Fat is a few kPa
+  ([Alkhouli 2013](https://doi.org/10.1152/ajpendo.00111.2013), human, read as an abstract only) and adds nothing; the galea is ASSUMED as stiff as skin,
+  range 0.28 to 1.1 MPa. The loose areolar layer gets 0.25 MPa, ASSUMED, range 0.23 to 0.5: loose tissue is far softer
+  ([Iatridis 2003](https://doi.org/10.1080/03008200390244069), rat, read as an abstract only), but a softer layer would pass the tear strain before the bond under it has
+  borne its declared peel energy. Layers are recognised by the names the start gives them.
+- *Necks at any slant* (`necksTear` 2). The threads a cut leaves part when pulled, also where the cut runs at a slant to the
+  lattice, which revision 2 left joined for ever. A neck of more than a quarter of the section is no thread.
+- *Viscosity* (`viscositySeconds`, 0.1 s, ASSUMED, range 0.03 to 0.3): a flap that is let go comes back in a few tenths of a
+  second. Before, all its spring went into one tick, which tore tissue and took up to 2.7 s to compute.
+
+Natively, on a U cut of 48 mm, one hook at 12 N and about 5 mm inside the free edge turns the flap back 26 to 29 mm from any of
+four places 9 mm or more to either side of the middle, and it stays with both hands free. In the middle it stops at 4 mm of lift
+and needs 14 N: there the front of the peel has bonded tissue on every side, and nearer a limb it soon runs into the cut. What
+that place needs hangs on the peel energy of the areolar layer (0.03 N/mm, ASSUMED, range 0.01 to 0.1): at 0.02 it turns back
+at 12 N too. The mesh is not the reason. Its 2 mm elements bend 1.2 to 1.7 times too stiffly, but 1 mm elements stop there as well
+(4.7 mm of lift). Lifting costs well over 25 ms a tick, so it is NOT real time yet.
+Checks: `tests/test_physics_cutting.py -k "thread or quarter"`, `tests/test_physics_soft.py -k viscosity_comes`,
+`tests/test_physics_gravity.py -k scalp_law`.
+
+`RESECTIONLAB_NATIVE_SCRAPE=2` lets a blunt elevator bare the bone. Where the start names the pericranium, an edge pressed on it
+with 2 N or more and moved along the bone strips it, over the edge's width and down to the bone, once the pull reaches 0.3 N per mm of
+front. Both numbers are ASSUMED: no peel test of human calvarial periosteum was found. A lighter press glides, a still one
+strips nothing, and what the edge does not sweep stays. [Checks](../../tests/test_physics_bone_surface.py):
+`-k "elevator or scraping or pericranium or supported_scrape"`.
+
+`RESECTIONLAB_NATIVE_SCRAPE=3` records `scrapeRevision=3` on the covering material. A nearby bone edit
+invalidates the smooth contact height. The elevator can still resolve pressure and pull using the slope of
+the remaining bone. The cut stays discrete. The edge requires retained bone within the height limit and
+each stripped sample requires backing within the scraping depth. Pressure and work thresholds are unchanged.
+
 **What the opening shows about reach.** Nothing yet through the keys: no opening exists after these steps, so
 *At the working point · pointed surface (Scalp skin)* is the honest answer. The question becomes measurable once an
 incision can be pressed lightly and a flap can be held (hand-off items 7 and 9).

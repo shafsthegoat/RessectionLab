@@ -41,6 +41,26 @@ constexpr const char* NOT_YET_NATIVE = "NOT_YET_NATIVE";
 //    pressDirZ: -1}}
 // A Bring or tool change that should end at a light touch sends that goal after its stand-off move instead of a move
 // into the tissue. Goals without `pressN` are unchanged (recordings replay to their digests).
+// STROKE (O3, contact.cpp): a `steer` or `move` goal's parameters may carry `stroke` (absent or 0: off, the default). While the
+// tool touches tissue or cuts, 1: a steer mostly along the shaft (more than STROKE_AXIAL of it) presses or lifts as any steer, and the
+// hand remembers how hard it leaned, held between STROKE_LIGHT_N and STROKE_FIRM_N (nothing once it lifts). Any other steer or
+// move draws the tool with that lean along the shaft, so it rides up and down with what it rests on instead of being held at a
+// depth, and the hand keeps most of its force for the draw. The goal's own part along the shaft is left out, and a move ends when
+// it is there across the shaft. 2 (a blade): and the hand leads the edge. It moves the blade only along its own plane, and turns
+// it about its shaft into the direction asked for, as a scalpel is steered: over STROKE_WHEELBASE_MM of travel, never on the spot,
+// where its buried edge holds it, and no faster than the hand turns otherwise. 3: the same, but a blade that stands more than
+// STROKE_SET_DEG across the line asked for is first set to it, rolled about its shaft between the fingers at STROKE_ROLL_DEG_PER_S
+// whatever its travel. Under 2 a stroke square to the last one stood still for .4 s and began with a bend of 2 to 3 mm. A tool whose own cut left it nothing to rest on is still
+// drawn, and sinks up to STROKE_SINK_MM to find it; a lift ends that. The numbers are ASSUMED. A goal without the
+// parameter is unchanged. 4: 3, but how deep the tool goes is the hand's. Laws 1 to 3 lean on the tool with at least STROKE_LIGHT_N, again every
+// tick, so through tissue that asks less the blade goes down until something stops it. Under 4 a draw goes as deep as the goal's own part along the shaft
+// takes it, pushing with STROKE_FIRM_N at most. Only a tool that something stiff stopped, bearing STROKE_BORNE_N for STROKE_BORNE_S
+// beyond what its edge pays for, is drawn with a lean, the one it was pressed with, and where that support falls away the hand follows for STROKE_SINK_MM
+// under its last rest. A lift, or a goal of another kind, ends that. 5 unloads excess axial command on a rising
+// support and lets a released move (strokeEnd=1) report a blocked transverse remainder below the heading threshold.
+constexpr double STROKE_WHEELBASE_MM = 1.5, STROKE_HEADING_MM = .5, STROKE_ARRIVED_MM = .02, STROKE_AXIAL = .3,
+                 STROKE_LIGHT_N = 4., STROKE_FIRM_N = 8., STROKE_TOUCH_N = .5, STROKE_BORNE_N = 6., STROKE_BORNE_S = .1, STROKE_SINK_MM = 1.,
+                 STROKE_SET_DEG = 20., STROKE_ROLL_DEG_PER_S = 240.;
 
 constexpr int LEFT = 0, RIGHT = 1;
 const char* slot_name(int slot);

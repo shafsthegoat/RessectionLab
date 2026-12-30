@@ -6,7 +6,7 @@ const {vascularRequest,validateVascularResult}=require('./episode-vascular.cjs')
 
 const { app, BrowserWindow, dialog, ipcMain, session, Menu, screen } = require('electron');
 const {secondaryWindowOptions,isSecondaryDisplayConnected}=require('./secondary-display.cjs');
-const {surgicalTimeoutMs}=require('./surgical-timeout.cjs');
+const {surgicalTimeoutMs,operatorEpisodeArgs}=require('./surgical-timeout.cjs');
 const {runFrozenCusa,loadFrozenWorkspace}=require('./frozen-cusa.cjs');
 const {randomUUID}=require('node:crypto');
 const path = require('node:path');
@@ -539,6 +539,7 @@ function bindOperations() {
     args=plainArgs(args, ['requestId','caseHash','expectedStateId','expectedEpisodeId','practiceHistory','realTime','maxWallSeconds','stateStream','sandbox','cavityWall']);
     for(const name of ['sandbox','cavityWall'])if(name in args&&typeof args[name]!=='boolean')throw Error(name+' must be a boolean');
     if(studyReplaySources.has(args.caseHash))throw Error('STUDY_REPLAY_ONLY: use the recorded branch replay controls');
+    if(automationHidden && cliValue('--operator'))args=operatorEpisodeArgs(args,Number(cliValue('--duration')));
     return episodeIpc.run(owner,args);
   },true);
   handle('episodeInput', (owner,args) => episodeIpc.input(owner,plainArgs(args, ['episodeId','command','goal','slot','revision','reason','fields','discardDisplay','inputEpochMs'])),true);
@@ -660,6 +661,12 @@ async function createWindow() {
   const additionalArguments=[];
   if(engine?.streamAvailable)additionalArguments.push('--rl-episode-stream');
   if(process.argv.includes('--sandbox'))additionalArguments.push('--rl-sandbox');
+  const handSources = process.argv.includes('--hand-sources');
+  if (handSources) {
+    if (!process.argv.includes('--sandbox') || frozenStateDir || devUrl || !cliValue('--hand-sources'))
+      throw Error('Local hand sources require a Sandbox launch and a new socket directory');
+    additionalArguments.push('--rl-hand-sources');
+  }
   if(frozenManifest)additionalArguments.push('--rl-frozen-state='+encodeURIComponent(JSON.stringify({
     label:frozenManifest.label,position:frozenManifest.position,stateId:frozenManifest.stateId})));
   window = new BrowserWindow({ width: 1460, height: 980, minWidth: 1050, minHeight: 720, ...secondary?.options, title: 'RessectionLab', backgroundColor: '#080909', show: false,
@@ -708,6 +715,13 @@ async function createWindow() {
   });
   window.on('closed', () => {void replayRecorder.clear().catch(error=>log(String(error)));screen.removeListener('display-removed',guardSecondaryDisplay);screen.removeListener('display-metrics-changed',guardSecondaryDisplay);window = undefined;});
   await window.loadURL(allowedUrl);
+  if (handSources && !closingWindow.isDestroyed()) {
+    const directory = cliValue('--hand-sources');
+    await require('./sandbox-hand-stream.cjs').bindHandSources({
+      directory, window:closingWindow, ipcMain, allowedUrl, automationHidden,
+    });
+    log('Listening for left and right hand samples in ' + directory);
+  }
 }
 
 const ownsAppInstance = app.requestSingleInstanceLock();

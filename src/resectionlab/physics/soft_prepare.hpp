@@ -2,6 +2,8 @@
 // Part of soft.cpp, not a standalone header: soft.cpp includes it once, inside struct Soft::Impl, so the family still compiles as one
 // unit with the same code and inlining.
 
+    bool rebuildNecks = false;
+
     // Snapshot only the region. Existing pieces already have their material measures. New pieces
     // need the bits of the entering elements, never the world's mutable grid or publication arrays.
     void prepare(Region& R, const MaterialGrid& grid) {
@@ -166,6 +168,7 @@
             extend_field(T, source);
         T.history.resize(R.history.size());
         for (std::size_t i = 0; i < R.history.size(); ++i) gather(R.history[i], T.history[i]);
+        T.drawn = std::move(R.drawn);
         T.pairs = std::move(R.pairs);
         T.mobile = std::move(R.mobile);
         T.pins = std::move(R.pins);
@@ -184,6 +187,10 @@
         T.pubPialRows = std::move(R.pubPialRows);
         T.pubDefKeys = std::move(R.pubDefKeys);
         T.pubDefRows = std::move(R.pubDefRows);
+        T.pubNodeKeys = std::move(R.pubNodeKeys);
+        T.pubNodeRows = std::move(R.pubNodeRows);
+        T.pubPieceKeys = std::move(R.pubPieceKeys);
+        T.pubPieceRows = std::move(R.pubPieceRows);
         T.report = std::move(R.report);
     }
 
@@ -191,6 +198,38 @@
     // its own weight, so intact tissue that the moving cover adds beside it is at rest as well.
     static bool still_sheet(const Region& R) {
         return R.ratios.empty() && R.mobile.empty() && !R.restHeld && peak_displacement(R.u) <= STILL_MM;
+    }
+
+    // Held tissue at rest (soft.hpp ``follow_held``): the elements that enter and leave lie where it is displaced by no more
+    // than KEPT_MM, so it stays at rest and what little their balance asks for waits until something else wakes it. Without
+    // this a tool that works beside a held flap keeps all of it in the solve.
+    static constexpr double KEPT_MM = .1;          // ASSUMED: half of LOADED_BY_MM, where held tissue is cut off anyway
+    bool still_change(const Region& T, const Region& R) const {
+        if (!R.ratios.empty() || !R.mobile.empty() || R.restHeld) return false;
+        std::vector<std::uint8_t> still(R.nodeLattice.size());
+        for (std::size_t n = 0; n < still.size(); ++n) still[n] = norm(Vec3{R.u[3 * n], R.u[3 * n + 1], R.u[3 * n + 2]}) <= KEPT_MM;
+        const auto rests = [&](const Piece& p) {
+            return std::all_of(std::begin(p.nodes), std::end(p.nodes), [&](auto n) { return still[static_cast<std::size_t>(n)]; });
+        };
+        for (const auto& p : R.pieces) {
+            const auto now = by_gid(T.pieces, p.gid);
+            if (now.first == now.second && !rests(p)) return false;
+        }
+        // A hold or a load in what enters starts to act.
+        const auto acts = [&](Vec3 rest) {
+            const auto gid = element_at(R, *scene, rest);
+            const auto old = by_gid(R.pieces, gid), now = by_gid(T.pieces, gid);
+            return old.first == old.second && now.first != now.second;
+        };
+        for (const auto& [id, hold] : R.holds) if (acts(hold.rest)) return false;
+        for (const auto& [id, load] : R.loads) if (acts(load.rest)) return false;
+        std::set<std::int64_t> corners;   // of what enters
+        for (const auto& p : T.pieces) {
+            const auto old = by_gid(R.pieces, p.gid);
+            if (old.first == old.second) for (auto n : p.nodes) corners.insert(T.nodeLattice[static_cast<std::size_t>(n)]);
+        }
+        for (std::size_t n = 0; n < still.size(); ++n) if (!still[n] && corners.count(R.nodeLattice[n])) return false;
+        return true;
     }
 
     bool enters_intact(const Region& T, const Region& R, const MaterialGrid& grid) const {
@@ -277,15 +316,24 @@
             // The far-field springs depend on the declared centre: a moved centre changes the equilibrium.
             const bool pending = R.pendingTopologyChange || parted,
                        rest = same && R.atRest && !pending && norm(T.centre - R.centre) == 0.,
-                       kept = stillSheets && R.atRest && !pending && !edited && still_sheet(R) &&
-                              enters_intact(T, R, grid);
+                       kept = stillSheets && R.atRest && !pending && !edited &&
+                              (still_sheet(R) || (followHeld && still_change(T, R))) && enters_intact(T, R, grid);
             if (same) T.schedule = std::move(R.schedule);
             else R.schedule.invalidate(R.discarded);
             T.discarded = R.discarded;
             transfer(T, R);
             // Caches of the scan's labels and of the live grid: made anew, they cost an install 8 to 10 ms.
             if (!fullRebuild) {
+                // Oblique neck geometry uses only the grid and this region's
+                // immutable lattice. A new cover can use the same entries.
+                // Never carry the list of edited elements or the tensile load.
+                if (!rebuildNecks && !R.slantNecks.empty()) {
+                    T.slantNecks = std::move(R.slantNecks);
+                    T.cutRevision = R.cutRevision;
+                    T.reindexCuts = true;
+                }
                 T.labelBits = std::move(R.labelBits);
+                if (!directAnatomy) T.elsewhere = std::move(R.elsewhere);
                 T.emptyCache = std::move(R.emptyCache);
                 T.emptyRevision = R.emptyRevision;
             }

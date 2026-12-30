@@ -118,6 +118,44 @@ void Soft::publish(World&, Publication& out, std::uint64_t revision, bool full) 
     };
     emit(FIELD_PIAL, RowType::U32, 4, pial, previous.pubPialKeys, previous.pubPialRows);
     emit(FIELD_DEFORMATION, RowType::F64, 3, deformation, previous.pubDefKeys, previous.pubDefRows);
+    if (std::none_of(impl_->regions.begin(), impl_->regions.end(), [](const auto& R) { return R.in->drawnElements; })) return;
+    SoftPublicationRows<std::array<std::uint32_t, 3>> nodes(impl_->publicationMap, previous.pubNodeKeys.size());
+    SoftPublicationRows<std::array<std::uint32_t, 25>> pieces(impl_->publicationMap, previous.pubPieceKeys.size());
+    for (std::size_t r = 0; r < impl_->regions.size(); ++r) {
+        const auto& R = impl_->regions[r];
+        if (!R.in->drawnElements) continue;
+        const auto above = static_cast<std::int64_t>(r) << 24;
+        std::vector<std::pair<std::int64_t, std::size_t>> order;
+        // A restored world has no slots before its next tick, which numbers its nodes in order; one that was reset may still hold older ones.
+        const bool numbered = R.nodeSlot.size() == R.nodeLattice.size();
+        const auto slot = [&](std::size_t n) { return above | (numbered ? static_cast<std::int64_t>(R.nodeSlot[n]) : static_cast<std::int64_t>(n)); };
+        for (std::size_t n = 0; n < R.nodeLattice.size(); ++n)
+            if (R.u[3 * n] != 0. || R.u[3 * n + 1] != 0. || R.u[3 * n + 2] != 0.) order.emplace_back(slot(n), n);
+        std::sort(order.begin(), order.end());
+        for (const auto& [key, n] : order) {
+            std::array<std::uint32_t, 3> row{};
+            for (std::size_t a = 0; a < 3; ++a) {
+                const auto value = static_cast<float>(R.u[3 * n + a]);
+                std::memcpy(&row[a], &value, 4);
+            }
+            nodes.add(key, row);
+        }
+        nodes.finish_region();
+        order.clear();
+        for (std::size_t p = 0; p < R.pieces.size(); ++p) order.emplace_back(above | R.pieces[p].slot, p);
+        std::sort(order.begin(), order.end());
+        for (const auto& [key, p] : order) {
+            const auto& piece = R.pieces[p];
+            const auto e = Impl::eijk(R, piece.gid);
+            std::array<std::uint32_t, 25> row{static_cast<std::uint32_t>(e[0] | e[1] << 10 | e[2] << 20)};
+            for (std::size_t c = 0; c < 8; ++c) row[1 + c] = static_cast<std::uint32_t>(slot(static_cast<std::size_t>(piece.nodes[c])));
+            std::memcpy(&row[9], piece.bits.data(), 64);
+            pieces.add(key, row);
+        }
+        pieces.finish_region();
+    }
+    emit(FIELD_SOFT_PIECES, RowType::U32, 25, pieces, previous.pubPieceKeys, previous.pubPieceRows);
+    emit(FIELD_SOFT_NODES, RowType::U32, 3, nodes, previous.pubNodeKeys, previous.pubNodeRows);
 }
 
 // ------------------------------------------------------------------------------------------------------ archive

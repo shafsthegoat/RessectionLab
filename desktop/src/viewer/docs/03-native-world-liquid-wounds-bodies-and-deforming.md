@@ -105,6 +105,34 @@ Reset. `data-source-surfaces` lists each one's kind, sub-samples, drawn volume a
 beside the engine's row it is drawn from (`pose`), unrounded, so that a check compares one state with itself. The [tests](../freeBodies.test.mjs) check volume, tissue, layer, mixed densities, closed surface, cut and table
 positions, the pose under an oblique affine, one build per body, the held admission, and the clean-up.
 
+**The scalp follows the solver's own pieces** when the world publishes them (`softPiecesV1`, `softNodesV1`;
+[contract](../../../../docs/episode-stream-contract.md)). [`softField.ts`](../softField.ts) binds each vertex once to the
+piece that holds the nearest retained sample and moves it by that piece's eight nodes; its normal turns by the cofactor of the
+gradient averaged at the nodes. Two lips of a cut are different pieces, so they part on the screen as in the world, and the
+false creases of a displacement averaged over whole cells are gone. In a cut wall, in a clipped edge and in the
+underside a triangle whose corners have come apart is left out. [`scalpBed.ts`](../scalpBed.ts) adds, once the
+scalp is cut, what a raised flap shows: its underside, and the pericranium that stays on the bone until its cells are gone.
+A blade's slit is narrower than a cell: where it went through the pericranium the sheet ends at the edge of the recorded cut (`CutSamples`, the
+rows the walls are drawn from), so that the bone shows in an opened cut that is through, and only there. The underside is cut along the same edge
+a little higher, and each part of it goes whole with its own lip.
+Both are the drawn skull carried out to the border between the labels, so they need a skull registered to the world's bone.
+Their shape is worked out once, for the whole head, before the first cut; the tissue that comes under the solver and the membrane that is lost change
+only which triangles are drawn. A piece is known by its place and its samples, not by the world's number for it, so vertices are bound anew only where
+pieces changed. `native-soft-bind` restores the search that asked every piece for every sample.
+The piece is looked for half a millimetre behind the drawn point, along its normal: across a slit narrower than that the nearest samples can be
+the other lip's, and its wall then went with the flap as loose crumbs (`native-soft-nearest` restores the search from the point itself). The drawn
+skin is smooth and stands up to two millimetres off its samples: its points go with the first tissue under them. The
+lowest edge of a scalp cut lies in the bone's own cells and stays with the membrane.
+After a pose no surface of the scalp is gone through where it did not move: its bounding sphere holds every rest point and the moved ones, and the
+depth ray boxes again only the triangles of the skin that moved or were hidden, with the same hits (`native-soft-bounds` goes through the whole
+surface each time).
+The registered skin sheet leaves out a triangle whose corners are on pieces that have parted (an edge longer than 1.6 times its rest length plus
+0.4 mm), as the cut's own pieces do, and draws it again when they meet; the triangles that a cut hides stay hidden. Without this a skin triangle
+that no cut had hidden was drawn as a strap from the turned flap to the head. What is left out between two lips is not missing tissue:
+[`softBreaks.ts`](../softBreaks.ts) draws it broken half-way, each corner's part with its own piece; left out, it was a row of notches of up to
+half a millimetre along both lips.
+`native-cell-pose` restores the drawing from `deformation`. Tests: [`softField`](../softField.test.mjs), [`scalpBed`](../scalpBed.test.mjs).
+
 The head sheets are posed on the CPU for every unit that changes `deformation`, including units where only displacement
 changed (R1). The sheet stencil reads present rows through a persistent [cell-to-row page index](../nativeWorld.ts)
 (`DeformationIndex`, validated against each row's key, so no clearing between units). Scalp and dura membership is
@@ -164,7 +192,10 @@ returns. For native probes intersect each run with a triangle-aligned
 draw range. The source BVH binding uses the same check in its ordinary
 fallback, including inside the native clip wrapper. The wrapper still
 filters all returned hits. Other custom raycasts, unaligned ranges,
-morphs, multi-material meshes and cursor picks keep their original paths. See [picking tests](../sourcePickingBvh.test.mjs).
+morphs, multi-material meshes and cursor picks keep their original paths. The depth ray wants only the
+first hit that no clip plane hides, so it takes the nearest surfaces first and searches nothing beyond the nearest
+such hit. Before, each ray also went through both skull tables, the pial surface and the white matter under intact skin,
+about 3.5 ms a ray in the app (`native-ray-through` restores that). See [picking tests](../sourcePickingBvh.test.mjs).
 
 **Native visibility evidence (A2).** An episode frame reports the instrument of the actual mounted
 mesh even during a descriptor change. It distinguishes a hidden mesh, a tip outside the projected

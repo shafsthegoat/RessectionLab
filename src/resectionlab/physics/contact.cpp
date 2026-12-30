@@ -12,6 +12,7 @@
 #include "pool.hpp"
 #include "soft.hpp"
 #include "rigid.hpp"
+#include "stay.hpp"
 #include "tools.hpp"
 
 namespace resectionlab::physics {
@@ -21,6 +22,7 @@ namespace {
 constexpr double INF = std::numeric_limits<double>::infinity();
 constexpr double SWEEP_CHUNK_MM = 1.;   // travel of the farthest tool point per gathered chunk of the sweep
 constexpr double CULL_EPS_MM = 1e-6;    // S7: roundoff allowance of the sweep's exact culling bound
+constexpr double FACE_MM = .3;   // half the width of the face a bone surface sample stands for (its lattice leaves gaps of .18)
 // Sub-sample bit masks (s = (a*4 + b)*4 + c): b == 0, b == 3, c == 0, c == 3.
 constexpr std::uint64_t B0 = 0x000F000F000F000Full, B3 = B0 << 12;
 constexpr std::uint64_t C0 = 0x1111111111111111ull, C3 = C0 << 3;
@@ -97,6 +99,14 @@ Vec3 tool_normal(const std::vector<ToolSolid>& solids, const std::vector<ToolSol
 double angle_between(Quat a, Quat b) {
     const double d = std::fabs(dot(unit(a), unit(b)));
     return 2. * std::acos(std::min(1., d));
+}
+
+// The sine of the half turn is the magnitude of the vector part of
+// a * conjugate(b). Group antisymmetric pairs so equal rotations give
+// zero even when dot(unit(q),unit(q)) rounds below one.
+double lean_angle(Quat a, Quat b) {
+    const Vec3 u{a.x, a.y, a.z}, v{b.x, b.y, b.z};
+    return 2. * std::atan2(norm((u * b.w - v * a.w) - cross(u, v)), std::abs(dot(a, b)));
 }
 
 bool same(const Pose& a, const Pose& b) {
@@ -291,7 +301,7 @@ Contact::Contact(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) 
     }
     params_.projectionRevision = 4;   // a new world; an archive keeps its own
     if (const char* projection = std::getenv("RESECTIONLAB_NATIVE_PROJECTION")) {
-        for (std::uint32_t r : {1u, 2u, 3u}) if (std::string(projection) == std::to_string(r)) params_.projectionRevision = r;
+        for (std::uint32_t r : {1u, 2u, 3u, 5u}) if (std::string(projection) == std::to_string(r)) params_.projectionRevision = r;
     }
     // Read once per world, outside the tick. This execution choice is deliberately absent from the archive.
     if (const char* paths = std::getenv("RESECTIONLAB_REFERENCE_PATHS")) {
@@ -331,7 +341,7 @@ void Contact::set_parameters(const ContactParameters& p) {
         invalid("parameters");
     if (!(p.recoveryMmPerS >= 0. && p.recoveryMmPerS <= ContactParameters::maxRecoveryMmPerS))
         invalid("recoveryMmPerS must be in [0, 10]");
-    if (p.projectionRevision < 1 || p.projectionRevision > 4 ||
+    if (p.projectionRevision < 1 || p.projectionRevision > 5 ||
         (!moved_.empty() && (p.projectionRevision < 3 || (movedRevision_ == 2 && p.projectionRevision > 3)))) invalid("projection revision");
     if (p.projectionRevision >= 2 || p.recoveryMmPerS != params_.recoveryMmPerS) {
         if (!unloadOnly_) invalid("recovery parameter requires the unloading law");
@@ -385,6 +395,36 @@ std::vector<Contact::MovedCell> Contact::moved_near(const std::vector<std::pair<
     return out;
 }
 
+void Contact::cancel_steer(World& world, int slot) {
+    auto& h = world.hands().hand[slot];
+    auto& c = hands_[slot];
+    if (!h.goal || !h.inserted || !c.tracking || c.instrument != h.instrument) return;
+    const auto& spec = h.goal->spec;
+    const double revision = number(spec.parameters, "steerReleaseRevision", 1.);
+    const bool position = revision == 4. && spec.kind == GoalKind::Move && !spec.apply &&
+        !spec.finger_target() && !number(spec.parameters, "poseSampleRevision", 0.);
+    if ((!position && (spec.kind != GoalKind::Steer || spec.hasPose)) || spec.hasPivot ||
+        (revision != 2. && revision != 3. && revision != 4.) || number(spec.parameters, "pressN", 0.) > 0.) return;
+    const auto* grasp = world.find<Grasp>();
+    const auto* stay = world.find<Stay>();
+    if ((grasp && (grasp->attached(slot) || grasp->hand(slot).holding())) || (stay && stay->in_hand(slot))) return;
+    // Key-up can follow the last steer before it samples a tick. Release the translation
+    // spring at its current physical endpoint. No change to the tool, finger or tissue pose.
+    h.position = c.actual.position;
+    c.offset = {};
+    // The paid continuous front can be ahead of the tool at the lattice
+    // stop. Reusing it as the next stroke's origin turns zero spring travel
+    // into a reverse stroke. Existing cuts and bond work stay on the tissue.
+    if (revision == 4.) {
+        if (auto* cut = world.find<Cutting>()) cut->end_stroke(slot);
+        // A translating blade can also be turned aside by contact. Leaving
+        // that angular demand in the hand continues to drive the edge.
+        h.quaternion = c.actual.quaternion;
+        c.offsetAngle = 0.;
+    }
+    releasing_[slot] = revision >= 3.;
+}
+
 Pose Contact::tool_pose(const Hand& hand, int slot) const {
     const auto& c = hands_.at(static_cast<std::size_t>(slot));
     return c.tracking && hand.inserted && c.instrument == hand.instrument ? c.actual : hand.pose();
@@ -397,10 +437,15 @@ const std::vector<Contact::RowSource>& Contact::row_sources(int region) const {
 }
 
 void Contact::save(Writer& w) const {
+    // A snapshot may fall between cancel_goal and tick. Retain the underlying contact law.
+    if (version() == 16) {
+        w.u32(base_version());
+        for (bool pending : releasing_) w.boolean(pending);
+    }
     if (recover_) w.boolean(factorSolver_);
     else if (factorSolver_) w.u32(3);
-    if (version() >= 3) w.u32(params_.lawRevision);
-    if (version() >= 4) w.u32(params_.surfaceRevision);
+    if (base_version() >= 3) w.u32(params_.lawRevision);
+    if (base_version() >= 4) w.u32(params_.surfaceRevision);
     w.f64(params_.stiffToleranceMm);
     w.f64(params_.rowMarginMm);
     w.f64(params_.searchMarginMm);
@@ -439,7 +484,7 @@ void Contact::save(Writer& w) const {
             w.f64(q.offset);
         }
     }
-    if (version() < 13) return;
+    if (base_version() < 13) return;
     w.u64(moved_.size());
     for (const auto& m : moved_) {
         w.vec3(m.centre);
@@ -448,9 +493,14 @@ void Contact::save(Writer& w) const {
 }
 
 void Contact::load(Reader& r, std::uint32_t version) {
-    if (version < 1 || version > VERSION) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: contact version");
+    releasing_ = {};
+    if (version == 16) {
+        version = r.u32();
+        for (auto& pending : releasing_) pending = r.boolean();
+    }
+    if (version < 1 || version == 16 || version > VERSION) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: contact version");
     ContactParameters p;
-    p.projectionRevision = version == 15 ? 4 : version >= 12 ? 3 : version == 11 ? 2 : 1;
+    p.projectionRevision = version == 17 ? 5 : version == 15 ? 4 : version >= 12 ? 3 : version == 11 ? 2 : 1;
     declaredRecovery_ = version >= 9;
     unloadOnly_ = version >= 8;
     bodyReaction_ = version >= 7;
@@ -625,6 +675,13 @@ std::vector<std::int64_t> Contact::cells_near(const std::vector<std::pair<Vec3, 
     return out;
 }
 
+const BoneSurface* Contact::bone(const MaterialGrid& grid) const {
+    std::call_once(boneOnce_, [&] {
+        if (BoneSurface::declared(*scene_)) bone_ = std::make_unique<BoneSurface>(scene_, grid);
+    });
+    return bone_.get();
+}
+
 std::vector<Contact::Sample> Contact::stiff_samples(World& world, const std::vector<ToolSolid>& solids,
                                                     double travel, SweepCover* cover) const {
     // Long slides can visit essentially the same cells for all 64 chunks. Within one hand's
@@ -660,7 +717,7 @@ std::vector<Contact::Sample> Contact::stiff_samples(World& world, const std::vec
             }
             std::vector<Sample> out;
             out.reserve(cover->candidates.size());
-            const double margin = travel + params_.stiffToleranceMm + .25;
+            const double margin = travel + params_.stiffToleranceMm + .25 + (bone_ ? FACE_MM : 0.);
             for (const auto& candidate : cover->candidates) {
                 std::uint32_t mask = 0;
                 for (auto bits = candidate.solids; bits; bits &= bits - 1) {
@@ -668,20 +725,24 @@ std::vector<Contact::Sample> Contact::stiff_samples(World& world, const std::vec
                     const auto& s = solids[i];
                     if (point_segment(candidate.p, s.a, s.b - s.a) <= s.radius + margin) mask |= 1u << i;
                 }
-                if (mask) out.push_back({candidate.p, candidate.cls, mask, false, candidate.met});   // ``moved`` stays unset here, as recorded worlds have it
+                if (mask) out.push_back({candidate.p, candidate.cls, mask, false, candidate.met, candidate.face, candidate.post});   // ``moved`` stays unset here, as recorded worlds have it
             }
             return out;
         }
     }
     const auto& grid = *world.find<MaterialGrid>();
     const auto* soft = world.find<Soft>();
-    const double margin = travel + params_.stiffToleranceMm + .25;
+    const auto* smooth = bone(grid);
+    const double margin = travel + params_.stiffToleranceMm + .25 + (smooth ? FACE_MM : 0.);
     std::vector<std::pair<Vec3, Vec3>> segments;
     std::vector<double> radii;
     for (const auto& s : solids) {
         segments.emplace_back(s.a, s.b);
         radii.push_back(s.radius + margin);
     }
+    // A bone sample may stand up to a step's height from the place of its cube.
+    std::vector<double> wide = radii;
+    if (smooth) for (auto& r : wide) r += 1.;
     std::vector<Sample> out;
     const auto gather = [&](std::int64_t cell, const Vec3* posed) {
         const auto bits = grid.mask(cell);
@@ -689,12 +750,17 @@ std::vector<Contact::Sample> Contact::stiff_samples(World& world, const std::vec
         const auto label = grid.label(cell);
         for (int sub = 0; sub < GRID_SAMPLES; ++sub) {
             if (!(bits >> sub & 1u)) continue;
-            const Vec3 p = posed ? grid.posed_sample(cell, sub, *posed) : grid.sample_centre(cell, sub);
+            Vec3 p = posed ? grid.posed_sample(cell, sub, *posed) : grid.sample_centre(cell, sub), face;
+            double post = 0.;
+            if (smooth && !posed && smooth->placed(label)) {
+                p = p + smooth->shift(grid, cell, sub, &face, &post);
+                p = p + smooth->half() * face;   // the face itself, not the middle of its sample
+            }
             std::uint32_t mask = 0;
             for (std::size_t i = 0; i < solids.size(); ++i)
                 if (i >= 32 || point_segment(p, segments[i].first, segments[i].second - segments[i].first) <= radii[i])
                     mask |= i >= 32 ? ~0u : 1u << i;
-            if (mask) out.push_back({p, cls, mask, posed != nullptr, {label, posed ? Met::Moved : Met::Still}});
+            if (mask) out.push_back({p, cls, mask, posed != nullptr, {label, posed ? Met::Moved : Met::Still}, face, post});
         }
     };
     // The station boxes can contain far more material than the sweep. A rest sample is at
@@ -702,14 +768,14 @@ std::vector<Contact::Sample> Contact::stiff_samples(World& world, const std::vec
     // even a skewed cell outside every expanded capsule cannot contribute a sample.
     const auto& spacing = scene_->spacing();
     const double bound = (.5 - .5 / GRID_N) * (spacing.x + spacing.y + spacing.z) + CULL_EPS_MM;
-    for (const auto cell : cells_near(segments, radii, nullptr)) {
+    for (const auto cell : cells_near(segments, wide, nullptr)) {
         if (!allCellSamples_ && solids.size() <= 32) {
             const auto q = grid.index(cell);
             const Vec3 centre = scene_->to_ras({double(q[0]), double(q[1]), double(q[2])});
             bool near = false;
             for (std::size_t i = 0; i < solids.size(); ++i) {
                 const auto& s = solids[i];
-                if (point_segment(centre, s.a, s.b-s.a) <= radii[i] + bound) { near = true; break; }
+                if (point_segment(centre, s.a, s.b-s.a) <= wide[i] + bound) { near = true; break; }
             }
             if (!near) continue;
         }
@@ -717,6 +783,62 @@ std::vector<Contact::Sample> Contact::stiff_samples(World& world, const std::vec
     }
     for (const auto& m : moved_near(segments, radii)) gather(m.cell, &m.centre);
     return out;
+}
+
+// The clearance of a sample from the solid. One that makes the smooth bone surface is an upright post under a flat face
+// FACE_MM in radius, wide enough that neighbouring posts leave no gap, and ``post`` tall (bone_surface.hpp): the samples
+// behind it are solid by themselves. The distance function is 1-Lipschitz like the others.
+double Contact::gap(const ToolSolid& solid, const Sample& s, Vec3* normal, double enough) {
+    if (solid.tube || !(dot(s.face, s.face) > 0.)) return clearance(solid, s.p, normal);
+    const Vec3 a = solid.a - s.p, d = solid.b - solid.a;
+    const double az = dot(a, s.face), dz = dot(d, s.face);
+    const Vec3 al = a - az * s.face, dl = d - dz * s.face;
+    const double A = dot(dl, dl), B = dot(al, dl), C = dot(al, al);
+    const auto above = [&](double t) { return az + t * dz; };
+    const auto high = [&](double t) { return std::fabs(above(t) + .5 * s.post) - .5 * s.post - solid.radius; };
+    const auto side = [&](double t) { return std::sqrt(std::max(0., C + t * (2. * B + t * A))) - FACE_MM; };
+    // Both are convex along the axis: the least of their maximum is where the axis is nearest the post's middle height, abreast
+    // of the sample, or where they cross.
+    const double level = dz != 0. ? std::clamp((-.5 * s.post - az) / dz, 0., 1.) : 1.;
+    const double abreast = A > 1e-12 ? std::clamp(-B / A, 0., 1.) : level;
+    // The least height and the least offset along the axis: no point of it has a smaller maximum of the two.
+    if (const double least = std::max(high(level), side(abreast)); least >= enough) return least;
+    double t = level;
+    if (side(level) > high(level)) {
+        t = abreast;
+        if (side(abreast) < high(abreast)) {
+            double in = abreast, out = level;
+            for (int k = 0; k < 40 && std::fabs(in - out) > 1e-9; ++k) {
+                const double mid = .5 * (in + out);
+                (side(mid) < high(mid) ? in : out) = mid;
+            }
+            t = in;
+        }
+    }
+    if (normal) {
+        // A tool on the face is freed along the face, also by its rim: the neighbours go on from there. One far below it came from the side.
+        const Vec3 l = al + t * dl;
+        const double r = norm(l);
+        *normal = above(t) - solid.radius > -FACE_MM ? -1. * s.face : -1. * (r > 1e-12 ? l * (1. / r) : perpendicular(s.face));
+    }
+    return std::max(high(t), side(t));
+}
+
+// How far the solid must rise along a bone face to clear it by ``-allowed``. A tool that comes to a face from beside it is
+// inside by little (the way back across the rim) and yet may stand well below its height.
+double Contact::rise(const ToolSolid& solid, const Sample& s, double allowed) {
+    const auto clear = [&](double up) {
+        ToolSolid raised = solid;
+        raised.a = raised.a + up * s.face;
+        raised.b = raised.b + up * s.face;
+        return gap(raised, s, nullptr) >= -allowed;
+    };
+    constexpr double STEP = .02;
+    double high = STEP;
+    while (!clear(high) && high < 1.) high += STEP;
+    double low = high - STEP;
+    for (int k = 0; k < 8; ++k) (clear(.5 * (low + high)) ? high : low) = .5 * (low + high);
+    return high;
 }
 
 Contact::Probe Contact::probe(const std::vector<ToolSolid>& solids, const std::vector<Sample>& stiff,
@@ -733,7 +855,8 @@ Contact::Probe Contact::probe(const std::vector<ToolSolid>& solids, const std::v
             if (i < 32 && !(s.solids >> i & 1u)) continue;
             const auto& solid = solids[i];
             Vec3 n;
-            const double c = clearance(solid, s.p, &n);
+            // Beyond the tolerance only that it is beyond counts.
+            const double c = gap(solid, s, &n, fullAdmissible_ ? INF : std::min(best, params_.stiffToleranceMm));
             if (c < best) {
                 best = c;
                 normal = n;
@@ -779,7 +902,7 @@ bool Contact::admissible(const std::vector<ToolSolid>& solids, const std::vector
     for (const auto& s : stiff)
         for (std::size_t i = 0; i < solids.size(); ++i) {
             if (i < 32 && !(s.solids >> i & 1u)) continue;
-            if (clearance(solids[i], s.p, nullptr) < -allowed) return false;
+            if (gap(solids[i], s, nullptr, fullAdmissible_ ? INF : -allowed) < -allowed) return false;
         }
     if (other)
         for (const auto& a : solids)
@@ -890,7 +1013,7 @@ Pose Contact::sweep(const ToolShape& shape, double aperture, const Pose& from, c
             double best = INF;
             for (std::size_t i = 0; i < solids.size(); ++i) {
                 if (i < 32 && !(s.solids >> i & 1u)) continue;
-                best = std::min(best, clearance(solids[i], s.p, nullptr));
+                best = std::min(best, gap(solids[i], s, nullptr, -INF));   // a lower bound is as good
             }
             cull.slack[n] = best + allowed;
             cull.dist[n] = norm(s.p - pose.position);
@@ -914,7 +1037,7 @@ Pose Contact::sweep(const ToolShape& shape, double aperture, const Pose& from, c
             const auto& s = stiff[n];
             for (std::size_t i = 0; i < solids.size(); ++i) {
                 if (i < 32 && !(s.solids >> i & 1u)) continue;
-                if (clearance(solids[i], s.p, nullptr) < -allowed) return false;
+                if (gap(solids[i], s, nullptr, -allowed) < -allowed) return false;
             }
         }
         if (other)
@@ -1000,6 +1123,45 @@ Pose Contact::sweep(const ToolShape& shape, double aperture, const Pose& from, c
                     }
                 }
             }
+        }
+        if (bone_ && pr.toolGap >= allowedTool - 1e-12 && pr.depth > allowed) {
+            // Two faces at once, the bone under a blade and the lip beside it: the averaged normal above lies along neither,
+            // and sliding by it stops where the corner itself is open. The nearest motion every touching face allows
+            // (Hildreth's method, a few rounds as new faces are met), as long as it goes on beside the way out of them. The faces of one plane lie a
+            // few hundredths of a millimetre apart, and those of two slopes up to half a sample, so the step may rise by that much as it passes from one to the next.
+            const Vec3 delta = cand.position - cur.position;
+            std::vector<std::pair<Vec3, double>> faces;   // freeing direction, how far the step must go that way
+            Pose along{cand.position, cand.quaternion};
+            bool slid = false;
+            for (int round = 0; round < 6 && !slid; ++round) {
+                const auto placed = tool_solids(shape, along, aperture);
+                for (const auto& s : within(along, 0.))
+                    for (std::size_t i = 0; i < placed.size(); ++i) {
+                        if (i < 32 && !(s.solids >> i & 1u)) continue;
+                        Vec3 n;
+                        const double g = gap(placed[i], s, &n, fullAdmissible_ ? INF : -allowed);
+                        if (!(g < -allowed)) continue;
+                        const double need = any_nonzero(s.face) && dot(n, s.face) < -.999 ? std::max(-allowed - g, rise(placed[i], s, allowed)) : -allowed - g;
+                        faces.emplace_back(-1. * n, need + 1e-4 - dot(along.position - cand.position, n));
+                    }
+                if (faces.size() > 256) break;
+                std::vector<double> load(faces.size(), 0.);
+                Vec3 x;
+                for (int sweep = 0; sweep < 60; ++sweep)
+                    for (std::size_t j = 0; j < faces.size(); ++j) {
+                        const double next = std::max(0., load[j] + faces[j].second - dot(x, faces[j].first));
+                        x = x + (next - load[j]) * faces[j].first;
+                        load[j] = next;
+                    }
+                along.position = cand.position + x;
+                const Vec3 step_ = delta + x;
+                // What is left of the step beside the way out: a push straight at the faces has nothing left and stops there.
+                const double out = dot(x, x);
+                const Vec3 beside = out > 0. ? delta - (dot(delta, x) / out) * x : delta;
+                if (!(dot(step_, beside) > 1e-3 * norm(step_) * norm(delta)) || norm(step_) > norm(delta) * (1. + 1e-9) + std::max(params_.stiffToleranceMm, bone_->half())) break;
+                slid = fits(along);
+            }
+            if (slid) { cur = along; continue; }
         }
         if (params_.projectionRevision >= 3 && other && pr.toolGap < allowedTool - 1e-12 && pr.depth <= allowed) {
             // Along the other hand's tool the same slide: a cutter goes on down a retractor's blade, a blade leaves past a shaft.
@@ -1822,6 +1984,117 @@ void Contact::after_hands(World& world, double dt) {
             }
         }
     }
+    // STROKE (O3, hands.hpp): a hand that draws a tool over or through tissue.
+    for (int slot = LEFT; slot <= RIGHT; ++slot) {
+        auto& h = hands.hand[static_cast<std::size_t>(slot)];
+        const auto& c = hands_[static_cast<std::size_t>(slot)];
+        if (!c.tracking || placed[static_cast<std::size_t>(slot)] || !h.goal || h.goal->status != GoalStatus::Active) continue;
+        const auto kind = h.goal->spec.kind;
+        const double law = number(h.goal->spec.parameters, "stroke", 0.);
+        // Law 4: a hand sent elsewhere by any other goal no longer leans on what it left.
+        if (law <= 0. && number(h.parameters, "strokeRests", 0.) > 0.)
+            std::find_if(h.parameters.begin(), h.parameters.end(), [](const auto& row) { return row.first == "strokeRests"; })->second = 0.;
+        const Coupling k = coupling_of(scene_->instrument(h.instrument));
+        if ((kind != GoalKind::Steer && kind != GoalKind::Move) || law <= 0. || h.goal->spec.hasPivot) continue;
+        const Vec3 from = c.actual.position + c.offset;            // the command of the last tick
+        const Vec3 shaft = unit(rotate(unit(h.quaternion), {0., 0., 1.}));
+        const Vec3 asked = kind == GoalKind::Move ? h.goal->spec.pose.position - from : h.position - from;
+        const auto keep = [&](const char* key, double value) {
+            const auto at = std::lower_bound(h.parameters.begin(), h.parameters.end(), key,
+                                             [](const auto& row, const char* name) { return row.first < name; });
+            if (at != h.parameters.end() && at->first == key) at->second = value;
+            else h.parameters.emplace(at, key, value);
+        };
+        const Vec3 across = asked - shaft * dot(asked, shaft);
+        const bool byHand = law >= 4.;
+        const auto* cutting = world.find<Cutting>();
+        if (byHand && k.stiffness > 0.) {
+            // How deep the tool goes is the hand's. It leans only on what stopped it: what is stiff to it and has borne STROKE_BORNE_N for STROKE_BORNE_S.
+            // What the edge pays for its cut is not borne by anything.
+            const double leans = k.stiffness * dot(c.offset, shaft), along = dot(asked, shaft);
+            const double borne = c.stiff ? leans - (cutting ? std::max(0., dot(cutting->hand(slot).edgeForce, shaft)) : 0.) : 0.;
+            const bool pushes = along > STROKE_AXIAL * norm(asked);
+            const double rests = number(h.parameters, "strokeRests", 0.);   // 1: stopped, 2: and drawn along the support since
+            bool on = false;
+            if (along < -STROKE_AXIAL * norm(asked)) { keep("strokeRests", 0.); keep("strokeBorneS", 0.); }
+            else if (pushes || !(rests > 0.)) {
+                const double held = borne >= STROKE_BORNE_N ? number(h.parameters, "strokeBorneS", 0.) + dt : 0.;
+                keep("strokeBorneS", held);
+                if ((on = held > STROKE_BORNE_S - .5 * dt)) keep("strokeRests", 1.);
+            } else if ((on = borne > (rests < 2. ? STROKE_TOUCH_N : .5 * k.stiffness * number(h.parameters, "strokeLeanMm", 0.)))) keep("strokeRests", 2.);
+            if (on) {
+                if (rests < 2. || pushes) keep("strokeLeanMm", std::min(leans, STROKE_FIRM_N) / k.stiffness);   // what the press ended with
+                keep("strokeRestX", c.actual.position.x); keep("strokeRestY", c.actual.position.y); keep("strokeRestZ", c.actual.position.z);
+            }
+        }
+        if (c.contact || (cutting && cutting->hand(slot).frontValid)) keep("strokeSinkMm", STROKE_SINK_MM);
+        else if (!(number(h.parameters, "strokeSinkMm", 0.) > 0.)) continue;
+        // Pressing while drawing: the stroke goes on, drawn firmly.
+        const bool firm = kind == GoalKind::Steer && dot(asked, shaft) > STROKE_AXIAL * norm(asked) && norm(across) > STROKE_AXIAL * norm(asked);
+        if (byHand) {
+            if (kind == GoalKind::Steer && !firm && std::fabs(dot(asked, shaft)) > STROKE_AXIAL * norm(asked)) continue;   // presses or lifts: an ordinary steer
+        } else if (firm && k.stiffness > 0.) keep("strokeLeanMm", STROKE_FIRM_N / k.stiffness);
+        else if (kind == GoalKind::Steer && std::fabs(dot(asked, shaft)) > STROKE_AXIAL * norm(asked)) {
+            // The hand presses or lifts: an ordinary steer. What it leans on now is what the next stroke is drawn with.
+            const double newtons = std::clamp(k.stiffness * dot(c.offset, shaft), STROKE_LIGHT_N, STROKE_FIRM_N);
+            keep("strokeLeanMm", dot(asked, shaft) > 0. && k.stiffness > 0. ? newtons / k.stiffness : 0.);
+            if (dot(asked, shaft) < 0.) keep("strokeSinkMm", 0.);
+            continue;
+        }
+        const double left = norm(across), speed = kind == GoalKind::Move ? h.goal->spec.speed : left / dt;
+        Vec3 step = left > 0. ? across * (std::min(speed * dt, left) / left) : Vec3{};
+        if (law >= 2. && left > 0. && (kind == GoalKind::Steer || left >= STROKE_HEADING_MM)) {
+            const Vec3 edge = rotate(unit(h.quaternion), {1., 0., 0.}), flat = rotate(unit(h.quaternion), {0., 1., 0.});
+            double off = std::atan2(dot(across, flat), dot(across, edge));
+            if (off > .5 * M_PI) off -= M_PI;
+            if (off <= -.5 * M_PI) off += M_PI;
+            const bool set = law >= 3. && std::fabs(off) > STROKE_SET_DEG * M_PI / 180.;
+            if (!set) off *= std::min(1., norm(step) / STROKE_WHEELBASE_MM);
+            const double most = (set ? STROKE_ROLL_DEG_PER_S : STEER_MAX_ANGULAR_DEG_PER_S) * M_PI / 180. * dt;
+            const double turn = std::clamp(off, -most, most);
+            h.quaternion = unit(qmul({shaft.x * std::sin(.5 * turn), shaft.y * std::sin(.5 * turn), shaft.z * std::sin(.5 * turn), std::cos(.5 * turn)},
+                                     unit(h.quaternion)));
+            if (kind == GoalKind::Move) h.goal->spec.pose.quaternion = h.quaternion;   // the stroke turns the blade, not the goal
+        }
+        if (law >= 2.) {
+            const Vec3 flat = rotate(unit(c.actual.quaternion), {0., 1., 0.});
+            step = step - flat * dot(step, flat);
+        }
+        // The drawn tool rides up and down with what it rests on. Where its own cut left it nothing to rest on it sinks to the next tissue.
+        if (byHand) {
+            h.position = from + step;
+            const double most = STEER_MAX_SPEED_MM_PER_S * dt, ahead = dot(h.position - c.actual.position, shaft);
+            const auto newtons = [&](double n) { return k.stiffness > 0. ? n / k.stiffness : 0.; };
+            double down = kind == GoalKind::Steer ? dot(asked, shaft) : 0.;                             // as deep as the hand is sent
+            if (firm) {
+                // On a rise the resisting surface can move the tip back toward the hand.
+                // Simply stopping the feed still winds the axial spring up on every step.
+                // Unload the excess command offset, never advance faster than requested.
+                const double room = newtons(STROKE_FIRM_N) - ahead;
+                down = std::min(down, law >= 5. ? std::max(-most, room) : std::max(0., room));
+            }
+            else if (number(h.parameters, "strokeRests", 0.) > 0.) {
+                // The support may fall away, or what is being cut lift the blade off it: the hand leans on, no deeper than STROKE_SINK_MM under the last rest.
+                const Vec3 rest{number(h.parameters, "strokeRestX", 0.), number(h.parameters, "strokeRestY", 0.), number(h.parameters, "strokeRestZ", 0.)};
+                const double sunk = dot(c.actual.position - rest, shaft);
+                down = std::min(std::min(number(h.parameters, "strokeLeanMm", 0.), STROKE_SINK_MM - sunk) - ahead, most);
+            } else if (c.stiff) down = std::min(down, newtons(STROKE_LIGHT_N) - ahead);                 // what is stiff and rises lifts a hand that did not press on it
+            h.position = h.position + shaft * down;
+            if (!c.contact && !(cutting && cutting->hand(slot).frontValid)) keep("strokeSinkMm", number(h.parameters, "strokeSinkMm", 0.) - norm(step));   // out in the open it is steered as any tool
+            if (kind == GoalKind::Move && left < STROKE_ARRIVED_MM) h.goal->finish(GoalStatus::Done);
+            else if (law >= 5. && kind == GoalKind::Move && left < STROKE_HEADING_MM &&
+                     number(h.goal->spec.parameters, "strokeEnd", 0.) == 1. && norm(step) < 1e-6)
+                h.goal->finish(GoalStatus::Partial, BLADE_FLAT_ACROSS_CUT);
+            continue;
+        }
+        const double lean = number(h.parameters, "strokeLeanMm", k.stiffness > 0. ? STROKE_LIGHT_N / k.stiffness : 0.);
+        h.position = from + step;
+        const double miss = lean - dot(h.position - c.actual.position, shaft);
+        const double down = std::min(miss, STEER_MAX_SPEED_MM_PER_S * dt);
+        h.position = h.position + shaft * down;
+        if (!c.contact) keep("strokeSinkMm", number(h.parameters, "strokeSinkMm", 0.) - std::max(0., down));
+        if (kind == GoalKind::Move && left < STROKE_ARRIVED_MM) h.goal->finish(GoalStatus::Done);
+    }
     // RELEASE (a goal's ``releasePush``): the hand may lean on what stops the tool, its command up to the cap's offset beyond
     // it. A goal that starts by pulling against that lean drops the opposed part in its first tick, so the tool leaves at once
     // instead of after the command has walked back to it. The rest of the lean stays, and so does the pull of a held load. A
@@ -1852,7 +2125,13 @@ void Contact::after_hands(World& world, double dt) {
         const Vec3 motion = h.position - (c.actual.position + c.offset);
         if (!any_nonzero(motion)) continue;
         const Vec3 way = unit(motion);
-        const Vec3 lean = way * std::min(0., dot(c.offset, way));
+        double drop = std::min(0., dot(c.offset, way));
+        // A tracked hand names where it wants the tool. Dropping more of the lean than the way left to that pose carries the
+        // command past it, and the next pose of the same retreat then drives the tool forward again (``trackedReturnRevision``
+        // 2, declared on the goal). A pose farther off than the lean, and every goal without the declaration, drops all of it.
+        if (h.goal->spec.hasPose && number(h.goal->spec.parameters, "trackedReturnRevision", 1.) == 2.)
+            drop = std::max(drop, std::min(0., dot(h.position - h.goal->spec.pose.position, way)));
+        const Vec3 lean = way * drop;
         h.position = h.position - lean;
         if (params_.projectionRevision >= 3) c.offset = c.offset - lean;   // dropped, not travelled: the rest of the lean unloads slowly
     }
@@ -1919,6 +2198,13 @@ void Contact::after_hands(World& world, double dt) {
             double a = (k.stiffness * cc + K * a0 - push) / (k.stiffness + K);
             if (k.stiffness * (cc - a) > k.forceCap && K > 0.) a = std::min(a, a0 + (k.forceCap - push) / K);
             target.position = command.position + d * (a - cc);
+            if (params_.projectionRevision >= 5 && c.soft && K > 0. && !h.goal) {
+                // Changing the direction of a reaction used to discard the entire
+                // tangential offset each tick. Retain the same scalar balance and
+                // cap along d, but solve the perpendicular spring implicitly too.
+                const Vec3 offset = c.actual.position - command.position;
+                target.position = target.position + (offset - d * dot(offset, d)) * (K / (k.stiffness + K));
+            }
             // Contact 11. A stale pressure and an unknown or small
             // tangent can suggest tens of mm of recoil, before the hand's
             // force cap is applied. Beyond the force envelope admit
@@ -1997,6 +2283,8 @@ void Contact::after_hands(World& world, double dt) {
         // a command held far ahead of a blocked tool does not gather the material of its whole offset.
         std::vector<Sample> stiff;
         SweepCover cover;
+        int nicks = 0;
+        auto* cutting_ = world.find<Cutting>();
         Pose cur = from;
         for (int chunk = 0; chunk < 64; ++chunk) {
             const auto solids = tool_solids(shape, cur, aperture);
@@ -2024,7 +2312,35 @@ void Contact::after_hands(World& world, double dt) {
             const bool progressed = !same(next, cur) &&
                 norm(next.position - cur.position) + reach * angle_between(next.quaternion, cur.quaternion) >= asked;
             cur = next;
+            // ``bladeRevision`` 2: a scrap beside the blade that the paid cut did not name, met as bone turns the blade aside, is
+            // cut too when the hand has the force left (Cutting::nick), and the sweep goes on.
+            if (nicks < 8 && (stopped || !progressed) && !same(cur, target)) {
+                Pose ahead = target;
+                const double far = norm(target.position - cur.position);
+                if (far > .1) ahead.position = cur.position + (target.position - cur.position) * (.1 / far);
+                ahead.quaternion = cur.quaternion;
+                const auto met = tool_solids(shape, ahead, aperture);
+                std::vector<Vec3> scraps;
+                for (const auto& s : stiff) {
+                    if (any_nonzero(s.face)) continue;
+                    for (std::size_t i = 0; i < met.size(); ++i)
+                        if (i < shape.parts.size() && gap(met[i], s, nullptr) < -params_.stiffToleranceMm &&
+                            tool_flag(shape.parts[i].form) == ToolFlag::SharpEdge) { scraps.push_back(s.p); break; }
+                }
+                if (!scraps.empty() && cutting_ && cutting_->nick(world, slot, scraps, command.position - cur.position)) {
+                    ++nicks;
+                    cover = SweepCover();
+                    continue;
+                }
+            }
             if (stopped || same(cur, target) || !progressed) break;
+            if (params_.projectionRevision >= 5 && travel <= SWEEP_CHUNK_MM) {
+                // A constrained slide can gain only roundoff, or alternate between
+                // two faces without getting closer. Keep the admissible motion
+                // already made. Never retry that projection 64 times in this tick.
+                const double remaining = norm(target.position - cur.position) + reach * angle_between(cur.quaternion, target.quaternion);
+                if (travel - remaining <= .02 * travel) break;
+            }
         }
         // A reaction from the preceding solve can carry the tip clear
         // of soft tissue, too. Do not store a deflected hand in air.
@@ -2055,10 +2371,14 @@ void Contact::after_hands(World& world, double dt) {
             h.position = c.actual.position + offset;
             c.limited = true;
         }
-        double angle = angle_between(command.quaternion, c.actual.quaternion);
+        // Only the angular spring at stiff contact changes. Keep the sweep,
+        // free motion and the archived hand's coupling law identical.
+        const auto spring_angle = c.stiff && number(scene_->instrument(h.instrument)->numbers, "handRollRevision", 1.) == 2.
+            ? lean_angle : angle_between;
+        double angle = spring_angle(command.quaternion, c.actual.quaternion);
         if (k.rotStiffness * angle > k.torqueCap) {
             h.quaternion = turn_toward(c.actual.quaternion, command.quaternion, k.torqueCap / k.rotStiffness).q;
-            angle = angle_between(h.quaternion, c.actual.quaternion);
+            angle = spring_angle(h.quaternion, c.actual.quaternion);
             c.limited = true;
         }
         c.offset = offset;
@@ -2211,7 +2531,10 @@ void Contact::after_families(World& world, double) {
             if (c.lastPushValid) {
                 // The secant along the current reaction direction.
                 const double da = dot(c.actual.position - c.lastPosition, d);
-                if (std::fabs(da) > 1e-4) {
+                if (params_.projectionRevision >= 5 && !world.hands().hand[s].goal) {
+                    const double travel = norm(c.actual.position - c.lastPosition);
+                    if (travel > 1e-4) c.stiffnessEstimate = change / travel;
+                } else if (std::fabs(da) > 1e-4) {
                     const double K = (push - c.lastPush) / da;
                     if (K > 0. && std::isfinite(K)) c.stiffnessEstimate = K;
                 }
@@ -2224,6 +2547,16 @@ void Contact::after_families(World& world, double) {
             c.stiffnessEstimate = 0.;
             c.lastPush = 0.;
             c.lastPushValid = params_.projectionRevision >= 3;
+        }
+        if (releasing_[s]) {
+            releasing_[s] = false;
+            // The first passive recoil can wind the spring straight back up. Yield through
+            // that solve only, keeping the actual pose, soft reaction and next input intact.
+            auto& hand = world.hands().hand[s];
+            if (!hand.goal && hand.inserted && c.tracking && hand.instrument == c.instrument) {
+                hand.position = c.actual.position;
+                c.offset = c.force = {};
+            }
         }
         if (unloading_[slot] && !c.contact) {
             // A spring unloaded over an edge has no reaction in air. Continue

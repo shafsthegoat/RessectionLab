@@ -69,6 +69,8 @@
 //    label): the row must be past the strength, and so must the pressure over the tool's section (the force of the tool's
 //    rows within the pressing part's radius of the row, over that part's pi (R^2 - r^2)); a turning burr clears as a sharp
 //    tool does, and tension tears tissue that no blunt tool is on or has overloaded. Absent (older scenes): both clear.
+//    With indentationRevision 2 a candidate row carrying no load cannot select an element for the local indentation
+//    test or classify its tool as a cutting edge. The separate material tear front and pressure test are unchanged.
 //
 // LEDGER (state, archived): injured cells with a cause bit each (edge 1, fragmentation 2, puncture 4, tear 8, rotary 16, fracture 32,
 // coagulation 64 booked by the fluid family, interface separation 128, overload without removal 256), cut
@@ -104,9 +106,14 @@ constexpr const char* BLADE_FLAT_ACROSS_CUT = "BLADE_FLAT_ACROSS_CUT";
 struct CutMaterial {
     double toughness = 0., wedgeMPa = 0., punctureMPa = 0., fragmentation = 0.;
     double energy = 0., feedMPa = 0., exponent = 1., bendingMPa = 0., density = 0., pointMPa = 0.;
+    bool scrapeBesideCut = false;
+    double scrape = 0., scrapePress = 0.;   // N per mm of front to strip it off the bone, and the press (N) under which a blunt edge glides on it
     std::int32_t kind = -1;
     bool requiresShear = false;  // a plate needs declared strength as well as cutting toughness
     bool edgeCuttable = false, punctures = false, vessel = false, overloads = false, sectionPressure = false;
+    int necksTear = 0;   // 1: necks along the lattice part under pull, 2: at any slant (soft.hpp NECKS)
+    bool tipOverloads = false;   // a dissecting tip that strains it injures it like any blunt tool: it parts by its interfaces, not by indentation
+    bool loadedIndentation = false;
 };
 
 struct Rotary {
@@ -156,11 +163,18 @@ public:
     void before_hands(World& world, double dt) override;
     // The edge law for both hands on this tick's commands; the contact family calls it before its sweep.
     void edges(World& world);
+    // ``bladeRevision`` 2: the sweep asks whether the hand also cuts these samples, which hold the blade up (``lean``: command - tool).
+    bool nick(World& world, int slot, const std::vector<Vec3>& points, Vec3 lean);
     void after_families(World& world, double dt) override;
     void restored(World& world) override;
     void publish(World& world, Publication& out, std::uint64_t revision, bool full) override;
 
     const HandCut& hand(int slot) const { return hands_.at(static_cast<std::size_t>(slot)); }
+    void end_stroke(int slot) {
+        auto& h = hands_.at(static_cast<std::size_t>(slot));
+        h.frontValid = false;
+        h.kerfMm3.clear();
+    }
     const CutMaterial& material(std::uint16_t label) const { return materials_[label]; }
     double edge_radius(const InstrumentEntry* entry) const;
 
@@ -206,10 +220,12 @@ private:
     std::map<std::int64_t, double> peeled_;
     std::map<std::pair<std::uint16_t, std::uint16_t>, double> interfaces_;
     std::vector<bool> parting_;   // by label: it comes off some other one
+    bool scrapes_ = false;            // the scene declares a layer that a pressed blunt edge strips off the bone
     bool globalPad_ = false;          // RESECTIONLAB_REFERENCE_PATHS=cutting-global-pad: the gather's former global pad
     bool allStrains_ = false;   // reference (S8): the failure test computes every piece's strain
     bool serialFront_ = false;
     bool fineBuckets_ = false;    // cutting-fine-buckets: original 5 x 5 x 5 moving-sample search
+    bool kerfRescan_ = false;     // cutting-kerf-rescan: every step measures every reachable sample; hashed sample search
     bool wholeGather_ = false;    // cutting-whole-gather: a blunt edge asks every sample around it, not only those at a parting layer
     bool perRowPuncture_ = false;
     bool fullBridgeFlood_ = false;
@@ -231,6 +247,7 @@ private:
     void rotary(World& world, int slot);
     void sharp_edges(World& world, int slot);
     void blunt_edges(World& world, int slot);
+    bool scrape(World& world, int slot);
     void closing_jaws(World& world, int slot);
     void fragmentation(World& world, int slot, double dt);
     void failure(World& world);

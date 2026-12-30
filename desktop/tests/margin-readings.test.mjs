@@ -32,7 +32,7 @@ test('a foot report and a measured zero angle stay with the correct instrument',
   assert.equal(marginWords({}),'');
   assert.notEqual(wordedKey({left:foot}),wordedKey({left:{...foot,underEdgeMm:1}}));
   assert.equal(acceptedEventSlots({left:foot}).left.footLoadN,1);
-  assert.equal(handOverload('left','brain_retractor','dura'),'left brain retractor · dura overloaded under the tool');
+  assert.equal(handOverload('left','brain_retractor','dura'),'Recorded · left brain retractor · dura overloaded');
 });
 
 test('overload belongs to the measured hand even across an instrument exchange',async()=>{
@@ -52,7 +52,7 @@ test('overload belongs to the measured hand even across an instrument exchange',
   send(row,'expired');send({...row,count:0});send({...row,slot:'other'});
   assert.deepEqual(alerts,[]);
   send(row);send({...row,slot:'right',body:'tissue',instrument:'craniotome'});
-  assert.deepEqual(alerts,['left brain retractor · dura overloaded under the tool','right craniotome · tissue overloaded under the tool']);
+  assert.deepEqual(alerts,['Recorded · left brain retractor · dura overloaded','Recorded · right craniotome · tissue overloaded']);
   assert.match(overloadNotice,/Tool and site unknown/);
   run.stop('End test');await done;
 });
@@ -102,8 +102,8 @@ test('rotary removal leads the card even through exchange, a simultaneous overlo
   assert.deepEqual(injuries,[source]);
   const {slot,instrument,surface}=injuries[0];
   const text=handRotaryInjury(slot,instrument,surface);
-  assert.equal(text,'left cranial drill · soft tissue removed under the burr');
-  assert.equal(handRotaryInjury('right','craniotome','flute'),'right craniotome · soft tissue removed under the flute');
+  assert.equal(text,'Recorded · left cranial drill · burr removed soft tissue');
+  assert.equal(handRotaryInjury('right','craniotome','flute'),'Recorded · right craniotome · flute removed soft tissue');
   const card=handCardModel({slot,selected:false,inserted:true,tool:'Suction',rotaryInjury:text,
     directInjury:'Another overload',effect:{text:'No new chip',tone:'none'}});
   assert.deepEqual(card.lines.slice(0,2),[{kind:'injury',text},{kind:'injury',text:'Another overload'}]);

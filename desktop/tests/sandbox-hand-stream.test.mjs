@@ -255,3 +255,17 @@ test('first Unassisted exchange outside the field neither asks about a site nor 
     assert.match(b.c().sandbox.handNote('right')?.text??'',/exchanged/i);
   }finally{b.close();}
 });
+
+test('a scalpel moved over the picture asks for the stroke law its session declares, and for none where none is declared',async()=>{
+  const asked=async nativeWorld=>{
+    const b=await bench({right:'scalpel',nativeWorld});
+    try{
+      await b.settle();b.down('ArrowRight');b.tick();b.pose();b.up('ArrowRight');await b.settle();
+      b.pointer('pointerdown',400,300);b.pointer('pointermove',430,300);b.tick();b.pose();b.pointer('pointerup',430,300);await b.settle();
+      const moved=b.goals('right').filter(g=>g.kind==='steer'||g.kind==='move');assert.ok(moved.length>=2,'both ways of moving it were sent');
+      return [...new Set(moved.map(g=>g.parameters?.stroke??'none'))];
+    }finally{b.close();}
+  };
+  assert.deepEqual(await asked({}),['none']);
+  assert.deepEqual(await asked({strokeRevision:4}),[4]);
+});

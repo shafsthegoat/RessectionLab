@@ -75,6 +75,7 @@ TOOL_CONTACT = 'TOOL_CONTACT'                 # the tool touches anatomy or the 
 WORKING_SPACE_BUDGET_S = 1.5   # wall time the two readings of a requested working-space measure may take before it says it was not measured
 TAKE_BACK_MM = 3.   # a ``place`` this near an instrument of its kind left in the field takes it back (grasp.cpp pickupRadiusMm)
 NATIVE_VIEW_FIELDS = frozenset(('removed', 'holds', 'fluid', 'cusaV4', 'nativeWorldV1'))
+NATIVE_MAX_WALL_S = 6 * 3600 + 120  # longest live operator session plus admission and stop
 
 
 def selected():
@@ -107,6 +108,15 @@ def _native_goal(goal):
         added['jawMotionRevision'] = 2.
     if goal.get('kind') in ('steer', 'move', 'withdraw') and not parameters.keys() & {'pressN', 'releasePush'}:
         added['releasePush'] = 1.
+    release_revision = os.environ.get('RESECTIONLAB_NATIVE_STEER_RELEASE')
+    # The recording carries this input law. Do not reinterpret tracked poses, explicit presses or old logs.
+    velocity = goal.get('kind') == 'steer' and 'velocityMmPerSecond' in goal and not goal.get('pose')
+    position = (release_revision == '4' and goal.get('kind') == 'move' and not goal.get('apply')
+                and not goal.get('pivot') and not parameters.keys() & {'poseSampleRevision', 'jawMotionRevision'})
+    if ((velocity or position)
+            and not parameters.keys() & {'pressN', 'steerReleaseRevision'}
+            and release_revision in ('2', '3', '4')):
+        added['steerReleaseRevision'] = float(release_revision)
     if goal.get('kind') in ('release', 'letGo') and 'handBack' not in parameters:
         added['handBack'] = 1.
     flow = parameters.get('flowMm3PerSecond')
@@ -423,7 +433,7 @@ def _moved_bodies(engine):
     law = os.environ.get(MOVED_BODIES_ENV, '3')
     if law not in ('1', '2', '3'):
         raise ValueError(f'PHYSICS_CONTACT_INVALID: {MOVED_BODIES_ENV} is 1, 2 or 3')
-    current = law != '1' and os.environ.get('RESECTIONLAB_NATIVE_PROJECTION', '4') in ('3', '4')
+    current = law != '1' and os.environ.get('RESECTIONLAB_NATIVE_PROJECTION', '4') in ('3', '4', '5')
     return physics_clearance.displaced_bodies(engine) if current else None
 
 
@@ -558,8 +568,12 @@ def _native_world_display(engine, scene):
     instruments = scene.instruments
     aperture = {t['id']: {key: t['numbers'][key] for key in ('apertureRevision', 'gripForceCapN', 'gripStiffnessNPerMm')}
                 for t in instruments if t['numbers'].get('apertureRevision') == 2}
+    # What the hands' own revisions are, where the scene declares them: the page asks for that stroke law and for no other.
+    declared = {key: int(t['numbers'][key]) for t in instruments for key in ('strokeRevision', 'bringPathRevision') if key in t['numbers']}
     return {'schema': 'resectionlab.native-world-display.v1',
             **({'apertureParameters': aperture} if aperture else {}),
+            **declared,
+            **({'scalpModulusMpa': physics_world.SCALP_LAW_2['youngPa'][0] / 1e6} if physics_world.revision_of('SCALP_LAW') >= 2 else {}),
             'assembliesV1': [scene.tool_shape(t['id']) for t in instruments],
             'labelDensitiesV1': [[row['label'], row['properties']['densityKgPerM3']] for row in scene.label_table
                                  if 'densityKgPerM3' in row['properties']],
@@ -568,40 +582,73 @@ def _native_world_display(engine, scene):
                                                     stream.RIGID_BODIES, stream.DETACHED_CELLS, stream.TEMPERATURE,
                                                     stream.FLUID_LEDGER, stream.INJURY, stream.RELEASED_INSTRUMENTS,
                                                     stream.BODY_CELLS, stream.CRUMBS, stream.LOOSE_LEDGER,
-                                                    stream.START_ISLANDS)]}
+                                                    stream.START_ISLANDS, stream.STAYS, stream.SOFT_NODES, stream.SOFT_PIECES)]}
 
 
-def _record(directory, episode_id, runner, inputs, hands, rate, scene_digest, admission):
-    """Development (``RESECTIONLAB_NATIVE_RECORD_DIR``): keep the ended episode as a frozen workload that replays without
-    the app (``scripts/native_tick_trace.py --replay``): the scene's inputs, the initial hands, the runner's baseline
-    snapshot, its command log (each command with the runner revision it was applied at) and the final digest. Never
-    state of the session; a failure to write is reported on stderr and changes nothing else."""
-    import pickle
-    import re
-    try:
+class _Recording:
+    """Optional local replay. Keep a prefix of completed ticks even if the process never gets to stop()."""
+
+    def __init__(self, directory, episode_id, runner, inputs, hands, rate, scene_digest, admission_revision):
         stamp = time.strftime('%Y%m%dT%H%M%S')
         name = re.sub(r'[^A-Za-z0-9_.-]', '_', episode_id)[:64]
-        out = os.path.join(directory, f'{stamp}-{name}')
-        os.makedirs(out, exist_ok=True)
-        log = [[int(revision), int(seq), command] for revision, seq, command in runner.command_log()]
-        final = runner.snapshot()
-        with open(os.path.join(out, 'scene.pkl'), 'wb') as stream:
-            pickle.dump(inputs, stream, protocol=5)
-        with open(os.path.join(out, 'baseline.bin'), 'wb') as stream:
-            stream.write(runner.baseline())
-        with open(os.path.join(out, 'final.bin'), 'wb') as stream:
-            stream.write(final)
-        stats = runner.stats()
-        meta = {'schema': 'resectionlab.native-recording.v1', 'episodeId': episode_id, 'rateHz': rate,
-                'hands': hands, 'sceneDigest': scene_digest, 'revision': int(runner.revision),
-                'finalDigest': runner.digest(), 'log': log, **admission,
-                'stats': {key: stats[key] for key in ('ticks', 'overruns', 'commands', 'resets', 'maxBehindTicks',
-                                                      'pausedWallSeconds', 'wallSeconds', 'simSeconds', 'tickMs')}}
-        with open(os.path.join(out, 'recording.json'), 'w') as stream:
+        self.out = os.path.join(directory, f'{stamp}-{name}')
+        self.runner, self.inputs = runner, inputs
+        self.admission_revision = admission_revision
+        self.meta = {'episodeId': episode_id, 'rateHz': rate, 'hands': hands, 'sceneDigest': scene_digest}
+        self.done = threading.Event()
+        self.writer = threading.Thread(target=self._journal, name='native-episode-recorder', daemon=True)
+        self.writer.start()
+
+    def _begin(self):
+        import pickle
+        os.makedirs(self.out, exist_ok=True)
+        with open(os.path.join(self.out, 'scene.pkl'), 'wb') as stream:
+            pickle.dump(self.inputs, stream, protocol=5)
+        with open(os.path.join(self.out, 'baseline.bin'), 'wb') as stream:
+            stream.write(self.runner.baseline())
+        self.inputs = None
+
+    def _publish(self, name, meta):
+        path = os.path.join(self.out, name)
+        with open(path + '.tmp', 'w') as stream:
             json.dump(meta, stream, indent=1)
-        print(f'{RECORD}: episode recorded in {out}', file=sys.stderr, flush=True)
-    except Exception as error:  # noqa: BLE001 - development aid only
-        print(f'{RECORD}: recording failed: {error!r}', file=sys.stderr, flush=True)
+        os.replace(path + '.tmp', path)
+
+    def _journal(self):
+        try:
+            self._begin()
+            while not self.done.is_set():
+                # Read the published boundary first. At r, commands logged at r or later
+                # belong to a future (possibly still running) tick. Never read the live world.
+                r = int(self.runner.revision)
+                log = [item for item in self.runner.command_log() if item[0] < r]
+                self._publish('recording.partial.json', {'schema': 'resectionlab.native-prefix.v1', **self.meta,
+                              'revision': r, 'log': log, 'inputAdmissionRevision': self.admission_revision})
+                self.done.wait(2.)
+        except Exception as error:  # noqa: BLE001 - recording must never stop the session
+            print(f'{RECORD}: prefix failed: {error!r}', file=sys.stderr, flush=True)
+
+    def finish(self, admission):
+        self.done.set()
+        self.writer.join()
+        try:
+            if self.inputs is not None:
+                self._begin()
+            runner = self.runner
+            with open(os.path.join(self.out, 'final.bin'), 'wb') as stream:
+                stream.write(runner.snapshot())
+            stats = runner.stats()
+            meta = {'schema': 'resectionlab.native-recording.v1', **self.meta, 'revision': int(runner.revision),
+                    'finalDigest': runner.digest(), 'log': runner.command_log(), **admission,
+                    'stats': {key: stats[key] for key in ('ticks', 'overruns', 'commands', 'resets', 'maxBehindTicks',
+                                                          'pausedWallSeconds', 'wallSeconds', 'simSeconds', 'tickMs')}}
+            self._publish('recording.json', meta)
+            partial = os.path.join(self.out, 'recording.partial.json')
+            if os.path.exists(partial):
+                os.unlink(partial)
+            print(f'{RECORD}: episode recorded in {self.out}', file=sys.stderr, flush=True)
+        except Exception as error:  # noqa: BLE001 - development aid only
+            print(f'{RECORD}: recording failed: {error!r}', file=sys.stderr, flush=True)
 
 
 def _relieves_load(goal, frame, rate):
@@ -650,6 +697,17 @@ def _relieves_load(goal, frame, rate):
     return np.dot(delta, reaction) > 1e-12 * math.hypot(*delta) * math.hypot(*reaction)
 
 
+def _native_unit_policy():
+    window = int(os.environ.get('RESECTIONLAB_NATIVE_UNIT_WINDOW', '1'))
+    if window not in (1, 2, 3):
+        raise ValueError('EPISODE_INVALID: native unit window')
+    # Independent benchmarks of multi-unit delivery still use the full
+    # configured window. The spare slot only applies to the ordinary lane.
+    reserve = (window == 1 and os.environ.get('RESECTIONLAB_NATIVE_REMOVAL_CREDIT') == '1'
+               and not reference_paths.use_reference('episode-single-credit'))
+    return (2 if reserve else window), reserve
+
+
 class NativeEpisodeRunner:
     """One persistent episode on the native world: its mailbox (any thread) and its run (the one publisher thread)."""
 
@@ -662,7 +720,8 @@ class NativeEpisodeRunner:
         self.episode_id = episode_id
         self.real_time = bool(real_time)
         self.unit_window = 0
-        self.max_wall_seconds = _number(max_wall_seconds, 'maxWallSeconds', 0., EPISODE_MAX_WALL_S)
+        self.removal_credit = False
+        self.max_wall_seconds = _number(max_wall_seconds, 'maxWallSeconds', 0., NATIVE_MAX_WALL_S)
         self.clock = clock
         self._measure_latency = os.environ.get('RESSECTIONLAB_EPISODE_LATENCY') == '1'
         self._lock = threading.RLock()
@@ -672,7 +731,7 @@ class NativeEpisodeRunner:
         self._seq = 0
         self._accepted_behind = collections.Counter()
         self._refused_behind = 0
-        self._allow_unloading = (os.environ.get('RESECTIONLAB_NATIVE_INPUT_ADMISSION') == '3'
+        self._allow_unloading = (os.environ.get('RESECTIONLAB_NATIVE_INPUT_ADMISSION') in ('3', '4', '5')
                                  and not reference_paths.use_reference('native-input-block-all'))
         self._hand_inputs = dict(left=0, right=0)
         self.tool_goals = 0   # goals and cancels posted: a working-space measure under way gives up when the hands are used
@@ -786,6 +845,17 @@ class NativeEpisodeRunner:
             # has an input sequence and an effect, but no command in the physics replay.
             if self.real_time and self._runner is not None and not self._paused:
                 status = self._runner.input_status()
+                if (status['blocked'] and command == 'setGoal' and self._allow_unloading
+                        and self._runner.input_admission_revision >= 5 and self._publication is not None
+                        and self._publication.frame):
+                    # Space toggles an in-hand line. Resolve the release at admission so a
+                    # slipped bite cannot turn this request into a fresh application.
+                    goal = payload['goal']
+                    if (goal['kind'] == 'apply' and goal.keys() <= {'kind', 'slot', 'parameters'}
+                            and (goal.get('parameters') or {}).keys() <= {'jawOpeningMm'}
+                            and any(h['slot'] == goal['slot'] and h.get('holding') == 'stay'
+                                    for h in self._publication.frame['hands'])):
+                        payload = {'goal': {'kind': 'release', 'slot': goal['slot']}}
                 if (status['blocked'] and command == 'setGoal'
                         and payload['goal']['kind'] not in ('deactivate', 'release', 'letGo')
                         and not (self._allow_unloading and _relieves_load(
@@ -860,7 +930,13 @@ class NativeEpisodeRunner:
 
     def _native_command(self, command, payload):
         if command == 'setGoal':
-            return [{'command': 'setGoal', 'goal': _native_goal(payload['goal'])}]
+            goal = _native_goal(payload['goal'])
+            view = self._publication
+            if (os.environ.get(physics_world.STAY_ENV) == '4' and view and view.frame
+                    and (goal['kind'] in ('apply', 'grasp') or goal.get('apply'))
+                    and any(h['slot'] == goal['slot'] and h['instrument'] in view._stay_tools for h in view.frame['hands'])):
+                goal = {**goal, 'parameters': {**(goal.get('parameters') or {}), 'stayRestRevision': 2.}}
+            return [{'command': 'setGoal', 'goal': goal}]
         if command == 'cancelGoal':
             return [{'command': 'cancelGoal', 'slot': payload['slot']}]
         if command == 'pauseEpisode':
@@ -978,6 +1054,22 @@ class NativeEpisodeRunner:
             self._pymail.append((seq, 'stroke', {'slot': slot, 'answer': {'status': 'stroke', **chosen, 'clearance': report} if chosen else
                                                  {'status': 'refused', 'code': 'NO_CLEAR_STROKE', 'reason': why, 'clearance': report}}, None))
 
+    def _replay_inputs(self, runner, recording):
+        """Development: give a live episode the hand commands of a native recording (``RESECTIONLAB_NATIVE_REPLAY_INPUTS`` names its folder), each at
+        the tick it had there or a tick or two later, so that the page can be measured on the same work twice. The world is an ordinary live
+        one and is not expected to end in the recorded digest."""
+        with open(os.path.join(recording, 'recording.json'), encoding='utf-8') as file:
+            log = json.load(file)['log']
+        for revision, _, command in log:
+            while runner.revision < revision and self._stop is None:
+                time.sleep(.002)
+            with self._lock:
+                if self._stop is not None:
+                    return
+                if command['command'] in ('setGoal', 'cancelGoal'):
+                    self._seq += 1
+                    self._post_native(self._seq, [{**command, 'internal': True}], None)
+
     def _track(self, native, seq, arrived=None):
         """Under the lock: native sequence ``native`` is mailbox sequence ``seq``."""
         self._seqmap[native] = seq
@@ -1084,6 +1176,7 @@ class NativeEpisodeRunner:
         # ticked, stepped or replaced by this session.
         engine = committed.fork()
         engine.__dict__.pop('_verified_writer', None)
+        engine.tools = physics_world.instrument_table(engine)
         start_actions = len(engine.actions)
         state_id = args.get('expectedStateId')
         trace = _CallCounter() if os.environ.get(TRACE) == '1' else None
@@ -1098,10 +1191,16 @@ class NativeEpisodeRunner:
                      os.environ.get('RESECTIONLAB_NATIVE_EPIDURAL_PLANE', '1'),
                      os.environ.get('RESECTIONLAB_NATIVE_PEEL', '1'),
                      os.environ.get('RESECTIONLAB_NATIVE_CLOSING_EDGE', '1'),
+                     os.environ.get('RESECTIONLAB_NATIVE_EDGE_BALANCE', '1'),
+                     os.environ.get('RESECTIONLAB_NATIVE_BONE_SURFACE', '1'),
+                     os.environ.get('RESECTIONLAB_NATIVE_BLADE', '1'), os.environ.get('RESECTIONLAB_NATIVE_SCALP_LAW', '1'),
+                     os.environ.get('RESECTIONLAB_NATIVE_BLADE_HOLD', '1'), os.environ.get('RESECTIONLAB_NATIVE_BLADE_STROKE'),
+                     os.environ.get('RESECTIONLAB_NATIVE_BRING_PATH', '1'),
                      os.environ.get(physics_world.BRAIN_LAW_ENV, 'linear-corotational'), _body_soft_revision(), _grip_revision(),
                      _separation_revision(),
                      os.environ.get('RESECTIONLAB_NATIVE_SHEET', '1'), os.environ.get('RESECTIONLAB_NATIVE_FREE_SOFT', '1'),
                      os.environ.get('RESECTIONLAB_NATIVE_APERTURE', '1'),
+                     os.environ.get(physics_world.STAY_ENV, '0'),
                      os.environ.get('RESECTIONLAB_NATIVE_CUP_SEAT', '1'),
                      os.environ.get('RESECTIONLAB_NATIVE_CUP_RELEASE', '1'),
                      os.environ.get('RESECTIONLAB_NATIVE_ROTARY', '2'),
@@ -1131,9 +1230,9 @@ class NativeEpisodeRunner:
         started_event = self._started_event(engine, state_id, start_actions, rate, scene)
         if (emit_binary is not None and args.get('stateStream') and self.real_time and
                 not reference_paths.use_reference('episode-units')):
-            self.unit_window = int(os.environ.get('RESECTIONLAB_NATIVE_UNIT_WINDOW', '1'))
-            if self.unit_window not in (1, 2, 3):
-                raise ValueError('EPISODE_INVALID: native unit window')
+            self.unit_window, self.removal_credit = _native_unit_policy()
+            if self.removal_credit:
+                started_event['removalCredit'] = True
             started_event.pop('fenceCutFields', None)
             started_event['unitWindow'] = self.unit_window
         timings['startedEventMs'] = (self.clock() - mark) * 1e3
@@ -1201,6 +1300,9 @@ class NativeEpisodeRunner:
             started_event['nativeWorld'].update(self._admission())
             self.publisher = threading.current_thread()
             self._epoch_start = time.time() - runner.stats()['wallSeconds']
+            replayed = os.environ.get('RESECTIONLAB_NATIVE_REPLAY_INPUTS')
+            if replayed and self.real_time and snapshot is None:
+                threading.Thread(target=self._replay_inputs, args=(runner, replayed), daemon=True).start()
             for seq, commands, arrived, input_epoch in self._early:
                 self._post_native(seq, commands, arrived, input_epoch)
             self._early.clear()
@@ -1215,6 +1317,8 @@ class NativeEpisodeRunner:
         out = _Publication(self, engine, runner, emit, emit_binary, view_pool, state_id, start_actions, rate,
                            scene=scene, hands=hands)
         self._publication = out
+        recording = _Recording(record, self.episode_id, runner, inputs, hands, rate, scene.digest,
+                               started_event['nativeWorld']['inputAdmissionRevision']) if record else None
         failure = None
         try:
             out.serve(started_wall)
@@ -1227,9 +1331,9 @@ class NativeEpisodeRunner:
                     self._post_stop(self._seq + 1, 'Failed.')
             runner.stop()
             view_pool.shutdown(wait=True, cancel_futures=True)
+            if recording:
+                recording.finish(self._admission())
         out.drain()
-        if record:
-            _record(record, self.episode_id, runner, inputs, hands, rate, scene.digest, self._admission())
         if failure is None:
             carried[identity] = {'episodeId': episode, 'stateId': state_id, 'scene': scene.digest, 'rate': rate,
                                  'snapshot': runner.snapshot()}
@@ -1314,6 +1418,7 @@ def _contact_reason(reason, hand):
 class _Publication:
     """The publisher thread's state: what it has sent, its acknowledgements and the terminal figures."""
 
+    removal_credit = False
     DRAWN_TRAVEL_MM = 1e-3   # the desktop meter's smallest drawn translation (surgical-episode.ts `translated`)
 
     def __init__(self, owner, engine, runner, emit, emit_binary, view_pool, state_id, start_actions, rate, scene=None,
@@ -1321,6 +1426,7 @@ class _Publication:
         self.owner, self.engine, self.runner = owner, engine, runner
         self.scene, self.hands = scene, hands
         self.instrument_ids = [t['id'] for t in scene.instruments] if scene else []   # the order of nativeWorld.assembliesV1
+        self._stay_tools = {t['id'] for t in scene.instruments if t['numbers'].get('stayStiffnessN', 0.) > 0.} if scene else set()
         self.view_world = None         # a second native world the view thread restores snapshots into (never ticked)
         self.view_lock = threading.RLock()   # one reader of ``view_world`` at a time (persistence views, working-site queries)
         self.space_world = None       # and a third, for the working-space measure, so that a Bring does not wait behind it
@@ -1351,6 +1457,10 @@ class _Publication:
         self.credits = []
         self.unit_window = getattr(owner, 'unit_window', 0)
         self.outstanding = set()
+        self.removal_credit = getattr(owner, 'removal_credit', False)
+        self.last_cut_input = {}
+        self.credit_used = False
+        self.extra_cuts = 0
         self.occupancy = [0] * (self.unit_window + 1)
         self.envelope_bytes = 0
         self.cavity_rows = 0           # wall rows of the unit before (0: the page starts its wall anew)
@@ -1461,12 +1571,16 @@ class _Publication:
                     if payload['revision'] not in self.outstanding:
                         continue
                     self.outstanding.remove(payload['revision'])
+                    if self.removal_credit and not self.outstanding:
+                        self.credit_used = False
                     if payload.get('reason'):
                         self.stats['wallRefusals'] += 1
                         self.cavity_rows = 0   # the page could not draw the wall
                     # With a new sample already in hand, publish that one
                     # after ingestion. Between samples the current frame
                     # and publisher rows still form one complete unit.
+                    if self.removal_credit and self.outstanding:
+                        continue  # no retry until the complete ordered pair has drained
                     if self.frame and self.frame['revision'] > self.publisher.last_sent and (
                             self.frame['paused'] or not acks_only and not self.frame['control']):
                         self._unit(self.frame, self.input_seq, retry=True)
@@ -1557,10 +1671,30 @@ class _Publication:
                 # The wall it carries, so the frame meter can compare the drawn wall at this pose.
                 self.timings.append({'revision': revision, 'control': frame['control'], 'creditRetry': True,
                                      'wallRevision': self.publisher.current.get(stream.WALL, (0,))[0]})
+        blocked = occupied >= self.unit_window
+        if self.removal_credit:
+            # Only a new command's first observed loss can borrow the next
+            # slot. A sustained cut, another hand, or a credit arriving in
+            # the opposite order cannot keep two updates in flight.
+            first = False
+            if not retry and not frame['control']:
+                for outcome in frame['outcomes']:
+                    seq, hand = outcome['inputSeq'], outcome['slot']
+                    if (seq is not None and outcome.get('removedSubSamples', 0)
+                            and self.last_cut_input.get(hand) != seq):
+                        self.last_cut_input[hand] = seq
+                        first = True
+            use = first and occupied == 1 and not self.credit_used
+            blocked = occupied > 0 and not use
+            if use:
+                self.credit_used = True
+                self.extra_cuts += 1
+            if not retry and self.owner._measure_latency and self.timings:
+                self.timings[-1].update(firstRemoval=first, extraRemovalCredit=use)
         if not retry and self.owner._measure_latency and self.timings:
-            self.timings[-1].update(waitingForAck=occupied >= self.unit_window,
+            self.timings[-1].update(waitingForAck=blocked,
                                     wallRevision=self.publisher.current.get(stream.WALL, (0,))[0])
-        if occupied >= self.unit_window:
+        if blocked:
             self.publisher.coalesced_frames += 1
             return
         pose = self._pose(frame, applied, 0)
@@ -1774,7 +1908,7 @@ class _Publication:
             if outcome.get('electricalJ'):
                 row['electricalJ'] = outcome['electricalJ']
                 row['materialChanged'] = True
-            if outcome.get('effect') in ('fixation', 'suture', 'clip', 'dressing'):
+            if outcome.get('effect') in ('fixation', 'suture', 'clip', 'dressing', 'stay'):
                 row['placedDevice'] = outcome['effect']
                 row['toolStateChanged'] = True
             if 'tipSample' in outcome:
@@ -1791,6 +1925,13 @@ class _Publication:
             if outcome['operation'] == 'apply' and not code and not removed and not holding:
                 if 'readout' in row or 'placedDevice' in row or 'electricalJ' in row or outcome.get('liquidChanged'):
                     pass
+                elif (why is None and status == 'accepted' and hand['inserted'] and previous
+                      and hand['instrument'] in self._stay_tools
+                      and any(o['slot'] == hand['slot'] and o['operation'] == 'apply' for o in previous['outcomes'])
+                      and any(h['slot'] == hand['slot'] and h['instrument'] == hand['instrument'] for h in previous['hands'])):
+                    # Stay::command toggles once per press. A steer update can have a new input
+                    # sequence while Apply stays down. Keep the first tick's release or miss visible.
+                    code = row['noEffectReason'] = 'TOOL_STATE_ALREADY_SET'
                 elif why is None:
                     # An honest no-effect, never a silent one: a withdrawn or parked tool had nothing to act on; a tool in
                     # the field that no family answered has no native law.
@@ -2039,6 +2180,13 @@ class _Publication:
         world.restore(data)
         return world
 
+    @staticmethod
+    def _hand_at(world, slot):
+        """Where the hand stood when its way was asked for. What the desktop draws can be seconds behind, and a hand drawn back from there is put
+        back into the cut it has just left."""
+        hand = next((h for h in world.hands() if h['slot'] == slot and h.get('inserted')), None)
+        return None if hand is None else {'position': [float(v) for v in hand['position']], 'quaternion': [float(v) for v in hand['quaternion']]}
+
     def working_site(self, found, point, outward, slot, roll):
         """N3: where the ``slot`` hand's tool can work near ``point`` given every other tool in the field now (``physics_clearance``).
         ``found``: the registered pial sites near the point (the Python search, ``desktop_bridge.sandbox_working_site``). Read-only: the answer is
@@ -2063,7 +2211,7 @@ class _Publication:
         if chosen is None:
             return {'status': 'refused', 'code': 'NO_CLEAR_APPROACH', 'reason': why, 'clearance': spent}
         return {'status': 'site', 'site': chosen['site'], 'axis': chosen['axis'], 'normal': chosen['normal'] or [0., 0., 1.],
-                'veins': chosen['veins'], 'viaExterior': chosen['viaExterior'],
+                'veins': chosen['veins'], 'viaExterior': chosen['viaExterior'], 'liftMm': chosen.get('liftMm', 0.), 'from': self._hand_at(world, slot),
                 'clearance': {'minGapMm': chosen['minGapMm'], 'tiltDeg': chosen['tiltDeg'], **spent}}
 
     def working_touching(self, slot, point=None, asked=True, interrupted=lambda: False):
@@ -2150,13 +2298,19 @@ class _Publication:
                     physics_clearance.SOFT_TOUCH_MM, yields))
             chosen, tried, why = physics_clearance.choose_surface(self.scene, self.engine.scene, world, slot, np.asarray(point, float),
                                                                   None if outward is None else np.asarray(outward, float), roll, press=press, native_way=native_way)
+            if not press and chosen is not None and hasattr(world, 'way_query_snapshot'):
+                back = physics_clearance.exchange_standoff(world.way_query_snapshot, slot, chosen, roll)
+                if back is None:
+                    chosen, why = None, 'No contact-free return for the new tool'
+                else:
+                    chosen['touchBackMm'] = back
             way_stats = None if native_way is None else {'sweeps': native_way.sweeps, 'ms': round(native_way.ms, 1), 'rejected': native_way.rejected, 'opened': native_way.opened, 'confirmed': native_way.confirmed}
         spent = {'restoreMs': round((restored - began) * 1e3, 1), 'queryMs': round((time.perf_counter() - restored) * 1e3, 1),
                  'checked': len(tried), **({'tissueNow': way_stats} if way_stats else {})}
         if chosen is None:
             return {'status': 'refused', 'code': getattr(why, 'code', 'NO_CLEAR_APPROACH'), 'reason': str(why), 'clearance': spent, **getattr(why, 'told', {})}
         return {'status': 'site', 'site': chosen['site'], 'axis': chosen['axis'], 'normal': chosen['normal'], 'surface': chosen['surface'],
-                'rule': chosen['rule'], 'viaExterior': chosen['viaExterior'], 'snappedMm': chosen['snappedMm'], 'wasInside': chosen['wasInside'], 'yields': chosen.get('yields', []), 'touchBackMm': chosen.get('touchBackMm', 0.),
+                'rule': chosen['rule'], 'viaExterior': chosen['viaExterior'], 'liftMm': chosen.get('liftMm', 0.), 'from': self._hand_at(world, slot), 'snappedMm': chosen['snappedMm'], 'wasInside': chosen['wasInside'], 'yields': chosen.get('yields', []), 'touchBackMm': chosen.get('touchBackMm', 0.),
                 'boreBackMm': chosen.get('boreBackMm', 0.), **({'bore': chosen['bore']} if 'bore' in chosen else {}),
                 'clearance': {'minGapMm': chosen['minGapMm'], 'tiltDeg': chosen['tiltDeg'], **spent}}
 
@@ -2265,6 +2419,7 @@ class _Publication:
                    'coalescedFieldTicks': self.publisher.coalesced_frames,
                    'unsupportedFields': dict(owner.fields.unsupported),
                    'bytesPerSecond': (self.stats['poseBytes'] + self.stats['fieldBytes'] + self.envelope_bytes) / running,
+                   **({'extraRemovalCredits': self.extra_cuts} if self.removal_credit else {}),
                    **({'unitWindow': self.unit_window, 'unitOccupancy': self.occupancy,
                        'engineWall': getattr(owner, 'cavity', None) is not None, 'wallRefusals': self.stats['wallRefusals'],
                        'unitRateHz': self.stats['poses'] / running} if self.unit_window else {}),

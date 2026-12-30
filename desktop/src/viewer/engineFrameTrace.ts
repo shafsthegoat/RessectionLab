@@ -12,6 +12,8 @@
  * changes a picture. */
 export type EngineChangeKind = 'pose' | 'geometry' | 'tissue' | 'liquid';
 export interface DrawnSlot {position: number[]; quaternion: number[]; active: boolean; inserted: boolean; instrument?:string;visible?:boolean;
+  /** Tissue reaction on the drawn stay currently in this hand. A parked instrument reports through POSE. */
+  stayForceN?:number;
   /** The opening the jaws are drawn at, where the pose stream gives one. */ jawOpeningMm?:number}
 export interface EngineFrameRecord {
   changed: EngineChangeKind[];

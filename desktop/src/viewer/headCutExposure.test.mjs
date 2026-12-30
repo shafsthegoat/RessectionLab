@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
+import {TiledHeadCuts} from './headCutTiles.ts';
 import {NativeHeadCuts} from './nativeHeadBand.ts';
 
 // All coordinates in this fixture are voxel millimetres. The lattice changes layer at
@@ -92,7 +93,7 @@ function surfaces({cuts,sheets},audit) {
   };
 }
 
-for(const Cuts of [NativeHeadCuts])for(const [scalp,exact] of [[false,false],[false,true],[true,false]])test(Cuts.name+(exact?' (exact)':'')+' / '+(scalp?'a complete scalp clearance leaves no wall over the skull':
+for(const Cuts of [NativeHeadCuts,TiledHeadCuts])for(const [scalp,exact] of [[false,false],[false,true],[true,false]])test(Cuts.name+(exact?' (exact)':'')+' / '+(scalp?'a complete scalp clearance leaves no wall over the skull':
   'first hits on an oblique floor distinguish retained bone and exposed dura'),t=>{
   const data=fixture(Cuts,scalp,false,exact),first=surfaces(data),slope=.12;
   function reference(x,y){
@@ -141,7 +142,7 @@ for(const Cuts of [NativeHeadCuts])for(const [scalp,exact] of [[false,false],[fa
   if(!scalp)assert.deepEqual(new Set(data.cuts.flatMap(c=>c.patches.map(p=>p.sheet))),new Set(['skullInner','skullOuter']));
 });
 
-for(const Cuts of [NativeHeadCuts])test(Cuts.name+' / a retained inner lip covers the bed under grazing rays',t=>{
+for(const Cuts of [NativeHeadCuts,TiledHeadCuts])test(Cuts.name+' / a retained inner lip covers the bed under grazing rays',t=>{
   const first=surfaces(fixture(Cuts,false,true));
   let missed=0, rays=0;
   // The ray slopes in +X with increasing height. At z=4.625 the
@@ -155,7 +156,7 @@ for(const Cuts of [NativeHeadCuts])test(Cuts.name+' / a retained inner lip cover
   assert.equal(missed,0);
 });
 
-for(const Cuts of [NativeHeadCuts])test(Cuts.name+' / looking out under a sloping lip after clearing its last physical face',t=>{
+for(const Cuts of [NativeHeadCuts,TiledHeadCuts])test(Cuts.name+' / looking out under a sloping lip after clearing its last physical face',t=>{
   const first=surfaces(fixture(Cuts,false));
   // Through the last clear strip of the lower table, x=[6,6.25).
   // At its physical face (z=4.50) this ray has already left the bone.
@@ -170,7 +171,7 @@ for(const Cuts of [NativeHeadCuts])test(Cuts.name+' / looking out under a slopin
   assert.equal(missed,0);
 });
 
-for(const Cuts of [NativeHeadCuts])test(Cuts.name+' / entering and leaving the interrupted inner cut agrees with rebuilding it',()=>{
+for(const Cuts of [NativeHeadCuts,TiledHeadCuts])test(Cuts.name+' / entering and leaving the interrupted inner cut agrees with rebuilding it',()=>{
   const {base,source,rows}=fixture(Cuts,false,true);
   const fresh=()=>new Cuts(base,source,regions,.5/127,true,true);
   const live=fresh(), state=new Map();
@@ -194,7 +195,7 @@ for(const Cuts of [NativeHeadCuts])test(Cuts.name+' / entering and leaving the i
   }
 });
 
-for(const Cuts of [NativeHeadCuts])test(Cuts.name+' / sheets crossing either table join without folded or zero-area faces',()=>{
+for(const Cuts of [NativeHeadCuts,TiledHeadCuts])test(Cuts.name+' / sheets crossing either table join without folded or zero-area faces',()=>{
   const {base,source,rows}=fixture(Cuts,false,true);
   for(const shift of [0,.125,-.125]){
     const sheets={...source.sheets,skullOuter:sheet(8.5+shift),skullInner:sheet(4.5+shift)};
@@ -211,6 +212,17 @@ for(const Cuts of [NativeHeadCuts])test(Cuts.name+' / sheets crossing either tab
         c.fromArray(w.positions,3*w.wall[a+2]).sub(v);
         assert.ok(b.cross(c).lengthSq()>0);
       }
+    }
+  }
+});
+
+test('the interrupted lower table sends identical wall and sheet triangles through both builders',()=>{
+  for(const ledge of [false,true]){
+    const whole=fixture(NativeHeadCuts,false,ledge).cuts;
+    const tiled=fixture(TiledHeadCuts,false,ledge).cuts;
+    assert.equal(tiled.length,whole.length);
+    for(let i=0;i<tiled.length;i++){
+      for(const key of ['wall','patches','depth','total'])assert.deepEqual(tiled[i][key],whole[i][key]);
     }
   }
 });
@@ -247,7 +259,7 @@ function uncovered([a,b],other){
   }
   return Math.max(0,length-end);
 }
-for(const Cuts of [NativeHeadCuts])test(Cuts.name+' / no uncovered wall edges at either registered sheet',t=>{
+for(const Cuts of [NativeHeadCuts,TiledHeadCuts])test(Cuts.name+' / no uncovered wall edges at either registered sheet',t=>{
   for(const ledge of [false,true]){
     const data=fixture(Cuts,false,ledge),wall=[],sheet=[];
     surfaces(data,(vertices,index,isWall)=>(isWall?wall:sheet).push(...border(vertices,index)));

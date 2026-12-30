@@ -5,7 +5,7 @@ import test from 'node:test';
 import {adjacentTool,answersAppliedTool,changeTool,effectNote,extractGoal,goalNote,handHolds,holdEndText,HandNotes,regionWords,handKeys,handKeysText,holdingText,heldWhat,noteForBodyHold,plainReason,sandboxClock,
   sandboxHotkey,refusalSentence,SessionClock,PLACED_LOAD_THRESHOLD_N,takeGoal,takeStroke,advanceAlongShaft,toolChangeText,toolGroups} from '../src/sandbox.ts';
 
-import {handCardModel,inputBehind} from '../src/sandbox.ts';
+import {behindText,handCardModel,inputBehind} from '../src/sandbox.ts';
 
 test('a delayed simulation warns on the native threshold and explains a refused motion on its hand',()=>{
   const started={rateHz:40,nativeWorld:{inputAdmissionRevision:2,inputAdmission:{warnTicks:4}}};
@@ -13,6 +13,7 @@ test('a delayed simulation warns on the native threshold and explains a refused 
   started.nativeWorld.inputAdmissionRevision=3;
   assert.deepEqual([3,4,39,40,452,3].map(n=>inputBehind(n/40,started)),[false,true,true,true,true,false]);
   assert.equal(inputBehind(2,{}),false);
+  assert.deepEqual([3,4,13,40].map(n=>behindText(n/40,started)),[null,'Simulation behind · 0.1 s','Simulation behind · 0.3 s','Simulation behind · 1.0 s']);
   const effect=effectNote({status:'refused',noEffectReason:'SIMULATION_BEHIND'});
   assert.deepEqual(goalNote({goal:'steer',status:'refused',reason:'SIMULATION_BEHIND'}),effect);
   const card=handCardModel({slot:'right',tool:'Dissector',inserted:true,active:false,progress:'Bringing',effect});
@@ -84,6 +85,9 @@ test('G, X and Space follow what the catalogue says each tool is',()=>{
   assert.deepEqual(takeGoal(retractor,'left',true,{},identity),{kind:'release',slot:'left'},'G again releases');
   // a retractor whose card already reads tissue load is held where it stands; with less than the card's threshold it still advances
   assert.deepEqual(takeGoal(retractor,'left',false,{},identity,PLACED_LOAD_THRESHOLD_N),{kind:'hold',slot:'left'});
+  const hook=handKeys({effect:'stay',id:'scalp_hook'},true);
+  assert.deepEqual(takeGoal(hook,'left',false,{},identity),{kind:'hold',slot:'left'},'the arm takes a hook where the hand is, with no closing stroke');
+  assert.match(handKeysText(hook,false),/hooks the tissue at the tip.*G leaves it on the self-retaining arm/);
   assert.ok(takeGoal(retractor,'left',false,{},identity,PLACED_LOAD_THRESHOLD_N*.9).pose);
   assert.ok(takeGoal(forceps,'right',false,{},identity,.05).pose,'a grasp keeps its closing stroke');
   // grasp closes the jaws (the engine grasps at <= 0.5 mm) whatever opening the tool rests at; X extracts only while held

@@ -5,6 +5,7 @@
 #include "grid.hpp"
 #include "rigid.hpp"
 #include "soft.hpp"
+#include "stay.hpp"
 #include "tools.hpp"
 
 #include <algorithm>
@@ -281,6 +282,10 @@ HandView view_of(const World& world, int slot) {
             v.reaction = p->reaction;
         }
     }
+    if (const auto* stay = world.find<Stay>()) for (const auto& line : stay->lines()) if (!line.arm && line.hand == slot) {
+        v.holding = "stay";
+        v.reaction = -1. * line.force;   // the line pulls the hand towards the tissue it holds
+    }
     v.slot = slot_name(slot);
     v.instrument = hand.instrument;
     v.position = tool.position;
@@ -379,6 +384,10 @@ Runner::Runner(std::unique_ptr<World> world, bool real_time, bool measure_latenc
     dwell_waits_ = reference_path("native-dwell-waits");
     on_schedule_ = reference_path("native-tick-on-schedule");
     timed_inputs_ = !reference_path("native-input-immediate");
+    const auto* admission = std::getenv("RESECTIONLAB_NATIVE_INPUT_ADMISSION");
+    stop_on_debt_ = timed_inputs_ && admission && (std::string(admission) == "4" || std::string(admission) == "5") &&
+        !reference_path("native-input-block-all") && !reference_path("native-timed-release");
+    unload_on_debt_ = stop_on_debt_ && std::string(admission) == "5";
     rate_ = world_->clock().rateHz;
     if (prime) {
         const auto t0 = std::chrono::steady_clock::now();
@@ -462,9 +471,47 @@ void Runner::take_ready(std::vector<Item>& items) {
     // Keep the rest in sequence, including a release already waiting behind a press. While
     // paying old debt the next tick is due even if the first input is not eligible yet.
     const double boundary = since_start(due());
-    while (!mail_.empty() && (paused_ || mail_.front().input_wall <= boundary)) {
+    // A complete overdue tick would advance a live cutter after key-up. Keep
+    // sub-tick input timing and the original four-tick threshold on revision 4.
+    const auto stop_debt = unload_on_debt_ ? 1 : InputAdmission::warnTicks;
+    while (!mail_.empty()) {
+        if (!paused_ && mail_.front().input_wall > boundary) {
+            if (!stop_on_debt_) break;
+            // A key-up can be seconds in the future on the debt clock. Consume it and any
+            // pending motion of that hand together, without sampling an obsolete velocity
+            // (e.g. lifting a fine-control modifier just before the direction key).
+            // Never advance an exchange, grasp, read or the other hand to make a stop eligible.
+            const auto& first = mail_.front().command;
+            if (unload_on_debt_ && first.kind == Command::Kind::SetGoal && first.goal.kind == GoalKind::Withdraw &&
+                (mail_.front().input_wall - boundary) * rate_ + 1e-8 >= InputAdmission::warnTicks) {
+                // A withdrawal is already allowed through the admission gate. Start its
+                // ordinary shaft motion now, not after a long timeout on the debt clock.
+                items.push_back(std::move(mail_.front()));
+                mail_.pop_front();
+                continue;
+            }
+            const int slot = first.kind == Command::Kind::CancelGoal ? first.slot : first.goal.slot;
+            auto stop = mail_.begin();
+            while (stop != mail_.end() && stop->command.kind == Command::Kind::SetGoal &&
+                   stop->command.goal.slot == slot &&
+                   (stop->command.goal.kind == GoalKind::Steer || stop->command.goal.kind == GoalKind::Move ||
+                    stop->command.goal.kind == GoalKind::Apply)) ++stop;
+            if (stop == mail_.end() || stop->command.kind != Command::Kind::CancelGoal ||
+                stop->command.slot != slot ||
+                (stop->input_wall - boundary) * rate_ + 1e-8 < stop_debt) break;
+            // Keep the real input sequence and record the actual applied revision for replay.
+            for (auto it = mail_.begin(); it != stop; ++it) items.push_back(std::move(*it));
+            mail_.erase(mail_.begin(), stop);
+        }
         items.push_back(std::move(mail_.front()));
         mail_.pop_front();
+        // A queued key-up must not erase a deliberate one-tick release before it
+        // runs. Only split an overdue release and its own trailing cancellation.
+        const auto& last = items.back().command;
+        if (unload_on_debt_ && !paused_ && last.kind == Command::Kind::SetGoal && last.goal.kind == GoalKind::Release &&
+            !mail_.empty() && mail_.front().command.kind == Command::Kind::CancelGoal &&
+            mail_.front().command.slot == last.goal.slot &&
+            (mail_.front().input_wall - boundary) * rate_ + 1e-8 >= stop_debt) break;
         // Commands behind a resume use the shifted clock, even in the same batch.
         if (real_time_ && timed_inputs_ && items.back().command.kind == Command::Kind::Resume) break;
     }

@@ -2019,3 +2019,22 @@ test('every input of a live operator is timed to its first drawn tool and its fi
     notTimed: {NO_MATERIAL_IN_REACH: 1}, commandsOfNoHeardInput: 1});
   assert.equal(operatorInputClocks(heard, [{latency: {...episode.latency, commands: [command(5, 100, 'ok', false)], drawnTool: [], firstVisible: []}}]).rows[0].reason, 'its command has no event time');
 });
+
+test('simultaneous hand samples keep separate commands, drawn times and silent hands', () => {
+  const event = (slot, at=10) => ({type:'hand sample',slot,at});
+  const command = (slot,seq,inputAt=10) => ({slot,seq,inputAt,eventTimed:true});
+  const episode = {latency:{
+    commands:[command('left',1),command('right',2),command('left',3,30),command('right',4,60)],
+    drawnTool:[{slot:'left',seq:1,inputAt:10,ms:190},{slot:'right',seq:2,inputAt:10,ms:27}],
+    firstVisible:[{seq:1,inputAt:10,ms:208},{seq:3,inputAt:30,ms:34}],
+  }};
+  const {rows,summary} = operatorInputClocks([event('left'),event('right'),event('left',30),event('right',30)], [episode]);
+  assert.deepEqual(rows.map(r=>[r.engineCommands,r.tool?.ms,r.physical?.ms]),
+    [[1,190,208],[1,27,undefined],[1,undefined,34],[0,undefined,undefined]]);
+  assert.equal(summary.drawnToolMs.p95,190);
+  assert.equal(summary.commandsOfNoHeardInput,1);
+  const other = {latency:{commands:[command('right',5,30)],drawnTool:[{seq:5,inputAt:30,ms:16}]}};
+  const single = operatorInputClocks([event('left',30)],[other]);
+  assert.equal(single.rows[0].engineCommands,0);
+  assert.equal(single.summary.commandsOfNoHeardInput,1);
+});

@@ -8,6 +8,8 @@
  *   cuts replayed at 25-50 ms it halved the results drawn and raised the p95 wait.)
  * - The surface runs by phases (`MaterialBandCore.surfaceSteps`) with a task boundary between them, so arrivals are
  *   received (and timed) while it runs and a full request can drop it.
+ * - A surface built in one step (`MaterialBandCore.atOnce`, the native world's) lets nothing arrive while it runs, so a task
+ *   boundary comes before its edits are staged: without it every edit was built alone and the queue grew in the worker's port.
  * - A posted result carries the sequence number and digest of the newest edit it contains; every edit is in exactly
  *   one posted result.
  * - A full request (`build`) replaces everything: the running surface and the queue are dropped and it is built
@@ -65,7 +67,9 @@ export class MaterialBandScheduler {
       for (const job of this.queue) { core.stage(job.edit); latest = {seq: job.seq, digest: job.edit.digest}; edits++; oldest = Math.min(oldest, job.at); }
       this.queue.length = 0;
     };
+    const arrive = async () => { if (core.atOnce) await yieldTask(); return this.generation === generation; };
     try {
+      if (!await arrive()) return;
       stageQueued();
       while (latest) {
         const target: {seq: number; digest: string} = latest;
@@ -80,6 +84,7 @@ export class MaterialBandScheduler {
         post({seq: target.seq, result, build: core.lastBuild, edits, oldestWaitMs: this.now() - oldest});
         latest = null; edits = 0; oldest = Infinity;
         // Edits that arrived during the last phases: the next surface.
+        if (!await arrive()) return;
         stageQueued();
       }
     } catch (cause) {

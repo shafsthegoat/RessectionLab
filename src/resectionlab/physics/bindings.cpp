@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <chrono>
 #include <map>
+#include <numeric>
 #include <set>
 
 #include "contact.hpp"
@@ -22,6 +23,7 @@
 #include "pia_table.hpp"
 #include "site_index.hpp"
 #include "soft.hpp"
+#include "stay.hpp"
 #include "runner.hpp"
 #include "stroke_query.hpp"
 #include "wall.hpp"
@@ -598,6 +600,8 @@ std::optional<SoftSceneInput> parse_soft(const py::object& value) {
         if (r.contains("cellsPerElement")) g.cellsPerElement = r["cellsPerElement"].cast<std::int32_t>();
         if (r.contains("contusionStrain")) g.contusionStrain = r["contusionStrain"].cast<double>();
         if (r.contains("contusionDoseStrainSeconds")) g.contusionDoseStrainSeconds = r["contusionDoseStrainSeconds"].cast<double>();
+        if (r.contains("viscositySeconds")) g.viscositySeconds = r["viscositySeconds"].cast<double>();
+        if (r.contains("drawnElements")) g.drawnElements = r["drawnElements"].cast<bool>();
         if (r.contains("tensileTearStrain")) g.tensileTearStrain = r["tensileTearStrain"].cast<double>();
         if (r.contains("immersionDensityKgPerM3")) g.immersionDensityKgPerM3 = r["immersionDensityKgPerM3"].cast<double>();
         if (r.contains("tiedPenaltyRatio")) g.tiedPenaltyRatio = r["tiedPenaltyRatio"].cast<double>();
@@ -1592,6 +1596,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 d["contusionStrain"] = g.contusionStrain;
                 d["contusionDoseStrainSeconds"] = g.contusionDoseStrainSeconds;
                 d["tensileTearStrain"] = g.tensileTearStrain;
+                if (g.viscositySeconds > 0.) d["viscositySeconds"] = g.viscositySeconds;
                 d["immersionDensityKgPerM3"] = g.immersionDensityKgPerM3;
                 d["tiedPenaltyRatio"] = g.tiedPenaltyRatio;
                 d["tiedLabels"] = g.tiedLabels;
@@ -1961,6 +1966,19 @@ PYBIND11_MODULE(_physics_cpp, m) {
             .def_property_readonly("tears", &Grasp::tears);
         world_class.def_property_readonly("grasp", [](World& w) { return w.find<Grasp>(); },
                                           py::return_value_policy::reference_internal);
+        world_class.def("stays", [vec_tuple](const World& w) {
+            py::list out;
+            if (const auto* stay = w.find<Stay>()) for (const auto& l : stay->lines()) {
+                py::dict d;
+                d["id"] = l.id; d["instrument"] = l.instrument; d["placedId"] = l.arm;
+                d["hand"] = l.arm ? py::none().cast<py::object>() : py::str(slot_name(l.hand)).cast<py::object>();
+                d["bite"] = vec_tuple(l.at); d["end"] = vec_tuple(l.end); d["points"] = l.points.size();
+                d["holdsN"] = std::accumulate(l.holds.begin(), l.holds.end(), 0.);
+                d["tensionN"] = l.tension; d["forceN"] = vec_tuple(l.force); d["slackMm"] = l.slack;
+                out.append(d);
+            }
+            return out;
+        });
 
         // --- unit P2a: contact between tools and anatomy, and the hand as a force-limited driver ---
         py::class_<Contact>(m, "Contact")
@@ -1990,6 +2008,20 @@ PYBIND11_MODULE(_physics_cpp, m) {
                     moved.push_back({{centres.at(i, 0), centres.at(i, 1), centres.at(i, 2)}, cells.data()[i]});
                 c.set_moved_bodies(std::move(moved), revision);
             }, py::arg("centres"), py::arg("cells"), py::arg("revision") = 3)
+            // Replay diagnostics. Return just the surface correction used by Cutting::gather,
+            // independent of any displacement of the soft region that contains a sample.
+            .def("surface_shifts", [](const Contact& c, const MaterialGrid& grid, const std::vector<std::int64_t>& ids) {
+                const auto* surface = c.bone(grid);
+                py::array_t<double> out({static_cast<py::ssize_t>(ids.size()), py::ssize_t(3)});
+                auto v = out.mutable_unchecked<2>();
+                for (std::size_t i = 0; i < ids.size(); ++i) {
+                    const auto id = ids[i];
+                    if (id < 0 || id / GRID_SAMPLES >= grid.cell_count()) throw py::value_error("invalid sample id");
+                    const Vec3 d = surface ? surface->shift(grid, id / GRID_SAMPLES, id % GRID_SAMPLES) : Vec3{};
+                    v(i, 0) = d.x; v(i, 1) = d.y; v(i, 2) = d.z;
+                }
+                return out;
+            }, py::arg("grid"), py::arg("ids"))
             // The moved bodies' retained samples within ``reach`` of the segment (points, source cells), for the Python queries.
             .def("moved_samples", [](const Contact& c, const MaterialGrid& grid, std::array<double, 3> a, std::array<double, 3> b, double reach) {
                 std::vector<double> points;

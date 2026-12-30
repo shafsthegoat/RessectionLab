@@ -1,12 +1,14 @@
 import {useEffect,useLayoutEffect,useRef,useState} from 'react';
 import {createPortal,flushSync} from 'react-dom';
 import {microscopeBasis,projectToPane} from './live-manipulation';
-import {bladeMotion,depthChipBox,depthChipPosition,depthCue,drawnTip,latchContact,shaftAxis} from './sandbox';
+import {bladeMotion,depthChipBox,depthChipPosition,depthCue,drawnTip,forceWords,latchContact,shaftAxis} from './sandbox';
 import type {ContactLatch,DepthCue} from './sandbox';
 import {depthRayBackMm,surfaceAlong,surfaceUnder} from './sandbox-probe';
 import type {SurgicalController} from './use-surgical';
 import type {AcceptedPose,AcceptedSlotPose} from './surgical-state-stream';
-import {wordedKey} from './sandbox-touch';
+import type {NativeAssembly} from './viewer/releasedInstruments';
+import {lastStop,lastStopText,wordedKey} from './sandbox-touch';
+import type {LastStop} from './sandbox-touch';
 const fieldElement=()=>typeof document==='undefined'?null:document.querySelector<HTMLElement>('[data-accepted-tools][data-steer-projection]');
 
 type Reading={cue:DepthCue;tip:[number,number]|null;engine?:{id:string;revision:number;inputSeq:number};of?:string};
@@ -14,10 +16,14 @@ const noReading:Reading={cue:depthCue({inserted:false,contact:false,aboveMm:null
 
 /** Probe only the displayed field. A surface in front of the tip in the camera view makes a positive
  * shaft distance ambiguous. Neither the number nor a marker pointing through tissue is shown then. */
-function readDepth(slot:string,hand:Pick<AcceptedSlotPose,'position'|'quaternion'|'contact'|'contactLimited'|'stiffForceN'>,native:boolean):Reading{
+function readDepth(slot:string,hand:Pick<AcceptedSlotPose,'position'|'quaternion'|'contact'|'contactLimited'|'stiffForceN'>,native:boolean,assembly?:NativeAssembly):Reading{
   const axis=shaftAxis(hand),origin=hand.position.map((v,i)=>v-axis[i]*depthRayBackMm);
   const hit=surfaceAlong(origin,axis);
-  let aboveMm=hit?hit.distance-depthRayBackMm:null;
+  // Keep the same visible-surface ray, but measure along it from a closed
+  // cutter's distal face. The pose can be at the middle of the cutter.
+  const tube=assembly?.flatTube;
+  const face=tube&&!tube.openBore&&tube.end[0]===0&&tube.end[1]===0&&tube.end[2]>=tube.start[2]?tube.end[2]:0;
+  let aboveMm=hit?hit.distance-depthRayBackMm-face:null;
   let tip:Reading['tip']=null;
   const field=fieldElement();
   if(field?.dataset.steerProjection){
@@ -62,16 +68,19 @@ export function useDepthCue(c:SurgicalController,slot:string,running:boolean,ins
   return state.of===of?state:noReading;
 }
 
-type DrawnTool={instrument?:string;visible?:boolean;inView?:boolean};
-export interface DrawnHands {slots:Record<string,AcceptedSlotPose>;tools:Record<string,DrawnTool>;depth:Reading;blade?:string|null;revision?:number}
-const nothingDrawn:DrawnHands={slots:{},tools:{},depth:noReading};
+type DrawnTool={instrument?:string;visible?:boolean;inView?:boolean;stayForceN?:number;lineLoad?:string};
+export interface DrawnHands {slots:Record<string,AcceptedSlotPose>;tools:Record<string,DrawnTool>;depth:Reading;blade?:string|null;revision?:number;
+  /** What stopped each hand's tip last (`lastStop`). */ stops:Record<string,LastStop|undefined>}
+const nothingDrawn:DrawnHands={slots:{},tools:{},depth:noReading,stops:{}};
 const posesKept=512;
 /** Resolve all current physical readings against the same submitted frame. An unmatched revision clears the
  * readings, including any grip. Accepted poses alone can update control availability but cannot move a marker. */
-export function useDrawnHands(nativeId:string|undefined,slot:string,redraw:()=>void):DrawnHands{
+export function useDrawnHands(nativeId:string|undefined,slot:string,redraw:()=>void,assemblies?:readonly NativeAssembly[]):DrawnHands{
   const held=useRef<{episode?:string;shown:DrawnHands;key:string}>({shown:nothingDrawn,key:''});
   const selected=useRef(slot);
   selected.current=slot;
+  const shapes=useRef(assemblies);
+  shapes.current=assemblies;
   useEffect(()=>{
     held.current={episode:nativeId,shown:nothingDrawn,key:''};
     if(!nativeId)return;
@@ -89,17 +98,23 @@ export function useDrawnHands(nativeId:string|undefined,slot:string,redraw:()=>v
       for(const [name,tool] of Object.entries((drawn.slots??{}) as Record<string,DrawnTool>)){
         tools[name]={instrument:tool.instrument,visible:tool.visible,inView:tool.inView};
         const hand=pose?.slots[name];
-        if(hand&&hand.instrument===tool.instrument)slots[name]=hand;
+        if(hand&&hand.instrument===tool.instrument){
+          slots[name]=hand;
+          if(hand.inserted&&!hand.held&&!hand.grip&&tool.stayForceN!==undefined)
+            tools[name].lineLoad=tool.stayForceN===0?'no load':forceWords(tool.stayForceN);
+        }
       }
       const name=selected.current,hand=slots[name],previous=held.current.shown;
-      const depth:Reading=pose&&hand?.inserted?{...readDepth(name,hand,true),of:name,
+      const depth:Reading=pose&&hand?.inserted?{...readDepth(name,hand,true,shapes.current?.find(a=>a.instrument===hand.instrument)),of:name,
         engine:{id:nativeId,revision:pose.quantum,inputSeq:pose.inputSeq}}:noReading;
       if(tools[name]?.visible===false&&depth!==noReading)depth.tip=null;
       const blade=pose&&hand?.inserted&&hand.instrument==='scalpel'?
         previous.revision===pose.quantum&&previous.depth.of===name?previous.blade:bladeMotion(previous.slots[name],hand):null;
-      const key=wordedKey(slots)+JSON.stringify([tools,depth.of,depth.cue.text,depth.cue.state,depth.tip?.map(Math.round),blade]);
+      const stops=previous.revision===pose?.quantum||!pose?previous.stops:
+        Object.fromEntries([...new Set([...Object.keys(previous.stops),...Object.keys(slots)])].map(hand=>[hand,lastStop(previous.stops[hand],slots[hand])]));
+      const key=wordedKey(slots)+JSON.stringify([Object.values(stops).map(stop=>lastStopText(stop)),tools,depth.of,depth.cue.text,depth.cue.state,depth.tip?.map(Math.round),blade]);
       const changed=key!==held.current.key;
-      held.current={episode:nativeId,shown:{slots,tools,depth,blade,revision:pose?.quantum},key};
+      held.current={episode:nativeId,shown:{slots,tools,depth,blade,stops,revision:pose?.quantum??previous.revision},key};
       if(changed)queueMicrotask(()=>flushSync(redraw));
     };
     document.addEventListener('surgical-accepted-pose',accepted);

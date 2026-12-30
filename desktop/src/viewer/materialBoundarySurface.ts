@@ -134,6 +134,7 @@ export const nativeSections=Array.from({length:256},(_,signs)=>TETRAHEDRA.flatMa
 }));
 
 
+const NO_VERTEX: readonly number[] = [];
 /** Minimum total squared bridge length along two oriented, closed loops.
  * Each move consumes one edge. The terminal pair must close both loops,
  * and no edge can cross the distance limit. Bound the retry allocation
@@ -143,10 +144,13 @@ export function boundedRimWalk(m:number,k:number,distance2:(i:number,j:number)=>
   if((m+1)*width>4_000_000)return null;
   const previous=new Uint8Array((m+1)*width);
   const cost=new Float64Array(width).fill(Infinity);
+  // Only what the row before reached, and what follows on from it, can be reached: a long rim costs its length times a narrow band.
+  let first=0,last=0;
   for(let i=0;i<=m;i++){
     let reachable=false;
-    for(let j=0;j<=k;j++){
+    for(let j=first,until=last;j<=k;j++){
       const above=cost[j],left=j?cost[j-1]:Infinity;
+      if(j>until&&left===Infinity)break;
       const best=i||j?Math.min(above,left):0;
       cost[j]=Infinity;
       if(!Number.isFinite(best))continue;
@@ -154,6 +158,8 @@ export function boundedRimWalk(m:number,k:number,distance2:(i:number,j:number)=>
       if(!(d<=limit2))continue;
       cost[j]=best+d;
       previous[i*width+j]=above<left?1:0;
+      if(!reachable)first=j;
+      last=j;
       reachable=true;
     }
     if(!reachable)return null;
@@ -403,6 +409,8 @@ export interface BandLattice {
   /** Phase (b) entries the incremental builder keeps between builds (see `WallCache`). */
   wallCache?: WallCache;
   nativeCrossings?: NativeCrossings;
+  /** The boxes of nodes (first and last, each axis) rewritten in place since the last build with `nativeCrossings`; absent: found by comparing the fields. */
+  nativeEdits?: readonly Int32Array[];
   carriers?:Int32Array;
   carrierBits?:Uint8Array;
 }
@@ -452,6 +460,17 @@ export class NativeCrossings {
   private values=new Float64Array(0);
   private writing=new Float64Array(0);
   private count=0;
+  private marked:readonly Int32Array[]=[];
+  private mark(boxes:readonly Int32Array[],[nx,ny,nz]:readonly number[],value:number){
+    for(const [x0,y0,z0,x1,y1,z1] of boxes)for(let x=Math.max(0,x0-2);x<=Math.min(nx-1,x1+2);x++)for(let y=Math.max(0,y0-2);y<=Math.min(ny-1,y1+2);y++){
+      const row=(x*ny+y)*nz;
+      this.invalid.fill(value,row+Math.max(0,z0-2),row+Math.min(nz,z1+3));
+    }
+  }
+  /** The smoothed gradient by node, for as long as no edit comes within its two samples. */
+  readonly gradients=new Map<number,Float32Array>();
+  /** Nothing of the last build is of use to the next. */
+  forget(){this.prior.clear();this.gradients.clear();}
   begin(L:BandLattice){
     if(L.refreshRim){
       // The previous samples already share the updated arrays.
@@ -464,6 +483,15 @@ export class NativeCrossings {
       return;
     }
     const {uncut,pia,lattice:{size:[nx,ny,nz]}}=L;
+    if(L.nativeEdits){
+      if(this.invalid.length!==uncut.length){this.invalid=new Uint8Array(uncut.length);this.prior.clear();this.gradients.clear();}
+      else this.mark(this.marked,L.lattice.size,0);
+      this.mark(L.nativeEdits,L.lattice.size,1);
+      this.marked=L.nativeEdits;
+      for(const node of this.gradients.keys())if(this.invalid[node])this.gradients.delete(node);
+      this.next.clear();this.count=0;
+      return;
+    }
     const old=this.old;
     if(!old)this.invalid=new Uint8Array(uncut.length);
     else{
@@ -1367,7 +1395,7 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
   // row, removed whole, unlabelled) make it a step there, whose central difference is locked to a lattice axis: the
   // node gradient is the central difference averaged over the node's 3x3x3 neighbours with 1-2-1 weights per axis
   // (Sobel), the gradient of the same field at the scale of one lattice cube. Normals only: no position moves.
-  const smoothed = !input.law || input.law === 'pia-clipped-v1' ? null : new Map<number, Float32Array>();
+  const smoothed = !input.law || input.law === 'pia-clipped-v1' ? null : block && L.nativeEdits ? block.gradients : new Map<number, Float32Array>();
   const centrals = new Map<number, Float32Array>(), gc = [0, 0, 0];
   const heldCentral = (j: number) => {
     let c = centrals.get(j);
@@ -1406,7 +1434,7 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
       gx += w * ga[0]; gy += w * ga[1]; gz += w * ga[2];
     }
     VP.push(px, py, pz); VS.push(Math.abs(s) < SNAP_MM ? 0 : s);
-    const l = Math.hypot(gx, gy, gz) || 1;
+    const l = Math.sqrt(gx * gx + gy * gy + gz * gz) || 1;
     VNor.push(-gx / l, -gy / l, -gz / l);
     return v;
   };
@@ -1959,11 +1987,11 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
       let best = -1, distance = Infinity;
       const bx = Math.floor(p[0] * 2), by = Math.floor(p[1] * 2), bz = Math.floor(p[2] * 2);
       for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++)
-        for (const v of bucket.get(bucketKey(bx + dx, by + dy, bz + dz)) ?? []) {
-          const d = Math.hypot(VP[3 * v] - p[0], VP[3 * v + 1] - p[1], VP[3 * v + 2] - p[2]);
+        for (const v of bucket.get(bucketKey(bx + dx, by + dy, bz + dz)) ?? NO_VERTEX) {
+          const d = (VP[3 * v] - p[0]) ** 2 + (VP[3 * v + 1] - p[1]) ** 2 + (VP[3 * v + 2] - p[2]) ** 2;
           if (d < distance) { distance = d; best = v; }
         }
-      return {vertex: best, distance};
+      return {vertex: best, distance: Math.sqrt(distance)};
     };
     // Measure the entire clipped edge before matching. Even an unmatched loop
     // has a sheet rim. Its missing distances must not disappear from the count.

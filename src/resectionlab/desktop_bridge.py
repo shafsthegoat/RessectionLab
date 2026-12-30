@@ -190,6 +190,7 @@ def _surface_working_site(native_clearance: Any, point: np.ndarray, outward: Any
             "distanceFromPointMm": float(np.linalg.norm(site - point)), "veinEstimateVoxels": 0,
             "source": SANDBOX_SURFACE_SOURCE, "surface": answer["surface"], "rule": answer["rule"], "snappedMm": answer.get("snappedMm", 0.), "wasInside": bool(answer.get("wasInside")), "yielding": list(answer.get("yields") or []),
             "clearance": answer["clearance"], "routeViaExterior": bool(answer.get("viaExterior")),
+            "routeLiftMm": float(answer.get("liftMm") or 0.), "routeFrom": answer.get("from"),
             **({"bore": answer["bore"]} if "bore" in answer else {})}
 
 
@@ -293,7 +294,8 @@ def sandbox_working_site(session: Any, args: dict, native_clearance: Any = None)
                     "approachRasUnit": approach.tolist(), "normalRasUnit": answer["normal"],
                     "standoffRasMm": (site + approach * SANDBOX_SITE_STANDOFF_MM).tolist(), "standoffMm": SANDBOX_SITE_STANDOFF_MM,
                     "distanceFromPointMm": float(np.linalg.norm(site - point)), "veinEstimateVoxels": answer["veins"],
-                    "source": SANDBOX_SITE_SOURCE, "clearance": answer["clearance"], "routeViaExterior": bool(answer.get("viaExterior"))}
+                    "source": SANDBOX_SITE_SOURCE, "clearance": answer["clearance"], "routeViaExterior": bool(answer.get("viaExterior")),
+                    "routeLiftMm": float(answer.get("liftMm") or 0.), "routeFrom": answer.get("from")}
     chosen = choose_working_site(found, point, avoid, separation)
     if chosen is None and surfaced:
         return _surface_working_site(native_clearance, point, outward, args,
@@ -2143,6 +2145,11 @@ class BridgeRuntime:
             preparation_comparison = operation == 'surgicalRehearsal' and args.get('command') == 'generatePreparations'
             surface_rebuild = operation == 'operativeSourceSurfaces' and args.get('rebuild') is True
             maximum_timeout = 3600000 if operation in ('surgicalLiveLoop', 'surgicalEpisode') else 1800000 if operation == 'anatomyReconstruct' or surface_rebuild else 3600000 if replay_admission or operation == "anatomyPrepare" and args.get("action") in {"run", "rehearsalRun", "rehearsalExplore"} else 600000 if preparation_comparison else 300000
+            if operation == 'surgicalEpisode' and args.get('sandbox') is True and 'maxWallSeconds' in args:
+                from .physics_episode import NATIVE_MAX_WALL_S, selected
+                seconds = args['maxWallSeconds']
+                if type(seconds) in (int, float) and 3600 < seconds <= NATIVE_MAX_WALL_S and selected():
+                    maximum_timeout = math.ceil(seconds * 1000) + 60000  # native drain, see surgical-timeout.cjs
             if type(timeout) is not int or not 100 <= timeout <= maximum_timeout:
                 raise BridgeError("INVALID_ARGUMENT", f"timeoutMs must be an integer between 100 and {maximum_timeout}")
             if len(json.dumps(message, allow_nan=False).encode()) > MAX_REQUEST_BYTES:

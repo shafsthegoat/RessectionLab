@@ -325,25 +325,34 @@ function stepRemovals(stepRuns, episodes, cutting) {
 
 /** Every trusted key and pointer event the page heard from a live operator (`heard`: its own time, type and the operator command it came
  * from), timed to the first completed frame that drew the tool answering it and to the first that drew a physical effect of it. An event
- * is joined to the engine commands on the page's event time alone. One that started no engine command (a Shift, a menu, a camera key) says
+ * is joined by exact page time and, for independently sampled hands, slot. One that started no engine command (a Shift or a menu) says
  * so; one whose command drew nothing says why, from the episode's own classification. Nothing is timed by guess. */
 function operatorInputClocks(heard, episodes) {
-  const byInput = new Map(), at = e => e.inputAt;
+  // A single key can control both hands. Two device samples from one clock
+  // instead need separate command counts and first completed frames.
+  const hands = new Set(heard.filter(e => e.type === 'hand sample').map(e => e.at));
+  const keyFor = (time, slot) => hands.has(time) ? slot + '@' + time : time;
+  const byInput = new Map();
   const entry = key => { if (!byInput.has(key)) byInput.set(key, {seqs: [], tool: null, physical: null, reasons: [], untimed: false}); return byInput.get(key); };
   for (const {latency} of episodes) {
+    const slots = new Map();
     for (const c of latency?.commands ?? []) {
-      const e = entry(at(c)); e.seqs.push(c.seq); e.untimed ||= c.eventTimed !== true;
+      if (c.seq != null) slots.set(c.seq,c.slot);
+      const e = entry(keyFor(c.inputAt,c.slot)); e.seqs.push(c.seq); e.untimed ||= c.eventTimed !== true;
       const why = c.responseEvidence?.reason ?? c.classificationEvidence?.reason; if (why && !e.reasons.includes(why)) e.reasons.push(why);
     }
     for (const [key, rows] of [['tool', latency?.drawnTool], ['physical', latency?.firstVisible]])
-      for (const m of rows ?? []) { const e = entry(at(m)); if (!e[key] || m.ms < e[key].ms) e[key] = {ms: m.ms, frame: m.frameSerial, effect: m.effect, seq: m.seq}; }
+      for (const m of rows ?? []) {
+        const e = entry(keyFor(m.inputAt,m.slot ?? slots.get(m.seq)));
+        if (!e[key] || m.ms < e[key].ms) e[key] = {ms: m.ms, frame: m.frameSerial, effect: m.effect, seq: m.seq};
+      }
   }
   const rows = heard.map(event => {
-    const e = byInput.get(event.at);
+    const e = byInput.get(keyFor(event.at,event.slot));
     return {...event, engineCommands: e?.seqs.length ?? 0, tool: e?.tool ?? null, physical: e?.physical ?? null,
       ...(e?.tool && e?.physical ? {} : {reason: !e ? 'no engine command came of it' : e.untimed ? 'its command has no event time' : e.reasons.join('; ') || 'no reason recorded'})};
   });
-  const own = rows.filter(r => r.engineCommands), known = new Set(heard.map(e => e.at));
+  const own = rows.filter(r => r.engineCommands), known = new Set(heard.map(e => keyFor(e.at,e.slot)));
   const spread = key => { const v = own.map(r => r[key]?.ms).filter(Number.isFinite).sort((a, b) => a - b), q = f => v.length ? +v[Math.min(v.length - 1, Math.ceil(f * v.length) - 1)].toFixed(1) : null;
     return {timed: v.length, p50: q(.5), p95: q(.95), max: q(1)}; };
   const reasons = {};

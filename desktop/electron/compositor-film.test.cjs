@@ -26,6 +26,9 @@ function filmChecks() {
       (function words() { if (busy) t.textContent = n; requestAnimationFrame(words); })(); 0`);
     const beside = await startCompositorFilm(win.webContents, path.join(dir, 'beside.mp4'), width, height), changed = [];
     for (let i = 0; i < 3; i++) { await wait(1800); changed.push(performance.timeOrigin + performance.now()); await win.webContents.executeJavaScript('busy = true'); await wait(700); await win.webContents.executeJavaScript('busy = false'); }
+    if (process.env.RESECTIONLAB_RECOVERABLE_FILM === '1') {
+      fs.copyFileSync(path.join(dir, 'beside.mp4'), path.join(dir, 'interrupted.mp4'));
+    }
     await beside.finish();
     // The bridge's picture of the window with the pacing pixels in each of their states, over dark, middle and bright, and without them. The last is a control: a pixel that does show.
     const same = [], shot = async () => { await win.webContents.executeJavaScript('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))'); return (await win.webContents.capturePage(undefined, {stayHidden: true, stayAwake: true})).toPNG(); };
@@ -64,6 +67,13 @@ if (!process.versions.electron) test('a hidden window is filmed whole: every fra
     assert.ok(film.frames.slice(1, 40).every((t, i) => t - film.frames[i] <= 60), 'and begins with them');
     const pts = JSON.parse(spawnSync('ffprobe', ['-v', 'error', '-show_entries', 'frame=pts_time', '-of', 'json', file], {encoding: 'utf8'}).stdout).frames.map(f => Math.round(f.pts_time * 1000));
     assert.equal(pts.length, film.frames.length);
+    if (process.env.RESECTIONLAB_RECOVERABLE_FILM === '1') {
+      const partial = spawnSync('ffprobe', ['-v', 'error', '-show_entries', 'frame=pts_time', '-of', 'json', path.join(dir, 'interrupted.mp4')], {encoding: 'utf8'});
+      assert.equal(partial.status, 0, partial.stderr);
+      const frames = JSON.parse(partial.stdout).frames;
+      assert.ok(frames.length > 1 && frames.length < film.beside.frames.length);
+      assert.ok(frames.every((f, i) => Math.abs(f.pts_time * 1000 - (film.beside.frames[i] - film.beside.frames[0])) <= 1));
+    }
     assert.ok(film.frames.every((t, i) => Math.abs(t - film.frames[0] - pts[i]) <= 1), 'film time is the time of the compositor');
     const {stdout} = spawnSync('ffmpeg', ['-v', 'error', '-i', file, '-vf', 'crop=480:32:40:40,scale=12:1:flags=area,format=gray', '-fps_mode', 'passthrough', '-f', 'rawvideo', '-'], {maxBuffer: 1 << 26});
     const numbers = pts.map((_, i) => [...stdout.subarray(i * 12, i * 12 + 12)].reduce((sum, v, b) => sum + (v > 120 ? 2 ** b : 0), 0)), drawn = new Map(film.log);
@@ -99,7 +109,7 @@ if (!process.versions.electron) for (const [ended, trap] of [['SIGTERM', ''], ['
     assert.deepEqual(said, {reason: 'ffmpeg had not closed the file after 1 s', frames: 1, file: 'film.partial.mp4', bytesOnDisk: 5, ffmpeg: {pid, ended}});
     assert.ok(bytesGiven > 0); assert.equal(film.failures, 1); assert.equal(film.stopRequestedAtMs, 1040);
     assert.throws(() => process.kill(pid, 0), {code: 'ESRCH'}, 'nothing goes on writing');
-    assert.deepEqual(fs.readdirSync(dir).filter(name => name.endsWith('.mp4')), ['film.partial.mp4']);
+    assert.deepEqual(fs.readdirSync(dir).filter(name => name.endsWith('.mp4') && !name.startsWith('._')), ['film.partial.mp4']);
   } finally {
     process.env.PATH = held;
     if (fs.existsSync(pidFile)) try { process.kill(Number(fs.readFileSync(pidFile, 'utf8')), 'SIGKILL'); } catch {}

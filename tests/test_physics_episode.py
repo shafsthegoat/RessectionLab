@@ -590,6 +590,61 @@ def _deliver(consumer, frames):
     return revision
 
 
+def test_native_recording_has_a_replayable_prefix_before_the_runner_stops(tmp_path):
+    from resectionlab.physics_episode import _Recording
+    from test_physics_world import _hands, _replay, _scene, RATE
+
+    scene = _scene()
+    runner = physics_world.module().Runner(scene, _hands(), RATE, real_time=False)
+    runner.post(dict(command='setGoal', goal=dict(kind='steer', slot='right', velocityMmPerSecond=[0., 3., 0.])))
+    runner.step(7)
+    before = runner.snapshot()
+    # A boundary read can race the next tick. The logged cancellation has no place in the prior prefix.
+    runner.post(dict(command='cancelGoal', slot='right'))
+    runner.step(1)
+    earlier = SimpleNamespace(revision=7, baseline=runner.baseline, command_log=runner.command_log)
+    journal = _Recording(tmp_path, 'prefix', earlier, (1, 2), _hands(), RATE, scene.digest, 4)
+    try:
+        wait_for(lambda: list(tmp_path.glob('*/recording.partial.json')))
+        path = next(tmp_path.glob('*/recording.partial.json'))
+        prefix = json.loads(path.read_text())
+        assert not (path.parent / 'recording.json').exists()
+        assert (path.parent / 'baseline.bin').read_bytes() == runner.baseline()
+        assert prefix['schema'] == 'resectionlab.native-prefix.v1' and prefix['inputAdmissionRevision'] == 4
+        assert len(prefix['log']) == 1 and 'finalDigest' not in prefix
+        assert _replay(prefix['log'], prefix['revision']).snapshot() == before
+    finally:
+        journal.runner = runner
+        journal.finish(dict(inputAdmissionRevision=4))
+    assert not path.exists()
+    final = json.loads((path.parent / 'recording.json').read_text())
+    assert final['finalDigest'] == runner.digest()
+    assert _replay(final['log'], final['revision']).snapshot() == (path.parent / 'final.bin').read_bytes()
+
+
+def test_the_hands_of_a_recording_drive_a_live_episode_at_their_own_ticks(tmp_path):
+    goal = dict(command='setGoal', slot='right', goal=dict(kind='steer', slot='right', velocityMmPerSecond=[0., 5., 0.]))
+    stop = dict(command='cancelGoal', slot='right')
+    (tmp_path / 'recording.json').write_text(json.dumps(dict(log=[[3, 1, goal], [3, 2, dict(command='pause')], [6, 3, stop]])))
+    owner, runner, posts = NativeEpisodeRunner('replayed', real_time=True), SimpleNamespace(revision=0), []
+    owner._post_native = lambda seq, commands, arrived, epoch=None: posts.append((runner.revision, seq, commands))
+    thread = threading.Thread(target=owner._replay_inputs, args=(runner, str(tmp_path)), daemon=True)
+    thread.start()
+    for _ in range(8):
+        time.sleep(.02)
+        runner.revision += 1
+    thread.join(5)
+    assert not thread.is_alive()
+    # The hands only, in order, none before its tick, under the episode's own numbers.
+    assert [(c['command'], c['internal']) for _, _, [c] in posts] == [('setGoal', True), ('cancelGoal', True)]
+    assert posts[0][0] >= 3 and posts[1][0] >= 6 and posts[0][1] < posts[1][1]
+    # An episode that ends takes no more.
+    runner.revision, owner._stop = 0, 'stopped'
+    posts.clear()
+    owner._replay_inputs(runner, str(tmp_path))
+    assert not posts
+
+
 def test_native_mailbox_keeps_the_gesture_clock_without_the_latency_meter():
     owner = NativeEpisodeRunner('time', real_time=True)
     owner._measure_latency = False
@@ -663,15 +718,54 @@ def test_native_admission_counts_warns_blocks_and_rearms_on_the_runner_clock():
     assert [e['effects'][0]['inputSeq'] for e in events if e['kind'] == 'inputEffects'] == denied
 
 
+@pytest.mark.parametrize('lost', [False, True])
+def test_overdue_line_toggle_cannot_take_another_bite(monkeypatch, lost):
+    from test_physics_grasp import bite, tongues
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_INPUT_ADMISSION', '5')
+    world = tongues()
+    assert bite(world)['effect'] == 'stay'
+    world.tick()
+    frame = dict(hands=world.hands())
+    assert frame['hands'][1]['holding'] == 'stay'
+    owner = NativeEpisodeRunner('release')
+    owner._epoch_start = time.time() - 20
+    commands = []
+
+    def capture(command, *, input_wall):
+        commands.append(command)
+        return len(commands)
+
+    owner._runner = SimpleNamespace(post=capture, input_admission_revision=5, rate_hz=40.,
+                                    input_status=lambda: dict(blocked=True, warnTicks=4, behindTicks=80))
+    owner._publication = SimpleNamespace(frame=frame)
+    toggle = dict(kind='apply', slot='right', parameters={'jawOpeningMm': 2.})
+    owner.post('setGoal', goal=dict(toggle, slot='left'))
+    owner.post('setGoal', goal=dict(toggle, parameters={'pressN': 1.}))
+    assert not commands
+    owner.post('setGoal', goal=toggle)
+    assert len(commands) == 1 and commands[0]['goal']['kind'] == 'release'
+    if lost:  # same ordinary release wins before the delayed control reaches physics
+        world.set_goal(dict(kind='release', slot='right'))
+        world.tick()
+        assert not world.stays()
+    world.set_goal(commands[0]['goal'])
+    world.tick()
+    assert not world.stays()
+    owner._publication.frame = dict(hands=world.hands())
+    owner.post('setGoal', goal=toggle)
+    assert len(commands) == 1
+
+
 @pytest.mark.parametrize('cut', [False, True], ids=['sideways-on-bone', 'in-scalp-cut'])
-@pytest.mark.parametrize('revision', [2, 3])
+@pytest.mark.parametrize('revision', [2, 3, 4, 5])
 @pytest.mark.parametrize('hold', ['1', '2'])
 def test_loaded_hand_admission_and_replay(monkeypatch, cut, revision, hold):
     """T01: load the spring with ordinary steering, then try both hands at 80 ticks of debt."""
     from resectionlab import reference_paths
     from test_physics_cutting import blade, coupon_scene, hands, params
 
-    monkeypatch.setenv('RESECTIONLAB_NATIVE_INPUT_ADMISSION', '3')
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_INPUT_ADMISSION', str(max(3, revision)))
+    monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', 'native-input-block-all' if revision == 2 else '')
     monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', frozenset(['native-input-block-all'] if revision == 2 else []))
     monkeypatch.setenv('RESECTIONLAB_NATIVE_HAND_HOLD', hold)
     scene = coupon_scene(params('scalp'), tools=[physics_world._hand_hold(blade(cap=20.))])
@@ -719,13 +813,13 @@ def test_loaded_hand_admission_and_replay(monkeypatch, cut, revision, hold):
     post(dict(pull, apply=True), False)
     post(dict(pull, parameters={'pressN': 1.}), False)
     post(dict(kind='activate', slot='left'), False)
-    post(dict(pull, slot='left'), revision == 3)
-    post(pull, revision == 3)
+    post(dict(pull, slot='left'), revision >= 3)
+    post(pull, revision >= 3)
     assert runner.step(80) == 80
     assert len(runner.command_log()) == 2  # no new input on an older tick
     runner.step(4)
     left, right = runner.frame()['hands']
-    if revision == 3:
+    if revision >= 3:
         assert left['position'] != start['left']['position']
         assert np.linalg.norm(right['contactForceN']) < 20.
         assert np.dot(np.subtract(right['position'], held['position']), into) < 0.
@@ -741,8 +835,8 @@ def test_loaded_hand_admission_and_replay(monkeypatch, cut, revision, hold):
     assert again.digest() == runner.digest()
 
     wall += 3.
-    post(dict(kind='withdraw', slot='right'), revision == 3)
-    post(dict(kind='move', slot='right', pose=dict(position=[10., -3., 8.], quaternion=[1., 0., 0., 0.])), revision == 3)
+    post(dict(kind='withdraw', slot='right'), revision >= 3)
+    post(dict(kind='move', slot='right', pose=dict(position=[10., -3., 8.], quaternion=[1., 0., 0., 0.])), revision >= 3)
     for kind in ('deactivate', 'release', 'letGo'):
         post(dict(kind=kind, slot='right'), True)
     owner.post('cancelGoal', slot='left')
@@ -1055,6 +1149,8 @@ def test_the_working_site_of_a_native_episode_is_chosen_by_clearance_from_the_wo
         # whether the straight way to the nearest site's stand-off (about 2 mm above the prepared one, among the bone samples of the opening's rim) is
         # clear is the world's answer, not the test's: it is a flag either way
         assert isinstance(answer['routeViaExterior'], bool)
+        # a hand lifted over tissue is lifted from where the engine has it, which the desktop may not have drawn yet
+        assert answer['routeFrom']['position'] == pytest.approx(right['position']) and answer['routeFrom']['quaternion'] == pytest.approx(right['quaternion'])
         # the tool comes down the corridor's own axis (toward the tissue), the stand-off is on it
         assert np.dot(-np.asarray(answer['approachRasUnit']), -np.asarray(answer['outwardRasUnit'])) > .999
         # the Python rule is untouched when no clearance is given
@@ -1228,6 +1324,42 @@ def test_a_hand_holding_with_a_placed_or_suction_grip_has_the_held_bit_and_a_lef
     # A build without the split view stays revision 2.
     assert 'placedReactionN' not in pose_bits([hand('left', 'placed', 'brain_retractor'), hand('right')],
                                               [{**tool, 'attached': True, 'reactionN': (0., .6, .8)}])['left']
+
+
+def test_steer_release_is_recorded_only_on_opted_in_hand_motion(monkeypatch):
+    from resectionlab.physics_episode import _native_goal
+    steer = dict(kind='steer', slot='left', velocityMmPerSecond=[0., 0., -5.])
+    key = 'steerReleaseRevision'
+    monkeypatch.delenv('RESECTIONLAB_NATIVE_STEER_RELEASE', raising=False)
+    assert key not in _native_goal(steer)['parameters']
+    for release in (2, 3):
+        monkeypatch.setenv('RESECTIONLAB_NATIVE_STEER_RELEASE', str(release))
+        assert _native_goal(steer)['parameters'][key] == release
+    assert _native_goal(dict(steer, parameters={key: 1.}))['parameters'][key] == 1
+    for other in (dict(steer, parameters={'pressN': 2.}), dict(kind='move', slot='right'),
+                  dict(kind='apply', slot='right'), dict(kind='steer', slot='left', pose={})):
+        assert key not in _native_goal(other).get('parameters', {})
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_STEER_RELEASE', '4')
+    move = dict(kind='move', slot='left', pose=dict(position=[1., 2., 3.], quaternion=Q))
+    assert _native_goal(move)['parameters'][key] == 4.
+    assert _native_goal(steer)['parameters'][key] == 4.
+    for other in [dict(move, apply=True), dict(move, pivot=[0., 0., 1.]),
+                  *(dict(move, parameters={name: 2.}) for name in ('pressN', 'poseSampleRevision', 'jawMotionRevision'))]:
+        assert key not in _native_goal(other).get('parameters', {})
+
+
+def test_the_scene_keeps_the_stroke_law_and_the_bring_path_a_session_declares_and_says_neither_otherwise(monkeypatch):
+    from resectionlab.physics_episode import _native_goal
+    goal = {'kind': 'steer', 'slot': 'right', 'parameters': {'stroke': 4., 'releasePush': 1.}}
+    assert _native_goal(goal) is goal           # the goal goes to the world with the law it was given
+    monkeypatch.delenv('RESECTIONLAB_NATIVE_BLADE_STROKE', raising=False)
+    assert physics_world.blade_stroke() == 0
+    for value in ('2', '3', '4', '5'):
+        monkeypatch.setenv('RESECTIONLAB_NATIVE_BLADE_STROKE', value)
+        assert physics_world.blade_stroke() == int(value)
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_BLADE_STROKE', '6')
+    with pytest.raises(ValueError, match='BLADE_STROKE'):
+        physics_world.blade_stroke()
 
 
 def test_a_live_goal_names_the_irrigators_flow_and_the_release_of_a_lean():
@@ -1750,6 +1882,34 @@ def test_zero_travel_move_requires_unchanged_native_orientation_and_position():
     assert report(frame)['noEffectReason'] == 'CONTACT_FORCE_LIMIT'
 
 
+@pytest.mark.parametrize('instrument', ['scalp_hook', 'stay_suture'])
+def test_stay_release_followed_by_held_apply_keeps_the_release_and_real_miss(instrument):
+    pub, _ = _publication({})
+    pub.owner._lock, pub.owner._pending_cancels, pub.owner._seqmap = threading.Lock(), {}, {}
+    pub._stay_tools = {instrument}
+    pub.emit = (events := []).append
+    hand = dict(slot='right', instrument=instrument, inserted=True, holding=None)
+    outcome = dict(slot='right', operation='apply', status='accepted', inputSeq=1, reasonCode=None, movedMm=.125)
+    previous = None
+
+    def press(**changes):
+        nonlocal previous
+        frame = dict(hands=[hand], outcomes=[{**outcome, **changes}], control=False, revision=3,
+                     goalEvents=[], lastAppliedInputSeq=2)
+        pub._report(frame, previous)
+        previous = frame
+        return events[-1]['effects'][0]
+
+    assert press(effect='stay')['placedDevice'] == 'stay'
+    for _ in range(2):
+        repeated = press(inputSeq=2, movedMm=0.)
+        assert repeated.get('noEffectReason') == 'TOOL_STATE_ALREADY_SET'
+        assert not repeated.get('toolStateChanged')
+    assert press(status='refused', reasonCode='NO_PURCHASE')['noEffectReason'] == 'NO_PURCHASE'
+    hand['instrument'] = 'unsupported'
+    assert press()['noEffectReason'] == 'NOT_YET_NATIVE'
+
+
 def test_a_navigation_pointer_that_touches_is_read_without_a_key():
     from resectionlab import surgical_navigation as navigation
     from test_surgical_navigation import small_scene
@@ -1867,6 +2027,69 @@ def test_install_credit_between_ticks_releases_only_the_current_complete_sample(
     pub._mail(acks_only=new_sample_ready)
     assert sent == ([] if new_sample_ready else [(6, 5, True)])
     assert not pub.outstanding
+
+
+def test_first_removal_credit_is_opt_in_and_reversible(monkeypatch):
+    from resectionlab import physics_episode as module
+    monkeypatch.delenv('RESECTIONLAB_NATIVE_UNIT_WINDOW', raising=False)
+    monkeypatch.delenv('RESECTIONLAB_NATIVE_REMOVAL_CREDIT', raising=False)
+    monkeypatch.setattr(module.reference_paths, 'REFERENCE_PATHS', frozenset())
+    assert module._native_unit_policy() == (1, False)
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_REMOVAL_CREDIT', '1')
+    assert module._native_unit_policy() == (2, True)
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_UNIT_WINDOW', '2')
+    assert module._native_unit_policy() == (2, False)
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_UNIT_WINDOW', '1')
+    monkeypatch.setattr(module.reference_paths, 'REFERENCE_PATHS', {'episode-single-credit'})
+    assert module._native_unit_policy() == (1, False)
+
+
+@pytest.mark.parametrize('credits', [(1, 3), (3, 1)])
+def test_reserved_credit_drains_both_units_before_another_exception(credits):
+    from collections import deque
+    owner = SimpleNamespace(_measure_latency=True, episode_id='e', unit_window=2, removal_credit=True,
+                            _lock=threading.Lock(), _pymail=deque())
+    sent = []
+    pub = _Publication(owner, None, None, None, lambda kind, data: sent.append(kind), None, 'start', 0, 40)
+    published = []
+    pub._pose = lambda frame, applied, skipped: b'p' * 8
+    pub._send_fields = lambda revision, bundled=False: b'f' * 8
+
+    def accept(revision):
+        assert revision > pub.publisher.last_sent
+        pub.publisher.last_sent = revision
+        published.append(revision)
+        return True
+
+    pub.publisher = SimpleNamespace(coalesced_frames=0, current={}, ack=accept, last_sent=0)
+
+    def tick(revision, seq, loss=0, slot='right'):
+        pub.timings.append({'revision': revision})
+        pub.frame = dict(revision=revision, control=False, paused=False,
+                         outcomes=[dict(slot=slot, inputSeq=seq, removedSubSamples=loss)])
+        pub._unit(pub.frame, seq)
+
+    def retire(revision):
+        owner._pymail.append((11, 'episodeAck', {'revision': revision}, None))
+        pub._mail()
+
+    tick(1, 30)
+    tick(2, 31)
+    tick(3, 31, 2)
+    assert published == [1, 3] and pub.timings[-1]['extraRemovalCredit']
+    tick(4, 31, 4)
+    retire(credits[0])
+    retire(credits[0])
+    tick(5, 32, 5, 'left')
+    assert published == [1, 3] and pub.timings[-1]['waitingForAck']
+    retire(credits[1])
+    assert published == [1, 3, 5] and pub.outstanding == {5}
+    tick(6, 31, 7)
+    tick(7, 32, 8, 'left')
+    assert published == [1, 3, 5]  # still the same strokes
+    tick(8, 33, 3)
+    assert published == [1, 3, 5, 8] and len(sent) == 4 and pub.extra_cuts == 2
+    assert pub.outstanding == {5, 8} and pub.publisher.coalesced_frames == 4
 
 
 def test_credit_retry_timing_row_names_the_wall_it_sends():

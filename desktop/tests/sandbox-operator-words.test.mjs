@@ -4,12 +4,33 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {readFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
-import {effectNote,goalNote,HandNotes,holdEndText} from '../src/sandbox.ts';
+import {depthCue,effectNote,goalNote,handCardModel,handOverload,HandNotes,holdEndText} from '../src/sandbox.ts';
 const {trouble}=createRequire(import.meta.url)('../electron/sandbox-operator.cjs');
 
 const card=(...lines)=>({hands:{right:{tool:'Cranial drill',state:'Inserted · inactive',lines}}});
 const last=note=>({kind:'effect',text:note.text,tone:note.tone,...(note.tone==='refused'?{refused:true}:{})});
 const ended=(now,before=[])=>trouble(card(...before),card(...now));
+test('a later forward gap does not clear the last mechanical cut, a shaft load or an attributed injury',()=>{
+  const model={slot:'right',selected:true,tool:'Scalpel',inserted:true,active:false};
+  const depth=depthCue({inserted:true,contact:false,aboveMm:2.6,exact:true}).text;
+  assert.equal(depth,'Surface 2.6 mm ahead on axis only');
+  const pose=handCardModel({...model,depth}).lines;
+  assert.equal(ended(pose),null);
+  for(const text of ['Removed tissue.','Cut tissue.','Delivered 0.3 N · Removed about 0.1 mm³ of tissue.']){
+    const lines=handCardModel({...model,depth,effect:{text,tone:'effect'}}).lines;
+    assert.equal(lines[0].text,'Last effect · '+text);
+    assert.match(ended(lines,pose),/changed with no power on/);
+    assert.equal(ended(lines,lines),null);
+  }
+  const touching=depthCue({inserted:true,contact:true,aboveMm:4.8,exact:true}).text;
+  assert.match(touching,/Touching at the side .*4.8 mm ahead on axis only/);
+  const note=handOverload('right','periosteal_elevator','scalp');
+  const alert=handCardModel({...model,tool:'Periosteal elevator',depth:touching,directInjury:note}).lines;
+  assert.equal(alert[0].text,'Recorded · right periosteal elevator · scalp overloaded');
+  assert.match(ended(alert,pose),/scalp overloaded/);
+  assert.equal(ended([{...alert[0]},...pose],alert),null);
+});
+
 const source=readFileSync(new URL('../src/sandbox.ts',import.meta.url),'utf8');
 const codes=[...new Set([...source.matchAll(/\b([A-Z][A-Z0-9]+(?:_[A-Z0-9]+)+)\b/g)].map(m=>m[1]))];
 const effects=['remove','coagulate','suction','irrigate','retract','grasp','probe','burr','kerf','incise','transect','sheet_cut','dissect','elevate','apply_clip','place_dressing','punch'];
@@ -67,7 +88,7 @@ test('what a blade, scissors, an elevator or a forceps does by being moved ends 
     assert.match(trouble(was,put(tool,'retract',['right'],line)),/no power on/,note.text);
     // Held tissue that is lost with it still ends the command, as the loss of the hold.
     assert.match(trouble({...was,hands:{...was.hands,right:{...was.hands.right,lines:[{kind:'holding',text:'Attached tissue · 0.8 N'}]}}},put(tool,works,['right'],line)),/no longer holds/,tool);
-    for(const [text,ends] of [['Simulation behind',/^simulation behind$/],['Refused: outside the exposed region.',/^refused/]])assert.match(trouble(was,put(tool,works,['right'],line,{kind:'effect',tone:'refused',text,refused:true})),ends);
+    for(const [text,ends] of [['Simulation behind. Motion not started. Release and retry.',/^refused, simulation behind/],['Refused: outside the exposed region.',/^refused/]])assert.match(trouble(was,put(tool,works,['right'],line,{kind:'effect',tone:'refused',text,refused:true})),ends);
     assert.match(trouble(was,put(tool,works,['right'],line,{kind:'injury',text:'Simulated vessel injury'})),/vessel injury/);
   }
 });

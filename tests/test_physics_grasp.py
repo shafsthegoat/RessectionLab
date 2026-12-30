@@ -158,6 +158,22 @@ def held_block(gravity=G, tear=0., parts=True, grip=2, **params):
     return w
 
 
+def test_cancelling_a_steer_keeps_the_gripped_load():
+    worlds = [held_block() for _ in range(3)]
+    for revision, w in enumerate(worlds, 1):
+        goal(w, 'steer', velocityMmPerSecond=[0., 0., 4.], parameters={'steerReleaseRevision': revision})
+        for _ in range(5):
+            w.tick()
+        assert grasp(w)['holding']
+        w.cancel_goal('right')
+        for _ in range(10):
+            w.tick()
+        assert grasp(w)['holding']
+    for name in ('position', 'commandPosition', 'jawOpeningMm'):
+        for w in worlds[1:]:
+            np.testing.assert_array_equal(worlds[0].hands()[1][name], w.hands()[1][name])
+
+
 def undercut(w):
     w.grid.clear_solid(dict(kind='box', centre=[12., 12., 12.5], axes=np.eye(3).tolist(), half=[3., 3., .5]))
 
@@ -1632,3 +1648,591 @@ def test_place_cannot_teleport_a_hold_and_exchange_reports_its_end():
     result = goal(w, 'exchange', instrument='blade')
     assert result['holdEnds'] == [dict(slot='right', hold='jaw', instrument='pair', reason='INSTRUMENT_CHANGED')]
     assert not w.tick()['holdEnds']
+
+
+# --- elastic stays (physics/stay.hpp) ---------------------------------------------------------------------------------
+
+ROOT, TOP = 15., 3.    # mm: where the strip leaves the layer, and the upper face of both
+
+
+def line_tool(**numbers):
+    return dict(id='line', toolShape=sphere(.3), **{**dict(
+        stayStiffnessN=50., stayPullN=1., stayStrengthN=5.9, stayBiteRadiusMm=1.), **numbers})
+
+
+def tongues(strips=1, young=70e6, purchase=20., gravity=G, bed=None, smooth=None, failure=None, **numbers):
+    """``strips`` tongues of 14 x 4 x 1 mm on a 0.5 mm grid (two elements through), cut free on three sides and still
+    joined to a layer that is tied to hard material (label 2). Nothing lies under or beside a tongue, unless ``bed`` names
+    the peel law (Gc in N/mm) of the hard material under it. From x = ``smooth`` on, the sheet is a label that holds no bite."""
+    h = .5
+    labels = np.zeros((62, 4 + 12 * strips, 24), np.uint16)
+    labels[2:32, 2:-2, 2:6] = 2
+    labels[2:32, 2:-2, 6:8] = 1
+    if bed:
+        labels[2:60, 2:-2, 2:6] = 2
+    for n in range(strips):
+        labels[32:60, 4 + 12 * n:12 + 12 * n, 6:8] = 1
+    if smooth:
+        labels[int(round((smooth + .75) / h)):60, :, 6:8][labels[int(round((smooth + .75) / h)):60, :, 6:8] == 1] = 3
+    affine = np.diag([h, h, h, 1.])
+    affine[:3, 3] = [-.75, -.75, -.75]     # the layer's outer corner at the origin, TOP at z = 3
+    material = dict(subSamplesPerAxis=4, bandMm=2., pialDistanceQuantumMm=0., law='none', declarationJson='{}',
+                    piaCells=np.zeros(0, np.int64), piaValues=np.zeros((0, 64), np.int8),
+                    startEmptied=np.zeros(0, np.int64), startCells=np.zeros(0, np.int64),
+                    startMasks=np.zeros(0, np.uint64), startRemovedByLabel={})
+    regions = [dict(id=1, material='sheet', densityKgPerM3=1040., stayPurchaseN=purchase),
+               dict(id=2, material='support', densityKgPerM3=1920.), dict(id=3, material='smooth', densityKgPerM3=1040.)]
+    soft = dict(regions=[dict(name='sheet', labels=[1, 3], youngPa=[young, young], poissonRatio=.45, cellsPerElement=1,
+                              tiedLabels=[2], **(dict(peelRevision=2, peelEnergyNPerMm=bed, peelStiffnessNPerMm3=2. * bed)
+                                                 if bed else {}))], **(dict(failureRevision=failure) if failure else {}))
+    scene = native.Scene(labels, affine, regions, [line_tool(**numbers), paddle(1.) | {'id': 'other'}, dict(
+        id='edge', toolShape=dict(profileId='edge', distalCount=1, minAperture=0., maxAperture=0., defaultAperture=0., parts=[
+            dict(a0=[0, 0, -20], a1=[0, 0, 0], b0=[0, 0, 0], b1=[0, 0, 0], radius=.3, role='working', form='blade-point')]))],
+        material, soft, list(gravity))
+    return native.World(scene, hands(right=('line', [40., 5., 30.])))
+
+
+def reach(w, p, slot='right', speed=15., ticks=600):
+    """The hand goes there; returns the last tick's result."""
+    move(w, slot, p, speed)
+    for _ in range(ticks):
+        result = w.tick()
+        if result['goalEvents']:
+            return result
+    raise AssertionError((p, w.hands()))
+
+
+def tongue(w, y=3.):
+    """The chord of the tongue's middle surface from its root: angle (deg) above the layer's plane, and its tip."""
+    p = np.asarray(w.soft.deformed('sheet', np.array([[ROOT, y, TOP - .5], [ROOT + 13.4, y, TOP - .5]])))
+    d = p[1] - p[0]
+    return np.rad2deg(np.arctan2(d[2], d[0])) % 360, p[1]
+
+
+def off_place(w, y=3.):
+    """How far the tongue's end is from where it was before anything pulled it (mm)."""
+    return np.linalg.norm(w.soft.displacement_at('sheet', np.array([[ROOT + 13.4, y, TOP - .5]])))
+
+
+def bite(w, x=ROOT + 13.4, y=3., **parameters):
+    reach(w, [x, y, TOP + 4.])
+    reach(w, [x, y, TOP + .1])
+    return goal(w, 'apply', parameters=parameters)['outcomes'][0]
+
+
+def park(w, instrument='other'):
+    """The self-retaining arm takes the instrument where it is, and the hand goes off with another one."""
+    assert not goal(w, 'hold')['outcomes'][0]['reasonCode']
+    assert w.stays()[-1]['hand'] is None and w.stays()[-1]['placedId']
+    goal(w, 'exchange', instrument=instrument)
+    x, y, _ = w.stays()[-1]['end']
+    goal(w, 'place', pose=pose([x, y, 30.]))
+
+
+def reflect(w, y=3., anchor=5., **parameters):
+    """What a hand does with the instrument: bite the free end, carry it over the root, leave it on the arm behind it."""
+    assert bite(w, y=y, **parameters)['effect'] == 'stay'
+    w.tick()
+    for a in np.deg2rad([20, 40, 60, 80, 100, 120, 140]):
+        reach(w, [ROOT + 13.4 * np.cos(a), y, TOP + .5 + 13.4 * np.sin(a)])
+    reach(w, [anchor, y, TOP + 5.])
+    reach(w, [anchor, y, TOP + 1.])
+    park(w)
+
+
+def take_back(w, line=0):
+    """The hand chooses the instrument again, goes to it and takes it off its arm, with the line still drawn."""
+    end = np.asarray(w.stays()[line]['end'])
+    goal(w, 'exchange', instrument='line')
+    goal(w, 'place', pose=pose(end))
+    result = goal(w, 'release', parameters=dict(handBack=1.))
+    assert w.stays()[line]['hand'] == 'right', result
+
+
+def balance(rigidity, length, off, stiffness, slack, anchor, start):
+    """The rest of an inextensible strip clamped at the origin, with an elastic line from a point ``off`` above its free
+    end to ``anchor``: least bending plus line energy, the strip's weight left out. Returns the chord angle in degrees."""
+    from scipy.optimize import minimize
+    n = 60
+    ds = length / n
+
+    def energy(theta):
+        bend = np.diff(np.r_[0., theta]) / ds
+        bend[0] *= 2.                      # the clamp is half a segment from the first middle
+        x, z = ds * np.cos(theta).sum(), ds * np.sin(theta).sum()
+        out = np.hypot(x - off * np.sin(theta[-1]) - anchor[0], z + off * np.cos(theta[-1]) - anchor[1])
+        stretch = max(0., out - slack)
+        return .5 * rigidity * ds * ((bend[1:] ** 2).sum() + .5 * bend[0] ** 2) + .5 * stiffness / slack * stretch ** 2
+    theta = minimize(energy, np.deg2rad(start) * np.linspace(.2, 1.6, n), method='L-BFGS-B',
+                     options=dict(maxiter=20000, maxfun=2000000, ftol=1e-14, gtol=1e-9)).x
+    return np.rad2deg(np.arctan2(np.sin(theta).sum(), np.cos(theta).sum())) % 360
+
+
+@pytest.mark.parametrize('x', [ROOT + 13.4, ROOT + 12.7])
+def test_taking_a_bite_sets_the_rest_length_before_the_hand_pulls(x):
+    def start(**parameters):
+        w = tongues(stayTransferRevision=2., stayBiteRevision=2., gravity=[0., 0., 0.])
+        assert bite(w, x=x, **parameters)['effect'] == 'stay'
+        return w
+
+    old, w = start(), start(stayRestRevision=2.)
+    original, fresh = old.stays()[0], w.stays()[0]
+    assert original['tensionN'] > 0. and fresh['tensionN'] == 0.
+    assert fresh['slackMm'] == pytest.approx(np.linalg.norm(np.subtract(fresh['bite'], fresh['end'])))
+    assert (fresh['points'], fresh['holdsN']) == (original['points'], original['holdsN'])
+    state = w.snapshot()
+    for _ in range(2):
+        w.restore(state)
+        for _ in range(6):
+            w.tick()
+        assert w.stays()[0]['tensionN'] < 1e-4
+        reach(w, [x, 3., TOP + 1.])
+        assert w.stays()[0]['tensionN'] > 0.
+        assert off_place(w) > .01
+        goal(w, 'release', parameters={'handBack': 1.})
+        assert not w.stays()
+
+
+def test_a_stay_holds_a_strip_with_both_hands_elsewhere_and_lets_it_spring_back():
+    w = tongues()
+    reflect(w)
+    speed = []                             # of the tongue's end, mm/s, the most in each second: nothing feeds the motion
+    for _ in range(5):
+        second = []
+        for _ in range(40):
+            w.tick()
+            second.append(np.linalg.norm(w.soft.velocity_at('sheet', np.array([[ROOT + 13.4, 3., TOP - .5]]))))
+        speed.append(max(second))
+    assert max(speed[1:]) <= speed[0] and speed[-1] == 0., speed
+    saved, (angle, tip) = w.snapshot(), tongue(w)
+    tension = w.stays()[0]['tensionN']
+    for _ in range(2400):                  # a minute with no hand near it
+        result = w.tick()
+        assert not result['holdEnds'] and w.soft.report('sheet')['converged']
+    assert w.soft.report('sheet')['rounds'] == 0         # it rests: held tissue costs no solve
+    (after, there), line = tongue(w), w.stays()[0]
+    print('held at', angle, after, 'tension', tension, line, 'elements', w.soft.report('sheet')['elements'])
+    assert angle > 60. and abs(after - angle) < .1 and np.linalg.norm(there - tip) < .02
+    assert line['tensionN'] == pytest.approx(tension, rel=.01) and w.grid.removed_sub_samples == 0
+    # the tissue and the arm bear the line's tension
+    assert np.linalg.norm(line['forceN']) == pytest.approx(line['tensionN'], rel=.01)
+    assert w.grasp.placed()[0]['reactionN'] == pytest.approx(-np.asarray(line['forceN']), abs=.01)
+
+    # the angle at which the bent strip and the stretched line balance
+    a = np.asarray(line['bite'])
+    hook = np.linalg.norm(a - there)
+    predicted = balance(70. * 4. / 12., 13.4, hook, 50., line['slackMm'],
+                        (line['end'][0] - ROOT, line['end'][2] - (TOP - .5)), angle)
+    print('predicted', predicted, 'hook above the middle surface', hook)
+    assert after == pytest.approx(predicted, abs=6.)
+
+    # a snapshot taken while it is held goes on exactly
+    end = w.digest()
+    w.restore(saved)
+    for _ in range(2400):
+        w.tick()
+    assert w.digest() == end
+
+    # taken off its arm the hand still draws it; let go, it springs back by itself and nothing pulls it any more
+    take_back(w)
+    for _ in range(40):
+        w.tick()
+    before = tongue(w)[0]
+    assert before > 60.
+    goal(w, 'release', parameters=dict(handBack=1.))
+    assert w.stays() == []
+    for _ in range(80):
+        w.tick()
+    print('before', before, 'after release', off_place(w))
+    assert off_place(w) < .1 and not w.soft.report('sheet')['holds']
+    assert w.grid.removed_sub_samples == 0
+
+
+def test_a_small_pull_bends_a_free_strip_as_a_beam():
+    """The springs that stand for the tissue beyond the moving cover do not hold what is free to move."""
+    w = tongues()
+    bite(w, stayPullN=.1)
+    reach(w, [ROOT + 13.4, 3., TOP + 12.])
+    for _ in range(120):
+        w.tick()
+    lift = w.soft.displacement_at('sheet', np.array([[ROOT + 13.4, 3., TOP - .5]]))[0][2]
+    assert w.stays()[0]['tensionN'] == pytest.approx(.1)
+    assert lift == pytest.approx(.1 * 13.4 ** 3 / (3. * 70. * 4. / 12.), rel=.2)
+
+
+def test_a_sharp_edge_across_the_line_cuts_it():
+    w = tongues()
+    reflect(w)
+    line = w.stays()[0]
+    middle = .5 * (np.asarray(line['bite']) + line['end'])
+    goal(w, 'exchange', instrument='edge')
+    reach(w, middle + [0., 6., 0.])
+    assert len(w.stays()) == 1
+    move(w, 'right', middle - [0., 6., 0.])
+    ends = [e for _ in range(80) for e in w.tick()['holdEnds']]
+    assert ends == [dict(slot='right', hold='stay', instrument='line', reason='LINE_CUT')] and w.stays() == []
+    for _ in range(80):
+        w.tick()
+    assert off_place(w) < .1 and not w.soft.report('sheet')['holds'] and w.grid.removed_sub_samples == 0
+
+
+def test_a_bite_holds_up_to_its_strength_and_no_further():
+    """A ladder of strengths either side of the 1 N pull: no rung below it holds and none above it lets go."""
+    w = tongues(purchase=1.)
+    bite(w)
+    share = w.stays()[0]['holdsN']         # of the purchase of a whole bite: this one gathers less than half a ball
+    assert .5 < share < 1.
+    held = []
+    for strength in (.3, .8, .97, 1.03, 1.2, 5.):
+        w = tongues(purchase=strength / share)
+        assert bite(w)['effect'] == 'stay' and w.stays()[0]['holdsN'] == pytest.approx(strength)
+        move(w, 'right', [ROOT + 5., 3., TOP + 25.])
+        ends, most = [], 0.
+        for _ in range(120):
+            ends += w.tick()['holdEnds']
+            most = max([most] + [np.linalg.norm(s['forceN']) for s in w.stays()])
+        held.append(not ends)
+        assert [e['reason'] for e in ends] == ['BITE_PULLED_OUT'] * (not held[-1]) and len(w.stays()) == held[-1]
+        assert most <= strength * 1.000001, (strength, most)      # what it bore while it held
+        print('strength', strength, 'held', held[-1], 'bore at most', most)
+    assert held == [False, False, False, True, True, True]
+    assert bite(tongues(purchase=0.))['reasonCode'] == 'NO_PURCHASE'
+
+
+def test_every_tissue_in_a_bite_gives_its_own_strength():
+    whole = tongues()
+    bite(whole)
+    near = tongues(smooth=ROOT + 13.)        # the nearest cells hold nothing, those beside them do
+    assert bite(near)['effect'] == 'stay'
+    assert 0. < near.stays()[0]['holdsN'] < whole.stays()[0]['holdsN'] and near.stays()[0]['points'] < whole.stays()[0]['points']
+    assert bite(tongues(smooth=ROOT + 11.))['reasonCode'] == 'NO_PURCHASE'
+
+
+def test_a_bite_on_rough_tissue_holds_what_it_holds_on_smooth():
+    """The tip rests a fraction of a millimetre higher on a bump of the scan. Under bite revision 1 it then gathers less and
+    holds less; under 2 it takes the same amount of the nearest tissue. Tissue that is not there is not made up."""
+    def holds(height, x=ROOT + 9., **numbers):
+        w = tongues(**numbers)
+        reach(w, [x, 3., TOP + 4.])
+        reach(w, [x, 3., TOP + height])
+        assert goal(w, 'apply')['outcomes'][0]['effect'] == 'stay'
+        return w.stays()[0]['holdsN']
+
+    heights = (.35, .5, .65)
+    before = [holds(z) for z in heights]
+    after = [holds(z, stayBiteRevision=2.) for z in heights]
+    print('revision 1', before, 'revision 2', after)
+    assert max(before) > 1.4 * min(before)
+    assert after == pytest.approx([20.] * 3, rel=.02)
+    end = holds(.35, x=ROOT + 13.8, stayBiteRevision=2., stayBiteRadiusMm=2.)     # half of that ball lies past the free end
+    assert end < 14.
+
+
+def test_the_arm_gives_way_to_a_pull_above_its_own_limit():
+    w = tongues(holdingForceN=.6)
+    reflect(w)
+    start = np.asarray(w.stays()[0]['end'])
+    for tick in range(800):
+        w.tick()
+        if not w.grasp.placed()[0]['yielded'] and w.soft.report('sheet')['rounds'] == 0:
+            break
+    line = w.stays()[0]
+    print('arm stood after', tick, 'moved', np.linalg.norm(line['end'] - start), 'pull', line['tensionN'], 'angle', tongue(w)[0])
+    assert .6 * .9 < line['tensionN'] <= .6 and not w.grasp.placed()[0]['yielded'] and tongue(w)[0] > 60.
+
+
+def test_a_strip_cut_off_beside_its_hook_leaves_its_root_free():
+    w = tongues()
+    reflect(w)
+    for _ in range(120):
+        w.tick()
+    pull = w.stays()[0]['tensionN']
+    w.grid.clear_solid(dict(kind='box', centre=[ROOT + 7., 3., TOP - .5], axes=np.eye(3).tolist(), half=[.3, 4., 1.]), ['sheet'])
+    for _ in range(200):
+        w.tick()
+    root = np.linalg.norm(w.soft.displacement_at('sheet', np.array([[ROOT + 6., 3., TOP - .5]])))
+    left = [np.linalg.norm(s['forceN']) for s in w.stays()]
+    print('pull', pull, 'after the cut', left, 'the root is off its place by', root)
+    assert pull > .3 and root < .1 and max(left, default=0.) <= .01 * pull
+
+
+def test_what_a_line_peels_off_stays_off_while_the_cover_moves():
+    w = tongues(bed=.05)
+    cells = np.arange(62 * 16 * 24).reshape(62, 16, 24)[32:60, 4:12, 6].ravel()
+    bite(w, stayPullN=2.5)
+    counts = []
+    for a in np.deg2rad([40, 70, 100, 70, 40, 90, 120]):      # back and forth, so that covers are prepared all the time
+        move(w, 'right', [ROOT + 13.4 * np.cos(a), 3., TOP + .5 + 13.4 * np.sin(a)])
+        for _ in range(40):
+            w.tick()
+            counts.append(sum(w.soft.tie_released('sheet', int(c)) for c in cells))
+    print('released', counts[::20], 'of', len(cells), 'angle', tongue(w)[0])
+    assert counts == sorted(counts) and counts[-1] > .8 * len(cells)
+    assert w.grid.removed_sub_samples == 0
+
+
+@pytest.mark.parametrize('revision', [1, 2])
+def test_a_line_goes_from_its_arm_to_the_hand_and_back_with_its_pull(revision):
+    numbers = dict(stayPullN=2.5, stayStrengthN=20., **(dict(stayTransferRevision=2.) if revision == 2 else {}))
+    w = tongues(bed=.1, failure=8, **numbers)
+    reflect(w, anchor=ROOT - 4.)
+    for _ in range(400):
+        w.tick()
+    (angle, tip), line = tongue(w), w.stays()[0]
+    if revision == 1:                      # the flap has come after the line, which pulls less than the hand did
+        assert line['tensionN'] < 1.5
+    goal(w, 'exchange', instrument='line')
+    if revision == 2:                      # not from afar: the line would swing over to wherever the hand is
+        assert goal(w, 'release')['outcomes'][0]['reasonCode'] == 'ON_ITS_ARM'
+        assert w.stays()[0]['tensionN'] == pytest.approx(line['tensionN'], rel=1e-6)
+    goal(w, 'place', pose=pose(np.asarray(line['end'])))
+    goal(w, 'release', parameters=dict(handBack=1.))
+    first = w.stays()[0]
+    assert first['hand'] == 'right'
+    speed = 0.
+    for _ in range(120):                   # the hand stands still
+        w.tick()
+        speed = max(speed, np.linalg.norm(w.soft.velocity_at('sheet', np.array([[ROOT + 13.4, 3., TOP - .5]]))))
+    moved = np.linalg.norm(tongue(w)[1] - tip)
+    print('revision', revision, 'tension', line['tensionN'], first['tensionN'], w.stays()[0]['tensionN'], 'moved mm', moved, 'mm/s', speed)
+    if revision == 1:
+        assert first['tensionN'] > 1.05 * line['tensionN'] and moved > .1 and speed > 1.
+        return
+    assert first['tensionN'] == pytest.approx(line['tensionN'], rel=1e-3) and moved < .01 and speed < .5
+    # The pull follows the hand, up to what a hand draws with, and does not start again on the arm.
+    end, pulls = np.asarray(line['end']), []
+    along = (end - line['bite']) / np.linalg.norm(end - line['bite'])
+    for step in range(1, 7):
+        reach(w, end + .1 * step * along)
+        pulls.append(w.stays()[0]['tensionN'])
+    assert all(b >= a - 1e-9 for a, b in zip(pulls, pulls[1:])) and pulls[0] > first['tensionN'] and max(pulls) <= 2.5 + 1e-9, pulls
+    print('drawn', pulls)
+    reach(w, end)
+    for _ in range(800):
+        w.tick()
+    (_, tip), before = tongue(w), w.stays()[0]['tensionN']
+    for _ in range(120):
+        w.tick()
+    print('in the hand', before, w.stays()[0]['tensionN'], np.linalg.norm(tongue(w)[1] - tip))
+    (_, tip), before = tongue(w), w.stays()[0]['tensionN']
+    copy = tongues(bed=.1, failure=8, **numbers)
+    copy.restore(w.snapshot())             # a line in the hand keeps its length in the archive
+    assert copy.digest() == w.digest()
+    park(w)
+    for _ in range(120):
+        w.tick()
+    print('parked again', before, w.stays()[0]['tensionN'], np.linalg.norm(tongue(w)[1] - tip))
+    assert w.stays()[0]['tensionN'] == pytest.approx(before, rel=.01) and np.linalg.norm(tongue(w)[1] - tip) < .01
+
+
+def test_refusals_of_a_stay():
+    w = tongues()
+    assert goal(w, 'apply')['outcomes'][0]['reasonCode'] == 'NO_TISSUE_AT_TIP'
+    w.tick()
+    assert goal(w, 'release')['outcomes'][0]['reasonCode'] == 'NOT_HOLDING'
+    bite(w)
+    w.tick()
+    assert goal(w, 'apply')['outcomes'][0]['effect'] == 'stay' and w.stays() == []     # the same press lets go
+    w.tick()
+    bite(w)
+    assert len(w.stays()) == 1 and w.stays()[0]['hand'] == 'right'
+    result = goal(w, 'exchange', instrument='other')
+    ends = result['holdEnds'] + w.tick()['holdEnds']
+    assert [e['reason'] for e in ends] == ['LINE_DROPPED'] and w.stays() == []
+
+
+def test_a_held_flap_is_still_held_when_a_reopened_world_begins_with_another_instrument():
+    """The first tick of a reopened world asked which tissue is off its place before it had put the pieces back."""
+    w = tongues()
+    reflect(w)
+    for _ in range(200):
+        w.tick()
+    angle, tension = tongue(w)[0], w.stays()[0]['tensionN']
+    again = tongues()
+    again.restore(w.snapshot())
+    for world in (w, again):
+        result = goal(world, 'exchange', instrument='edge')
+        assert not result['holdEnds'] and len(world.stays()) == 1
+        for _ in range(20):
+            assert not world.tick()['holdEnds']
+        assert tongue(world)[0] == pytest.approx(angle, abs=.1) and world.stays()[0]['tensionN'] == pytest.approx(tension, rel=.01)
+
+
+@pytest.mark.parametrize('bed', [None, .02])
+def test_a_flap_peeled_off_a_bed_and_left_on_its_line_comes_to_rest(bed):
+    """The tissue in the crease of a peeled flap keeps changing the corner of the bed it bears on; the flap rests all the same."""
+    w = tongues(bed=bed, failure=8, stayPullN=2.5, stayStrengthN=20.)
+    reflect(w)
+    awake = 0
+    for _ in range(400):
+        assert not w.tick()['holdEnds']
+        awake += w.soft.report('sheet')['rounds'] > 0
+    angle, there = tongue(w)
+    print('awake', awake, 'angle', angle, 'elements', w.soft.report('sheet')['elements'])
+    assert w.soft.report('sheet')['rounds'] == 0 and awake < 200 and angle > 45.
+
+
+def test_odd_samples_in_the_crease_do_not_keep_a_held_flap_awake():
+    """A cut leaves odd samples under a flap. In the crease they change what they bear on every tick for ever, by more than the
+    tissue moves; the flap rests once its tissue as a whole stands still. Pulled again it moves."""
+    w = tongues(bed=.1, failure=8, stayPullN=2.5, stayStrengthN=20.)
+    rng = np.random.default_rng(0)
+    for i in range(30, 40):
+        for j in range(4, 12):
+            bits = sum(1 << s for s in range(64) if s & 3 < 2 and rng.random() > .1)
+            w.grid.clear(int(np.ravel_multi_index((i, j, 6), (62, 16, 24))), bits)
+    reflect(w)
+    awake = 0
+    for _ in range(200):
+        assert not w.tick()['holdEnds']
+        awake += w.soft.report('sheet')['rounds'] > 0
+    angle, there = tongue(w)
+    print('awake', awake, 'angle', angle)
+    assert awake < 60 and w.soft.report('sheet')['rounds'] == 0 and angle > 45.
+    take_back(w)
+    end = np.asarray(w.stays()[0]['end'])
+    move(w, 'right', end + [0., 0., 4.], 15.)
+    for _ in range(40):
+        w.tick()
+    assert np.linalg.norm(tongue(w)[1] - there) > .2
+
+
+def test_a_soft_flap_let_go_on_a_rough_bed_comes_to_rest_and_still_answers():
+    """Let go, a soft flap lies down again on what the cut left of its bed. A few samples go on changing what they bear on,
+    by hundredths of a millimetre, and up to failure revision 9 kept the whole flap in the solve for ever. Under revision 10
+    it rests where revision 9 leaves it, and it moves again when it is pulled."""
+    # In the whole upper row: the elements of the rough row below also hold chips, which go their own way.
+    places = np.array([[ROOT + x, y, TOP - z] for x in np.linspace(.2, 13.2, 27) for y in (2., 3., 4.) for z in (.1, .3)])
+    left = {}
+    for revision in (9, 10):
+        w = tongues(bed=.1, failure=revision, young=.2e6, stayPullN=2.5, stayStrengthN=20.)
+        rng = np.random.default_rng(0)
+        for i in range(30, 56):
+            for j in range(4, 12):
+                for k in (5, 6):       # the bed's top row and the tongue's bottom row
+                    bits = sum(1 << s for s in range(64) if (s & 3 < 2) == (k == 6) and rng.random() > .3)
+                    w.grid.clear(int(np.ravel_multi_index((i, j, k), (62, 16, 24))), bits)
+        reflect(w)
+        for _ in range(60):
+            w.tick()
+        assert tongue(w)[0] > 150.
+        take_back(w)
+        goal(w, 'release')
+        assert not len(w.stays())
+        goal(w, 'exchange', instrument='other')
+        goal(w, 'place', pose=pose([5., 3., 30.]))
+        for _ in range(200):
+            w.tick()
+        awake = 0
+        for _ in range(60):
+            w.tick()
+            awake += w.soft.report('sheet')['rounds'] > 0
+        assert awake == (60 if revision == 9 else 0), (revision, awake)
+        left[revision] = np.asarray(w.soft.deformed('sheet', places))
+    assert np.abs(left[10] - left[9]).max() < .05
+    still, tip, middle = w.snapshot(), np.array([ROOT + 13.4, 3., TOP]), np.array([ROOT + 9., 3., TOP])
+
+    def lifted():
+        goal(w, 'exchange', instrument='line')
+        assert bite(w)['effect'] == 'stay'
+        reach(w, tip + [0., 0., 4.])
+        return 1.
+
+    def pulled():
+        goal(w, 'exchange', instrument='line')
+        assert bite(w)['effect'] == 'stay'
+        reach(w, tip + [-6., 0., 1.])
+        return .2
+
+    def pushed():
+        reach(w, middle + [0., 0., 4.])
+        move(w, 'right', middle - [0., 0., .4])
+        return .05
+
+    def pushed_aside():
+        reach(w, tip + [4., 0., 4.])
+        reach(w, tip + [4., 0., -.2])
+        move(w, 'right', tip + [-1., 0., -.2])
+        return .05
+
+    def cut():
+        w.grid.clear_solid({'kind': 'capsule', 'a': (middle - [0., 4., 0.]).tolist(), 'b': (middle + [0., 4., 0.]).tolist(), 'radius': .6}, None)
+        return None                 # the points themselves may be gone
+
+    for touch in (lifted, pulled, pushed, pushed_aside, cut):
+        w.restore(still)
+        w.tick()
+        assert w.soft.report('sheet')['rounds'] == 0
+        least, awake, moved = touch(), 0, 0.
+        for _ in range(20):
+            awake += w.soft.report('sheet')['rounds'] > 0
+            moved = max(moved, np.linalg.norm(np.asarray(w.soft.deformed('sheet', places)) - left[10], axis=1).max())
+            w.tick()
+        print(touch.__name__, 'awake', awake, 'of 20, moved', round(moved, 3))
+        assert awake and (least is None or moved > least), touch.__name__
+
+
+@pytest.mark.parametrize('height', [0., 6.])
+def test_tissue_is_found_where_it_is_as_by_the_wide_search(monkeypatch, height):
+    """The search of the displaced elements finds the samples the rest-space search finds, in the same order."""
+    digests = []
+    for paths in ('', 'grasp-rest-search'):
+        monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', paths)
+        w = tongues()
+        bite(w)
+        w.tick()
+        if height:
+            reach(w, [ROOT + 11., 3., TOP + height])
+        tip = np.asarray(w.stays()[0]['bite'])
+        goal(w, 'hold')
+        goal(w, 'exchange', instrument='other')
+        goal(w, 'place', pose=pose(tip + [0., 0., 8.]))
+        goal(w, 'exchange', instrument='line')
+        reach(w, tip - [2., 0., 0.])       # a second bite, in tissue that the first one lifts
+        goal(w, 'apply')
+        w.tick()
+        digests.append(([s['points'] for s in w.stays()], [s['holdsN'] for s in w.stays()], w.digest()))
+        goal(w, 'release', parameters=dict(handBack=1.))
+        assert [s['hand'] for s in w.stays()] == [None]       # the hand lets go of its own line, not of the parked one
+        for _ in range(20):                # and what it had lifted off the parked line falls back into that one
+            w.tick()
+        assert len(w.stays()) == 1 and w.stays()[0]['tensionN'] < 1.
+    assert digests[0] == digests[1] and len(digests[0][0]) == 2 and min(digests[0][0]) > 3
+
+
+def test_a_tool_nearby_leaves_held_tissue_at_rest_and_four_stays_do_not_disturb_each_other():
+    w = tongues(strips=4)
+    ys = [3. + 6. * n for n in range(4)]
+    for y in ys:
+        goal(w, 'exchange', instrument='line')
+        reflect(w, y, 8.)
+    reach(w, [0., -4., 20.])
+
+    def ticks(n):
+        solved, ms = 0, []
+        for _ in range(n):
+            start = time.perf_counter()
+            w.tick()
+            ms.append((time.perf_counter() - start) * 1e3)
+            solved += w.soft.report('sheet')['rounds'] > 0
+        return solved, ms
+    ticks(200)
+    assert w.soft.report('sheet')['rounds'] == 0
+    held = [tongue(w, y)[0] for y in ys]
+    print('held', held, [s['tensionN'] for s in w.stays()])
+    assert len(w.stays()) == 4 and max(held) - min(held) < 1. and min(held) > 100.
+    near = 0                                              # the tool comes over the layer's far edge and goes, touching nothing
+    for z in (TOP + 5., 20., TOP + 5., 20.):
+        move(w, 'right', [0., -4., z])
+        near += ticks(40)[0]
+    solved, ms = 0, []
+    for z in (TOP + .4, 20., TOP + .4, 20.):              # and now it touches the layer
+        move(w, 'right', [0., -4., z])
+        some = ticks(40)
+        solved, ms = solved + some[0], ms + some[1]
+    after = [tongue(w, y)[0] for y in ys]
+    print('ticks solved: near', near, 'touching', solved, 'of 160 each; ms p50 p95', np.percentile(ms, [50, 95]))
+    assert np.abs(np.subtract(after, held)).max() < .2 and len(w.stays()) == 4 and w.grid.removed_sub_samples == 0
+    assert near < 32
+    ticks(200)
+    assert w.soft.report('sheet')['rounds'] == 0          # left alone, it comes to rest again

@@ -9,6 +9,7 @@ import type {MaterialBandEdit, MaterialBandResult} from './materialBoundaryCore.
 import {cutRegions,gapCell,unionFront} from './nativeCutRegions.ts';
 import {RimWriter,rimSlot,type RimOrder} from './nativeRimSlots.ts';
 import type {HeadCut} from './nativeHeadBand.ts';
+import type {Facing} from './cutGap.ts';
 import type {PialDepthIndex} from './pialDepthIndex.ts';
 
 type Point = [number,number,number];
@@ -23,6 +24,10 @@ export type NativeUpdate = {
   reusedSteps?:number;
   rimOrder?:RimOrder;
   head?:Map<string,HeadCut|null>;
+  /** What the wall of a piece faces, for pieces that did not change themselves. */
+  headFacing?:Map<string,Facing>;
+  /** `head` holds every opening there is, not the changes since the last result. */
+  headWhole?:boolean;
 };
 const SHIFT=1, SIDE=1<<SHIFT, N=4;
 const TILE_SIDE=(SIDE+2)*N, TILE_POINTS=TILE_SIDE**3;

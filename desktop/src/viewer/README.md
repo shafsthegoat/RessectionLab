@@ -5,7 +5,11 @@ retire obsolete code/docs/artifacts, and archive useful history outside the trac
 
 One WebGL2 context shares original MRI and annotation textures across the 3D scene and three linked MRI views. Source arrays use NumPy XYZ C order (Z fastest); texture dimensions reverse this order. Source affine transforms are retained, including oblique spacing. LPS inputs convert once to the RAS display frame. Cursor positions and complete instrument dimensions are millimeters.
 
-The [live operator](../../../docs/desktop-workflow.md) reads the nearest rendered hand triangle through `operative-instrument-probe` and compares it to the surface at the same pixel. `operativeInstrument.test.mjs` checks the ball, clipping and hidden hands. `electron/sandbox-operator.test.cjs` checks contact and occlusion in a hidden window.
+The [live operator](../../../docs/desktop-workflow.md) reads the nearest rendered hand triangle through `operative-instrument-probe` and compares it to the surface at the same pixel. `operativeInstrument.test.mjs` checks the ball, clipping and hidden hands. `electron/sandbox-operator.test.cjs` checks contact, jaw end visibility and occlusion in a hidden window.
+
+The hand card reports the force borne by a [drawn stay](stays.ts) before it is parked. Match an in-hand line to one inserted tool of the same kind and tip position in that frame. A missing match has no reading. Only a zero in the field means no load. The placed tool continues to use its POSE reading. [Geometry checks](stays.test.mjs) and [card checks](../../tests/sandbox-drawn.test.mjs) cover the transition.
+
+After scalp reflection, cursor picks, shaft depth and visibility probes include the drawn underside, stationary bed and their two cut edges. A ray reaches the skull through a gap in the triangles. These surfaces give the point on the drawn sheet without inferring a source cell or material identity. [Scalp bed tests](scalpBed.test.mjs) check lifting, clipping at the incision and clearing.
 
 The default 3D focus layout and optional equal-pane image review layout reuse the same renderer, camera, source textures, and linked physical cursor. Each source view can expand and restore within either layout. Controls and pane headers sit outside the rendered image areas; actual image-area bounds drive GPU scissoring, slice aspect ratio, scale bars, and pointer mapping. Hidden panes submit no draw calls. Layout changes do not reset the camera or alter routes, images, masks, or measurements.
 

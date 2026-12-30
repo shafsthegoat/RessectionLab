@@ -4,7 +4,9 @@
 #include "cutting.hpp"
 #include "rigid.hpp"
 #include "soft.hpp"
+#include "stay.hpp"
 
+#include <cstdlib>
 #include <limits>
 #include <set>
 
@@ -37,16 +39,13 @@ std::int64_t element(const MaterialGrid& grid, const Scene& scene, std::int64_t 
     return (i/edge * ((shape[1]+edge-1)/edge) + j/edge) * ((shape[2]+edge-1)/edge) + k/edge;
 }
 
-struct Sample {
-    std::int64_t cell;
-    int sub, region;
-    Vec3 position;
-};
+using Sample = NearSample;
 
 // Bound the rest-space search by the last displacement, including material pulled above the old surface.
 // Invert at the centre for the deformed patch. Verify individual sample centres by forward mapping, even
 // where rest_of cannot invert a fold or starts outside the mesh.
-std::vector<Sample> candidates(World& world, Vec3 centre, double radius) {
+// Only for RESECTIONLAB_REFERENCE_PATHS=grasp-rest-search: beside a reflected flap this ball holds much of the head.
+std::vector<Sample> rest_search(World& world, Vec3 centre, double radius) {
     const auto& grid = *world.find<MaterialGrid>();
     auto* soft = world.find<Soft>();
     std::vector<std::vector<std::int64_t>> active;
@@ -88,6 +87,69 @@ std::vector<Sample> candidates(World& world, Vec3 centre, double radius) {
     }
     return samples;
 }
+
+}  // namespace
+
+// Hard material, and tissue out of the solve, are where the scan has them. Tissue in the solve is found by its displaced elements.
+std::vector<NearSample> near_samples(World& world, Vec3 centre, double radius) {
+    const char* paths = std::getenv("RESECTIONLAB_REFERENCE_PATHS");
+    std::vector<NearSample> samples;
+    if (paths && std::string(paths).find("grasp-rest-search") != std::string::npos) samples = rest_search(world, centre, radius);
+    else {
+        const auto& grid = *world.find<MaterialGrid>();
+        const auto* soft = world.find<Soft>();
+        const int regions = soft ? static_cast<int>(soft->region_count()) : 0;
+        std::vector<std::vector<std::int64_t>> active(regions);
+        for (int r = 0; r < regions; ++r) active[r] = soft->active(r);
+        const auto region_of = [&](std::int64_t cell) {
+            for (int r = 0; r < regions; ++r) {
+                const auto& in = soft->region_input(r);
+                if (std::binary_search(in.labels.begin(), in.labels.end(), grid.label(cell)) &&
+                    std::binary_search(active[r].begin(), active[r].end(), element(grid, world.scene(), cell, in.cellsPerElement)))
+                    return r;
+            }
+            return -1;
+        };
+        std::map<std::int64_t, std::pair<std::uint64_t, int>> cells;   // ascending
+        Solid search;
+        search.capsule = {centre, centre, radius};
+        for (const auto& [cell, bits] : grid.samples_inside(search))
+            if (!grid.owner(cell) && region_of(cell) < 0) cells[cell] = {bits, -1};
+        const auto& shape = world.scene().shape();
+        for (int r = 0; r < regions; ++r) {
+            const std::int64_t s = soft->region_input(r).cellsPerElement, ny = (shape[1]+s-1)/s, nz = (shape[2]+s-1)/s;
+            for (const auto gid : soft->elements_near(r, centre, radius)) {
+                const std::int64_t at[3] = {gid/nz/ny*s, gid/nz%ny*s, gid%nz*s};
+                for (auto i = at[0]; i < std::min<std::int64_t>(at[0]+s, shape[0]); ++i)
+                    for (auto j = at[1]; j < std::min<std::int64_t>(at[1]+s, shape[1]); ++j)
+                        for (auto k = at[2]; k < std::min<std::int64_t>(at[2]+s, shape[2]); ++k) {
+                            const auto cell = grid.cell_of(i, j, k);
+                            if (const auto bits = grid.mask(cell); bits && !grid.owner(cell) && region_of(cell) == r)
+                                cells[cell] = {bits, r};
+                        }
+            }
+        }
+        std::vector<std::vector<Vec3>> rest(regions);
+        for (const auto& [cell, entry] : cells)
+            for (int sub = 0; sub < GRID_SAMPLES; ++sub) if ((entry.first >> sub) & 1u) {
+                samples.push_back({cell, sub, entry.second, grid.sample_centre(cell, sub)});
+                if (entry.second >= 0) rest[entry.second].push_back(samples.back().position);
+            }
+        for (int r = 0; r < regions; ++r) {
+            const auto moved = soft->deformed(r, rest[r]);
+            std::size_t n = 0;
+            for (auto& s : samples) if (s.region == r) s.position = moved[n++];
+        }
+    }
+    samples.erase(std::remove_if(samples.begin(), samples.end(), [&](const auto& s) {
+        return norm(s.position-centre) > radius;
+    }), samples.end());
+    return samples;
+}
+
+namespace {
+
+std::vector<Sample> candidates(World& world, Vec3 centre, double radius) { return near_samples(world, centre, radius); }
 
 // Recover the translation from source to body coordinates from the two volume centroids. This works
 // for relocated bodies and unequal densities because *both* centroids use volume, independent of mass.
@@ -1281,10 +1343,18 @@ void Grasp::prepare_contact(World& world, double dt) {
     for (auto& p : placed_) {
         const auto& params = world.scene().instrument(p.instrument)->numbers;
         const double load = norm(p.reaction);
-        p.yielded = load > p.limit;
+        const auto* stay = world.find<Stay>();
+        const auto* line = stay ? stay->carried(p.id) : nullptr;
+        // Under a line, an arm that slips goes on to a little below the load it starts at, and stands still from there.
+        const double limit = (line && p.yielded ? ARM_STANDS_AT : 1.)*p.limit;
+        p.yielded = load > limit;
         if (p.yielded) {
-            const double speed = (load-p.limit)*number(params, "armMobilityMmPerNs", 100.);
-            p.pose.position = p.pose.position + (dt*std::min(speed, STEER_MAX_SPEED_MM_PER_S)/load)*p.reaction;
+            const double speed = (load-p.limit*(line ? ARM_SLIDES_AT : 1.))*number(params, "armMobilityMmPerNs", 100.);
+            double travel = dt*std::min(speed, STEER_MAX_SPEED_MM_PER_S);
+            // A line is slack within a fraction of a millimetre: no farther than where it would bear that much less twice over if
+            // the tissue behind it were rigid (tissue gives far more than the line), and never to where it hangs loose.
+            if (line) travel = std::min(travel, std::min(2.*(load-ARM_SLIDES_AT*p.limit), .75*load)*line->give());
+            p.pose.position = p.pose.position + (travel/load)*p.reaction;
         }
     }
     for (int slot : {LEFT, RIGHT}) {
@@ -1314,10 +1384,12 @@ void Grasp::prepare_contact(World& world, double dt) {
         auto it = std::find_if(placed_.begin(), placed_.end(), [slot](const auto& p) {
             return p.attached && p.owner == slot;
         });
-        if (it == placed_.end() && o && o->operation == "release" && !grips_[slot].holding())
+        const auto* stay = world.find<Stay>();
+        const bool drawn = stay && stay->in_hand(slot);   // a line in the hand is what it lets go of
+        if (it == placed_.end() && o && o->operation == "release" && !grips_[slot].holding() && !drawn)
             it = std::find_if(placed_.begin(), placed_.end(), [slot](const auto& p){ return p.owner == slot; });
         if (it == placed_.end()) {
-            if (o && o->operation == "release" && !grips_[slot].holding()) finish(h, *o, "NOT_HOLDING");
+            if (o && o->operation == "release" && !grips_[slot].holding() && !drawn) finish(h, *o, "NOT_HOLDING");
             continue;
         }
         if (o && o->operation == "release") {
@@ -1326,11 +1398,14 @@ void Grasp::prepare_contact(World& world, double dt) {
             // once. One left on its arm, with another instrument in the hand, stays while it carries load. A goal without
             // the parameter (every earlier recording) is unchanged.
             const bool handBack = h.goal && number(h.goal->spec.parameters, "handBack", 0.) > 0.;
-            if (handBack && !it->attached && norm(it->reaction) > 1e-3) {
+            const auto* line = stay && !it->attached ? stay->carried(it->id) : nullptr;
+            const bool stands = line && number(scene_.instrument(it->instrument)->numbers, "stayTransferRevision", 0.) == 2.;
+            if (stands || (handBack && !it->attached && norm(it->reaction) > 1e-3)) {
                 finish(h, *o, "ON_ITS_ARM");
                 continue;
             }
-            if (it->attached && handBack) {
+            if (it->attached && (handBack || (stay && stay->carried(it->id) &&
+                                              number(scene_.instrument(it->instrument)->numbers, "stayTransferRevision", 0.) == 2.))) {
                 h.position = it->pose.position;
                 h.quaternion = it->pose.quaternion;
             } else if (it->attached) h.inserted = h.active = false;
@@ -1802,6 +1877,7 @@ void Grasp::after_hands(World& world, double dt) {
         auto& h = world.hands().hand[slot];
         auto& g = grips_[slot];
         auto* o = control(world, slot);
+        if (auto* stay = world.find<Stay>(); stay && stay->command(world, slot, o)) continue;
         const auto aperture = h.aperture(world.tool_shape(slot));
         if (revision_ >= 5 && o && o->operation == "apply" && deploy(world,slot,*o)) continue;
         if (g.holding() && (!h.inserted || h.instrument != g.instrument ||
@@ -1907,6 +1983,7 @@ void Grasp::after_families(World& world, double) {
             for (std::size_t i = 0; i < std::min(sources.size(), forces.size()); ++i)
                 if (sources[i].placedId == p.id) p.reaction = p.reaction - forces[i]*sources[i].normal;
         }
+        if (const auto* stay = world.find<Stay>()) p.reaction = p.reaction + stay->pull_on(world, p);
     }
     for (int slot : {LEFT, RIGHT}) {
         auto& g = grips_[slot];

@@ -38,9 +38,6 @@ export const OOZE_SHEEN_DENSITY = 0.25;
 /** Radius (mm, Gaussian σ) over which site density is measured. */
 export const OOZE_DENSITY_SIGMA_MM = 1.2;
 
-/** Darkening at depth: fraction of the rim brightness kept at and beyond `CAVITY_DEPTH_FALLOFF_MM`. The
- * coaxial lamp reaches the floor of a corridor, dimmer: the deep wall stays readable, never black. */
-export const CAVITY_FLOOR_BRIGHTNESS = .7;
 /** Working distance (mm) of the microscope lamp (assumed research optical parameter). Depth below the cavity
  * mouth changes the lamp's irradiance only by inverse square, (D / (D + depth))², about 15 % at 25 mm: a floor
  * that faces the scope is among the brightest things in the field. What darkens a cavity is grazing incidence
@@ -49,12 +46,6 @@ export const LAMP_WORKING_DISTANCE_MM = 300;
 /** GLSL: the lamp's inverse-square gain at `depth` mm below the mouth. */
 export const LAMP_DEPTH_GAIN = (depth: string) => `(${LAMP_WORKING_DISTANCE_MM.toFixed(1)}*${LAMP_WORKING_DISTANCE_MM.toFixed(1)}/((${LAMP_WORKING_DISTANCE_MM.toFixed(1)}+max(${depth},0.))*(${LAMP_WORKING_DISTANCE_MM.toFixed(1)}+max(${depth},0.))))`;
 export const CAVITY_DEPTH_FALLOFF_MM = 7;
-/** Fraction of the lamp's specular reflection kept at and beyond the falloff depth, and the wall's
- * roughness floor (wet tissue: small soft highlights, never a mirror). */
-export const CAVITY_FLOOR_SPECULAR = .15, CAVITY_WET_ROUGHNESS = .42;
-/** Colour of the light left at the floor (linear, relative to the rim): slightly warm from interreflection
- * off tissue and blood, close to neutral. A strong red-brown tint here turned the ivory white matter khaki. */
-export const CAVITY_FLOOR_TINT = [.98, .9, .9] as const;
 /** The wall is lit by the microscope lamp alone: the scene's hemisphere and key lights are cyan (they shape
  * the anatomical workspace) and turned cream white matter olive in shadow. The wall takes their luminance in
  * the lamp's white (`CAVITY_LAMP_WHITE`, a xenon/LED microscope source, near neutral). */
@@ -72,9 +63,8 @@ const WALL_RELIEF_ALBEDO = [[.12, .24, .33, .28, .14], [.15, .12, .16, .14, .07]
 /** The tissue's moist sheen and the recorded blood film share a bounded narrow GGX lobe. */
 const WALL_WET_ROUGHNESS = [.30, .27, .28, .29, .23] as const;
 export const WET_LOBE_ROUGHNESS = .21, WET_LOBE_PEAK = .4;
-/** Light from the cavity mouth (the ambient term): a face turned toward the opening sees more of it than a
- * steep wall (`CAVITY_STEEP_AMBIENT` of it edge-on to the opening), and the floor less (`CAVITY_FLOOR_AMBIENT`). */
-export const CAVITY_STEEP_AMBIENT = .7, CAVITY_FLOOR_AMBIENT = .72;
+/** Fraction of ambient light on a steep wall seen edge-on to the opening. */
+export const CAVITY_STEEP_AMBIENT = .7;
 /** Obscurance from the cavity field: radius (voxels) of the two sample shells; strength on ambient and
  * lamp light. A crease where wall meets wall, and the wall under the cortical overhang at the mouth, are darker. */
 export const WALL_AO_RADII = [.7, 1.5] as const, WALL_AO_AMBIENT = .55, WALL_AO_DIRECT = .25;

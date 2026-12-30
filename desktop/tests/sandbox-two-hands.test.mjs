@@ -198,6 +198,20 @@ test('Escape cancels a pending Bring without steering to a late site or cancelli
   }finally{b.close();}
 });
 
+test('Escape cancels a moving Bring started on the other card without retiring the selected hand',async()=>{
+  const b=await bench({sandboxWorkingSite:async q=>siteAt(q.pointRasMm)});
+  try{
+    b.select('left');b.down('ArrowUp');b.tick();b.pose();await b.settle();
+    const from=b.posted.length;
+    const request=b.c().sandbox.bring('right',[0,0,4],performance.now());
+    await b.settle();b.down('Escape');b.up('Escape');await b.settle();
+    assert.deepEqual(b.said('right',from),['move','cancel']);
+    assert.equal(await request,false);
+    assert.ok(!b.said('left',from).includes('cancel'));
+    b.up('ArrowUp');
+  }finally{b.close();}
+});
+
 test('native F asks for the pointer even near a legacy flap grip, S interrupts the move immediately',async()=>{
   const asked=[],point=[2,1,4];
   const b=await bench({operativeExposureV1:{exteriorNormalRas:[0,0,-1],bodies:Object.fromEntries(["scalp","dura","bone"].map(name=>[name,{gripMm:[11,1,4],cells:[],centersMm:[]}]))},
@@ -280,4 +294,100 @@ for(const returning of [false,true])test(`switching tools during ${returning?'a 
     assert.deepEqual(b.said('right',from),['cancel','exchange']);
     assert.equal(b.c().sandbox.toolChanges.right?.message??null,null);
   }finally{b.close();}
+});
+
+test('a key that stops a Bring does not also drive the tool; the next press of it does',async()=>{
+  for(const key of ['KeyW','ArrowUp','Space','KeyQ']){
+    const b=await bench({sandboxWorkingSite:async q=>siteAt(q.pointRasMm)});
+    try{
+      const from=b.posted.length;
+      const request=b.c().sandbox.bring('right',[2,1,4],performance.now());await b.settle();
+      b.down(key);b.tick();b.pose();await b.settle();
+      assert.equal(await request,false,key);
+      assert.deepEqual(b.said('right',from),['move','cancel'],key);
+      b.up(key);await b.settle();
+      const next=b.posted.length;
+      b.down(key);b.tick();b.pose();await b.settle();
+      assert.ok(b.said('right',next).some(said=>/^(steer|apply|move)/.test(said)),key+' '+b.said('right',next));
+      b.up(key);
+    }finally{b.close();}
+  }
+});
+
+for (const key of ['KeyS','ArrowLeft']) test('a fresh '+key+' supersedes an unfinished positional drag without waiting for arrival',async()=>{
+  const b=await bench({right:'scalpel',traySeed:{}});
+  try{
+    b.pointer('pointerdown',400,300);
+    b.pointer('pointermove',425,300);
+    b.pointer('pointerup',432,300);
+    await b.settle();
+    assert.ok(b.goals('right','move').length);
+    const from=b.posted.length;
+    b.down(key);b.tick();await b.settle();
+    const next=b.said('right',from);
+    assert.ok(next.includes('steer+moving'),JSON.stringify(next));
+    assert.deepEqual(b.said('left',from),[]);
+    b.up(key);await b.settle();
+    assert.equal(b.said('right').at(-1),'cancel');
+  }finally{b.close();}
+});
+
+for(const turn of [[0,4],[-3,0]])test('a fresh pointer stroke can redirect a stalled blade by '+turn+' without Escape',async t=>{
+  const b=await bench({right:'scalpel',nativeWorld:{strokeRevision:4},traySeed:{}});
+  try{
+    const now=performance.now.bind(performance);let elapsed=0;
+    t.mock.method(performance,'now',()=>now()+elapsed);
+    b.pointer('pointerdown',400,300);b.pointer('pointermove',425,300);b.pointer('pointerup',432,300);
+    await b.settle();
+    assert.ok(b.goals('right','move').length);
+    const from=b.posted.length;
+    // No goal end. The final target of the old stroke lies across the flat.
+    elapsed+=1200;
+    b.pointer('pointerdown',432,300);b.pointer('pointermove',432+turn[0],300+turn[1]);
+    await b.settle();
+    assert.deepEqual(b.said('right',from),['cancel','move']);
+    const goal=b.posted.at(-1).goal;
+    assert.equal(goal.parameters.stroke,4);
+    assert.equal(!!goal.apply,false);
+    assert.ok(turn[0]?goal.pose.position[0]<0:Math.abs(goal.pose.position[0])<1e-6);
+    b.pointer('pointerup',432+turn[0],300+turn[1]);b.down('Escape');b.up('Escape');
+    await b.settle();const end=b.posted.length;
+    b.tick();await b.settle();
+    assert.deepEqual(b.said('right',end),[]);
+    assert.deepEqual(b.said('left',from),[]);
+  }finally{b.close();}
+});
+
+test('Option scales only its hand’s native translation, including combined pressure and a live reversal',async()=>{
+  const b=await bench({right:'scalpel',nativeWorld:{strokeRevision:5},traySeed:{}});
+  try{
+    const latest=slot=>b.goals(slot,'steer').at(-1);
+    const speed=slot=>Math.hypot(...latest(slot).velocityMmPerSecond);
+    b.down('AltLeft');b.down('KeyW');b.down('ArrowRight');b.tick();await b.settle();
+    assert.ok(Math.abs(speed('right')-1)<1e-6);
+    const g=latest('right');
+    assert.equal(g.parameters.stroke,5);assert.equal(!!g.apply,false);
+    assert.ok(Math.abs(g.velocityMmPerSecond[2])>.4&&g.velocityMmPerSecond[0]>.4);
+    b.select('left');b.down('ArrowUp');b.tick();await b.settle();
+    assert.ok(Math.abs(speed('left')-5)<1e-6);
+    b.select('right');b.up('ArrowRight');b.down('ArrowLeft');b.tick();await b.settle();
+    assert.ok(latest('right').velocityMmPerSecond[0]<-.4);
+    b.up('AltLeft');b.tick();await b.settle();
+    assert.ok(Math.abs(speed('right')-5)<1e-6);
+    b.up('KeyW');b.up('ArrowLeft');await b.settle();
+    assert.equal(b.said('right').at(-1),'cancel');
+    assert.equal(b.said('left').at(-1),'steer+moving');b.up('ArrowUp');
+  }finally{b.close();}
+});
+
+test('only the released endpoint of a revision 5 blade carries strokeEnd',async()=>{
+  for (const strokeRevision of [4,5]) {
+    const b=await bench({right:'scalpel',nativeWorld:{strokeRevision},traySeed:{}});
+    try{
+      b.pointer('pointerdown',400,300);b.pointer('pointermove',420,300);b.tick();await b.settle();
+      assert.equal(b.goals('right','move').at(-1).parameters.strokeEnd,undefined);
+      b.pointer('pointerup',423,300);await b.settle();
+      assert.equal(b.goals('right','move').at(-1).parameters.strokeEnd,strokeRevision===5?1:undefined);
+    }finally{b.close();}
+  }
 });

@@ -303,6 +303,22 @@ def test_layer_regions_carry_their_materials_and_provenance():
             assert text, (name, key)
 
 
+def test_each_revision_of_the_scalp_law_declares_only_its_own_numbers(monkeypatch):
+    from types import SimpleNamespace
+    names = {1: 'Skin', 2: 'Subcutaneous tissue and galea', 3: 'Temporalis muscle', 18: 'Loose areolar tissue', 19: 'Pericranium', 4: 'Skull bone'}
+    regions = [dict(id=i, name=name, material='bone' if i == 4 else 'soft_tissue') for i, name in names.items()]
+    rows = {}
+    for law in (1, 2, 3):
+        monkeypatch.setenv('RESECTIONLAB_NATIVE_SCALP_LAW', str(law))
+        rows[law] = physics_world.layer_regions(SimpleNamespace(scene=SimpleNamespace(regions=regions)))[0]
+    assert set(rows[1]['youngPa']) == {22.5e6} and set(rows[2]['youngPa']) == {4.4e6}
+    assert dict(zip(rows[3]['labels'], rows[3]['youngPa'])) == {1: 4.4e6, 2: .56e6, 3: 4.4e6, 18: .25e6}
+    assert 'viscositySeconds' not in rows[1] | rows[2] and rows[3]['viscositySeconds'] == .1
+    told = json.loads(rows[3]['provenanceJson'])
+    assert {'youngPa.subcutaneous', 'youngPa.areolar', 'viscositySeconds'} <= set(told)
+    assert not {'youngPa.subcutaneous', 'viscositySeconds'} & set(json.loads(rows[2]['provenanceJson']))
+
+
 def tied_layer(tied=True, *, gravity=(0., 0., -G), size=(8, 8, 4)):
     """A soft layer (label 1, 4 cells thick, 22.5 MPa) on a bone slab (label 2) below it: tied, or resting on it with
     nothing attaching it."""
@@ -438,6 +454,40 @@ def test_first_bone_edit_after_restore_wakes_the_tied_layer(name, edge, cut):
     for world in (original, resumed):
         world.tick()
     assert resumed.snapshot() == original.snapshot()
+
+
+@pytest.mark.parametrize('name,edge', [('dura', 1), ('scalp', 2)])
+@pytest.mark.parametrize('interrupt', ['none', 'substrate', 'cover', 'restore', 'law'])
+def test_peel_refresh_matches_full_scan(monkeypatch, name, edge, interrupt):
+    """Peel only part of the tongue, also with another edit before the next sync."""
+    def run(paths, workers):
+        monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', paths)
+        w, cells = _peel_coupon(name, edge=edge, adhesive=_adhesive(name), workers=workers)
+        initial = w.snapshot()
+        w.soft.trace_contacts(True)
+        w.soft.set_dirichlet(name, 10, (16., 5., 3.), (4., 4., 2.), (0., 1.05, .35))
+        w.tick()
+        assert w.soft.tie_released(name, int(cells[18, 4]))
+        assert not w.soft.tie_released(name, int(cells[3, 4]))
+        w.soft.remove(name, 10)
+        if interrupt == 'substrate':
+            w.grid.clear(int(cells[5, 4]) - 1, 0x8888888888888888)
+        elif interrupt == 'cover':
+            w.soft.declare(name, (13., 5., 3.), (7., 5., 1.))
+        elif interrupt == 'law':
+            w.soft.set_parameters({'lawRevision': 4})
+        elif interrupt == 'restore':
+            w.restore(initial)
+        result = []
+        for _ in range(4):
+            w.tick()
+            if not result:
+                expected = int(bool(paths) or interrupt != 'none')
+                assert w.soft.contact_trace(name)['fullScans'] == expected
+            result.append(w.snapshot())
+        return result
+
+    assert run('', 2) == run('soft-rescan-peel', 1)
 
 
 @pytest.mark.parametrize('edge', [1, 2])
@@ -2132,3 +2182,117 @@ def test_the_recorded_bleeding_step_does_not_fall_back_tick_after_tick_under_fai
           f'{fallbacks} fallbacks, {cold} cold restarts')
     assert solves > 30
     assert fallbacks <= 3
+
+
+def _held_corner(revision, corner=True):
+    """Equal pull toward two perpendicular rigid walls. The sheet's base is bonded to the third."""
+    labels = np.zeros((8, 8, 8), np.uint16)
+    labels[2:5, 2:5, 2:5] = 1
+    labels[1, 2:5, 2:5] = 2
+    if corner:
+        labels[2:5, 1, 2:5] = 2
+    labels[2:5, 2:5, 1] = 3
+    regions = [dict(id=1, material='sheet', densityKgPerM3=RHO), dict(id=2, material='bone'), dict(id=3, material='root')]
+    soft = dict(regions=[dict(name='layer', labels=[1], youngPa=[1e6], poissonRatio=.35, cellsPerElement=1, tiedLabels=[3])])
+    scene = native.Scene(labels, np.eye(4), regions, [dict(id='line', stayStiffnessN=50.)], MATERIAL, soft, [0., 0., -G])
+    w = native.World(scene)
+    w.soft.set_parameters({'failureRevision': revision})
+    w.soft.declare('layer', [3.] * 3, [4.] * 3)
+    tip = np.array([1.625, 1.625, 4.375])
+    w.tick()
+    w.soft.set_hold('layer', 81, tip, tip - [.2, .2, 0.], 1.)
+    return w, tip
+
+
+def test_held_corner_has_two_reactions_sleeps_reopens_and_wakes():
+    def displacement():
+        return w.soft.displacement_at('layer', tip[None])[0]
+
+    for revision in (7, 8, 9):
+        w, tip = _held_corner(revision)
+        for _ in range(16):
+            w.tick()
+            assert w.soft.report('layer')['converged']
+        x, y, _ = displacement()
+        if revision == 7:
+            assert abs(x - y) > .1
+            w.tick()
+            assert abs(displacement()[0] - x) > .1
+            continue
+        assert x == pytest.approx(y, abs=1e-6) and -.05 < x < 0.
+        assert w.soft.report('layer')['rounds'] == 0
+        saved = w.snapshot()
+        w.tick()
+        end = w.digest()
+        w.restore(saved)
+        w.tick()
+        assert w.digest() == end and w.soft.parameters['failureRevision'] == revision
+        assert w.soft.report('layer')['rounds'] == 0
+        w.soft.set_contacts('layer', tip[None], np.array([[0., 0., -1.]]), [-.1], [1.])
+        w.tick()
+        assert w.soft.report('layer')['rounds'] and displacement()[2] < -.01
+        w.restore(saved)
+        w.soft.remove('layer', 81)
+        w.tick()
+        assert w.soft.report('layer')['rounds'] and abs(displacement()[0]) < abs(x) / 2
+
+
+def test_held_corner_does_not_invent_a_missing_wall():
+    w, tip = _held_corner(8, corner=False)
+    for _ in range(12):
+        w.tick()
+    x, y, _ = w.soft.displacement_at('layer', tip[None])[0]
+    assert -.05 < x < 0. and y < -.1
+
+
+@pytest.mark.parametrize('axis, sign', [(0, 1), (1, -1)])
+@pytest.mark.parametrize('bed', [True, False])
+def test_unheld_scalp_across_adjacent_bed_samples(axis, sign, bed, monkeypatch):
+    """Slide a 2 × 2 × 1 mm block across two adjoining 0.25 mm samples and let gravity act alone."""
+    monkeypatch.delenv('RESECTIONLAB_NATIVE_FAILURE', raising=False)
+    labels = np.zeros((8, 8, 8), np.uint16)
+    labels[3:5, 3:5, 4] = 1
+    if bed:
+        labels[:, :, 3] = 2
+    table = [dict(id=1, material='soft_tissue', densityKgPerM3=RHO), dict(id=2, material='bone')]
+    regions = [dict(name='scalp', labels=[1], youngPa=[4.4e6], poissonRatio=.45, cellsPerElement=1)]
+    centre, half = [3.5, 3.5, 4.], [1.5] * 3
+    for revision in (8, 9):
+        soft = dict(regions=regions, failureRevision=revision)
+        world = native.World(native.Scene(labels, np.eye(4), table, [], MATERIAL, soft, [0., 0., -G]))
+        world.soft.declare('scalp', centre, half)
+        for slide in (0., .115, .125, .135, .125, .125):
+            d = np.array([0., 0., -.01])
+            d[axis] = sign * slide
+            world.soft.set_dirichlet('scalp', 1, centre, half, d)
+            world.tick()
+            r = world.soft.report('scalp')
+            assert r['converged'] and not r['fallback']
+            if not bed:
+                assert r['anatomyForceN'] == 0.
+            elif revision == 9 or slide == 0.:
+                assert r['anatomyActive'] == 16
+                assert r['anatomyPenetrationMm'] == pytest.approx(.01)
+                assert r['anatomyForceN'] == pytest.approx(16 * .01 * 25 * .25 * 4.4)
+            elif slide > .115:
+                assert r['anatomyForceN'] == 0.  # Old radial tangents lose the entire bed reaction.
+        if revision == 8 or not bed:
+            continue
+        world.soft.remove('scalp', 1)
+        for _ in range(16):
+            world.tick()
+            r = world.soft.report('scalp')
+            assert r['converged'] and not r['fallback']
+        assert r['rounds'] == 0 and r['anatomyActive'] == 16
+        assert r['anatomyForceN'] == pytest.approx(4e-9 * RHO * G, rel=.01)
+        saved = world.snapshot()
+        world.tick()
+        end = world.snapshot()
+        world.soft.set_parameters({'failureRevision': 8})
+        world.restore(saved)
+        assert world.soft.parameters['failureRevision'] == 9
+        world.tick()
+        assert world.snapshot() == end
+        world.soft.set_contacts('scalp', np.array([centre]), np.array([[0., 0., -1.]]), [-.02], [1.])
+        world.tick()
+        assert world.soft.report('scalp')['rounds'] > 0

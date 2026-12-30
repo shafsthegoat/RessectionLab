@@ -3,8 +3,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 // Runs in the page. Input clocks are acquisition times, independent of a late wakeup.
-// The live bridge also has a dead-man lease. In a fixture a refusal of one slot must
-// leave the other running so that the independence and interruption tests are possible.
+// The operator lease covers the whole file. A single device losing samples
+// expires that hand's ownership in the live input handler.
 async function play(rows, operator = true, generatedComparison = false) {
   if (window.__sandboxHandPlayer) throw Error('Another hand file is playing');
   if (!Array.isArray(rows) || !rows.length || rows.some((r,i)=>!r || !Number.isFinite(r.tMs) || r.tMs < (rows[i-1]?.tMs??0)))
@@ -12,10 +12,11 @@ async function play(rows, operator = true, generatedComparison = false) {
   // The private free/contact trial keeps its historical comparisons. A
   // file, a device or an operator cannot opt in by naming a source or mode.
   const comparisonTakes = !operator && generatedComparison ? new WeakSet() : null;
-  if (!comparisonTakes && rows.some(r=>r.mapping !== undefined && (r.kind !== 'take' || r.mapping !== 'return')))
-    throw Error('Hand file mapping must be return on a take or omitted');
+  if (!comparisonTakes && rows.some(r=>r.mapping !== undefined && (r.kind !== 'take' || (r.mapping !== 'return' && r.mapping !== 'direct'))))
+    throw Error('Hand file mapping must be return or direct on a take or omitted');
   window.__sandboxSession.recordHands();
   const receipts = [], dispatched = [], open = new Map(), control = new AbortController();
+  const interrupted = new Set(), skipped = [];
   const origin = performance.now()+50;
   let cursor = 0, stopped = null, timer, lease, deadline, done = false, resolveDone;
   const finished = new Promise(resolve => { resolveDone = resolve; });
@@ -42,8 +43,15 @@ async function play(rows, operator = true, generatedComparison = false) {
   window.addEventListener('sandbox-hand-receipt', ({detail:r}) => {
     receipts.push({...r,at:performance.now()});
     if (done) return;
-    if (r.status==='anchored') open.set(r.slot,r);
+    if (r.status==='anchored') { open.set(r.slot,r); interrupted.delete(r.slot); }
     if (r.status==='ended' && open.get(r.slot)?.source===r.source) open.delete(r.slot);
+    if (operator && (r.status==='watchdog'||r.status==='gap') && open.get(r.slot)?.source===r.source) {
+      // The handler has already cancelled this source's motion and power.
+      // An old sample (even an active one) cannot restart it.
+      open.delete(r.slot);
+      interrupted.add(r.slot);
+      return;
+    }
     if (operator && !allowed.has(r.status)) stop(r.status,r);
   }, {signal:control.signal});
   function beat() {
@@ -58,6 +66,10 @@ async function play(rows, operator = true, generatedComparison = false) {
       const row = rows[cursor++], inputAt = origin+row.tMs;
       if (operator && performance.now()>=deadline) return stop('lease');
       if (performance.now()-inputAt > 120) return stop('late');
+      if (interrupted.has(row.slot) && row.kind!=='take') {
+        skipped.push({slot:row.slot,source:row.source,seq:row.seq,inputAt,reason:'needs-take'});
+        continue;
+      }
       const current = open.get(row.slot);
       if (current?.source===row.source) open.set(row.slot,row);
       const count = receipts.length;
@@ -78,7 +90,7 @@ async function play(rows, operator = true, generatedComparison = false) {
     const commands = (globalThis.__resectionlabEpisode?.log.sent??[]).filter(entry=>entry.inputAt>=origin).map(
       ({inputAt,at,slot,command,seq,goal,refused,refusalReason,disposition,transport})=>
         ({inputAt,at,slot,command,seq,goal,refused,refusalReason,disposition,transport}));
-    return {origin,dispatched,receipts,commands,stopped};
+    return {origin,dispatched,receipts,commands,stopped,skipped};
   } finally {
     stop('cleanup');
     control.abort();
@@ -92,8 +104,8 @@ async function runHands({js,bringAt,releaseAll,takeHand,holdKey,trayExchange,adv
   const input = file && fs.readFileSync(file,'utf8');
   let rows = input && input.trim().split(/\r?\n/).map(line=>JSON.parse(line));
   if (file && (!rows.length || rows.some((row,i)=>!Number.isFinite(row.tMs) || row.tMs < (rows[i-1]?.tMs??0)))) throw Error('Expected ordered hand samples');
-  if (file && rows.some(r=>r.mapping !== undefined && (r.kind !== 'take' || r.mapping !== 'return')))
-    throw Error('Hand file mapping must be return on a take or omitted');
+  if (file && rows.some(r=>r.mapping !== undefined && (r.kind !== 'take' || (r.mapping !== 'return' && r.mapping !== 'direct'))))
+    throw Error('Hand file mapping must be return or direct on a take or omitted');
   await releaseAll();
   await js('window.__sandboxSession.recordHands()');
   const preparation = {};
@@ -147,4 +159,45 @@ async function runHands({js,bringAt,releaseAll,takeHand,holdKey,trayExchange,adv
   return {origin:record.origin,rows:rows.length,commands:record.commands.length,stopped:record.stopped,
     anchors:record.receipts.filter(r=>r.status==='anchored').length,watchdogs:record.receipts.filter(r=>r.status==='watchdog').length};
 }
-module.exports = {play,runHands};
+// Only the active Sandbox window may receive source samples or answer a
+// receipt. No device or socket object is exposed to the page.
+async function bindHandSources({directory, window, ipcMain, allowedUrl, automationHidden}) {
+  const {openHandSources} = require('./sandbox-hand-sources.cjs');
+  const {assertSender} = require('./security.cjs');
+  const pending = new Map(), contents = window.webContents;
+  let next = 0, closed = false;
+  function ack(event, id, status) {
+    try { assertSender(event,window,allowedUrl); } catch { return; }
+    if (typeof status === 'string') pending.get(id)?.(status);
+  }
+  const deliver = row => {
+    if (closed || contents.isDestroyed() || contents.getURL() !== allowedUrl) return 'unavailable';
+    if (!automationHidden && !window.isFocused() && row.kind !== 'end') return 'not-focused';
+    return new Promise(resolve => {
+      const id = ++next;
+      const timer = setTimeout(() => finish('no-receipt'), 300);
+      function finish(status) { clearTimeout(timer); pending.delete(id); resolve(status); }
+      pending.set(id,finish);
+      try { contents.send('research:hand-sample',id,row); } catch { finish('no-receipt'); }
+    });
+  };
+  ipcMain.on('research:hand-receipt',ack);
+  let sources;
+  try { sources = await openHandSources(directory, deliver); }
+  catch (error) { ipcMain.off('research:hand-receipt',ack); throw error; }
+  function close() {
+    if (closed) return;
+    closed = true;
+    ipcMain.off('research:hand-receipt',ack);
+    for (const finish of pending.values()) finish('unavailable');
+    void sources.close();
+  }
+  if (contents.isDestroyed()) { close(); return; }
+  window.on('blur',sources.interrupt);
+  contents.on('did-start-loading',sources.interrupt);
+  contents.on('render-process-gone',sources.interrupt);
+  contents.once('destroyed',close);
+  return close;
+}
+
+module.exports = {play,runHands,bindHandSources};

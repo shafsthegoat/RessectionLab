@@ -9,6 +9,23 @@ def answer(clear=True, kind=None, label=1, name='', at=10., gap=None):
     return {'status': 'ok', 'clear': clear, 'blockKind': kind, 'label': label, 'name': name, 'blockedAtMm': at, 'minGapMm': gap, 'ms': 1.}
 
 
+def test_exchange_rechecks_the_whole_shortened_way_without_any_penetration_allowance():
+    chosen = dict(axis=[0., 0., -1.], site=[0., 0., 0.], boreBackMm=1.)
+    ends = []
+
+    def sweep(slot, start, axis, q, length, step, margin, block, touch, yields, deformed):
+        assert slot == 'left' and block == touch == 0 and not yields and deformed
+        assert np.allclose(pc.shaft_axis(q), axis) and length == pc.SWEEP_BACK_MM
+        ends.append((start + axis * length)[2])
+        return answer(True) if len(ends) > 1 else answer(False, 'soft', at=length - 1.)
+
+    assert pc.exchange_standoff(sweep, 'left', chosen, Q0) == 1.5
+    assert ends == [5., 6.5]
+    assert pc.exchange_standoff(sweep, 'left', chosen, Q0) == 0.
+    for kind, at in [('tool', 89.), ('stiff', 89.), ('soft', 80.), ('soft', 89.)]:
+        assert pc.exchange_standoff(lambda *args: answer(False, kind, at=at), 'left', chosen, Q0) is None
+
+
 def test_a_way_the_undeformed_grid_calls_clear_is_confirmed_by_the_tissue_as_it_is_now_and_rejected_when_that_blocks_it():
     geometry = _flat()
     scene, world = _world(geometry)

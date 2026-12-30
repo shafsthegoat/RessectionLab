@@ -125,6 +125,20 @@ test('an inserted hand is only moved; an active one is switched off first',async
   assert.deepEqual(e.calls.map(c=>c.kind),['deactivate','move']);assert.deepEqual(stages,['switching-off','moving']);
 });
 
+test('a hand whose straight way would touch tissue is lifted along its shaft, taken over and let down along the approach',async()=>{
+  const start={inserted:true,position:[0,0,-3]},e=engine({start}),before={position:[...start.position],quaternion:[...e.port.hand('left').quaternion]};
+  assert.equal((await bringToStandoff(e.port,'left',{...plan0,liftMm:8},()=>{})).ok,true);
+  assert.deepEqual(e.calls.map(c=>c.kind),['move','move','move']);
+  const [up,over,down]=e.calls.map(c=>c.pose),back=(from,to,pose)=>shaftAxis(pose).every((v,i)=>Math.abs(from.position[i]-8*v-to.position[i])<1e-9);
+  assert.ok(back(before,up,before)&&back(plan0.standoff,over,plan0.standoff));assert.deepEqual(down,plan0.standoff);
+  // The desktop still draws the hand in the cut it has left (session 10, 2026-12-28): it is lifted from where the engine has it, not put back in.
+  const late=engine({start}),out={...before,position:[0,0,9]};
+  assert.equal((await bringToStandoff(late.port,'left',{...plan0,liftMm:8,liftFrom:out},()=>{})).ok,true);
+  assert.ok(back(out,late.calls[0].pose,out),'lifted from the engine\'s place');
+  const stopped=engine({start,results:{move:()=>({ok:false,status:'refused',reason:'CONTACT_FORCE_LIMIT'})}});
+  assert.equal((await bringToStandoff(stopped.port,'left',{...plan0,liftMm:8},()=>{})).cause,'refused');assert.equal(stopped.calls.length,1);
+});
+
 test('a hand in the field whose straight way is blocked is drawn out first and comes in down the corridor; a refused withdrawal stops it with the reason',async()=>{
   let e=engine({start:{inserted:true,position:[0,0,-3]}});const stages=[];
   const result=await bringToStandoff(e.port,'left',{...plan0,viaExterior:true},s=>stages.push(s));
@@ -172,6 +186,11 @@ test('every refusal leaves the hand in a definite state and says so, with what t
   assert.match((await bringToStandoff(cancelled.port,'left',plan0,()=>{})).message,/^Stopped on the way\. The left instrument is/);
   const held=engine({start:{inserted:true,held:true}});
   const h=await bringToStandoff(held.port,'left',plan0,()=>{});assert.deepEqual(held.calls,[]);assert.match(h.message,/still holds tissue\. Release it \(press G\)/);
+  // On its arm the hook counts as the card has it: loaded it stays and Bring refuses, let go it comes along with the hand.
+  const loaded=engine({start:{inserted:true,held:true,placed:true,placedReactionN:4.8}});
+  assert.equal((await bringToStandoff(loaded.port,'left',plan0,()=>{})).cause,'held');assert.deepEqual(loaded.calls,[]);
+  const free=engine({start:{inserted:true,held:true,placed:true,placedReactionN:0}});
+  assert.equal((await bringToStandoff(free.port,'left',plan0,()=>{})).ok,true);assert.deepEqual(free.calls.map(c=>c.kind),['move']);
   assert.equal((await bringToStandoff({hand:()=>null,send:async()=>({ok:true})},'left',plan0,()=>{})).ok,false);
 });
 
@@ -232,12 +251,12 @@ test('a tray change refused because the other hand is in the way names it on the
 // --- depth -------------------------------------------------------------------------------------------------------------
 test('the depth cue says above, touching and inside from the engine contact flag and the measured surface; with no measure it says only what the flag knows',()=>{
   const cue=input=>depthCue({inserted:true,contact:false,aboveMm:null,...input}),said=({state,mm,text})=>({state,mm,text});
-  assert.deepEqual(said(cue({aboveMm:3.04})),{state:'above',mm:3.04,text:'Surface 3.0 mm ahead along the shaft'});
+  assert.deepEqual(said(cue({aboveMm:3.04})),{state:'above',mm:3.04,text:'Surface 3.0 mm ahead on axis only'});
   assert.equal(cue({aboveMm:.2}).state,'touching','within half a millimetre of the displayed surface');
   assert.equal(cue({aboveMm:5,contact:true}).state,'touching','the engine\'s contact flag wins');
-  assert.equal(cue({aboveMm:5,contact:true}).text,'Touching at the side · surface 5.0 mm ahead along the shaft','what is touched is not at the surface ahead');
+  assert.equal(cue({aboveMm:5,contact:true}).text,'Touching at the side · surface 5.0 mm ahead on axis only','what is touched is not at the surface ahead');
   assert.equal(cue({aboveMm:1.2,contact:true}).text,'Touching');
-  assert.deepEqual(said(cue({aboveMm:-2.26,trustInside:true,contact:true})),{state:'inside',mm:2.26,text:'2.3 mm past the drawn surface along the shaft'});
+  assert.deepEqual(said(cue({aboveMm:-2.26,trustInside:true,contact:true})),{state:'inside',mm:2.26,text:'2.3 mm past the drawn surface on axis'});
   assert.equal(cue({aboveMm:-2.26,trustInside:false}).state,'unknown','without a trustworthy surface, inside is never invented');
   assert.equal(cue({aboveMm:-8.3,trustInside:true}).text,null,'the engine says nothing is touched: no depth inside tissue is claimed');
   assert.equal(cue({aboveMm:-2.26,trustInside:false,contact:true}).text,'Touching','the flag alone says touching, no depth number');
@@ -245,7 +264,7 @@ test('the depth cue says above, touching and inside from the engine contact flag
   assert.equal(cue({}).state,'unknown');assert.equal(cue({}).text,null);
   assert.equal(cue({contact:true}).text,'Touching');assert.equal(cue({contact:true}).mm,null,'no number without a measure');
   assert.equal(cue({contact:true,contactLimited:true}).text,'Touching · held at the contact limit');
-  assert.equal(cue({aboveMm:40.3}).text,'Surface 40.3 mm ahead along the shaft','a far tool still shows that it moves');
+  assert.equal(cue({aboveMm:40.3}).text,'Surface 40.3 mm ahead on axis only','a far tool still shows that it moves');
   assert.deepEqual(said(depthCue({inserted:false,contact:true,aboveMm:3})),{state:'unknown',text:null,mm:null},'a withdrawn hand has no depth');
 });
 
@@ -363,8 +382,8 @@ test('a surface answer is the pointed place: the pointed surface on the card wit
   assert.equal(outcome.plan.surface,'Scalp skin');
   assert.deepEqual(outcome.plan.point,[22,-10,111]);
   assert.ok(angle(outcome.plan.standoff.position.map((v,i)=>v-outcome.plan.point[i]),reply.approachRasUnit)<1e-6,'the stand-off is on the engine\'s approach axis');
-  assert.equal(arrivalText(outcome.plan,4),'Last Bring: at the working point · pointed surface (Scalp skin) · 4 mm clear');
-  assert.equal(arrivalText({source:'pointer'},4),'Last Bring: at the working point · pointed surface · 4 mm clear');
+  assert.equal(arrivalText(outcome.plan,4),'Last Bring: at the working point · pointed surface (Scalp skin) · tool reference 4 mm away');
+  assert.equal(arrivalText({source:'pointer'},4),'Last Bring: at the working point · pointed surface · tool reference 4 mm away');
   assert.equal(siteOutcome('right',{...reply,surface:undefined},null,true).plan.source,'registered-site','a registered site answer is unchanged');
   assert.equal(siteOutcome('right',{...reply,surface:undefined},null,true).plan.source,'registered-site','a registered site answer is unchanged');
 });
@@ -518,7 +537,7 @@ test('a way that presses soft tissue aside is told on arrival, and only then',()
   assert.deepEqual(plan.yielding,['Tumour rim','Cerebral cortex']);
   assert.equal(arrivalText(plan,9),'Last Bring: at the working point · pointed surface (Tumour rim) · stopped at first contact with Tumour rim, Cerebral cortex, 9 mm short of the point: the way in is narrower than the tool');
   assert.equal(siteOutcome('left',{...reply,yielding:[]},null,true).plan.yielding,undefined);
-  assert.equal(arrivalText({source:'pointer',surface:'Scalp skin',yielding:[]},4),'Last Bring: at the working point · pointed surface (Scalp skin) · 4 mm clear');
+  assert.equal(arrivalText({source:'pointer',surface:'Scalp skin',yielding:[]},4),'Last Bring: at the working point · pointed surface (Scalp skin) · tool reference 4 mm away');
 });
 
 test('every refusal reaches the card with the engine\'s own reason, and the advice after it is chosen by the CODE, not by reading the sentence',()=>{
@@ -553,13 +572,17 @@ test('the native world tells a vessel estimate under the site on the card and do
   assert.equal(siteOutcome('right',site,null,true).plan.vesselVoxels,66);
   assert.equal(siteOutcome('right',site,null,false).plan.vesselVoxels,undefined);
   assert.equal(siteOutcome('right',{...site,veinEstimateVoxels:0},null,true).plan.vesselVoxels,undefined);
-  assert.equal(arrivalText({source:'registered-site'},4.2),'Last Bring: at the working point · registered cortex site · 4 mm clear');
-  assert.equal(arrivalText({source:'registered-site',vesselVoxels:66},4),'Last Bring: at the working point · registered cortex site · 4 mm clear · vessel estimated on the way to it (66 voxels)');
+  assert.equal(arrivalText({source:'registered-site'},4.2),'Last Bring: at the working point · registered cortex site · tool reference 4 mm away');
+  assert.equal(arrivalText({source:'registered-site',vesselVoxels:66},4),'Last Bring: at the working point · registered cortex site · tool reference 4 mm away · vessel estimated on the way to it (66 voxels)');
 });
 
 test('the native answer says when a hand in the field has to come in from outside',()=>{
   const site={status:'site',siteRasMm:[1,2,3],outwardRasUnit:[0,0,1],approachRasUnit:[0,0,1],routeViaExterior:true};
   assert.equal(siteOutcome('right',site,null,true).plan.viaExterior,true);
+  assert.equal(siteOutcome('right',{...site,routeViaExterior:false,routeLiftMm:8},null,true).plan.liftMm,8);
+  assert.equal(siteOutcome('right',{...site,routeLiftMm:8},null,false).plan.liftMm,undefined);
+  const from={position:[1,2,9],quaternion:[0,0,0,1]};
+  assert.deepEqual(siteOutcome('right',{...site,routeViaExterior:false,routeLiftMm:8,routeFrom:from},null,true).plan.liftFrom,from);
   assert.equal(siteOutcome('right',site,null,false).plan.viaExterior,undefined,'the Python engine never draws a hand out for it');
   assert.equal(siteOutcome('right',{...site,routeViaExterior:false},null,true).plan.viaExterior,undefined);
 });
@@ -588,7 +611,7 @@ test('a registered site beside the pointed place is not called the working point
     'Brought to the nearest registered site, 3.9 mm from the place pointed at · steer to it by hand');
   assert.match(arrivalText({...plan,pointed:true,vesselVoxels:66},4),/place pointed at · steer to it by hand · vessel estimated on the way to it \(66 voxels\)$/);
   // Within a grid cell of the pointed place it is the working point, and a pointed surface is the place itself whatever it was snapped by.
-  assert.equal(arrivalText({...plan,pointed:true,offsetMm:1},4),'Last Bring: at the working point · registered cortex site · 4 mm clear');
+  assert.equal(arrivalText({...plan,pointed:true,offsetMm:1},4),'Last Bring: at the working point · registered cortex site · tool reference 4 mm away');
   assert.equal(siteOutcome('right',{...reply,surface:'Cerebral cortex'},null,true).plan.offsetMm,undefined);
 });
 
@@ -609,11 +632,11 @@ test('unassisted, no Bring sentence names a parenchymal label or a vessel that i
     assert.deepEqual(leaks(text),[],text);
     assert.doesNotMatch(text,/undefined| ·  |· ·/);
   }
-  assert.equal(say(plan.source,false,plan.offsetMm),'Last Bring: at the working point · surface near the pointer · 4 mm clear');
-  assert.equal(say(plan.source,false),'Last Bring: at the working point · surface nearby · 4 mm clear','without a pointer it claims none');
+  assert.equal(say(plan.source,false,plan.offsetMm),'Last Bring: at the working point · surface near the pointer · tool reference 4 mm away');
+  assert.equal(say(plan.source,false),'Last Bring: at the working point · surface nearby · tool reference 4 mm away','without a pointer it claims none');
   assert.equal(say(plan.source,false,3.9),'Brought to a surface 3.9 mm from the place pointed at · steer to it by hand');
-  assert.equal(arrivalText({source:'pointer',vesselVoxels:45,surface:'Scalp skin'},4,false),'Last Bring: at the working point · pointed surface (Scalp skin) · 4 mm clear');
-  assert.equal(say('registered-site',true),'Last Bring: at the working point · registered cortex site · 4 mm clear · vessel estimated on the way to it (45 voxels)');
+  assert.equal(arrivalText({source:'pointer',vesselVoxels:45,surface:'Scalp skin'},4,false),'Last Bring: at the working point · pointed surface (Scalp skin) · tool reference 4 mm away');
+  assert.equal(say('registered-site',true),'Last Bring: at the working point · registered cortex site · tool reference 4 mm away · vessel estimated on the way to it (45 voxels)');
   // A world that is not ready answers with the reason of the registered-site search, which names what lies under the dura.
   for(const code of ['NO_REGISTERED_PIA','CORTEX_NOT_EXPOSED','NO_SITE_NEAR']){
     const refusal=labels=>siteOutcome('right',{status:'refused',code,reason:'the dura is closed: the cortex is not exposed'},null,true,labels).refused;

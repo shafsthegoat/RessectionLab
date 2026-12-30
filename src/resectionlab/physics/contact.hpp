@@ -42,10 +42,12 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
 
+#include "bone_surface.hpp"
 #include "grid.hpp"
 #include "hands.hpp"
 #include "world.hpp"
@@ -91,6 +93,7 @@ struct ContactParameters {
     // 3: also a first touch has a tangent, the lean a goal drops is no travel the tool may catch up,
     // and a tool slides along the other hand's (no friction) instead of standing against it. 4 (a new world): a tool turns,
     // rolls and draws away from all stiff anatomy as from a flap (movedBodyRevision 3).
+    // 5: couple the full reaction vector during passive contact and end a converged stiff slide.
     std::uint32_t projectionRevision = 1;
 };
 
@@ -159,11 +162,12 @@ struct HandContact {
 class Contact : public Family {
     friend class Rigid;
 public:
-    static constexpr std::uint32_t VERSION = 15;  // 15: a turn or draw away from any stiff contact, 14: a turn away from a moved body, 13: moved exposure bodies, 12: first-touch tangent, 11: bounded overload, 10: admitted working aperture, 9: explicit recovery speed, 8: unloading only, 7: rigid reaction, 6: speed-limited recovery  // 5: solver revision 3  // 4: mesh pressure, 3: surface quadrature, 2: the still tools' contact planes (S5)
+    static constexpr std::uint32_t VERSION = 17;  // 17: passive vector balance, 16: release across a contact solve, 15: a turn or draw away from any stiff contact, 14: a turn away from a moved body, 13: moved exposure bodies, 12: first-touch tangent, 11: bounded overload, 10: admitted working aperture, 9: explicit recovery speed, 8: unloading only, 7: rigid reaction, 6: speed-limited recovery  // 5: solver revision 3  // 4: mesh pressure, 3: surface quadrature, 2: the still tools' contact planes (S5)
     explicit Contact(std::shared_ptr<const Scene> scene);
 
     std::string name() const override { return "contact"; }
-    std::uint32_t version() const override { return params_.projectionRevision == 4 ? 15 : !moved_.empty() ? 11 + movedRevision_ : params_.projectionRevision == 3 ? 12 : params_.projectionRevision == 2 ? 11 : apertureLaw_ ? 10 : declaredRecovery_ ? 9 : unloadOnly_ ? 8 : bodyReaction_ ? 7 : recover_ ? 6 : factorSolver_ ? 5 : params_.lawRevision == 1 ? 2 : params_.lawRevision == 4 ? 4 : 3; }
+    std::uint32_t version() const override { return releasing_[0] || releasing_[1] ? 16 : base_version(); }
+    std::uint32_t base_version() const { return params_.projectionRevision == 5 ? 17 : params_.projectionRevision == 4 ? 15 : !moved_.empty() ? 11 + movedRevision_ : params_.projectionRevision == 3 ? 12 : params_.projectionRevision == 2 ? 11 : apertureLaw_ ? 10 : declaredRecovery_ ? 9 : unloadOnly_ ? 8 : bodyReaction_ ? 7 : recover_ ? 6 : factorSolver_ ? 5 : params_.lawRevision == 1 ? 2 : params_.lawRevision == 4 ? 4 : 3; }
     void save(Writer& w) const override;
     void load(Reader& r, std::uint32_t version) override;
     void after_hands(World& world, double dt) override;
@@ -177,6 +181,7 @@ public:
     const ContactParameters& parameters() const { return params_; }
     void set_parameters(const ContactParameters& p);
     const HandContact& hand(int slot) const { return hands_.at(static_cast<std::size_t>(slot)); }
+    void cancel_steer(World& world, int slot);
     // The tool's actual pose (the command when the hand is not tracked).
     Pose tool_pose(const Hand& hand, int slot) const;
     // The source cells of the exposure bodies moved off rest, at their posed centres (fresh world). movedBodyRevision 3 also
@@ -230,6 +235,9 @@ public:
     };
     std::size_t plane_count() const;
 
+public:
+    const BoneSurface* bone(const MaterialGrid& grid) const;
+
 private:
     struct Sample {
         Vec3 p;
@@ -237,7 +245,12 @@ private:
         std::uint32_t solids = 0;     // bit per tool solid whose swept cover holds the sample
         bool moved = false;           // of an exposure body moved off rest
         Met met;
+        Vec3 face;                    // of a sample that makes the smooth bone surface: its outward normal, else zero
+        double post = 0.;             // and how far behind its face it is solid
     };
+    // ``enough``: a clearance no less than this need not be exact; a lower bound that reaches it is returned, without a normal.
+    static double gap(const ToolSolid& solid, const Sample& s, Vec3* normal, double enough = INFINITY);
+    static double rise(const ToolSolid& solid, const Sample& s, double allowed);
     struct Probe {
         double depth = 0.;            // deepest stiff penetration (mm, >= 0)
         double nearest = std::numeric_limits<double>::infinity();   // smallest stiff clearance
@@ -266,6 +279,9 @@ private:
     bool longCover_ = false;   // reference (S6): the sweep cover only while more than a chunk of travel remains
     bool repeatedCoverCells_ = false;  // reference: read every station box in the cell cover
     bool allCellSamples_ = false;      // reference: expand even cells beyond every sweep radius
+    // The smooth skull the tools slide on, null unless the scene declares it (bone_surface.hpp).
+    mutable std::once_flag boneOnce_;
+    mutable std::unique_ptr<BoneSurface> bone_;
     std::vector<Sample> stiff_samples(World& world, const std::vector<ToolSolid>& solids, double travel,
                                       SweepCover* cover = nullptr) const;
     Probe probe(const std::vector<ToolSolid>& solids, const std::vector<Sample>& stiff,
@@ -291,6 +307,7 @@ private:
     bool apertureLaw_ = false;
     bool declaredRecovery_ = true;
     bool factorSolver_ = false, recover_ = true, bodyReaction_ = true, unloadOnly_ = true;
+    std::array<bool,2> releasing_{};  // a velocity cancellation pending its first pressure solve
     std::array<bool,2> unloading_{};  // current tick only
     ContactParameters params_;
     std::array<HandContact, 2> hands_;
