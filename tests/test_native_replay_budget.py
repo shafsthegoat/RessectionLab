@@ -33,6 +33,51 @@ def report(recording, ticks):
     }
 
 
+def contact_report(build, durations):
+    rows = []
+    for i, ms in enumerate(durations, 1):
+        row = tick(i, ms, 'hold/indent')
+        row['removed'] = 0
+        row['hands'] = [{'instrument': 'bipolar_forceps', 'rows': 2}]
+        # Two overlapping solves would double count wall time if added.
+        region = dict(row['soft'][0], solved=True, converged=True, fallback=False, nodes=120,
+                      roundIterations=[3, 3, 14], initialResidual=.4, residual=1e-9, activeContacts=4,
+                      historyUsed=0, elements=40, levels=2, attempts=1, settlePasses=1,
+                      materialLaw='linear', trialRounds=1, invalidTrials=0, backtracks=0,
+                      contactRows=17, anatomyRows=6, anatomyActive=2, maxDisplacementMm=.2, anatomyPenetrationMm=.01)
+        row['soft'] = [dict(region, region=name) for name in ('brain', 'dura')]
+        rows.append(row)
+    return dict(report('held', rows), build=build)
+
+
+def test_compare_overlapping_solves_uses_wall_time_and_inclusive_ticks(tmp_path):
+    baseline = write(tmp_path / 'before.json.gz', contact_report('base', [1, 60, 20]))
+    candidate = write(tmp_path / 'after.json', contact_report('new', [1, 25, 15]))
+    result = subprocess.run([sys.executable, budget.__file__, candidate, '--against', baseline, '--ticks', '2', '3'],
+                            text=True, capture_output=True, check=True)
+    pair = json.loads(result.stdout)
+    assert pair['checkedTicks'] == 3 and pair['speedup'] == 2.
+    assert pair['baseline']['overBudgetTicks'] == 1 and pair['candidate']['overBudgetTicks'] == 0
+    assert pair['candidate']['familyMeanMs']['soft'] == 10.
+    assert pair['candidate']['modeledWorstAny10sTicksPerSecond'] is None
+    with pytest.raises(ValueError, match='inclusive interval'):
+        budget.compare(baseline, candidate, (0, 2))
+
+
+@pytest.mark.parametrize('change', ['workers', 'recording', 'hands', 'roundIterations', 'activeContacts', 'contactTrace'])
+def test_compare_checks_the_entire_solve_history_even_outside_the_range(tmp_path, change):
+    baseline = write(tmp_path / 'before.json', contact_report('base', [1, 60]))
+    candidate = contact_report('new', [1, 20])
+    if change in ('workers', 'recording'):
+        candidate[change] = 2 if change == 'workers' else 'different'
+    elif change == 'hands':
+        candidate['perTick'][0]['hands'][0]['rows'] += 1
+    else:
+        candidate['perTick'][0]['soft'][1][change] = [3, 4, 13] if change == 'roundIterations' else 5
+    with pytest.raises(ValueError, match='different|tick 1|tracing'):
+        budget.compare(baseline, write(tmp_path / 'after.json', candidate), (2, 2))
+
+
 def write(path, contents):
     op = gzip.open if path.suffix == '.gz' else open
     with op(path, 'wt', encoding='utf-8') as stream:

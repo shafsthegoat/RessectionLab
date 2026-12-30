@@ -169,6 +169,69 @@ def receipt(path):
     return report, (build, workers, permute)
 
 
+def compare(before, after, ticks=None):
+    """Check the whole replay before timing a one-based, inclusive interval.
+
+    Independent regions run concurrently. Their CG timers can overlap, so
+    use the enclosing soft wall clock for a paired comparison.
+    """
+    baseline, (_, workers, permute) = receipt(before)
+    candidate, (_, other_workers, other_permute) = receipt(after)
+    if (workers, permute) != (other_workers, other_permute):
+        raise ValueError('different workers or task orders')
+    for key in ('recording', 'expectedDigest', 'failureRevision', 'sheetRevision', 'couplingRevision'):
+        if baseline.get(key) != candidate.get(key):
+            raise ValueError(f'different {key}')
+    n = len(baseline['perTick'])
+    if len(candidate['perTick']) != n:
+        raise ValueError('different tick counts')
+    first, last = ticks if ticks is not None else (1, n)
+    if not 1 <= first <= last <= n:
+        raise ValueError(f'expected an inclusive interval within ticks 1 through {n}')
+
+    def decisions(row):
+        if AUDIT_FIELDS.intersection(row) or 'gaussAudit' in row:
+            raise ValueError('audit timings cannot be compared')
+        regions = []
+        for s in row['soft']:
+            if 'contactTrace' in s:
+                raise ValueError('contact tracing changes the timed solve')
+            regions.append(tuple(s[k] for k in (
+                'region', 'solved', 'converged', 'fallback', 'topologyChanged', 'nodes', 'rounds',
+                'iterations', 'trialIterations', 'roundIterations', 'initialResidual', 'residual',
+                'activeContacts', 'contactRows', 'anatomyActive', 'anatomyRows', 'maxDisplacementMm',
+                'anatomyPenetrationMm', 'installed', 'historyUsed', 'elements', 'levels', 'attempts',
+                'settlePasses', 'materialLaw', 'trialRounds', 'invalidTrials', 'backtracks')))
+        return row['situation'], row['removed'], row['hands'], regions
+
+    for a, b in zip(baseline['perTick'], candidate['perTick']):
+        if decisions(a) != decisions(b):
+            raise ValueError(f'tick {a["tick"]}: removal, contact or solve history differs')
+
+    def times(report):
+        rows = report['perTick'][first - 1:last]
+        elapsed = [amount(r['ms']['tickMs']) for r in rows]
+        if min(elapsed) <= 0.:
+            raise ValueError('tickMs must be positive')
+        return {
+            'build': report['build'], 'loadAverage': report.get('loadAverage'),
+            'meanMs': math.fsum(elapsed) / len(rows),
+            'p95Ms': p95(elapsed), 'maxMs': max(elapsed),
+            'overBudgetTicks': sum(t > BUDGET_MS for t in elapsed),
+            'modeledWorstAny10sTicksPerSecond': worst_sliding_rate(elapsed),
+            'familyMeanMs': {key: math.fsum(amount(r['ms'][key]) for r in rows) / len(rows)
+                             for key in ('contact', 'soft')},
+        }
+
+    previous, current = times(baseline), times(candidate)
+    return {
+        'schema': 'resectionlab.native-replay-comparison.v1',
+        'recording': baseline['recording'], 'digest': baseline['expectedDigest'],
+        'workers': workers, 'permute': permute, 'checkedTicks': n, 'firstTick': first, 'lastTick': last,
+        'baseline': previous, 'candidate': current, 'speedup': previous['meanMs'] / current['meanMs'],
+    }
+
+
 class Budget:
     def __init__(self):
         self.samples = []
@@ -302,10 +365,18 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('receipts', metavar='REPORT', type=Path, nargs='+',
                         help='single-run native_tick_trace.py --replay JSON or JSON.gz receipt')
+    parser.add_argument('--against', type=Path, metavar='BASELINE',
+                        help='compare one candidate with an exact replay of the same recording')
+    parser.add_argument('--ticks', type=int, nargs=2, metavar=('FIRST', 'LAST'),
+                        help='with --against, time these ticks (one-based, inclusive) after checking the entire run')
     args = parser.parse_args()
+    if args.ticks and not args.against:
+        parser.error('--ticks requires --against')
+    if args.against and len(args.receipts) != 1:
+        parser.error('--against requires one candidate receipt')
     try:
-        report = analyze(args.receipts)
-    except ValueError as error:
+        report = compare(args.against, args.receipts[0], args.ticks) if args.against else analyze(args.receipts)
+    except (OSError, EOFError, KeyError, ValueError, TypeError, AttributeError) as error:
         parser.error(str(error))
     print(json.dumps(report, indent=2, allow_nan=False))
 

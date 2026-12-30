@@ -404,6 +404,25 @@ local `testcases/outputs/sandbox-20261220/{candidate,heat-diff.log,sessions-a.lo
 
 ##### Contact and multigrid replay checks
 
+Capture the same recording once with each build. Use the same number
+of workers and task order on both runs. Keep the receipts outside Git.
+
+```sh
+.venv/bin/python scripts/native_tick_trace.py RECORDING --replay --workers 4 --out BEFORE.json
+# After building the candidate, repeat with --out AFTER.json.
+.venv/bin/python scripts/native_replay_budget.py --against BEFORE.json AFTER.json
+.venv/bin/python scripts/native_replay_budget.py --against BEFORE.json AFTER.json --ticks 4661 4840
+```
+
+The [paired comparison](../../scripts/native_replay_budget.py) checks both
+original final digests and every tick's hand, removal and solve statistics,
+even when timing a shorter interval (one-based, inclusive). Traces,
+overrides, audits and restores belong in separate runs. Independent brain
+and dura work can overlap. Use the enclosing soft and contact wall times.
+The slowest ten-second window models a 25 ms release schedule with backlog
+starting empty at the first selected tick. A short interval may have no
+complete window. These unpaced measurements exclude display and input lag.
+
 The [soft tissue tests](../../tests/test_physics_soft.py) compare the
 per-tick archive, contact forces, iteration counts and residuals as the
 load crosses a slit. They also check all pressure set changes and CG
