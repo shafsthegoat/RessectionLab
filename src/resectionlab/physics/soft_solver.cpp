@@ -129,6 +129,7 @@ struct Dense {
     std::vector<double> L;
     std::vector<std::size_t> first;
     std::size_t offset = 0;  // this component's slice of the terminal level's unused smoother scratch
+    std::vector<std::size_t> end;  // exclusive structural bound of each lower-triangular column
 };
 
 #if defined(__aarch64__) && defined(__ARM_NEON)
@@ -848,10 +849,22 @@ struct Solver::Impl {
                 for (std::size_t k = D.first[i]; k < i; ++k) t -= D.L[i * n + k] * y[k];
                 y[i] = t / D.L[i * n + i];
             }
+            bool finite = true;
             for (std::size_t i = n; i-- > 0;) {
                 double t = y[i];
-                for (std::size_t k = i + 1; k < n; ++k) t -= D.L[k * n + i] * y[k];
+                if (D.end.empty()) {
+                    for (std::size_t k = i + 1; k < n; ++k) t -= D.L[k * n + i] * y[k];
+                } else {
+                    const double* row = D.L.data() + i * n;
+                    std::size_t k = i + 1;
+                    for (; k < D.end[i]; ++k) t -= row[k] * y[k];
+                    // Structural zeros still matter for a -0 result or a
+                    // nonfinite input. Preserve those operations exactly.
+                    if (!finite || t == 0.)
+                        for (; k < n; ++k) t -= D.L[k * n + i] * y[k];
+                }
                 y[i] = t / D.L[i * n + i];
+                finite &= std::isfinite(y[i]);
             }
             for (std::size_t i = 0; i < n; ++i) L.x[static_cast<std::size_t>(D.dofs[i])] = y[i];
         });
@@ -1366,7 +1379,7 @@ struct Solver::Impl {
         std::size_t offset = 0;
         for (auto& d : dofs) {
             if (d.empty()) continue;
-            L.dense.push_back({std::move(d), {}, {}, offset});
+            L.dense.push_back({std::move(d), {}, {}, offset, {}});
             offset += L.dense.back().dofs.size();
         }
         std::vector<std::int32_t> local(3 * L.N, -1);
@@ -1399,17 +1412,32 @@ struct Solver::Impl {
                     for (std::size_t k = 0; k < n; ++k) D.L[i * n + k] = D.L[k * n + i] = 0.;
                     D.L[i * n + i] = 1.;
                 }
+            // An incomplete hierarchy can leave hundreds of degrees of freedom
+            // in the terminal solve. Mirror the factor into its unused upper
+            // triangle, so back substitution reads a contiguous prefix. Column
+            // j can only reach rows with first[i] <= j, even after fill-in.
+            const bool mirror = n >= 48 && !values.columnSolve && !values.scalarKernels && !values.reference;
+            if (mirror) {
+                D.end.resize(n);
+                for (std::size_t i = 0; i < n; ++i) D.end[D.first[i]] = i + 1;
+                for (std::size_t j = 1; j < n; ++j) D.end[j] = std::max(D.end[j], D.end[j - 1]);
+            }
             for (std::size_t j = 0; j < n; ++j) {
                 double s = D.L[j * n + j];
                 for (std::size_t k = D.first[j]; k < j; ++k) s -= D.L[j * n + k] * D.L[j * n + k];
                 if (!(s > 0.)) s = std::fabs(D.L[j * n + j]) > 0. ? std::fabs(D.L[j * n + j]) * 1e-12 : 1.;
                 const double d = std::sqrt(s);
                 D.L[j * n + j] = d;
-                for (std::size_t i = j + 1; i < n; ++i) {
-                    if (D.first[i] > j) continue;
+                const auto end = mirror ? D.end[j] : n;
+                for (std::size_t i = j + 1; i < end; ++i) {
+                    if (D.first[i] > j) {
+                        if (mirror) D.L[j * n + i] = 0.;
+                        continue;
+                    }
                     double t = D.L[i * n + j];
                     for (std::size_t k = std::max(D.first[i], D.first[j]); k < j; ++k) t -= D.L[i * n + k] * D.L[j * n + k];
                     D.L[i * n + j] = t / d;
+                    if (mirror) D.L[j * n + i] = D.L[i * n + j];
                 }
             }
         });

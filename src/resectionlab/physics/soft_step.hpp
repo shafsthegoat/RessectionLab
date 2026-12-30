@@ -587,6 +587,7 @@
                 values.scalarKernels = scalarKernels;
                 values.serialRanks = serialRanks;
                 values.fullContactAssembly = fullContactAssembly;
+                values.columnSolve = columnSolve;
                 values.singleBlocks = singleBlocks;
                 values.allComponents = allComponents;
                 values.separatePasses = separatePasses;

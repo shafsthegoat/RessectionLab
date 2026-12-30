@@ -440,6 +440,7 @@ select the earlier computations independently.
 | `soft-all-components` | Visit every disconnected component even after its own conjugate gradient recurrence stops. Paired and rigid projections always keep the joint solve. |
 | `soft-single-blocks` | Schedule each group of balanced sparse rows separately. |
 | `soft-dense-projection` | Multiply all entries of the trilinear interpolation matrix, including exact zeros, in the coarse element projection. |
+| `soft-column-solve` | Read Cholesky columns directly during back substitution. The fast path mirrors large terminal factors into the unused upper triangle and skips trailing structural zeros when that leaves the result unchanged. |
 | `soft-full-contact-assembly` | Restore all contact blocks and assemble the full coarse hierarchy on every pressure round. |
 | `soft-size-lanes` | Give the larger worker pool to the region with the most elements. |
 

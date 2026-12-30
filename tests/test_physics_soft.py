@@ -720,7 +720,7 @@ def test_pcg_ignores_converged_pieces_only_until_the_next_solve(monkeypatch):
         assert answers[1][-1][0] == 0. and answers[1][-1][1] > 0.
         return answers
 
-    reference = run('soft-all-components,soft-single-blocks,soft-dense-projection', 1)
+    reference = run('soft-all-components,soft-single-blocks,soft-dense-projection,soft-column-solve', 1)
     for workers in (1, 2, 4):
         assert run('', workers) == reference
 

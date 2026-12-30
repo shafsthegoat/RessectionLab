@@ -103,6 +103,7 @@ struct Values {
     bool scalarKernels = false;   // differential path for sparse products, component reductions and coarse solves
     bool serialRanks = false;     // ordered serial fine and coarse constraint assembly
     bool fullContactAssembly = false;  // reapply every contact, including unchanged rows
+    bool columnSolve = false;     // strided back substitution over full columns
     bool singleGramSchmidt = false;   // reference: the warm start's former single Gram-Schmidt pass
     FactorSchedule* schedule = nullptr;
     FactorStats* stats = nullptr;

@@ -650,6 +650,7 @@
     bool scalarKernels = false;
     bool serialRanks = false;
     bool fullContactAssembly = false;
+    bool columnSolve = false;
     bool singleBlocks = false, allComponents = false, denseProjection = false;
     bool separatePasses = false;
     // Solver revision 2 without one of its parts (RESECTIONLAB_REFERENCE_PATHS=soft-solver2-exact-rounds: no deciding
