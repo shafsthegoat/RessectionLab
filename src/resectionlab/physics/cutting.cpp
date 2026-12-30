@@ -614,7 +614,8 @@ std::vector<Cutting::Point> Cutting::gather(World& world, const std::vector<std:
                 auto at = slices[n].start;
                 for (auto bits = slices[n].mask; bits; bits &= bits - 1) {
                     const int sub = __builtin_ctzll(bits);
-                    const auto rest = grid.sample_centre_at(ijk, sub);
+                    const auto rest = scene_->section(cells[n]) ? grid.sample_centre(cells[n], sub) :
+                                                               grid.sample_centre_at(ijk, sub);
                     if (r >= 0) row[at - slices[n].start] = rest;
                     out[at++] = {cells[n], sub, rest, r >= 0};
                 }
@@ -1737,7 +1738,7 @@ void Cutting::sharp_edges(World& world, int slot) {
             auto& volume = paid[grid.label(points[n].cell)];
             // The two outermost sample columns can both lie inside the band. Charge
             // their fractions of its thickness, rather than two full pitches.
-            double charge = sample;
+            double charge = sample * grid.fill(points[n].cell, points[n].sub);
             if (section) {
                 const double side = std::fabs(dot(points[n].p - T.position, P.nb));
                 charge *= std::clamp((radiusMax - side) / hs + .5, .5, 1.);
@@ -2070,8 +2071,9 @@ void Cutting::closing_jaws(World& world, int slot) {
                     if (revision >= 3. && (guarded(c1, points[n].p) ||
                         capsule_clearance(c0[i].a, c0[i].b, c0[i].radius, points[n].p, nullptr) < 0.)) continue;
                     auto& volume = paidVolume[grid.label(points[n].cell)];
-                    if (volume < sample) break;
-                    volume -= sample;
+                    const double charge = sample * grid.fill(points[n].cell, points[n].sub);
+                    if (volume < charge) break;
+                    volume -= charge;
                     done[n] = 1;
                     cleared.insert(static_cast<std::uint64_t>(points[n].cell) * GRID_SAMPLES +
                                    static_cast<std::uint64_t>(points[n].sub));

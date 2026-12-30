@@ -198,6 +198,38 @@ pull the new lip above its remaining hinge. The test checks the
 opposite lip, the retained root and the released bed after unloading.
 The springs have no forceps slip limit.
 
+#### Physical section of a membrane
+
+A scene can give one material label a physical thickness independent of its voxel count.
+For a synthetic half-millimetre sheet, add this field to that entry of `regions` before
+constructing the native scene. Thickness here is an assumption. Patient thickness is unknown.
+
+```json
+{"section":{"revision":1,"midSurface":"local-label-midplane-v1","thicknessMm":0.5,"evidence":"ASSUMED","source":"synthetic half-millimetre coupon"}}
+```
+
+The scene digest records the declaration. Labels without it keep their original material.
+The [fit](../../src/resectionlab/physics/section.cpp) uses same-label neighbours within two
+cells. `scene.section_surface(label)` returns sorted cell ids and rows of a point in RAS mm
+and a unit normal. Inspect `scene.section_fits` for shifted planes and pieces left disconnected.
+Only single-cell elastic elements support this declaration. Do not combine it with an existing
+material clip on the same cells or the whole-cell coupling law.
+
+The [element](../../src/resectionlab/physics/soft_section.hpp) integrates the remaining
+volume of each connected piece. A boundary sample can have less than its nominal volume.
+Use `grid.section_volumes()` for rest, retained and removed mm³. Sample counts still identify
+which bits changed. Use `grid.sample_centre(cell, sub)` for their physical locations. A node
+can sit in empty space, so use retained material points for displacement measurements.
+The liquid grid still closes a column until it is cut through. Heat uses full cells.
+In the supported 3 mm slit check, the working grid underestimates lift by 23–27% against
+the fine grid. Both 10% comparisons remain expected failures.
+
+After building the native module, run
+`.venv/bin/python -m pytest tests/test_physics_section.py -q`.
+These [synthetic checks](../../tests/test_physics_section.py) require no patient data.
+They include a single remaining grip sample and a moving blade on an oblique sheet.
+The fixture fails if any watched lookup falls outside the section during a tick.
+
 **Supported cuts with blade revision 3.** Set `RESECTIONLAB_NATIVE_BLADE=3`
 when creating a scene to record `bladeRevision=3` on instruments with a
 blade heel or point. This uses revision 2’s 0.19 mm radius, 4 N/mm hand

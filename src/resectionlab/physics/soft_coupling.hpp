@@ -514,8 +514,17 @@
                                     coupledCell = coupledCell || couple_eligible(R, grid, cell, cell_of(q[0], q[1], q[2]));
                                 }
                         // A moved piece may have left its rest neighbourhood: test where it is now as well.
+                        const auto* section = scene->section(cell);
                         for (int corner = 0; corner < 8; ++corner) {
-                            const int a = (corner & 4) ? 3 : 0, b = (corner & 2) ? 3 : 0, cc = (corner & 1) ? 3 : 0;
+                            int r[] = {(corner & 4) ? 3 : 0, (corner & 2) ? 3 : 0, (corner & 1) ? 3 : 0};
+                            // A section bears with its own two faces, wherever they stand in the cell.
+                            if (section) {
+                                const int axis = section->axis, side = r[axis] ? 1 : 0;
+                                if (!section_face(section, axis, side, r)) continue;
+                                int back[] = {r[0], r[1], r[2]};
+                                if (side && section_face(section, axis, 0, back) && back[axis] == r[axis]) continue;   // one layer: one row
+                            }
+                            const int a = r[0], b = r[1], cc = r[2];
                             const int x = ci * 4 + a, y = cj * 4 + b, z = ck * 4 + cc;
                             if (!bit(piece.bits, local(R, x, y, z))) continue;
                             const int sub = (a * 4 + b) * 4 + cc;
@@ -530,7 +539,7 @@
                                 const double t[] = {(v.x+.5)/R.s-e[0], (v.y+.5)/R.s-e[1], (v.z+.5)/R.s-e[2]};
                                 if (std::floor(t[0]*R.m) == x && std::floor(t[1]*R.m) == y && std::floor(t[2]*R.m) == z) {
                                     sample.emb.piece = static_cast<int>(&piece - R.pieces.data());
-                                    hex8::corner_weights(t, sample.emb.w);
+                                    weigh(R, piece.gid, t, sample.emb.w);
                                 } else sample.emb = embed_voxel(R, v);
                             } else sample.emb = embed(R, sample.X);
                             if (sample.emb.piece < 0) continue;
@@ -663,7 +672,7 @@
                 bool moved = false;
                 for (double value : ul) moved |= value != 0.;
                 if (!moved) continue;
-                const auto e = hex8::strain(R.ref, materialFailure && R.report.converged ? R.solvedRot[p] : R.rot[p], ul);
+                const auto e = hex8::strain(R.pieces[p].reference(R.ref), materialFailure && R.report.converged ? R.solvedRot[p] : R.rot[p], ul);
                 double lam[3];
                 hex8::sym_eigen(e, lam);
                 peaks[p] = {lam[2], std::max(-lam[0], 0.), (lam[2] - lam[0]) / 2.};

@@ -102,7 +102,7 @@ void Fluid::solids(World& world, std::vector<std::int64_t>* displaced) {
         if (bits == before) continue;
         if (bits) s.occupied[cell] = bits;
         else s.occupied.erase(cell);
-        const auto vacant = ~(grid.owner(cell) ? 0 : grid.mask(cell));
+        const auto vacant = ~tissue(grid, cell);
         if (!((bits ^ before) & vacant) || liquid_.empty()) continue;
         const auto inserted = s.previous.emplace(cell, vacant & ~before).second;
         const bool wet = liquid_.count(cell);
@@ -193,7 +193,9 @@ void Fluid::deformation(World& world, std::vector<std::int64_t>* displaced) {
                         const auto found = region_of.find(grid->label(nb));
                         if (found == region_of.end()) continue;
                         by_region[found->second].push_back({cell, nb, ax, -sgn, double(pairs) / 16. * geo.faceArea[ax]});
-                        points[found->second].push_back(scene_->to_ras({double(q3[0]), double(q3[1]), double(q3[2])}));
+                        const auto* section = scene_->section(nb);
+                        points[found->second].push_back(scene_->to_ras({double(q3[0]), double(q3[1]), double(q3[2])}) +
+                                                        (section ? section->shift : Vec3{}));
                     }
                 if (!sys_->rescanFaces) current.push_back(row);
             }

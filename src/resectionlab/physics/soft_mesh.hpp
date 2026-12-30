@@ -172,6 +172,15 @@
             const double value = spans / R.m * spans / inverse;
             stiffness = std::min(stiffness, value);
         }
+        p.section.reset();
+        if (!scene->sections().empty()) {
+            const auto cell = sample_cell(R, e, 0, 0, 0);
+            if (const auto* section = scene->section(cell); section && R.slot[labels[cell]] >= 0) {
+                p.section = std::make_shared<const hex8::Reference>(
+                    hex8::section_reference(R.ref, *section, p.bits.front(), R.in->poissonRatio));
+                stiffness = 1.;  // the integral already includes the retained fraction
+            }
+        }
         p.stiffness = stiffness;
         p.mu = (p.count ? mu_sum / static_cast<double>(p.count) : 0.) * stiffness;
         if (R.in->ogden()) {
@@ -192,6 +201,11 @@
         // Buoyancy: the body force of an immersed piece is its weight less the weight of the fluid it displaces.
         const double fluid = R.submerged ? R.immersed * R.in->immersionDensityKgPerM3 * static_cast<double>(p.count) : 0.;
         p.weightKg = (rho - fluid) / samples * R.ref.volume * 1e-9;
+        if (p.section) {
+            const double fraction = scene->section(p.gid)->count(p.bits.front()) / p.count;
+            p.massKg *= fraction;
+            p.weightKg *= fraction;
+        }
     }
 
     // Whether a sample of ``a`` on its face layer (axis, high side) faces a retained sample of ``b`` on its low side
@@ -972,6 +986,7 @@
     bool auditResidual = false;
     bool searchSinglePiece = false, repeatRanges = false, searchElements = false;
     bool copyPoints = false, faceSearch = false;
+    mutable struct { bool on = false; std::int64_t count = 0, outside = 0, cell = -1; double worst = 0.; std::mutex gate; } reads;
     bool serialCoarseProducts = false;
     bool scalarKernels = false;
     bool serialRanks = false, serialGaps = false;

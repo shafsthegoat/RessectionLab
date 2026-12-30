@@ -154,7 +154,7 @@ public:
     // walked set bits in the reference path.
     template <bool sparseReference = false, class F>
     void for_each_sample(std::int64_t cell, std::uint64_t bits, F visit, bool occupiedOnly = false) const {
-        if (scanSamples_) {
+        if (scanSamples_ || scene_->section(cell)) {
             if constexpr (sparseReference) {
                 for (; bits; bits &= bits - 1) {
                     const int sub = __builtin_ctzll(bits);
@@ -174,6 +174,12 @@ public:
             visit(sub, sample_centre_at(ijk, sub));
         }
     }
+    double fill(std::int64_t cell, int sub) const {
+        const auto* sec = scene_->section(cell);
+        return sec ? sec->clip(sub).fill : 1.;
+    }
+    // Rest, retained and removed mm³ from the immutable sections and live edit masks.
+    std::map<std::uint16_t, std::array<double,3>> section_volumes() const;
     // The same sample of a cell whose centre stands at ``centre`` (a moved body's cell; its own turn is not followed).
     Vec3 posed_sample(std::int64_t cell, int sub, Vec3 centre) const {
         const auto at = index(cell);

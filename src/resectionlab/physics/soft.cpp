@@ -8,6 +8,7 @@
 #include <cstring>
 #include <exception>
 #include <limits>
+#include <mutex>
 #include <numeric>
 #include <map>
 #include <set>
@@ -23,6 +24,7 @@
 #include "rigid.hpp"
 #include "pool.hpp"
 #include "soft_solver.hpp"
+#include "soft_section.hpp"
 
 namespace resectionlab::physics {
 
@@ -44,6 +46,8 @@ struct LabelCount {
 struct Piece {
     std::int64_t gid = 0;
     std::int32_t anchor = 0;
+    std::shared_ptr<const hex8::Reference> section;
+    const hex8::Reference& reference(const hex8::Reference& common) const { return section ? *section : common; }
     std::int64_t count = 0;
     std::vector<std::uint64_t> bits;
     std::vector<std::uint8_t> parted;   // the element's parted cell faces (MaterialGrid::parted per cell), empty: none
@@ -695,6 +699,8 @@ void Soft::set_parameters(const SoftParameters& p) {
                                     p.contactRevision != 1))
         invalid(p.couplingRevision == 2 ? "coupling 2 requires the linear law 1, solver 1, contact 1 and no free soft" :
                                           "coupling 3 requires the linear law 1, solver 1, contact 1 and no free soft");
+    if (p.couplingRevision >= 2 && !impl_->scene->sections().empty())
+        invalid("coupling " + std::to_string(p.couplingRevision) + " joins whole cells of brain and dura and takes no declared section");
     if (!(p.couplingNormalNPerMm3 > 0.) || !(p.couplingTangentialNPerMm3 > 0.) || !std::isfinite(p.couplingNormalNPerMm3) ||
         !std::isfinite(p.couplingTangentialNPerMm3))
         invalid("coupling stiffness");

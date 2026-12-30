@@ -22,7 +22,7 @@
         const double t[3] = {(v.x+.5)/R.s-e[0],(v.y+.5)/R.s-e[1],(v.z+.5)/R.s-e[2]};
         Embedding out;
         out.piece = piece;
-        hex8::corner_weights(t,out.w);
+        weigh(R,R.pieces[piece].gid,t,out.w);
         return out;
     }
 
@@ -216,7 +216,7 @@
             const auto p = static_cast<std::size_t>(pi);
             const auto& piece = R.pieces[p];
             gather(R, piece, x, xl);
-            hex8::apply(R.ref, R.rot[p], S.pmu[p], S.pkappa[p], xl, yl);
+            hex8::apply(piece.reference(R.ref), R.rot[p], S.pmu[p], S.pkappa[p], xl, yl);
             if (!S.spin.empty()) S.spin[p].add(xl, yl);
             scatter(piece, yl, y);
         }
@@ -305,7 +305,7 @@
                 for (int i = 0; i < 3; ++i)
                     for (int j = 0; j < 3; ++j)
                         local[static_cast<std::size_t>(3 * i + j)] =
-                            S.pmu[p] * R.ref.kdev[static_cast<std::size_t>(24 * (3 * c + i) + 3 * c + j)] +
+                            S.pmu[p] * piece.reference(R.ref).kdev[static_cast<std::size_t>(24 * (3 * c + i) + 3 * c + j)] +
                             S.pkappa[p] * R.ref.volume * R.ref.div[static_cast<std::size_t>(3 * c + i)] * R.ref.div[static_cast<std::size_t>(3 * c + j)];
                 const M3 g = hex8::mul3(hex8::mul3(r, local), hex8::transpose3(r));
                 auto& t = b[static_cast<std::size_t>(piece.nodes[static_cast<std::size_t>(c)])];

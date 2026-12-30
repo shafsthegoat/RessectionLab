@@ -221,7 +221,7 @@
         for (std::size_t p=0; p<R.pieces.size(); ++p) {
             double u[24];
             gather(R,R.pieces[p],R.u,u);
-            R.rot[p] = hex8::rotation(R.ref,u);
+            R.rot[p] = hex8::rotation(R.pieces[p].reference(R.ref),u);
         }
         if (!R.ratios.empty()) {
             std::vector<double> gamma;

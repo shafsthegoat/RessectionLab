@@ -68,11 +68,46 @@ MaterialGrid::Front MaterialGrid::tool_front(World& world, int slot, std::uint32
     out.reserve(cells.size() + gaps.size());
     for (const auto cell : cells) out.push_back({cell, {}});
     for (const auto& [cell, donor] : gaps) out.push_back({cell, {}, donor});
+    // The cut front needs distances at all 64 sites, including empty space used to extend it.
+    // In a clipped cell only the rest samples have a displacement. Extend the displacement of
+    // the nearest such sample to the other sites, without loading or editing any of them.
+    const auto section_row = [&](const FrontRow& sample, Vec3* row) {
+        const auto* section = scene_->section(sample.cell);
+        if (!section) return false;
+        for (int s=0; s<GRID_SAMPLES; ++s) row[s] = sample_centre(sample.cell, s);
+        if (!soft || cause == CAUSE_TEAR || !section->bits) return true;
+        const auto material = sample.donor ? sample.donor : label(sample.cell);
+        for (int r=0; r<static_cast<int>(soft->region_count()); ++r) {
+            const auto& labels = soft->region_input(r).labels;
+            if (!std::binary_search(labels.begin(), labels.end(), material)) continue;
+            std::vector<Vec3> rest;
+            for (auto bits=section->bits; bits; bits&=bits-1) rest.push_back(row[__builtin_ctzll(bits)]);
+            const auto u = soft->displacement_at(r, rest);
+            int next = 0;
+            for (int s=0; s<GRID_SAMPLES; ++s) {
+                int nearest = 0;
+                if (section->bits >> s & 1u) nearest = next++;
+                else for (int i=1; i<static_cast<int>(rest.size()); ++i) {
+                    const auto a = row[s]-rest[i], b = row[s]-rest[nearest];
+                    if (dot(a,a) < dot(b,b)) nearest = i;
+                }
+                row[s] = row[s] + u[nearest];
+            }
+            break;
+        }
+        return true;
+    };
     std::vector<Vec3> points;
     if (serial) {
         points.reserve(out.size() * GRID_SAMPLES);
         for (const auto& sample : out) {
             const auto cell = sample.cell;
+            if (scene_->section(cell)) {
+                const auto i = points.size();
+                points.resize(i+GRID_SAMPLES);
+                section_row(sample, points.data()+i);
+                continue;
+            }
             std::vector<Vec3> row;
             row.reserve(GRID_SAMPLES);
             for (int s = 0; s < GRID_SAMPLES; ++s) row.push_back(sample_centre(cell, s));
@@ -188,6 +223,10 @@ MaterialGrid::Front MaterialGrid::tool_front(World& world, int slot, std::uint32
                 auto& sample = out[i];
                 auto* row = points.empty() ? local.data() : points.data() + i * GRID_SAMPLES;
                 const auto ijk = index(sample.cell);
+                if (section_row(sample, row)) {
+                    consume(i, row);
+                    continue;
+                }
                 if (clear(sample, corners)) continue;
                 for (int s = 0; s < GRID_SAMPLES; ++s) {
                     const auto& o = offsets_[s];

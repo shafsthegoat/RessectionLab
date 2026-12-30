@@ -363,6 +363,21 @@
     };
 
     // The piece holding rest point ``x`` (voxel ``vox``) and its corner weights, or piece -1.
+    // The weights of a point of an element. Everything that reads or loads the field passes here: watched (``watch_reads``, a check,
+    // no state), it counts what a cell with a section is asked for outside the sheet's own material, where its nodes mean nothing.
+    void weigh(const Region& R, std::int64_t gid, const double t[3], double w[8]) const {
+        hex8::corner_weights(t, w);
+        if (!reads.on || R.s != 1) return;   // a section takes one cell per element
+        const auto* section = scene->section(gid);
+        if (!section) return;
+        const double off = section->off(t);
+        const std::lock_guard lock(reads.gate);
+        ++reads.count;
+        if (off <= 1e-6) return;
+        ++reads.outside;
+        if (off > reads.worst) { reads.worst = off; reads.cell = gid; }
+    }
+
     Embedding embed(const Region& R, Vec3 rest, PieceRange* hint = nullptr) const {
         return embed_voxel(R, scene->to_voxel(rest), repeatRanges ? nullptr : hint);
     }
@@ -413,7 +428,7 @@
         // the same piece here, including in a cut element with a vacant query point.
         if (!searchSinglePiece && range.second - range.first == 1 && range.first->count > 0) {
             out.piece = static_cast<std::int32_t>(range.first - R.pieces.begin());
-            hex8::corner_weights(t, out.w);
+            weigh(R, gid, t, out.w);
             return out;
         }
         int x[3];
@@ -436,7 +451,7 @@
                 }
         }
         out.piece = piece;
-        hex8::corner_weights(t, out.w);
+        weigh(R, gid, t, out.w);
         return out;
     }
 
@@ -498,8 +513,10 @@
                     if (best < 0 && !update) continue;
                     Embedding emb;
                     emb.piece = best;
-                    const double t[3] = {(ci + .5) / R.s, (cj + .5) / R.s, (ck + .5) / R.s};
-                    hex8::corner_weights(t, emb.w);
+                    double t[3] = {(ci + .5) / R.s, (cj + .5) / R.s, (ck + .5) / R.s};
+                    if (const auto* section = scene->section(cell))   // a corner of the sheet moves otherwise than the cell's centre
+                        for (int a = 0; a < 3; ++a) t[a] += section->middle[a] / R.s;
+                    if (best >= 0) weigh(R, gid, t, emb.w);
                     store(R.defCell, R.defEmb, cell, emb);
                 }
         if (soft) {
@@ -509,7 +526,10 @@
             for (auto it = range.first; it != range.second; ++it) {
                 const auto idx = static_cast<std::size_t>(it->second);
                 const Vec3 vox{double(soft->pial.ijk[3 * idx]), double(soft->pial.ijk[3 * idx + 1]), double(soft->pial.ijk[3 * idx + 2])};
-                const auto emb = embed_voxel(R, vox);
+                // A vertex of the pia in a cell of the dura that lies beside the declared sheet is not the dura's to move.
+                const auto* section = R.s == 1 ? scene->section(gid) : nullptr;
+                const double t[3] = {vox.x + .5 - double(e[0]), vox.y + .5 - double(e[1]), vox.z + .5 - double(e[2])};
+                const auto emb = section && section->off(t) > 1e-6 ? Embedding{} : embed_voxel(R, vox);
                 store(R.pialIndex, R.pialEmb, it->second, emb);
             }
         }

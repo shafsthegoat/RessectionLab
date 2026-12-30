@@ -176,7 +176,7 @@ MaterialGrid::MaterialGrid(std::shared_ptr<const Scene> scene) : scene_(std::mov
     for (int sx = -1; sx <= 1; sx += 2)
         for (int sy = -1; sy <= 1; sy += 2)
             for (int sz = -1; sz <= 1; sz += 2) {
-                const double o = .5 - .5 / GRID_N;
+                const double o = scene_->sections().empty() ? .5 - .5 / GRID_N : .5;
                 const Vec3 v{A[0] * sx * o + A[1] * sy * o + A[2] * sz * o, A[4] * sx * o + A[5] * sy * o + A[6] * sz * o,
                              A[8] * sx * o + A[9] * sy * o + A[10] * sz * o};
                 cell_reach_ = std::max(cell_reach_, norm(v));
@@ -236,6 +236,7 @@ std::size_t MaterialGrid::pia_index(std::int64_t cell) const {
 
 std::uint64_t MaterialGrid::rest_mask(std::int64_t cell) const {
     if (!label(cell)) return 0;
+    if (const auto* sec = scene_->section(cell)) return sec->bits;
     const auto index = pia_index(cell);
     return index == rest_.size() ? GRID_FULL : rest_[index];
 }
@@ -244,6 +245,7 @@ std::vector<std::uint64_t> MaterialGrid::start_masks(bool excludeExposure) const
     const auto& labels = scene_->labels();
     std::vector<std::uint64_t> masks(labels.size());
     for (std::size_t c = 0; c < labels.size(); ++c) masks[c] = labels[c] ? GRID_FULL : 0;
+    for (const auto& [cell, section] : scene_->sections()) masks[cell] = section.bits;
     // These sparse overrides are validated against the rest grid on input.
     for (std::size_t i = 0; i < rest_.size(); ++i) masks[material_->piaCells[i]] = rest_[i];
     for (std::size_t i = 0; i < material_->startCells.size(); ++i)
@@ -261,6 +263,7 @@ std::uint64_t MaterialGrid::mask(std::int64_t cell) const {
 }
 
 double MaterialGrid::solid_fraction(std::int64_t cell) const {
+    if (const auto* sec = scene_->section(cell)) return sec->count(mask(cell)) / GRID_SAMPLES;
     return static_cast<double>(popcount(mask(cell))) / GRID_SAMPLES;
 }
 
@@ -279,8 +282,33 @@ std::uint32_t MaterialGrid::classes_mask(const std::vector<std::string>& names) 
     return bits;
 }
 
+std::map<std::uint16_t, std::array<double,3>> MaterialGrid::section_volumes() const {
+    const auto& a = scene_->affine();
+    const double unit = std::abs(dot({a[0],a[4],a[8]}, cross({a[1],a[5],a[9]}, {a[2],a[6],a[10]}))) / GRID_SAMPLES;
+    std::map<std::uint16_t, std::array<double,3>> out;
+    std::vector<std::int64_t> cells;
+    for (const auto& [cell, s] : scene_->sections()) cells.push_back(cell);
+    std::sort(cells.begin(), cells.end());
+    for (auto cell : cells) {
+        const auto& s = *scene_->section(cell);
+        auto& v = out[label(cell)];
+        const auto kept = mask(cell);
+        v[1] += unit*s.count(kept);
+        v[2] += unit*s.count(s.bits & ~kept);
+        v[0] = v[1]+v[2];
+    }
+    return out;
+}
+
 Vec3 MaterialGrid::sample_centre(std::int64_t cell, int sub) const {
-    return sample_centre_at(index(cell), sub);
+    const auto ijk = index(cell);
+    Vec3 o = offsets_[sub];
+    if (const auto* sec = scene_->section(cell)) {
+        const double shift = sec->clip(sub).shift;
+        (sec->axis == 0 ? o.x : sec->axis == 1 ? o.y : o.z) += shift;
+    }
+    return scene_->to_ras({static_cast<double>(ijk[0]) + o.x, static_cast<double>(ijk[1]) + o.y,
+                           static_cast<double>(ijk[2]) + o.z});
 }
 
 std::array<std::int64_t, 6> MaterialGrid::index_box(Vec3 lo, Vec3 hi) const {
@@ -348,8 +376,7 @@ std::vector<CellBits> MaterialGrid::inside(const Shape& shape, std::uint32_t cla
                 std::uint64_t bits = 0;
                 for (std::uint64_t rest = m; rest; rest &= rest - 1) {
                     const int s = __builtin_ctzll(rest);
-                    const Vec3& o = offsets_[s];
-                    if (shape.contains(scene_->to_ras({double(i) + o.x, double(j) + o.y, double(k) + o.z})))
+                    if (shape.contains(sample_centre(cell, s)))
                         bits |= std::uint64_t(1) << s;
                 }
                 if (bits) out.push_back({cell, bits});
@@ -384,8 +411,7 @@ std::optional<NearestSample> MaterialGrid::nearest(Vec3 point, double radius, st
                 if (dot(c, c) > reach * reach) continue;
                 for (std::uint64_t rest = m; rest; rest &= rest - 1) {
                     const int s = __builtin_ctzll(rest);
-                    const Vec3& o = offsets_[s];
-                    const Vec3 d = scene_->to_ras({double(i) + o.x, double(j) + o.y, double(k) + o.z}) - point;
+                    const Vec3 d = sample_centre(cell, s) - point;
                     const double d2 = dot(d, d);
                     if (d2 < best_d2 || (!best && d2 <= best_d2)) {
                         best_d2 = d2;

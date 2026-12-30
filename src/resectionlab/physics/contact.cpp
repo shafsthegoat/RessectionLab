@@ -1639,8 +1639,13 @@ void Contact::soft_rows(World& world, int slot, int region, std::vector<ContactR
     std::vector<std::uint64_t> take(cells.size(), 0);
     pool.run(tasks(cells.size()), [&](std::size_t t) {
         const std::size_t b = t * CHUNK, e = std::min(cells.size(), b + CHUNK);
-        Vec3 moved[CHUNK];
-        deform(centres.data() + b, moved, e - b);
+        Vec3 moved[CHUNK], middle[CHUNK];
+        const bool thin = !scene_->sections().empty();
+        if (thin) for (std::size_t n = b; n < e; ++n) {
+            const auto* section = scene_->section(cells[n]);
+            middle[n - b] = section ? centres[n] + section->shift : centres[n];
+        }
+        deform(thin ? middle : centres.data() + b, moved, e - b);
         for (std::size_t n = b; n < e; ++n) {
             double best = INF;
             if (repeatAxes_) {
@@ -1650,6 +1655,7 @@ void Contact::soft_rows(World& world, int slot, int region, std::vector<ContactR
                 // No later minimum can change either decision for this cell.
                 if (best <= reach && best < cell_reach + .5) break;
             }
+            if (thin) best -= norm(middle[n - b] - centres[n]);
             if (best > reach) continue;
             std::uint64_t bits;
             if (coherent) {
@@ -1709,28 +1715,47 @@ void Contact::soft_rows(World& world, int slot, int region, std::vector<ContactR
     for (std::size_t n = 0; n < cells.size(); ++n) {
         const std::uint64_t bits = take[n];
         if (!bits) continue;
+        const auto* section = scene_->section(cells[n]);
         grid.for_each_sample(cells[n], bits, [&](int sub, Vec3 centre) {
             if (surfaceRevision >= 2 && surface[n]) {
                 for (int f = 0; f < 6; ++f) {
                     if (!(scan.faces[n][f] >> sub & 1u)) continue;
-                    rest.push_back(centre + edge[f / 2] * (f % 2 ? .5 : -.5));
+                    const double fill = section ? section->clip(sub).fill : 1.;
+                    const bool end = section && f/2 == section->axis;
+                    const double distance = (f % 2 ? .5 : -.5) * (end ? fill : 1.);
+                    rest.push_back(centre + edge[f / 2] * distance);
                     owner.push_back(cells[n]);
                     subs.push_back(6 * sub + f);
-                    areas.push_back(area[f / 2]);
+                    areas.push_back(area[f / 2] * (end ? 1. : fill));
                     inward.push_back(faceNormal[f / 2] * (f % 2 ? -1. : 1.));
                     inner.push_back(false);
                 }
                 return;
             }
             // Interior samples are eligible only while inside (S5 anti-tunnelling).
-            rest.push_back(centre);
-            owner.push_back(cells[n]);
             if (surfaceRevision >= 2) {
+                rest.push_back(centre);
+                owner.push_back(cells[n]);
                 subs.push_back(6 * sub);
                 areas.push_back(ds * ds);
                 inward.push_back({});
                 inner.push_back(true);
             } else {
+                auto restPoint = centre;
+                if (section) {
+                    // The section's two physical faces, including a fractional end layer.
+                    const auto q = section->clip(sub);
+                    const int a = section->axis;
+                    const double depth = ((sub >> (4-2*a) & 3)-1.5)*.25 + q.shift;
+                    const auto i = grid.index(cells[n]);
+                    const auto c = scene_->to_ras({double(i[0]),double(i[1]),double(i[2])});
+                    const double mid = section->offset - (dot(restPoint-c,section->normal) /
+                                       dot(edge[a]*4.,section->normal) - depth);
+                    if (std::abs(depth-mid) + .125*q.fill >= section->half - 1.e-10)
+                        restPoint = restPoint + edge[a] * (depth > mid ? .5*q.fill : -.5*q.fill);
+                }
+                rest.push_back(restPoint);
+                owner.push_back(cells[n]);
                 subs.push_back(sub);
                 inner.push_back(!(surface[n] >> sub & 1u));
             }
