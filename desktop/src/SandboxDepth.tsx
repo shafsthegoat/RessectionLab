@@ -3,9 +3,12 @@ import {createPortal,flushSync} from 'react-dom';
 import {microscopeBasis,projectToPane} from './live-manipulation';
 import {bladeMotion,depthChipBox,depthChipPosition,depthCue,drawnTip,forceWords,latchContact,shaftAxis} from './sandbox';
 import type {ContactLatch,DepthCue} from './sandbox';
-import {depthRayBackMm,surfaceAlong,surfaceUnder} from './sandbox-probe';
+import {depthRayBackMm,surfaceAlong,surfaceUnder,uncutBoneAlong} from './sandbox-probe';
+import {BoreDepths,boreReading} from './bore-depth';
 import type {SurgicalController} from './use-surgical';
 import type {AcceptedPose,AcceptedSlotPose} from './surgical-state-stream';
+/** How far behind a burr the ray to the uncut bone starts (mm): outside the head from the bottom of any bore. */
+const boreRayBackMm=40;
 import type {NativeAssembly} from './viewer/releasedInstruments';
 import {lastStop,lastStopText,wordedKey} from './sandbox-touch';
 import type {LastStop} from './sandbox-touch';
@@ -69,22 +72,24 @@ export function useDepthCue(c:SurgicalController,slot:string,running:boolean,ins
 }
 
 type DrawnTool={instrument?:string;visible?:boolean;inView?:boolean;stayForceN?:number;lineLoad?:string};
-export interface DrawnHands {slots:Record<string,AcceptedSlotPose>;tools:Record<string,DrawnTool>;depth:Reading;blade?:string|null;revision?:number;
+export interface DrawnHands {slots:Record<string,AcceptedSlotPose>;tools:Record<string,DrawnTool>;depth:Reading;blade?:string|null;revision?:number;bores?:Record<string,string>;
   /** What stopped each hand's tip last (`lastStop`). */ stops:Record<string,LastStop|undefined>}
 const nothingDrawn:DrawnHands={slots:{},tools:{},depth:noReading,stops:{}};
 const posesKept=512;
 /** Resolve all current physical readings against the same submitted frame. An unmatched revision clears the
  * readings, including any grip. Accepted poses alone can update control availability but cannot move a marker. */
-export function useDrawnHands(nativeId:string|undefined,slot:string,redraw:()=>void,assemblies?:readonly NativeAssembly[]):DrawnHands{
+export function useDrawnHands(nativeId:string|undefined,slot:string,redraw:()=>void,assemblies?:readonly NativeAssembly[],catalog?:readonly {id:string; geometry?:string; radiusMm:number}[]):DrawnHands{
   const held=useRef<{episode?:string;shown:DrawnHands;key:string}>({shown:nothingDrawn,key:''});
   const selected=useRef(slot);
   selected.current=slot;
   const shapes=useRef(assemblies);
   shapes.current=assemblies;
+  const toolsById=useRef(catalog);
+  toolsById.current=catalog;
   useEffect(()=>{
     held.current={episode:nativeId,shown:nothingDrawn,key:''};
     if(!nativeId)return;
-    const poses=new Map<number,AcceptedPose>();
+    const poses=new Map<number,AcceptedPose>(),depths=new BoreDepths();
     const accepted=(event:Event)=>{
       const pose=(event as CustomEvent<AcceptedPose>).detail;
       if(pose.loopId!==nativeId)return;
@@ -110,11 +115,21 @@ export function useDrawnHands(nativeId:string|undefined,slot:string,redraw:()=>v
       if(tools[name]?.visible===false&&depth!==noReading)depth.tip=null;
       const blade=pose&&hand?.inserted&&hand.instrument==='scalpel'?
         previous.revision===pose.quantum&&previous.depth.of===name?previous.blade:bladeMotion(previous.slots[name],hand):null;
+      const bores:Record<string,string>={};
+      // A step back in the world's own count is another start: what was bored before it is gone.
+      if(pose&&pose.quantum<(previous.revision??0))depths.clear();
+      for(const [side,{instrument,inserted,position,quaternion}] of Object.entries(pose?.slots??{})){
+        const tool=toolsById.current?.find(t=>t.id===instrument);
+        const faceMm=tool?.geometry==='burr'?tool.radiusMm:0,axis=shaftAxis({quaternion});
+        const crossing=faceMm&&inserted&&slots[side]?uncutBoneAlong(position.map((v,i)=>v-axis[i]*boreRayBackMm),axis):null;
+        const said=depths.take(side,instrument,boreReading(position,axis,faceMm,boreRayBackMm,crossing));
+        if(said)bores[side]=said;
+      }
       const stops=previous.revision===pose?.quantum||!pose?previous.stops:
         Object.fromEntries([...new Set([...Object.keys(previous.stops),...Object.keys(slots)])].map(hand=>[hand,lastStop(previous.stops[hand],slots[hand])]));
-      const key=wordedKey(slots)+JSON.stringify([Object.values(stops).map(stop=>lastStopText(stop)),tools,depth.of,depth.cue.text,depth.cue.state,depth.tip?.map(Math.round),blade]);
+      const key=wordedKey(slots)+JSON.stringify([bores,Object.values(stops).map(stop=>lastStopText(stop)),tools,depth.of,depth.cue.text,depth.cue.state,depth.tip?.map(Math.round),blade]);
       const changed=key!==held.current.key;
-      held.current={episode:nativeId,shown:{slots,tools,depth,blade,stops,revision:pose?.quantum??previous.revision},key};
+      held.current={episode:nativeId,shown:{slots,tools,depth,blade,stops,bores,revision:pose?.quantum??previous.revision},key};
       if(changed)queueMicrotask(()=>flushSync(redraw));
     };
     document.addEventListener('surgical-accepted-pose',accepted);

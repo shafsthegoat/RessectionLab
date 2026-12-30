@@ -168,6 +168,27 @@ function surface(t,mm){
 }
 const later=(ms=200)=>new Promise(resolve=>setTimeout(resolve,ms));
 
+test('a drill says how deep its face is in the bone, measures the surface ahead from its face, and keeps the depth when it is withdrawn',async t=>{
+  // The uncut bone lies at z = 0 and the drawn surface at the bottom of the bore, z = -4. The drill points down, its face 2 mm ahead of its pose.
+  const probe=({detail:{kind,origin,reply}})=>{if(kind==='uncutBone')reply(origin[2]);if(kind==='along')reply({distance:origin[2]+4,material:'bone',object:'field'});};
+  document.addEventListener('operative-surface-probe',probe);t.after(()=>document.removeEventListener('operative-surface-probe',probe));
+  const s=session(),drill=(z,patch={})=>hand({instrument:'cranial_drill',position:[0,0,z],quaternion:[1,0,0,0],...patch}),shown={right:{instrument:'cranial_drill'}};
+  s.c.view.catalog.push({...tool('cranial_drill','Cranial drill'),geometry:'burr',radiusMm:2});
+  const bore=()=>s.line('Right hand bore depth');
+  await s.accept(1,{right:drill(5)});await s.draw(1,shown);
+  assert.equal(bore(),'');
+  await s.accept(2,{right:drill(-1)});await s.draw(2,shown);
+  assert.equal(bore(),'Burr 3.0 mm below the bone surface it entered');
+  assert.match(s.right(),/Surface 1\.0 mm ahead/);
+  await s.accept(3,{right:drill(-2,{contact:true,stopTip:'bone',stiffForceN:4,stopForceN:4})});await s.draw(3,shown);
+  assert.equal(bore(),'Burr 4.0 mm below the bone surface it entered');
+  assert.match(s.right(),/stopped on estimated bone at the tip · 4\.0 N/i);assert.doesNotMatch(s.right(),/ahead/,'the face stands on it');
+  await s.accept(4,{right:drill(60,{inserted:false})});await s.draw(4);
+  assert.equal(bore(),'Last bore 4.0 mm below the bone surface');
+  await s.accept(1,{right:drill(5)});await s.draw(1,shown);
+  assert.equal(bore(),'','another start');
+});
+
 test('the newly picked hand takes no depth, limit or tag from the other one',async t=>{
   surface(t,4.2);
   const s=session();

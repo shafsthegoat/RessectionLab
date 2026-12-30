@@ -11,7 +11,7 @@ import * as THREE from 'three';
 import type {OperativeSourceAsset, SourceBodyName, SourceSurface} from '../operative-source-surfaces';
 import {episodePialMoves, largeEpisodePialEdit, updateEpisodePialRanges, type EpisodePialPacket,
   type EpisodePialRequest, type EpisodePialResult} from './episodePialRows.ts';
-import {bindProbeBounds,markProbeTriangles,markSheetProbeEdits,probeState} from './sourcePickingBvh.ts';
+import {bindProbeBounds,markProbeTriangles,markSheetProbeEdits,probeState,nativeProbeHits} from './sourcePickingBvh.ts';
 import {applyMovedVertices, containMovedVertices, updatePialTarget, vertexFaceAdjacency, type VertexAdjacency} from './incrementalVertexUpdate.ts';
 import {updateIndexedVertexNormals} from './surfaceNormals.ts';
 import type {OperativeExposureBody} from '../operative-exposure-types';
@@ -46,7 +46,7 @@ import {nativeResetBands, nativeBandEdits, hasBandRows, materialBoundaryOf, type
 import {SOFT_REGION, SoftField, poseSoftGeometry} from './softField.ts';
 import {CutSamples, ScalpBed} from './scalpBed.ts';
 import {SoftBreaks} from './softBreaks.ts';
-import {headKind, type HeadSheet, type HeadCut, type HeadSource} from './nativeHeadBand.ts';
+import {headKind, isMarrow, type HeadSheet, type HeadCut, type HeadSource} from './nativeHeadBand.ts';
 import {LateHeadCuts, mergeHeadDelta} from './lateHeadCuts.ts';
 import {NativeDisplacement,syncNativeTile} from './nativeDisplacement.ts';
 import {changedCells,NativeCorticalMotion} from './nativeCorticalMotion.ts';
@@ -1139,10 +1139,10 @@ export class OperativeSourceScene {
     return (): BodySource => {
       const regions = view.scene.regions, tissues = new Map(regions.map(r => [r.id, wallTissueOf(r.name, r.material)]));
       const kinds = new Map<number, BodyKind | undefined>(regions.map(r => [r.id, headKind(r) ?? (tissues.get(r.id) ? 'brain' : undefined)]));
-      const densities = new Map(view.nativeWorldV1?.labelDensitiesV1);
+      const densities = new Map(view.nativeWorldV1?.labelDensitiesV1), marrow = new Set(regions.filter(isMarrow).map(r => r.id));
       const wall = materialBoundaryOf(view), cut = new Set(wall ? maskedCells(wall) : []);
       return {shape: this.shape, affine: this.affine, owner, outward: this.outwardVoxel, kindOf: label => kinds.get(label), whole: cell => !cut.has(cell),
-        tissueOf: label => tissues.get(label) ?? null, densityOf: label => densities.get(label) ?? 1};
+        marrowOf: label => marrow.has(label), tissueOf: label => tissues.get(label) ?? null, densityOf: label => densities.get(label) ?? 1};
     };
   }
   private updateFreeBodies(view: SurgicalView) {
@@ -1153,7 +1153,7 @@ export class OperativeSourceScene {
     });
   }
   private drawBody({id, kind, labels, surface}: Omit<FreeBody, 'meshes'>, regions: SurgicalView['scene']['regions']) {
-    const {positions, normals, depth, total} = surface, count = positions.length / 3, meshes: THREE.Mesh[] = [];
+    const {positions, normals, depth, total, marrow} = surface, count = positions.length / 3, meshes: THREE.Mesh[] = [];
     const add = (index: Uint32Array, layer: string, look: string, role: SourceRole, attributes: Record<string, [Float32Array, number]>,
       finish?: (material: THREE.MeshStandardMaterial) => void) => {
       if (!index.length) return;
@@ -1179,8 +1179,8 @@ export class OperativeSourceScene {
     } else {
       const layer = this.bodies.get(kind)?.intact[0]?.layer ?? layers[0] ?? kind;
       add(surface.sheet, layer, {bone: 'skull', scalp: 'skin', dura: 'dura'}[kind], 'surface', {});
-      add(surface.wall, layer, {bone: 'diploe', scalp: 'extracranial', dura: 'dura'}[kind], 'wall', {cutDepth: [depth, 1], cutTotal: [total, 1]},
-        material => cutFaceFinish(material, kind, false, 'open'));
+      add(surface.wall, layer, {bone: 'diploe', scalp: 'extracranial', dura: 'dura'}[kind], 'wall', {cutDepth: [depth, 1], cutTotal: [total, 1], ...(marrow ? {cutMarrow: [marrow, 1]} : {})},
+        material => cutFaceFinish(material, kind, false, 'open', !!marrow));
     }
     return meshes;
   }
@@ -2383,6 +2383,23 @@ export class OperativeSourceScene {
     const display = this.bodies.get(sheet === 'skin' ? 'scalp' : sheet === 'dura' ? 'dura' : 'bone');
     return (display?.displaced ? display.fixed : display?.intact)?.find(p => p.mesh.name.endsWith(':'+sheet));
   }
+  private uncutBone?: {index: THREE.BufferAttribute; mesh: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>};
+  /** Where a ray enters the outer table as it was before any cut: its own triangles and rest positions, never drawn. */
+  uncutBoneAlong(raycaster: THREE.Raycaster): number | null {
+    const drawn = this.headPiece('skullOuter')?.mesh, index = this.headPatches.find(p => p.mesh === drawn)?.original ?? drawn?.geometry.index;
+    if (!drawn || !index) return null;
+    if (this.uncutBone?.index !== index) {
+      this.uncutBone?.mesh.geometry.dispose();
+      this.uncutBone?.mesh.material.dispose();
+      const geometry = new THREE.BufferGeometry().setIndex(index);
+      geometry.setAttribute('position', drawn.geometry.getAttribute(REST_POSITION) ?? drawn.geometry.getAttribute('position').clone());
+      this.uncutBone = {index, mesh: new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({side: THREE.FrontSide}))};
+      this.uncutBone.mesh.matrixAutoUpdate = false;
+    }
+    drawn.updateWorldMatrix(true, false);
+    this.uncutBone.mesh.matrixWorld.copy(drawn.matrixWorld);
+    return nativeProbeHits(raycaster, [this.uncutBone.mesh])[0]?.distance ?? null;
+  }
   private headSource(baseline: readonly number[]): HeadSource {
     const sheets: HeadSource['sheets'] = {};
     for (const name of ['skin', 'skullOuter', 'skullInner', 'dura'] as const) {
@@ -2413,7 +2430,7 @@ export class OperativeSourceScene {
   }
   private headWall(geometry:THREE.BufferGeometry,layer:string,kind:HeadCut['kind'],owners:Int32Array) {
     const piece = this.piece(geometry, layer, kind==='scalp'?'extracranial':kind==='bone'?'diploe':'dura','wall',owners,'head');
-    cutFaceFinish(piece.mesh.material as THREE.MeshStandardMaterial,kind,false,kind==='scalp'?'gape':'closed');
+    cutFaceFinish(piece.mesh.material as THREE.MeshStandardMaterial,kind,false,kind==='scalp'?'gape':'closed',kind==='bone');
     piece.mesh.name = 'source-native-wall:'+kind;
     // Only the local cut wall needs a shadow pass to screen the bed.
     // The static vault stays out of the lamp's map.
@@ -2423,7 +2440,8 @@ export class OperativeSourceScene {
   /** The millimetres of one position unit of the head's sheets and walls (the grid is uniform). */
   private voxelMm() { return Math.hypot(this.affine[0][0], this.affine[1][0], this.affine[2][0]) || 1; }
   private headSamples?:THREE.Group;
-  /** One wall of each head layer without an area, never in the scene: the first cut finds its shader program made. */
+  /** One wall of each head layer and one of a loose bone piece, without an area: the first cut finds its shader program
+   * made. The microscope pass draws each once (`firstDraws`). Nothing else ever sees them. */
   headWallSamples() {
     if(this.headSamples || useReference('native-lazy-wall'))return;
     const samples=this.headSamples=new THREE.Group(), added=this.addedPieces;
@@ -2450,18 +2468,19 @@ export class OperativeSourceScene {
     }
     if(this.pialMesh)heated(this.pialMesh,false,this.pialMesh.geometry.hasAttribute('sourcePialVoxel')?'sourcePialVoxel':'position');
     if(this.materialBand?.wall)heated(this.materialBand.wall.mesh,false,'position');
-    for(const kind of ['scalp','bone','dura'] as const){
+    for(const [kind,loose] of [['scalp',false],['bone',false],['dura',false],['bone',true]] as const){
       const layer=this.bodies.get(kind)?.intact[0]?.layer;
       if(!layer)continue;
       const geometry=geometryOf(new Float32Array(9),new Float32Array(9),new Uint32Array([0,1,2]));
-      for(const name of kind==='scalp'?['cutDepth','cutTotal','cutGap']:['cutDepth','cutTotal'])geometry.setAttribute(name,new THREE.BufferAttribute(new Float32Array(3),1));
-      const piece=this.headWall(geometry,layer,kind,new Int32Array(3));
-      if(kind==='bone')installBoneTransmission(piece.mesh,{
+      for(const name of ['cutDepth','cutTotal',...(kind==='bone'?['cutMarrow']:kind==='scalp'?['cutGap']:[])])geometry.setAttribute(name,new THREE.BufferAttribute(new Float32Array(3),1));
+      // A loose piece carries no bone clip and no thin-bone tint (`drawBody`).
+      const piece=this.headWall(geometry,layer,kind,new Int32Array(loose?0:3));
+      if(kind==='bone'&&!loose)installBoneTransmission(piece.mesh,{
         size:[1,1,1],values:new Uint8Array(1),origin:[0,0,0],n:1,spacingMm:1,outward:[0,0,1]
       });
       this.removePiece(piece,false);
       samples.add(piece.mesh);
-      heated(piece.mesh,kind==='bone','heatRest');
+      if(!loose)heated(piece.mesh,kind==='bone','heatRest');
     }
     samples.add(new THREE.Mesh(geometryOf(new Float32Array(9),new Float32Array(9),new Uint32Array([0,1,2])),
       this.pialAppearance.fragmentMaterial()));
@@ -2494,7 +2513,7 @@ export class OperativeSourceScene {
         this.headWalls.delete(key);
       }
       if(!cut)continue;
-      const {kind,wall,patches,depth,total,facing,rims,welded,opening}=cut;
+      const {kind,wall,patches,depth,total,facing,marrow,rims,welded,opening}=cut;
       const layer = this.bodies.get(kind)?.intact[0]?.layer;
       if (!layer) continue;
       for (const {sheet,hidden,patch:part} of patches) {
@@ -2523,6 +2542,7 @@ export class OperativeSourceScene {
       const geometry = geometryOf(wall.positions,wall.normals,wall.wall);
       geometry.setAttribute('cutDepth',new THREE.BufferAttribute(depth,1));
       geometry.setAttribute('cutTotal',new THREE.BufferAttribute(total,1));
+      if(marrow)geometry.setAttribute('cutMarrow',new THREE.BufferAttribute(marrow,1));
       if(facing){
         geometry.userData.facing=facing;
         geometry.setAttribute('cutGap',new THREE.BufferAttribute(new Float32Array(depth.length),1));
@@ -4549,6 +4569,8 @@ export class OperativeSourceScene {
   }
 
   dispose() {
+    this.uncutBone?.mesh.geometry.dispose();
+    this.uncutBone?.mesh.material.dispose();
     this.scalpBed?.dispose();
     this.softBreaks.dispose();
     this.heat.set(null);

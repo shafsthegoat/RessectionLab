@@ -1658,6 +1658,7 @@ export interface HandCardInput {/** What the navigation system last said of this
   /** Keep removal distinct from overload even when both occur together. */
   rotaryInjury?: string | null;
   /** What the tool of a hand that is not selected touches and what pushes back on it, from the engine's tick. */ touching?: string | null;
+  /** How deep this hand's burr is in the bone, or was last (`bore-depth.ts`). */ bore?: string | null;
   /** The planned line under the tip and how much of it the engine says is cut. */ line?: string | null; effect: Note | null; selected: boolean}
 export interface HandCardModel {
   /** Always the first thing on the card: "Left hand". */
@@ -1667,7 +1668,7 @@ export interface HandCardModel {
   state: string;
   /** The lines below the header, in order: what the hand holds, its progress or why it stopped, the last effect, the depth cue, the working space there. */
   /** `again`: the working space said can be asked for anew. */
-  lines: Array<{kind: 'holding' | 'touching' | 'progress' | 'stopped' | 'line' | 'depth' | 'felt' | 'space' | 'spaceAsk' | 'injury' | 'navigation' | 'effect'; text: string; tone?: NoteTone; again?: boolean}>;
+  lines: Array<{kind: 'holding' | 'touching' | 'progress' | 'stopped' | 'line' | 'depth' | 'bore' | 'felt' | 'space' | 'spaceAsk' | 'injury' | 'navigation' | 'effect'; text: string; tone?: NoteTone; again?: boolean}>;
 }
 /** The card of a hand keeps its name, tool, state, cue and last effect, each as short as it can be said (docs/desktop-workflow.md, Sandbox). */
 export function handCardModel(input: HandCardInput): HandCardModel {
@@ -1689,6 +1690,7 @@ export function handCardModel(input: HandCardInput): HandCardModel {
   if (input.navigation) lines.push({kind: 'navigation', text: input.navigation});
   if (input.selected && input.line) lines.push({kind: 'line', text: input.line});
   if (input.selected && input.depth) lines.push({kind: 'depth', text: input.depth});
+  if (input.bore) lines.push({kind: 'bore', text: input.bore});
   if (input.selected && input.felt) lines.push({kind: 'felt', text: input.felt});
   if (input.selected && !input.progress) {
     if (input.space) lines.push({kind: 'space', text: input.space, ...(input.spaceAsk ? {again: true} : {})});

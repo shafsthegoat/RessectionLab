@@ -23,6 +23,8 @@ export interface BodySource {
   /** Exterior direction at the craniotomy (voxel units). */
   outward: readonly number[];
   kindOf(label: number): BodyKind | undefined;
+  /** Whether a bone label is cancellous (`isMarrow`). */
+  marrowOf?(label: number): boolean;
   /** Class of a brain, tumour or vessel label (`wallTissueOf`). */
   tissueOf(label: number): WallTissue | null;
   /** The engine's density of a label (`labelDensitiesV1`), any unit. */
@@ -37,6 +39,8 @@ export interface BodySurface {
   sheet: Uint32Array; wall: Uint32Array;
   /** Per vertex, mm below the tissue's outer surface and the tissue's thickness there (`cutFaceFinish`). */
   depth: Float32Array; total: Float32Array;
+  /** Of bone, per vertex: 1 where the body's own nearest cell is cancellous in the model. */
+  marrow?: Float32Array;
   /** Of brain, per vertex: the tissues of the body's own samples there (`wallTissueAttributes`). */
   tint?: Float32Array; tissue?: Float32Array;
   /** Sub-samples the engine holds, and the drawn volume in the same unit. */
@@ -52,13 +56,13 @@ export interface BodyJob {
   low: number[]; dims: number[]; span: number[];
   /** The scan around the body: `BED` its tissue, whole and left behind; `CUT` its tissue, cut or cut into; `OWN` its cells. */
   tissue: Uint8Array;
-  /** Per cell of the body: its place in the box, the sub-samples it holds, and its class (`TISSUE_CLASSES`, 255 none). */
+  /** Per cell of the body: its place in the box, the sub-samples it holds, and its class (`TISSUE_CLASSES`, 255 none; of a bone cell `MARROW` or none). */
   at: Int32Array; masks: Uint32Array; classes: Uint8Array;
   /** Unit exterior direction in voxels, and mm per voxel. */
   away: number[]; spacing: number;
 }
 
-const N = 4, PAD = 2, BLUR = Math.ceil(3 * TISSUE_SIGMA_CELLS), REACH = 4, BED = 1, CUT = 2, OWN = 3;
+const N = 4, PAD = 2, BLUR = Math.ceil(3 * TISSUE_SIGMA_CELLS), REACH = 4, BED = 1, CUT = 2, OWN = 3, MARROW = 254;
 /** How far (class fraction) a vertex must be inside its tissue to be on a cut face: about 0.3 mm. */
 const CUT_INSIDE = .15;
 /** The deepest tissue measured from a face (cells). */
@@ -80,7 +84,7 @@ export function bodyJob(body: BodyCells, source: BodySource): BodyJob {
     ijk[3 * i] = Math.floor(c / (ny * nz)); ijk[3 * i + 1] = Math.floor(c / nz) % ny; ijk[3 * i + 2] = c % nz;
     for (let a = 0; a < 3; a++) { lo[a] = Math.min(lo[a], ijk[3 * i + a]); hi[a] = Math.max(hi[a], ijk[3 * i + a]); }
     kinds.set(kind, (kinds.get(kind) ?? 0) + bitsOf(masks, i));
-    classes[i] = tissue ? TISSUE_CLASSES.indexOf(tissue) : 255;
+    classes[i] = tissue ? TISSUE_CLASSES.indexOf(tissue) : source.marrowOf?.(label) ? MARROW : 255;
   }
   const kind = kindOfBody(kinds), length = Math.hypot(...outward) || 1, away = outward.map(v => v / length);
   const low = lo.map(v => v - PAD), dims = hi.map((v, a) => v + PAD + 1 - low[a]);
@@ -243,7 +247,24 @@ export function buildBody(job: BodyJob): BodySurface {
   }
   const sheet: number[] = [], wall: number[] = [], {tri} = mesh;
   for (let t = 0; t < tri.length; t += 3) (cut[tri[t]] + cut[tri[t + 1]] + cut[tri[t + 2]] > 1 ? wall : sheet).push(tri[t], tri[t + 1], tri[t + 2]);
-  return {...surface, sheet: Uint32Array.from(sheet), wall: Uint32Array.from(wall), depth, total};
+  return {...surface, sheet: Uint32Array.from(sheet), wall: Uint32Array.from(wall), depth, total, ...(kind === 'bone' ? {marrow: ownMarrow(job, positions, normals)} : {})};
+}
+
+/** The body's own cell nearest a point just inside each vertex: cancellous or not. */
+function ownMarrow({low, dims, at, masks, classes}: BodyJob, positions: Float32Array, normals: Float32Array) {
+  const out = new Float32Array(positions.length / 3), cells = new Uint8Array(product(dims));
+  if (!classes.includes(MARROW)) return out;
+  for (let i = 0; i < at.length; i++) if (bitsOf(masks, i)) cells[at[i]] = classes[i] === MARROW ? 2 : 1;
+  for (let v = 0; v < out.length; v++) {
+    const q = [0, 1, 2].map(a => positions[3 * v + a] - .5 / N * normals[3 * v + a] - low[a]), c = q.map(Math.round);
+    let best = Infinity;
+    for (let x = c[0] - 1; x <= c[0] + 1; x++) for (let y = c[1] - 1; y <= c[1] + 1; y++) for (let z = c[2] - 1; z <= c[2] + 1; z++) {
+      if (x < 0 || y < 0 || z < 0 || x >= dims[0] || y >= dims[1] || z >= dims[2]) continue;
+      const held = cells[(x * dims[1] + y) * dims[2] + z], away = Math.hypot(q[0] - x, q[1] - y, q[2] - z);
+      if (held && away < best) { best = away; out[v] = held - 1; }
+    }
+  }
+  return out;
 }
 
 /** The classes of the retained samples about each vertex, smoothed and read just inside the surface as on the cut wall,
@@ -251,7 +272,7 @@ export function buildBody(job: BodyJob): BodySurface {
 function ownTissue({dims, span, at, masks, classes}: BodyJob, wide: number[], positions: Float32Array, normals: Float32Array,
   sampleAt: (values: Float32Array, x: number, y: number, z: number) => number) {
   const fields = new Map<number, Float32Array>(), held = new Map<number, number>(), count = positions.length / 3;
-  for (let i = 0; i < at.length; i++) if (classes[i] < 255) {
+  for (let i = 0; i < at.length; i++) if (classes[i] < MARROW) {
     const c = at[i], x = Math.floor(c / (dims[1] * dims[2])), y = Math.floor(c / dims[2]) % dims[1], z = c % dims[2], bits = bitsOf(masks, i);
     held.set(classes[i], (held.get(classes[i]) ?? 0) + bits);
     if (!fields.has(classes[i])) fields.set(classes[i], new Float32Array(product(wide)));

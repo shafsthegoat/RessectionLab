@@ -292,11 +292,12 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
   useEffect(()=>{
     const probe=(event:Event)=>{
       const detail=(event as CustomEvent).detail as {kind:'under';x:number;y:number;reply:(p:Point3|null)=>void}|{kind:'along';origin:Point3;direction:Point3;
-        reply:(hit:{distance:number;material:string|null;object:string}|null)=>void}|undefined;
+        reply:(hit:{distance:number;material:string|null;object:string}|null)=>void}|{kind:'uncutBone';origin:Point3;direction:Point3;reply:(mm:number|null)=>void}|undefined;
       const renderer=engine.current;
       if(!detail||!renderer)return;
       if(detail.kind==='under')detail.reply(renderer.surfaceUnder(detail.x,detail.y));
       else if(detail.kind==='along')detail.reply(renderer.surfaceAlong(detail.origin,detail.direction));
+      else if(detail.kind==='uncutBone')detail.reply(renderer.uncutBoneAlong(detail.origin,detail.direction));
     };
     document.addEventListener('operative-surface-probe',probe);
     const instrument=(event:Event)=>{

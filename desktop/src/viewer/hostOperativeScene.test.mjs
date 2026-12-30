@@ -292,6 +292,29 @@ test('native scan insertion, overlap, removal and reset agree with a complete ca
   }
 });
 
+test('each wall sample is drawn once, one a frame, and never after its owner is disposed of',async()=>{
+  const {MicroscopeOpticsPass}=await import('./microscopeOptics.ts');
+  const run=async disposeEarly=>{
+    const pass=new MicroscopeOpticsPass(),scene=new THREE.Scene(),camera=new THREE.PerspectiveCamera(),samples=new THREE.Group();
+    const names=['scalp','bone','dura'],seen=[];let given=0,redraws=0;
+    for(const name of names){const m=new THREE.Mesh(new THREE.BufferGeometry(),new THREE.MeshStandardMaterial());m.name=name;samples.add(m);}
+    const renderer={getPixelRatio:()=>1,setRenderTarget(){},setScissorTest(){},setViewport(){},clear(){},compileAsync:async()=>{},
+      render:s=>{if(s===scene)seen.push(scene.children.map(o=>o.name+(o.frustumCulled?' culled':'')).join());}};
+    const draw=()=>pass.render(renderer,scene,camera,400,300,{focusDistanceMm:160,fieldMm:30},()=>{},undefined,true,7,()=>given++?undefined:samples,undefined,()=>redraws++);
+    draw();assert.deepEqual(seen,[''],'not before the programs are linked');
+    await new Promise(done=>setImmediate(done));
+    assert.equal(redraws,1);
+    if(disposeEarly)new THREE.Group().add(samples);
+    for(let i=0;i<5;i++)draw();
+    assert.equal(scene.children.length,0);
+    assert.deepEqual(samples.children.map(m=>m.name).sort(),[...names].sort());
+    pass.dispose();
+    return seen.slice(1);
+  };
+  // After the last sample the settled view is reused: two of the five draws render nothing.
+  assert.deepEqual(await run(false),['scalp','bone','dura']);
+  assert.deepEqual(await run(true),['','','']);
+});
 test('native microscope resolves a fixed view once, always composites and invalidates on motion or resize',async()=>{
   const {MicroscopeOpticsPass}=await import('./microscopeOptics.ts');
   const pass=new MicroscopeOpticsPass(),scene=new THREE.Scene(),camera=new THREE.PerspectiveCamera();

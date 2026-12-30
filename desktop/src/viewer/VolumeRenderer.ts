@@ -3984,6 +3984,11 @@ export class VolumeRenderer {
     return answer;
   }
   private surfaceAlongHeld?: {key: string; revision: number; hit: {distance: number; material: string | null; object: string} | null};
+  /** Sandbox, read-only: how far along a ray (RAS mm, unit `direction`) the outer surface of the skull lies as it was before any cut. */
+  uncutBoneAlong(origin: Point3, direction: Point3): number | null {
+    this.pickRay.set(new THREE.Vector3(...origin), new THREE.Vector3(...direction).normalize());
+    return this.sourceScene?.uncutBoneAlong(this.pickRay) ?? null;
+  }
   /** Sandbox, read-only: the latest cut as drawn (rim, floor samples, ray test against the drawn surfaces), or null. */
   inspectionGeometry(preferBone = false, near: Point3 | null = null) { return this.sourceScene?.inspectionGeometry(preferBone, near) ?? null; }
   /** The inspection view looks at the tissue. An instrument that holds tissue is drawn, since the wound is open because of it, and so are lines and
@@ -4391,7 +4396,7 @@ export class VolumeRenderer {
           slabContext,!!(renderedView?.nativeWorldV1&&renderedView.episodeDisplay),
           renderedView?.nativeWorldV1&&renderedView.episodeDisplay&&!this.surgicalInteraction?.preview&&
           !this.scenarios?.hasArterialPulse&&!surgicalAnimationActive&&!this.deferredPending&&!episodeWaiting&&
-          !this.interacting&&!this.requestedSourceMotion&&!this.modelStage&&!useReference('native-full-redraw')?this.microscopeRevision(renderedView):undefined,()=>this.sourceScene?.headWallSamples(),this.sourceScene?.nativeAtlas);
+          !this.interacting&&!this.requestedSourceMotion&&!this.modelStage&&!useReference('native-full-redraw')?this.microscopeRevision(renderedView):undefined,()=>this.sourceScene?.headWallSamples(),this.sourceScene?.nativeAtlas,()=>this.requestRender());
       else if ((this.replayActive&&!this.scanVolume.carvedCells) || this.passiveActive||(!this.scanVolume.active&&!cranialSurfaces))
         surfaceQuality=this.surfaceInteraction.render(this.renderer,this.scene,this.camera,main.w,main.h,reducedResolution,this.budget.longEdge,()=>{viewport(this.panes.anatomy);},slabContext);
       else scanQuality=this.scanVolume.render(this.scene,this.camera,main.w,main.h,reducedResolution,()=>{viewport(this.panes.anatomy);},

@@ -5,7 +5,7 @@
  * out among the tiles afterwards. `NativeHeadCuts` builds the same surface whole (`native-head-whole`). */
 import {bandSurface, labelBoundaryRow, NativeCrossings, type BandBase, type BandLattice, type BandSurface, type MaterialBoundaryRow, type RimWalkCache} from './materialBoundarySurface.ts';
 import {cutEndsAtFace} from './retainedBone.ts';
-import {cutLayer, headAxis, HeadField, headKind, HeadRows, outer, strataOf, type HeadCut, type HeadSheet, type HeadSource, type Strata} from './nativeHeadBand.ts';
+import {cutLayer, headAxis, HeadField, headKind, HeadRows, isMarrow, outer, strataOf, wallMarrow, type HeadCut, type HeadSheet, type HeadSource, type Strata} from './nativeHeadBand.ts';
 import {cutRegions, gapCell} from './nativeCutRegions.ts';
 import {FacingWalls, type Facing} from './cutGap.ts';
 import type {CutFaceKind} from './cutFaceBands.ts';
@@ -312,6 +312,7 @@ class TiledCut {
 /** The head's cuts by tile, with the interface of `NativeHeadCuts`. `facing` holds the pieces whose partners across the cut changed, also of pieces that are otherwise as before. */
 export class TiledHeadCuts {
   readonly base: BandBase; readonly source: HeadSource; readonly quantum: number; readonly gapRows: boolean; readonly strata?: Strata;
+  private readonly marrow: Set<number>;
   facing = new Map<string, Facing>();
   /** Where the last build spent its time (ms). */
   readonly spent = {fields: 0, wall: 0, rim: 0, facing: 0, relaid: 0};
@@ -320,6 +321,7 @@ export class TiledHeadCuts {
   private readonly kinds: {kind: CutFaceKind; labels: Set<number>; rows: HeadRows; columns: Map<number, Map<number, MaterialBoundaryRow>>; changed: Set<number>; cuts: TiledCut[]; whole: Map<string, string>; faced: FacingWalls}[];
   constructor(base: BandBase, source: HeadSource, regions: {id: number; material: string; name: string}[], quantum: number, gapRows = false) {
     this.base = base; this.source = source; this.quantum = quantum; this.gapRows = gapRows;
+    this.marrow = new Set(regions.filter(isMarrow).map(r=>r.id));
     this.strata = strataOf(regions); this.baseline = new Set(source.baseline);
     this.kinds = (['scalp','bone','dura'] as const).map(kind => {
       const labels = new Set(regions.filter(r => headKind(r)===kind).map(r => r.id));
@@ -392,7 +394,7 @@ export class TiledHeadCuts {
           // Lost samples without distances (an earlier recording) take the whole build with its smoothing.
           const list = keys.flatMap(c => [...columns.get(c)!.values()]).sort((a,b) => a[0]-b[0]), key = `${kind}/whole-${list[0][0]}`;
           if (held.whole.has(key) && !keys.some(c => changed.has(c))) { whole.set(key,''); continue; }
-          const cut = cutLayer(this.base,this.source,kind,list,labels,this.quantum,this.gapRows,undefined,undefined,this.strata);
+          const cut = cutLayer(this.base,this.source,kind,list,labels,this.quantum,this.gapRows,undefined,undefined,this.strata,this.marrow);
           if (cut) { whole.set(key,''); delta.set(key,cut); }
           continue;
         }
@@ -460,9 +462,12 @@ export class TiledHeadCuts {
       return {sheet, hidden: Uint32Array.from(new Set(own.flatMap(p => Array.from(p.hidden)))),
         patch: {triangles: Uint32Array.from(triangles), face: Int32Array.from(face), bary: Float32Array.from(bary), sourceFaces: Uint32Array.from(sourceFaces)}};
     });
+    const surface = {positions: join(new Float32Array(3*vertices),p => p.positions,3),
+      normals: join(new Float32Array(3*vertices),p => p.normals,3), wall,
+      owners: join(new Int32Array(vertices),p => p.owners,1)};
+    const marrow = kind==='bone' ? wallMarrow(this.base, this.kinds.find(k=>k.kind===kind)!.labels, this.marrow, surface) : undefined;
     return {kind, ...rims, ...(boneSamples ? {boneSamples} : {}), opening: {axis: headAxis(this.base.outward), from, size: [side,side], n, removed}, patches,
-      wall: {positions: join(new Float32Array(3*vertices),p => p.positions,3), normals: join(new Float32Array(3*vertices),p => p.normals,3), wall,
-        owners: join(new Int32Array(vertices),p => p.owners,1)},
+      wall: surface, marrow,
       depth: join(new Float32Array(vertices),p => p.depth,1), total: join(new Float32Array(vertices),p => p.total,1)};
   }
 }

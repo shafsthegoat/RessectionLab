@@ -17,6 +17,13 @@ export function surfaceAlong(origin: readonly number[], direction: readonly numb
   document.dispatchEvent(new CustomEvent('operative-surface-probe', {detail: {kind: 'along', origin, direction, reply: (hit: SurfaceHit | null) => { out = hit; }}}));
   return out;
 }
+/** How far along a ray the skull's outer surface lies as it was before anything was cut (mm), or null where the ray misses it. */
+export function uncutBoneAlong(origin: readonly number[], direction: readonly number[]): number | null {
+  if (typeof document === 'undefined') return null;
+  let out: number | null = null;
+  document.dispatchEvent(new CustomEvent('operative-surface-probe', {detail: {kind: 'uncutBone', origin, direction, reply: (mm: number | null) => { out = mm; }}}));
+  return out;
+}
 /** The surface point ahead of a tip along its shaft (the working point under it), or null when the viewer measures none. */
 export function surfaceAhead(tip: readonly number[], axis: readonly number[]): Vec3 | null {
   const hit = surfaceAlong(tip.map((v, i) => v - axis[i] * depthRayBackMm), axis);

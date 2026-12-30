@@ -277,8 +277,10 @@ During a native episode camera gestures retain the settled resolution and micros
 Use `RESECTIONLAB_REFERENCE_PATHS=native-motion-resolution` to compare the older reduced-resolution path.
 The pass also requests the cut scalp, bone, dura and fragment mark programs on the first
 native draw. Set `RESECTIONLAB_REFERENCE_PATHS=native-lazy-wall` for the original on-demand compilation. It compiles detached copies of the heat
-variants for those walls, the original sheets, pia and any existing cavity. None of
-these samples is drawn. The source scene releases them on disposal.
+variants for those walls, the original sheets, pia and any existing cavity. Linking is not
+enough: the graphics driver builds a pipeline at a program's first draw, and the first bone cut
+froze the picture for up to 0.9 s. So the pass then draws each sample once, one a frame, as a
+triangle without area in the real scene. The source scene releases them on disposal.
 Other targets and lighting variants can still incur first-use work.
 
 ## Estimated envelope inspection

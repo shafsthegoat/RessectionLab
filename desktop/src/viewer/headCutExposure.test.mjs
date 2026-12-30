@@ -8,7 +8,7 @@ import {NativeHeadCuts} from './nativeHeadBand.ts';
 // half-integers. A registered sheet can be a fraction of a voxel above or below it.
 const shape=[13,13,15], cell=(x,y,z)=>(x*shape[1]+y)*shape[2]+z;
 const regions=[{id:1,name:'Scalp skin',material:'soft_tissue'},
-  {id:4,name:'Skull cortical bone',material:'bone'},{id:6,name:'Dura (assumed)',material:'membrane'}];
+  {id:4,name:'Skull cortical bone',material:'bone'},{id:5,name:'Diploe',material:'bone'},{id:6,name:'Dura (assumed)',material:'membrane'}];
 function sheet(z) {
   const p=[], t=[], n=[];
   for(let i=0;i<=24;i++) for(let j=0;j<=24;j++){
@@ -19,7 +19,7 @@ function sheet(z) {
   return {positions:new Float32Array(p),normals:new Float32Array(n),triangles:new Uint32Array(t)};
 }
 
-function fixture(Cuts,scalp,ledge=false,exactBoneFaces=false){
+function fixture(Cuts,scalp,ledge=false,exactBoneFaces=false,relabel=null){
   const labels=new Uint16Array(shape[0]*shape[1]*shape[2]), rows=[], retained=new Map();
   const base={labels,shape,n:4,spacingMm:1,outward:[0,0,1],pialRegions:new Set()};
   const sheets={skullOuter:sheet(8.2),skullInner:sheet(3.91),dura:sheet(3.79)};
@@ -51,6 +51,10 @@ function fixture(Cuts,scalp,ledge=false,exactBoneFaces=false){
     if(scalp&&k===11)rows.push([-1-cell(i,j,12)-labels.length,label,null,null,Buffer.from(distance).toString('base64')]);
     retained.set(id,mask);
     rows.push([id,label,mask.every(v=>v===-1)?null:mask.map(v=>v>>>0),null,Buffer.from(distance).toString('base64')]);
+  }
+  if(relabel){
+    for(const id of retained.keys())labels[id]=relabel(id);
+    for(const row of rows)if(row[0]>=0)row[1]=labels[row[0]];
   }
   const band=new Cuts(base,source,regions,.5/127,true,true);
   band.stage({set:rows,drop:[]});
@@ -290,4 +294,24 @@ test('bone transmission receives exact retained bits including a lip, independen
   assert.ok(solid>0&&air>0);
   assert.equal(s.spacingMm,1);assert.equal(s.n,4);
   assert.equal(fixture(NativeHeadCuts,true).cuts[0].boneSamples,undefined);
+});
+
+test('a bone wall shows diploe where the model has it and nowhere else',()=>{
+  // Cancellous cells in one layer of one half of the vault, whatever the depth of the cut.
+  const layered=id=>{const k=id%shape[2],j=Math.floor(id/shape[2])%shape[1];return k===6&&j>=6?5:4;};
+  for(const exact of [false,true]){
+    const solid=fixture(NativeHeadCuts,false,false,exact).cuts[0];
+    assert.equal(solid.marrow.length,solid.wall.owners.length);
+    assert.ok(solid.marrow.every(v=>v===0));
+    const {cuts:[cut],base}=fixture(NativeHeadCuts,false,false,exact,layered),p=cut.wall.positions;
+    assert.equal(base.labels[cell(3,8,6)],5);
+    let marrow=0,bone=0;
+    for(let v=0;v<cut.marrow.length;v++){
+      const y=p[3*v+1],z=p[3*v+2];
+      // More than one sample inside a cell layer the label is not in doubt.
+      if(z>5.8&&z<6.2&&y>5.8){assert.equal(cut.marrow[v],1,`${p.slice(3*v,3*v+3)}`);marrow++;}
+      if(z>6.8||z<5.2||y<5.2){assert.equal(cut.marrow[v],0,`${p.slice(3*v,3*v+3)}`);bone++;}
+    }
+    assert.ok(marrow>10&&bone>10,`${marrow} ${bone}`);
+  }
 });
