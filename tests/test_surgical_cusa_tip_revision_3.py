@@ -16,7 +16,7 @@ from resectionlab import surgical_removal_field as rf
 from resectionlab.surgical_engine import SurgicalEngine
 from resectionlab.surgical_scene import SurgicalScene
 
-from test_surgical_removal_field import Q, SETTINGS, block, carved_points, remaining_masks
+from test_surgical_removal_field import Q, SETTINGS, block
 
 H = .25
 METAL = ('metalRim', 'metalInnerWall', 'metalOuterWall')

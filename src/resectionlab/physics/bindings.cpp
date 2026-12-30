@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <chrono>
 #include <map>
+#include <numeric>
 #include <set>
 
 #include "contact.hpp"
@@ -22,6 +23,7 @@
 #include "pia_table.hpp"
 #include "site_index.hpp"
 #include "soft.hpp"
+#include "stay.hpp"
 #include "runner.hpp"
 #include "stroke_query.hpp"
 #include "wall.hpp"
@@ -313,6 +315,7 @@ py::dict hand_dict(const HandView& v) {
         d["goal"] = py::none();
     }
     d["holding"] = v.holding.empty() ? py::object(py::none()) : py::object(py::str(v.holding));
+    if (v.gripContents) d["gripContents"] = v.gripContents;
     d["heldMaterial"] = v.heldMaterial; d["heldBody"] = v.heldBody; d["placedId"] = v.placedId;
     d["reactionN"] = std::vector<double>{v.reaction.x, v.reaction.y, v.reaction.z};
     d["gripReason"] = v.gripReason;
@@ -330,6 +333,18 @@ py::dict hand_dict(const HandView& v) {
     d["tissueReactionN"] = v.tissueReaction;
     d["softReactionN"] = v.softReaction;
     d["stopForceN"] = v.stopForce;
+    if (v.softLoad > 0.) d["softContactN"] = v.softLoad;
+    if (v.footLoad > 0.) d["footLoadN"] = v.footLoad;
+    if (v.underMm > 0.) d["underEdgeMm"] = v.underMm;
+    if (v.footAgainst) d["footAgainstBone"] = true;
+    if (v.tableAngle >= 0.) d["tableAngleDeg"] = v.tableAngle;
+    if (v.rotaryLoss != HandView::RotaryLoss::None)
+        d["rotaryLoss"] = v.rotaryLoss == HandView::RotaryLoss::Burr ? "burr" : "flute";
+    if (v.overloadCount) {
+        d["overloadCount"] = v.overloadCount;
+        d["overloadTool"] = v.overloadTool;
+        d["overloadBody"] = int(v.overloadBody);
+    }
     d["stiffForceN"] = v.stiffForce;
     d["stopBodies"] = py::make_tuple(int(v.stop[0]), int(v.stop[1]), int(v.stop[2]), int(v.stop[3]));
     d["removedSubSamples"] = v.removedSubSamples;
@@ -337,6 +352,8 @@ py::dict hand_dict(const HandView& v) {
     d["cutLaw"] = v.cutLaw.empty() ? py::object(py::none()) : py::object(py::str(v.cutLaw));
     d["cutReason"] = v.cutReason.empty() ? py::object(py::none()) : py::object(py::str(v.cutReason));
     d["cutEdgeMm"] = v.cutEdgeMm;
+    d["thrustN"] = v.thrustN;
+    d["feedMmPerSecond"] = v.feedMmPerSecond;
     return d;
 }
 
@@ -417,6 +434,17 @@ py::object frame_dict(const std::shared_ptr<const Frame>& f) {
     d["serial"] = f->serial;
     d["control"] = f->control;
     d["worldTicks"] = f->worldTicks;
+    if (f->poseGeneration) {
+        d["poseGeneration"] = f->poseGeneration;
+        d["poseGeometry"] = f->poseGeometry;
+    }
+    if (!f->rotaryInjuries.empty()) {
+        py::list rows;
+        for (const auto& r : f->rotaryInjuries)
+            rows.append(py::dict("revision"_a=r.revision, "slot"_a=r.slot, "instrument"_a=r.instrument,
+                                 "surface"_a=(r.surface == HandView::RotaryLoss::Burr ? "burr" : "flute")));
+        d["rotaryInjuries"] = rows;
+    }
     d["simSeconds"] = f->simSeconds;
     py::list hands;
     for (const auto& h : f->hands) hands.append(hand_dict(h));
@@ -576,6 +604,8 @@ std::optional<SoftSceneInput> parse_soft(const py::object& value) {
         if (r.contains("cellsPerElement")) g.cellsPerElement = r["cellsPerElement"].cast<std::int32_t>();
         if (r.contains("contusionStrain")) g.contusionStrain = r["contusionStrain"].cast<double>();
         if (r.contains("contusionDoseStrainSeconds")) g.contusionDoseStrainSeconds = r["contusionDoseStrainSeconds"].cast<double>();
+        if (r.contains("viscositySeconds")) g.viscositySeconds = r["viscositySeconds"].cast<double>();
+        if (r.contains("drawnElements")) g.drawnElements = r["drawnElements"].cast<bool>();
         if (r.contains("tensileTearStrain")) g.tensileTearStrain = r["tensileTearStrain"].cast<double>();
         if (r.contains("immersionDensityKgPerM3")) g.immersionDensityKgPerM3 = r["immersionDensityKgPerM3"].cast<double>();
         if (r.contains("tiedPenaltyRatio")) g.tiedPenaltyRatio = r["tiedPenaltyRatio"].cast<double>();
@@ -768,6 +798,15 @@ std::shared_ptr<Scene> make_scene(py::array_t<std::uint16_t, py::array::c_style 
         entry.label = static_cast<std::uint16_t>(value);
         entry.material = d["material"].cast<std::string>();
         entry.properties = sorted_numbers(d, {"id"});
+        if (d.contains("section")) {
+            const auto s = d["section"].cast<py::dict>();
+            if (!s.contains("revision") || Py_TYPE(s["revision"].ptr()) != &PyLong_Type ||
+                !s.contains("thicknessMm") || PyBool_Check(s["thicknessMm"].ptr()) ||
+                !s.contains("midSurface") || !s.contains("evidence") || !s.contains("source"))
+                throw py::value_error("PHYSICS_SCENE_INVALID: section fields");
+            entry.section = SectionInput{s["revision"].cast<std::uint32_t>(), s["thicknessMm"].cast<double>(),
+                s["midSurface"].cast<std::string>(), s["evidence"].cast<std::string>(), s["source"].cast<std::string>()};
+        }
         in.labelTable.push_back(std::move(entry));
     }
     std::sort(in.labelTable.begin(), in.labelTable.end(),
@@ -960,6 +999,27 @@ PYBIND11_MODULE(_physics_cpp, m) {
         .def(py::init(&make_scene), py::arg("labels"), py::arg("affine"), py::arg("regions"), py::arg("instruments"),
              py::arg("material") = py::none(), py::arg("soft") = py::none(), py::arg("gravityRasMPerS2") = py::none(),
              py::arg("fluid") = py::none())
+        .def_property_readonly("section_fits", [](const Scene& s) {
+            py::dict out;
+            for (const auto& [label, f] : s.section_fits())
+                out[py::int_(label)] = py::dict("planes"_a = f.planes, "partedPieces"_a = f.parted, "movedPlanes"_a = f.moved,
+                    "piecesLeft"_a = f.left, "largestShiftMm"_a = f.largestShiftMm, "volumeMm3"_a = f.volumeMm3,
+                    "volumeChangeMm3"_a = f.movedVolumeMm3);
+            return out;
+        })
+        .def("section_surface", [](const Scene& s, std::uint16_t label) {
+            std::vector<std::int64_t> cells;
+            for (const auto& [cell, fit] : s.sections())
+                if (s.labels()[cell] == label && fit.bits) cells.push_back(cell);
+            std::sort(cells.begin(), cells.end());
+            py::array_t<double> xyz({py::ssize_t(cells.size()), py::ssize_t(6)});
+            for (std::size_t i = 0; i < cells.size(); ++i) {
+                const auto& f = *s.section(cells[i]);
+                const double row[] = {f.point.x,f.point.y,f.point.z,f.normal.x,f.normal.y,f.normal.z};
+                std::copy(row, row+6, xyz.mutable_data()+6*i);
+            }
+            return py::make_tuple(as_array(cells), xyz);
+        }, py::arg("label"))
         .def_property_readonly("gravityKnown", &Scene::gravityKnown)
         .def_property_readonly("gravityRasMPerS2", [](const Scene& s) { return xyz(s.gravity()); })
         .def_property_readonly("has_material", [](const Scene& s) { return s.material() != nullptr; })
@@ -1082,6 +1142,18 @@ PYBIND11_MODULE(_physics_cpp, m) {
         .def("way_query", [](const World& w, const std::string& slot, std::array<double, 3> start, std::array<double, 3> axis, std::array<double, 4> quaternion,
                              double length, double step, double tool_margin, double block, double touch, bool soft_yields, bool deformed) {
             return way_dict(way_query(w, way_request(slot, start, axis, quaternion, length, step, tool_margin, block, touch, soft_yields, deformed)));
+        }, py::arg("slot"), py::arg("start"), py::arg("axis"), py::arg("quaternion"), py::arg("length"), py::arg("step") = .5, py::arg("tool_margin") = 1.,
+           py::arg("block") = .7, py::arg("touch") = .1, py::arg("soft_yields") = false, py::arg("deformed") = true)
+        .def("way_query_snapshot", [](const World& w, const std::string& slot, std::array<double, 3> start, std::array<double, 3> axis, std::array<double, 4> quaternion,
+                             double length, double step, double tool_margin, double block, double touch, bool soft_yields, bool deformed) {
+            // The bridge holds view_lock on a private restored world throughout this read.
+            const auto request = way_request(slot, start, axis, quaternion, length, step, tool_margin, block, touch, soft_yields, deformed);
+            WayAnswer answer;
+            {
+                py::gil_scoped_release release;
+                answer = way_query(w, request);
+            }
+            return way_dict(answer);
         }, py::arg("slot"), py::arg("start"), py::arg("axis"), py::arg("quaternion"), py::arg("length"), py::arg("step") = .5, py::arg("tool_margin") = 1.,
            py::arg("block") = .7, py::arg("touch") = .1, py::arg("soft_yields") = false, py::arg("deformed") = true)
         .def("posed_tool", [](const World& w, const std::string& slot) {
@@ -1216,7 +1288,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 return py::dict(py::arg("iterations")=k.iterations, py::arg("drifts")=k.drifts,
                                 py::arg("pairTests")=k.pairTests, py::arg("passMax")=k.passMax,
                                 py::arg("impulses")=k.impulses, py::arg("corrections")=k.corrections,
-                                py::arg("culled")=k.culled);
+                                py::arg("culled")=k.culled, py::arg("lookups")=k.lookups, py::arg("searches")=k.searches);
             })
             .def("remove", &Rigid::remove)
             .def("load", [vec](Rigid& r, std::uint32_t id, Triple f, Triple t) { r.load_body(id, vec(f), vec(t)); },
@@ -1260,6 +1332,11 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 const auto& p = a.parameters();
                 py::dict d;
                 d["farSamples"] = p.farSamples; d["farMm"] = p.farMm; d["debrisSamples"] = p.debrisSamples; d["supportRevision"] = p.supportRevision;
+                if (p.supportRevision == 6) {
+                    d["vesselLabels"] = p.vesselLabels;
+                    d["tiedLabels"] = p.tiedLabels;
+                }
+                d["separationRevision"] = p.separationRevision;
                 d["friction"] = p.friction;
                 return d;
             })
@@ -1271,6 +1348,9 @@ PYBIND11_MODULE(_physics_cpp, m) {
                     else if (key == "farMm") p.farMm = item.second.cast<double>();
                     else if (key == "debrisSamples") p.debrisSamples = item.second.cast<std::int64_t>();
                     else if (key == "supportRevision") p.supportRevision = item.second.cast<std::uint32_t>();
+                    else if (key == "vesselLabels") p.vesselLabels = item.second.cast<std::vector<std::uint16_t>>();
+                    else if (key == "tiedLabels") p.tiedLabels = item.second.cast<std::vector<std::uint16_t>>();
+                    else if (key == "separationRevision") p.separationRevision = item.second.cast<std::uint32_t>();
                     else if (key == "friction") p.friction = item.second.cast<double>();
                     else throw py::value_error("PHYSICS_ATTACH_INVALID: unknown parameter " + key);
                 }
@@ -1292,6 +1372,19 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 }
                 return out;
             })
+            .def("crumbs", [](const Attach& a) {
+                // Loose crumbs [(cell, label, sub-samples)], and the sub-samples suction has taken by label.
+                py::list loose;
+                for (const auto& [cell, labels] : a.crumbs()) for (const auto& [label, n] : labels) loose.append(py::make_tuple(cell, label, n));
+                py::dict taken;
+                for (const auto& [label, n] : a.crumbs_aspirated()) taken[py::int_(label)] = n;
+                return py::make_tuple(loose, taken);
+            })
+            .def("start_islands", [](const Attach& a, World& w) {   // [(cell, island, samples as bits)]
+                py::list out;
+                for (const auto& [cell, i] : a.islands(*w.find<MaterialGrid>())) out.append(py::make_tuple(cell, i.id, i.bits));
+                return out;
+            }, py::arg("world"))
             .def("report", [](const Attach& a) {
                 const auto& r = a.report();
                 py::dict d;
@@ -1299,6 +1392,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 d["floodedSamples"] = r.floodedSamples; d["freed"] = r.freed; d["debrisSamples"] = r.debrisSamples;
                 d["unweighted"] = r.unweighted; d["held"] = r.held; d["preexisting"] = r.preexisting; d["ms"] = r.ms;
                 d["entering"] = r.entering; d["adopted"] = r.adopted; d["shared"] = r.shared; d["adoptMs"] = r.adoptMs;
+                d["parted"] = r.parted;
                 return d;
             });
         auto world_class = py::reinterpret_borrow<py::class_<World>>(m.attr("World"));
@@ -1409,7 +1503,19 @@ PYBIND11_MODULE(_physics_cpp, m) {
         .def("set_owner", [](MaterialGrid& g, std::int64_t cell, std::uint32_t body) { g.set_owner(checked_cell(g, cell), body); },
              py::arg("cell"), py::arg("body"))
         .def("owner", [](const MaterialGrid& g, std::int64_t cell) { return g.owner(checked_cell(g, cell)); }, py::arg("cell"))
+        .def("part", [](MaterialGrid& g, const std::vector<std::pair<std::int64_t, int>>& faces) {
+            std::vector<CellFace> list;
+            for (const auto& [cell, axis] : faces) list.push_back({cell, axis});
+            return g.part(list);
+        }, py::arg("faces"))
+        .def("parted", [](const MaterialGrid& g, std::int64_t cell) { return g.parted(checked_cell(g, cell)); }, py::arg("cell"))
         .def("removed_cells", [](const MaterialGrid& g) { return as_array(g.emptied()); })
+        .def("section_volumes", [](const MaterialGrid& g) {
+            py::dict d;
+            for (const auto& [l, v] : g.section_volumes())
+                d[py::int_(l)] = py::dict("restMm3"_a=v[0], "retainedMm3"_a=v[1], "removedMm3"_a=v[2]);
+            return d;
+        })
         .def("removed_by_label", [](const MaterialGrid& g) {
             py::dict d;
             const auto& v = g.removed_by_label();
@@ -1478,6 +1584,12 @@ PYBIND11_MODULE(_physics_cpp, m) {
             for (std::size_t i = 0; i < out.size(); ++i) out[i] = {a.data()[3 * i], a.data()[3 * i + 1], a.data()[3 * i + 2]};
             return out;
         };
+        const auto map_points = [](const Soft& s, int region, const Points& rest, bool positions) {
+            if (rest.ndim() != 2 || rest.shape(1) != 3) throw py::value_error("PHYSICS_SOFT_INVALID: points must be (n, 3)");
+            py::array_t<double> out({rest.shape(0), py::ssize_t(3)});
+            s.map_points(region, rest.data(), out.mutable_data(), static_cast<std::size_t>(rest.shape(0)), positions);
+            return out;
+        };
         const auto points_array = [](const std::vector<Vec3>& v) {
             py::array_t<double> a({static_cast<py::ssize_t>(v.size()), py::ssize_t(3)});
             for (std::size_t i = 0; i < v.size(); ++i) {
@@ -1530,6 +1642,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 d["contusionStrain"] = g.contusionStrain;
                 d["contusionDoseStrainSeconds"] = g.contusionDoseStrainSeconds;
                 d["tensileTearStrain"] = g.tensileTearStrain;
+                if (g.viscositySeconds > 0.) d["viscositySeconds"] = g.viscositySeconds;
                 d["immersionDensityKgPerM3"] = g.immersionDensityKgPerM3;
                 d["tiedPenaltyRatio"] = g.tiedPenaltyRatio;
                 d["tiedLabels"] = g.tiedLabels;
@@ -1667,11 +1780,11 @@ PYBIND11_MODULE(_physics_cpp, m) {
             .def("velocity_at", [region_of, points_of, points_array](const Soft& s, py::handle region, Points rest) {
                 return points_array(s.velocity_at(region_of(s, region), points_of(rest)));
             }, py::arg("region"), py::arg("rest"))
-            .def("displacement_at", [region_of, points_of, points_array](const Soft& s, py::handle region, Points rest) {
-                return points_array(s.displacement_at(region_of(s, region), points_of(rest)));
+            .def("displacement_at", [region_of, map_points](const Soft& s, py::handle region, Points rest) {
+                return map_points(s, region_of(s, region), rest, false);
             }, py::arg("region"), py::arg("rest"))
-            .def("deformed", [region_of, points_of, points_array](const Soft& s, py::handle region, Points rest) {
-                return points_array(s.deformed(region_of(s, region), points_of(rest)));
+            .def("deformed", [region_of, map_points](const Soft& s, py::handle region, Points rest) {
+                return map_points(s, region_of(s, region), rest, true);
             }, py::arg("region"), py::arg("rest"))
             .def("rest_of", [region_of, points_of, points_array](const Soft& s, py::handle region, Points world, int iterations,
                                                                 double tolerance) {
@@ -1700,6 +1813,11 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 return d;
             }, py::arg("region"))
             .def("trace_contacts", &Soft::trace_contacts)
+            .def("watch_reads", &Soft::watch_reads, py::arg("on"))
+            .def_property_readonly("reads", [](const Soft& s) {
+                const auto r = s.reads();
+                return py::dict("count"_a = r.count, "outsideMaterial"_a = r.outside, "worstVoxels"_a = r.worst, "worstCell"_a = r.cell);
+            })
             .def("contact_trace", [region_of, vec_tuple](const Soft& s, py::handle region) {
                 const auto& t = s.contact_trace(region_of(s,region));
                 py::list rounds;
@@ -1858,6 +1976,8 @@ PYBIND11_MODULE(_physics_cpp, m) {
         // P2c: resident material attachments and their last load, including the breaking tick.
         py::class_<Grasp>(m, "Grasp")
             .def_property_readonly("clamp_count", [](const Grasp& g){ return g.clamps().size(); })
+            .def_property_readonly("grip_revision", &Grasp::grip_revision)
+            .def("set_grip_revision", &Grasp::set_grip_revision)
             .def("hand", [vec_tuple](const Grasp& a, const std::string& slot) {
                 const auto& g = a.hand(parse_slot(slot));
                 py::dict d;
@@ -1866,10 +1986,22 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 d["reactionN"] = vec_tuple(g.reaction); d["samples"] = g.points.size();
                 d["thicknessMm"] = g.thickness; d["stiffnessNPerMm"] = g.stiffness;
                 d["clampN"] = g.clamp; d["friction"] = g.friction; d["tangentialN"] = g.tangential;
+                d["demandN"] = vec_tuple(g.demand); d["momentNmm"] = vec_tuple(g.moment); d["lagMm"] = g.lag; d["bearsN"] = g.bears; d["slidMm"] = g.slid;
                 d["vacuumLimitN"] = g.vacuumLimit; d["leakFraction"] = g.leak;
                 d["flatPunchNPerMm"] = g.punch;
                 d["flatPunchRatio"] = g.punch > 0. ? g.stiffness/g.punch : 0.;
                 d["tensileStrain"] = g.strain; d["tearStrain"] = g.tearLimit;
+                if (!g.layers.empty()) {
+                    py::list layers;
+                    for (const auto& l : g.layers) {
+                        py::dict x;
+                        x["body"] = l.body; x["material"] = l.material; x["clampN"] = l.share*g.clamp; x["friction"] = l.friction;
+                        x["stiffnessNPerMm"] = l.stiffness; x["tangentialN"] = l.tangential;
+                        x["reactionN"] = vec_tuple(l.reaction); x["demandN"] = vec_tuple(l.demand);
+                        layers.append(x);
+                    }
+                    d["layers"] = layers;
+                }
                 if (const auto* p = a.attached(parse_slot(slot))) {
                     d["holding"] = true; d["kind"] = "placed"; d["instrument"] = p->instrument;
                     d["reactionN"] = vec_tuple(p->reaction); d["placedId"] = p->id;
@@ -1885,6 +2017,19 @@ PYBIND11_MODULE(_physics_cpp, m) {
             .def_property_readonly("tears", &Grasp::tears);
         world_class.def_property_readonly("grasp", [](World& w) { return w.find<Grasp>(); },
                                           py::return_value_policy::reference_internal);
+        world_class.def("stays", [vec_tuple](const World& w) {
+            py::list out;
+            if (const auto* stay = w.find<Stay>()) for (const auto& l : stay->lines()) {
+                py::dict d;
+                d["id"] = l.id; d["instrument"] = l.instrument; d["placedId"] = l.arm;
+                d["hand"] = l.arm ? py::none().cast<py::object>() : py::str(slot_name(l.hand)).cast<py::object>();
+                d["bite"] = vec_tuple(l.at); d["end"] = vec_tuple(l.end); d["points"] = l.points.size();
+                d["holdsN"] = std::accumulate(l.holds.begin(), l.holds.end(), 0.);
+                d["tensionN"] = l.tension; d["forceN"] = vec_tuple(l.force); d["slackMm"] = l.slack;
+                out.append(d);
+            }
+            return out;
+        });
 
         // --- unit P2a: contact between tools and anatomy, and the hand as a force-limited driver ---
         py::class_<Contact>(m, "Contact")
@@ -1914,6 +2059,20 @@ PYBIND11_MODULE(_physics_cpp, m) {
                     moved.push_back({{centres.at(i, 0), centres.at(i, 1), centres.at(i, 2)}, cells.data()[i]});
                 c.set_moved_bodies(std::move(moved), revision);
             }, py::arg("centres"), py::arg("cells"), py::arg("revision") = 3)
+            // Replay diagnostics. Return just the surface correction used by Cutting::gather,
+            // independent of any displacement of the soft region that contains a sample.
+            .def("surface_shifts", [](const Contact& c, const MaterialGrid& grid, const std::vector<std::int64_t>& ids) {
+                const auto* surface = c.bone(grid);
+                py::array_t<double> out({static_cast<py::ssize_t>(ids.size()), py::ssize_t(3)});
+                auto v = out.mutable_unchecked<2>();
+                for (std::size_t i = 0; i < ids.size(); ++i) {
+                    const auto id = ids[i];
+                    if (id < 0 || id / GRID_SAMPLES >= grid.cell_count()) throw py::value_error("invalid sample id");
+                    const Vec3 d = surface ? surface->shift(grid, id / GRID_SAMPLES, id % GRID_SAMPLES) : Vec3{};
+                    v(i, 0) = d.x; v(i, 1) = d.y; v(i, 2) = d.z;
+                }
+                return out;
+            }, py::arg("grid"), py::arg("ids"))
             // The moved bodies' retained samples within ``reach`` of the segment (points, source cells), for the Python queries.
             .def("moved_samples", [](const Contact& c, const MaterialGrid& grid, std::array<double, 3> a, std::array<double, 3> b, double reach) {
                 std::vector<double> points;
@@ -1952,6 +2111,10 @@ PYBIND11_MODULE(_physics_cpp, m) {
                     throw py::value_error("use World.set_contact_revision to change the mesh contact law");
                 c.set_parameters(p);
             })
+            .def("tissue_solids", [](const Contact& c, const std::string& slot) {
+                const auto& tissue = c.hand(parse_slot(slot)).stop.tissue;
+                return py::make_tuple(tissue[0].solid, tissue[1].solid);
+            }, py::arg("slot"), "Last stiff tissue probe's solid indices at tip and shaft, -1 if absent.")
             .def("hand", [vec_tuple](const Contact& c, const std::string& slot) {
                 const auto& h = c.hand(parse_slot(slot));
                 py::dict d;
@@ -2446,14 +2609,14 @@ PYBIND11_MODULE(_physics_cpp, m) {
 
     py::class_<Runner>(m, "Runner")
         .def(py::init([](const std::shared_ptr<Scene>& scene, py::object hands, double rate_hz, bool real_time,
-                         py::object snapshot, bool measure_latency, bool prime) {
+                         py::object snapshot, bool measure_latency, bool prime, bool pose_lane) {
                  auto world = make_world(scene, hands, rate_hz);
                  if (!snapshot.is_none()) world->restore(snapshot.cast<std::string>());
                  py::gil_scoped_release release;
-                 return std::make_unique<Runner>(std::move(world), real_time, measure_latency, prime);
+                 return std::make_unique<Runner>(std::move(world), real_time, measure_latency, prime, pose_lane);
              }), py::arg("scene"), py::arg("hands") = py::none(), py::arg("rate_hz") = DEFAULT_RATE_HZ,
              py::arg("real_time") = true, py::arg("snapshot") = py::none(), py::arg("measure_latency") = false,
-             py::arg("prime") = true)
+             py::arg("prime") = true, py::arg("pose_lane") = false)
         .def_property_readonly("prime_ms", &Runner::prime_ms)
         .def_property_readonly("body_soft_revision", &Runner::body_soft_revision)
         .def_property_readonly("contact_parameters", [](const Runner& r) {
@@ -2484,6 +2647,11 @@ PYBIND11_MODULE(_physics_cpp, m) {
         .def("step", &Runner::step, py::arg("n") = 1, py::call_guard<py::gil_scoped_release>())
         .def("stop", &Runner::stop, py::call_guard<py::gil_scoped_release>())
         .def("frame", [](const Runner& r) { return frame_dict(r.frame()); })
+        .def("take_poses", [](Runner& r, std::uint64_t through) {
+            py::list poses;
+            for (const auto& pose : r.take_poses(through)) poses.append(frame_dict(pose));
+            return poses;
+        })
         .def("wait_sample", [](Runner& r, std::uint64_t after, double timeout_s) -> py::object {
             std::shared_ptr<const Frame> f;
             Publication rows;

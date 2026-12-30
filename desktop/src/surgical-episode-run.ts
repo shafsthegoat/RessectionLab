@@ -1,14 +1,15 @@
 import {prepareLiquid} from './viewer/nativeLiquidJob.ts';
-// One running persistent episode in the desktop (surgical-episode.ts holds the stream logic; docs-drafts/episode-bridge.md
-// "Message contract for the desktop owner"). It starts `surgicalEpisode` with the binary stream, sends goals and
+// One running persistent episode. See surgical-episode.ts and docs/episode-stream-contract.md.
+// The desktop starts `surgicalEpisode` with the binary stream, sends goals and
 // acknowledgements as `episodeInput` without waiting for answers, applies POSE and FIELD frames as they arrive and
 // hands the displayed view to the app. Nothing moves without a tick: the drawn hands are the newest POSE, the drawn
 // fields the newest applied FIELD message.
 import {corticalJsonFields,decodeEpisodeField,decodeEpisodeInputEffects,type EpisodeInputEffect,type EpisodePose,episodeBinaryViewFields,episodeInstruments,episodeView,episodeViewFields,episodeWall,isSafetyTransition,EpisodeFieldConsumer,EpisodeGoalSender,EpisodeMaterialWall,EpisodePoseTrack,EpisodeResponseMeter,EpisodeViewFields,
   type EpisodeCommand,type EpisodeGoal,type EpisodeInstruments,type EpisodeSlot,type EpisodeSlotGeometry,type SentCommand} from './surgical-episode.ts';
 import type {AcceptedPose,StreamFrame} from './surgical-state-stream';
-import {decodeEpisodeUnit,FIELD_DEFORMATION,FIELD_FLUID,FIELD_FLUID_SPECIES,FIELD_MATERIAL_WALL,FIELD_MOVED,FIELD_PIAL_POSITIONS,FIELD_REMOVED,FIELD_RIGID_BODIES,FIELD_WOUNDS} from './surgical-state-stream.ts';
+import {decodeEpisodeUnit,poseGeneration,FIELD_DEFORMATION,FIELD_FLUID,FIELD_FLUID_SPECIES,FIELD_MATERIAL_WALL,FIELD_MOVED,FIELD_PIAL_POSITIONS,FIELD_REMOVED,FIELD_RIGID_BODIES,FIELD_WOUNDS} from './surgical-state-stream.ts';
 import type {SurgicalView} from './surgical-types';
+import {fieldDisplayHistory,type FieldDisplayChange} from './field-display.ts';
 import {measureEpisodeField} from './viewer/episodeFieldTiming.ts';
 import {engineWalls,startsAnew} from './viewer/nativeWallRecord.ts';
 import {materialBoundaryOf} from './viewer/materialBoundarySurface.ts';
@@ -16,7 +17,7 @@ import {useReference} from './viewer/referencePaths.ts';
 import {indexNativeMoves,indexNativeDisplacements,NativeFluidSlabs,nativeFluidBodies,nativeWounds,cellAt,invertAffine,type NativeRows} from './viewer/nativeWorld.ts';
 
 export interface EpisodeApi {
-  surgicalEpisode(args:{requestId:string;caseHash:string;expectedStateId:string;expectedEpisodeId:string;practiceHistory:'selected';realTime:boolean;stateStream:true;sandbox?:true;cavityWall?:true}):Promise<EpisodeSummary|null>;
+  surgicalEpisode(args:{requestId:string;caseHash:string;expectedStateId:string;expectedEpisodeId:string;practiceHistory:'selected';realTime:boolean;stateStream:true;sandbox?:true;cavityWall?:true;poseLaneVersion?:1}):Promise<EpisodeSummary|null>;
   episodeInput(args:{episodeId:string;command:EpisodeCommand['command']}&Record<string,unknown>):Promise<EpisodeInputReceipt>;
   episodeFieldConsumed?(args:{episodeId:string;revision:number}):Promise<boolean>;
   onEvent(callback:(event:{id:string;event:string;live?:Record<string,unknown>})=>void):()=>void;
@@ -28,6 +29,8 @@ export interface EpisodeGoalEvent {revision:number;slot:string;goal:string;statu
   /** The engine's own words for a refusal or a stop, when the goal event carries them. */
   reason?:string|null}
 /** The engine's confirmation of a mailbox pause or resume (`paused`: the hands it released; `resumed`: no catch-up owed). */
+export interface RotaryInjury {slot: EpisodeSlot; instrument: string; surface: 'burr'|'flute'; revision: number}
+export interface OverloadEvent {slot: EpisodeSlot; instrument: string; body: string; count: number; revision: number}
 export interface EpisodeControlEvent {kind:'paused'|'resumed';revision:number;inputSeq:number|null;simulatedS:number|null;deactivated:string[]}
 /** What the engine decided about a powered stroke (`kind:'stroke'`): the pose range it cuts along, or why it powered nothing. */
 export type EpisodeStrokeAnswer={status:'stroke';start:number[];end:EpisodePose['position'];quaternion:EpisodePose['quaternion'];axis:number[];firstMm:number;travelMm:number}|{status:'refused';reason:string};
@@ -42,7 +45,8 @@ const geometryParameters=['radiusMm','jawOpeningMm','depthMm','planarBladeContac
 export interface EpisodeLog {episodeId:string;startedAt:number;sent:EpisodeGoalSender['sent'];refused:number;
   poses:Array<{revision:number;inputSeq:number;at:number;simulatedS:number;behind:boolean}>;
   fields:Array<{revision:number;base:number;at:number;applyMs:number;changed:number[];skipped:number}>;
-  goals:EpisodeGoalEvent[];rates:Array<Record<string,unknown>>;started?:Record<string,unknown>;summary?:EpisodeSummary|null;failure?:string}
+  goals:EpisodeGoalEvent[];rates:Array<Record<string,unknown>>;started?:Record<string,unknown>;summary?:EpisodeSummary|null;failure?:string;
+  /** Which tissue-label display was up, and from when (field-display.ts). */ readonly fieldDisplay:readonly FieldDisplayChange[]}
 
 export class EpisodeRun {
   readonly id:string;
@@ -52,9 +56,6 @@ export class EpisodeRun {
   /** Input to visible response (the harness feeds it the viewer's frames and fences; nothing here waits on it). */
   readonly meter:EpisodeResponseMeter;
   readonly log:EpisodeLog;
-  /** Goal events by the seq of the goal they end (when the bridge gives it) and the last per slot. */
-  readonly ended=new Set<number>();
-  readonly lastGoal=new Map<string,EpisodeGoalEvent>();
   private readonly waiting=new Map<SentCommand,(event:EpisodeGoalEvent|null)=>void>();
   private readonly outcomeBySequence=new Map<number,EpisodeGoalEvent>();
   private readonly safety=new Map<EpisodeSlot,SafetyTransition>();
@@ -82,6 +83,7 @@ export class EpisodeRun {
   private earlyUnits:StreamFrame[]=[];
   private installingUnits=new Map<number,number>();
   private wallRefusals=0;
+  private get poseLane(){return this.orderedUnits&&this.log.started?.poseLaneVersion===1;}
   get orderedUnits(){return this.log.started?.engine==='native'&&!!this.log.started.unitWindow;}
   private pendingFieldAt=0;
   private drawnHands='';
@@ -93,6 +95,8 @@ export class EpisodeRun {
   private readonly onPose:(pose:AcceptedPose)=>void;
   private readonly onGoal:(event:EpisodeGoalEvent)=>void;
   private readonly onStroke?:(slot:EpisodeSlot,answer:EpisodeStrokeAnswer)=>void;
+  private readonly onRotaryInjury?:(event:RotaryInjury)=>void;
+  private readonly onOverload?:(event:OverloadEvent)=>void;
   private readonly onControl?:(event:EpisodeControlEvent)=>void;
   private readonly onEffects?:(effects:readonly EpisodeInputEffect[],receivedAt:number)=>void;
   /** The newest engine effect rows by mailbox sequence (a refusal's reason lives here). Bounded. */
@@ -104,14 +108,14 @@ export class EpisodeRun {
   discarded=false;
   private readonly sandbox:boolean;
   constructor(options:{api:EpisodeApi;base:SurgicalView;sandbox?:boolean;onView:(view:SurgicalView,pose:AcceptedPose|null,motionOnly:boolean)=>void;onPose:(pose:AcceptedPose)=>void;
-    onGoal:(event:EpisodeGoalEvent)=>void;/** Either hand posted a goal: the field may change from here. */ onHandGoal?:()=>void;onStroke?:(slot:EpisodeSlot,answer:EpisodeStrokeAnswer)=>void;onControl?:(event:EpisodeControlEvent)=>void;onEffects?:(effects:readonly EpisodeInputEffect[],receivedAt:number)=>void;id?:string;measure?:boolean}){
-    this.api=options.api;this.base=options.base;this.onView=options.onView;this.onPose=options.onPose;this.onGoal=options.onGoal;this.onStroke=options.onStroke;this.onControl=options.onControl;this.onEffects=options.onEffects;
+    onGoal:(event:EpisodeGoalEvent)=>void;/** Either hand posted a goal: the field may change from here. */ onHandGoal?:()=>void;onStroke?:(slot:EpisodeSlot,answer:EpisodeStrokeAnswer)=>void;onControl?:(event:EpisodeControlEvent)=>void;onRotaryInjury?:(event:RotaryInjury)=>void;onOverload?:(event:OverloadEvent)=>void;onEffects?:(effects:readonly EpisodeInputEffect[],receivedAt:number)=>void;id?:string;measure?:boolean}){
+    this.api=options.api;this.base=options.base;this.onView=options.onView;this.onPose=options.onPose;this.onGoal=options.onGoal;this.onStroke=options.onStroke;this.onControl=options.onControl;this.onRotaryInjury=options.onRotaryInjury;this.onOverload=options.onOverload;this.onEffects=options.onEffects;
     this.id=options.id??'surgical-'+crypto.randomUUID();
     this.sandbox=options.sandbox===true;
     this.measure=options.measure??true;
     this.sender=new EpisodeGoalSender((command,entry)=>{const posted=this.post(command,entry);if(posted&&command.command==='setGoal')options.onHandGoal?.();return posted;});
     this.meter=new EpisodeResponseMeter(this.sender,this.base.slots,this.id,this.base.removed.length);
-    this.log={episodeId:this.id,startedAt:performance.now(),sent:this.sender.sent,refused:0,poses:[],fields:[],goals:[],rates:[]};
+    this.log={episodeId:this.id,startedAt:performance.now(),sent:this.sender.sent,refused:0,poses:[],fields:[],goals:[],rates:[],get fieldDisplay(){return fieldDisplayHistory();}};
   }
   /** Run until stopped; resolves with the bridge's summary (null on a transport failure). */
   async run(caseHash:string,expectedStateId:string,expectedEpisodeId:string,realTime=true):Promise<EpisodeSummary|null>{
@@ -122,7 +126,10 @@ export class EpisodeRun {
     }));
     try{
       const summary=await this.api.surgicalEpisode({requestId:this.id,caseHash,expectedStateId,expectedEpisodeId,practiceHistory:'selected',realTime,stateStream:true,
-        ...(this.sandbox?{sandbox:true as const,...(!useReference('episode-page-wall')?{cavityWall:true as const}:{})}:{})});
+        ...(this.sandbox?{sandbox:true as const,
+          ...(realTime&&typeof window!=='undefined'&&window.resectionApi?.sandboxPoseLane&&!useReference('episode-ordered-unit')
+            ?{poseLaneVersion:1 as const}:{}),
+          ...(!useReference('episode-page-wall')?{cavityWall:true as const}:{})}:{})});
       this.log.summary=summary;
       if(summary?.status!=='failed'&&this.log.started)this.flush();
       return summary;
@@ -386,6 +393,8 @@ export class EpisodeRun {
         this.nativeFront=live.engine==='native'&&!!wall?.nativeCutFront;
         if(live.unitWindow!==undefined&&(!this.orderedUnits||![1,2,3].includes(Number(live.unitWindow))))
           throw Error('EPISODE_STREAM_BASE: invalid unit window');
+        if(live.poseLaneVersion!==undefined&&!this.poseLane)
+          throw Error('EPISODE_STREAM_BASE: invalid pose lane');
         // The native world's display constants (gravity) ride with the view, so the renderer can draw its families.
         if(live.engine==='native'&&live.nativeWorld&&typeof live.nativeWorld==='object')this.fieldsView.nativeWorldV1=live.nativeWorld;
         if(wall)this.wallSubSamples=wall.subSamplesPerAxis;
@@ -416,6 +425,16 @@ export class EpisodeRun {
           tickEndEpochMs:live.tickEndEpochMs,owedTicks:typeof live.owedTicks==='number'?live.owedTicks:null});
     }
     else if(kind==='rate'){if(this.measure)this.log.rates.push({...live,at:performance.now()});}
+    else if(kind==='rotaryInjury'){
+      if((live.slot==='left'||live.slot==='right')&&typeof live.instrument==='string'&&
+        (live.surface==='burr'||live.surface==='flute')&&typeof live.revision==='number'&&Number.isSafeInteger(live.revision)&&live.revision>0)
+        this.onRotaryInjury?.({slot:live.slot,instrument:live.instrument,surface:live.surface,revision:live.revision});
+    }
+    else if(kind==='overload'){
+      if((live.slot==='left'||live.slot==='right')&&typeof live.instrument==='string'&&typeof live.body==='string'&&
+        typeof live.count==='number'&&Number.isSafeInteger(live.count)&&live.count>0&&typeof live.revision==='number')
+        this.onOverload?.({slot:live.slot,instrument:live.instrument,body:live.body,count:live.count,revision:live.revision});
+    }
     else if(kind==='paused'||kind==='resumed'){
       const event:EpisodeControlEvent={kind,revision:Number(live.revision),inputSeq:sequence(live.inputSeq),
         simulatedS:typeof live.simSeconds==='number'?live.simSeconds:null,
@@ -459,12 +478,10 @@ export class EpisodeRun {
         outcomeClass:typeof live.outcomeClass==='string'?live.outcomeClass:null,inputSeq:sequence(live.inputSeq),setSeq:sequence(live.setSeq),at:performance.now(),
         ...(typeof live.reason==='string'?{reason:live.reason}:{})};
       if(event.setSeq!==null){
-        this.ended.add(event.setSeq);
         this.outcomeBySequence.set(event.setSeq,event);
         if(!this.measure&&this.outcomeBySequence.size>256){
           const oldest=this.outcomeBySequence.keys().next().value!;
           this.outcomeBySequence.delete(oldest);
-          this.ended.delete(oldest);
         }
         for(const entry of this.waiting.keys())this.resolveGoal(entry);
       }
@@ -473,7 +490,7 @@ export class EpisodeRun {
           reasonCode:typeof live.reasonCode==='string'?live.reasonCode:null});
         this.log.goals.push(event);
       }
-      this.lastGoal.set(event.slot,event);this.onGoal(event);
+      this.onGoal(event);
       const posted=this.sender.sent.find(entry=>entry.seq!==null&&entry.seq===event.setSeq);
       const sent=posted?.goal;
       if(posted&&sent?.kind==='letGo'&&event.status==='refused')this.sender.retire(posted);
@@ -488,13 +505,15 @@ export class EpisodeRun {
     if(this.finished&&frame.kind!=='field')return;
     if(this.discarded){if(frame.kind==='field')this.fieldConsumed(frame);return;}
     const at=receivedAt??performance.now();
+    // stdout and fd 3 can deliver started and the first frames in either order.
+    if(!this.log.started&&(frame.kind==='unit'||frame.kind==='pose'&&poseGeneration(frame))){
+      const limit=frame.kind==='unit'?3:64;
+      if(this.earlyUnits.filter(e=>e.kind===frame.kind).length>=limit)
+        throw Error('EPISODE_STREAM_BASE: too many early '+frame.kind+'s');
+      this.earlyUnits.push(frame);return;
+    }
     if(frame.kind==='unit'){
-      // stdout and fd 3 may deliver started and the first units in either order.
-      if(!this.log.started){
-        if(this.earlyUnits.length>=3)throw Error('EPISODE_STREAM_BASE: too many early units');
-        this.earlyUnits.push(frame);return;
-      }
-      if(!this.orderedUnits||this.installingUnits.size>=Number(this.log.started.unitWindow))
+      if(!this.orderedUnits||this.installingUnits.size>=Number(this.log.started?.unitWindow))
         throw Error('EPISODE_STREAM_BASE: unexpected unit');
       const {pose,field}=decodeEpisodeUnit(frame);
       if(this.measure)this.meter.publication('field',frame.seq,{publishedEpochMs:frame.publishedEpochMs,
@@ -502,14 +521,28 @@ export class EpisodeRun {
       this.flush({pose,field,at});
       return;
     }
+    if(frame.kind==='pose'&&this.orderedUnits){
+      if(this.poseLane){
+        const newest=this.poses.newest,generation=poseGeneration(frame);
+        if(!generation||generation<(newest?.poseGeneration??0)||frame.seq!==frame.quantum||
+          frame.seq<(newest?.quantum??0)||(receivedAt===undefined&&frame.seq!==(newest?.quantum??0)+1))
+          throw Error('EPISODE_STREAM_BASE: invalid native pose order');
+        // The ordinary UNIT retains the exact hands and cumulative field
+        // for recovery. Never count a second receipt of the same pose.
+        if(receivedAt!==undefined&&newest?.quantum===frame.seq)return;
+      }else if(receivedAt===undefined)throw Error('EPISODE_STREAM_BASE: separate pose in unit stream');
+    }
     if(this.measure&&frame.kind!=='end')
       this.meter.publication(frame.kind,frame.seq,{publishedEpochMs:frame.publishedEpochMs,
         mainReceivedEpochMs:frame.mainReceivedEpochMs,rendererAt:at});
     if(frame.kind==='pose'){
-      if(this.orderedUnits&&receivedAt===undefined)throw Error('EPISODE_STREAM_BASE: separate pose in unit stream');
       const previous=this.poses.newest;
       const pose=this.poses.take(frame,at);
       if(!pose)return;
+      if(this.poseLane&&(!pose.geometryRevision||pose.geometryRevision>pose.quantum||
+        pose.geometryRevision<(previous?.geometryRevision??0)||
+        previous&&pose.poseGeneration!==previous.poseGeneration&&pose.geometryRevision<=previous.quantum))
+        throw Error('EPISODE_STREAM_BASE: invalid pose geometry');
       if(this.measure){
         this.log.poses.push({revision:pose.quantum,inputSeq:pose.inputSeq,at,simulatedS:pose.simulatedS,behind:!!(pose.flags&4)});
         this.meter.pose(pose,at);

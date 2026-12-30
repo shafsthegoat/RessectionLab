@@ -226,3 +226,42 @@ test('a native state that only removed cells equals the whole derivation, also a
   assert.deepEqual([...layered],[[1,0],[2,5],[3,0],[4,0]]);
   assert.deepEqual([layered.size,layered.get(3),layered.get(9),layered.has(4)],[4,0,undefined,true]);
 });
+
+test('native cavity support matches the full grid search across bin edges, moves and backseeks',()=>{
+  const shape=[22,17,15],count=shape.reduce((x,y)=>x*y);
+  const s=source(count);s.shape=shape;s.compartments[0].mask.fill(1);
+  const original={...s},cell=(a,b,c)=>(a*shape[1]+b)*shape[2]+c;
+  const middle=cell(7,7,7),corner=cell(21,16,14);
+  const near=[cell(4,4,4),cell(10,10,10),cell(10,4,7),cell(18,13,11)];
+  const far=[cell(3,4,4),cell(11,10,10),cell(10,3,7),cell(18,12,11),0,1,2];
+  const removed=[...near,...far].sort((a,b)=>a-b);
+  const scene=view(s).scene,moved=[[middle,corner]];
+  const random=randomSource(93453),index=()=>Math.floor(random()*count);
+  const generated=Array.from({length:300},index);
+  const progress={cells:[17,19],fraction:[.25,.3]};
+  for(const [step,[cut,moves]] of [
+    [removed,moved],[removed.slice(1),moved],[removed,[[corner,middle]]],[removed,[]],
+    [generated,Array.from({length:7},()=>[index(),index()])],
+    [generated,Array.from({length:4096},()=>[index(),index()])],
+    [removed,Array(4097).fill([middle,corner])],[removed,moved],
+  ].entries()){
+    const request=view(s,{scene,removed:cut,moved:moves,cusaProgressV1:progress});
+    const actual=modeledVolume(s,{...request,nativeWorldV1:{},episodeDisplay:{}});
+    const expected=modeledVolume(original,request);
+    for(const [i,layer] of actual.compartments.entries()){
+      assert.deepEqual(layer.cavity,expected.compartments[i].cavity);
+      assert.deepEqual(layer.mask,expected.compartments[i].mask);
+    }
+    if(!step)assert.deepEqual(actual.compartments[0].cavity.cells,Uint32Array.from(far).sort());
+  }
+});
+
+test('a late native comparison keeps the original indices after replacement input buffers change',async()=>{
+  const {modeledAnatomy}=await import('../src/viewer/modeledAnatomy.ts');
+  const s=source(),scene=view(s).scene,frame={scene,nativeWorldV1:{},episodeDisplay:{}};
+  const removed=[12,9,9],moved=[[1,4],[8,11]];
+  modeledVolume(s,view(s,frame));
+  const next=modeledVolume(s,view(s,{...frame,removed,moved}));
+  removed[0]=3;moved[0][1]=6;
+  assert.deepEqual(modeledAnatomy(next).modifiedIndices,[1,4,8,9,11,12]);
+});

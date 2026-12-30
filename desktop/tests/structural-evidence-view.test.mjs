@@ -97,26 +97,28 @@ test("pending envelope remains an estimate with no cortical permission or approv
   assert.doesNotMatch(html, /<button/);
 });
 
-test("pending replay announces the checked applied step, never labels an old overlay as the requested step", () => {
+test("the timeline, label and accessible value identify the same recorded frame", () => {
   const html = renderToStaticMarkup(
     React.createElement(ReplayStepControl, {
-      requestedStep: 0,
-      appliedStep: 1,
+      id: "episode-replay-step",
+      step: 1,
       stepCount: 2,
       disabled: false,
       onRequest: () => {},
     }),
   );
+  assert.match(html, /for="episode-replay-step"/);
   assert.match(html, /Showing modeled step <span>1 \/ 2<\/span>/);
-  assert.match(html, /Requested step 0; showing checked step 1 of 2/);
-  assert.match(html, /Quantities and overlay still show step 1/);
-  assert.match(html, /role="status"/);
+  assert.match(html, /id="episode-replay-step"/);
+  assert.match(html, /value="1"/);
+  assert.match(html, /Showing checked step 1 of 2/);
+  assert.doesNotMatch(html, /disabled=""/);
 });
 test("zero-action replay is a labeled disabled timeline", () => {
   const html = renderToStaticMarkup(
     React.createElement(ReplayStepControl, {
-      requestedStep: 0,
-      appliedStep: 0,
+      id: "episode-replay-step",
+      step: 0,
       stepCount: 0,
       disabled: false,
       onRequest: () => {},

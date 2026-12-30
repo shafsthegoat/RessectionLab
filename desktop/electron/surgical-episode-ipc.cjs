@@ -1,4 +1,5 @@
 'use strict';
+const {surgicalTransportLimitMs}=require('./surgical-timeout.cjs');
 
 const NO_PAYLOAD=new Set(['pauseEpisode','resumeEpisode']);
 
@@ -24,7 +25,7 @@ class SurgicalEpisodeIpc {
     this.current=run;
     run.done=(async()=>{
       try{
-        const result=await this.request('surgicalEpisode',args,3600000);
+        const result=await this.request('surgicalEpisode',args,surgicalTransportLimitMs('surgicalEpisode',args));
         if(result?.commits?.length&&!run.dirty)this.markDirty(run);
         if(run.end)await run.tail;
         if(run.deliveryError)throw run.deliveryError;

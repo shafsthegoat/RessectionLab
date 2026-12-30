@@ -86,8 +86,36 @@ bool between_ticks(GoalKind k) { return k == GoalKind::Exchange || k == GoalKind
 bool pose_target(GoalKind k) { return k == GoalKind::Move || k == GoalKind::Steer; }
 bool stroke_kind(GoalKind k) { return k == GoalKind::Hold || k == GoalKind::Grasp; }
 
+// A stationary aperture edit is still an ordinary move, without a powered stroke.
+// Earlier recordings with tray settings on their pose targets keep their no-op.
+static bool jaw_motion(const NumericMap& parameters, double revision) {
+    bool edit = false, opening = false;
+    for (const auto& [key, value] : parameters) {
+        if (key == "jawMotionRevision" && value == revision) edit = true;
+        if (key == "jawOpeningMm") opening = true;
+    }
+    return edit && opening;
+}
+
+bool GoalSpec::finger_target() const {
+    return (kind == GoalKind::Move || kind == GoalKind::Steer || kind == GoalKind::Grasp || kind == GoalKind::Apply)
+        && jaw_motion(parameters, 2.);
+}
+
 bool GoalSpec::steering() const {
     return kind == GoalKind::Move || kind == GoalKind::Steer || kind == GoalKind::Withdraw || stroke();
+}
+
+std::optional<int> GoalSpec::sample_axes() const {
+    if (kind != GoalKind::Move && kind != GoalKind::Apply) return std::nullopt;
+    bool sampled = false;
+    int axes = 3;
+    for (const auto& [key, value] : parameters) {
+        if (key == "poseSampleRevision") sampled = value == 2.;
+        if (key == "poseSampleAxes") axes = value == 3. ? 3 : value == 2. ? 2 : value == 1. ? 1 : 0;
+    }
+    if (!sampled) return std::nullopt;
+    return axes;
 }
 
 // --- validation (surgical_episode_loop.validate_goal) ------------------------------------------------------------
@@ -257,13 +285,47 @@ bool Goal::yields() const {
     return sampled && (pose_target(k) || one_tick(k) || (k == GoalKind::Apply && !spec.hasSeconds));
 }
 
-std::optional<Control> Goal::control(const Hand& hand, double rate) {
+std::optional<Control> Goal::control(const Hand& hand, double rate, const ToolShape& shape) {
     noEffectReason.clear();
     const double tick = 1. / rate;
     const auto kind = spec.kind;
     Control control;
     control.operation = kind_name(kind);
     control.parameters = spec.parameters;
+    // A tracked sample requests a single native increment. The target may
+    // lead the hand by several increments. Silence grants no further ones.
+    // Keep the sample identity in the recorded goal, off the instrument.
+    const auto sample = spec.sample_axes();
+    if (sample) {
+        if (ticks) {
+            finish(GoalStatus::Done, "SAMPLE_COMPLETE");
+            return std::nullopt;
+        }
+        auto& p = control.parameters;
+        p.erase(std::remove_if(p.begin(), p.end(), [](const auto& x) {
+            return x.first == "poseSampleRevision" || x.first == "poseSampleAxes" || x.first == "poseSampleSeq";
+        }), p.end());
+    }
+    // ASSUMED: 20 mm/s centre-to-centre (as for ordinary grip closure),
+    // i.e. 10 mm/s per symmetric tip even at a stationary pose.
+    // The target lives in the recorded goal. Only this tick's request
+    // goes to the hand, from the last aperture admitted by contact.
+    bool fingers = false;
+    if (spec.finger_target()) {
+        const double start = hand.aperture(shape);
+        double step = 20. * tick;
+        for (const auto& [key, value] : spec.parameters)
+            if (key == "jawSpeedMmPerSecond" && value > 0.) step = std::min(step, value * tick);
+        for (const auto& part : shape.parts) {
+            const double scale = std::max(norm(part.a1), norm(part.b1));
+            if (scale > 0.) step = std::min(step, tick * STEER_MAX_SPEED_MM_PER_S / scale);
+        }
+        for (auto& [key, value] : control.parameters) if (key == "jawOpeningMm") {
+            const double target = std::clamp(value, shape.minAperture, shape.maxAperture);
+            fingers = !ticks || std::abs(target - start) > 1e-9;
+            value = std::clamp(target, start - step, start + step);
+        }
+    }
     if ((one_tick(kind) && !spec.hasPose) || kind == GoalKind::Place) {
         if (ticks) {
             finish(GoalStatus::Done);
@@ -304,7 +366,7 @@ std::optional<Control> Goal::control(const Hand& hand, double rate) {
     if (kind == GoalKind::Steer) {
         // A press (contact.cpp PRESS) holds the tool on the tissue with no velocity of its own.
         const bool pressing = [&] { for (const auto& [key, x] : spec.parameters) if (key == "pressN" && x > 0.) return true; return false; }();
-        if (!any_nonzero(spec.velocity) && !spec.apply && !pressing) {
+        if (!any_nonzero(spec.velocity) && !spec.apply && !pressing && !fingers) {
             noEffectReason = "ZERO_STEERING_VELOCITY";
             return std::nullopt;
         }
@@ -316,6 +378,8 @@ std::optional<Control> Goal::control(const Hand& hand, double rate) {
     // move, or a hold or grasp stroke
     SteerIntent intent;
     intent.target = spec.pose;
+    if (sample && !(*sample & 1)) intent.target.position = hand.position;
+    if (sample && !(*sample & 2)) intent.target.quaternion = hand.quaternion;
     intent.speed = spec.speed;
     intent.angular = spec.angular;
     intent.hasPivot = spec.hasPivot;
@@ -337,6 +401,11 @@ std::optional<Control> Goal::control(const Hand& hand, double rate) {
         return control;
     }
     if (!steered.moved) {
+        if (fingers || (sample && spec.apply)) {
+            if (spec.apply) control.operation = "apply";
+            return control;
+        }
+        if (!ticks && !spec.apply && jaw_motion(spec.parameters, 1.)) return control;
         noEffectReason = "TARGET_ALREADY_REACHED";
         finish(GoalStatus::Done);
         return std::nullopt;
@@ -570,7 +639,7 @@ void Hands::tick(double rate, World& world, HandsOutput& out) {
         Goal* goal = promote(slot, world, out);
         while (goal) {
             goal->sampled += 1;
-            auto control = goal->control(h, rate);
+            auto control = goal->control(h, rate, world.tool_shape(slot));
             if (!control) {
                 Outcome o;
                 o.slot = slot_name(slot);
@@ -607,16 +676,31 @@ void Hands::tick(double rate, World& world, HandsOutput& out) {
         auto& h = hand[slot];
         auto& control = *controls[slot];
         const auto& shape = tool_shape(slot, scene);
+        const auto* grasp = world.find<Grasp>();
         // Grasp resolves the outcome at the tool's actual pose, after contact.
         if (scene.material() && shape.maxAperture > 0. &&
             (control.operation == "grasp" || control.operation == "release") &&
             std::none_of(control.parameters.begin(), control.parameters.end(),
-                         [](const auto& p){ return p.first == "jawOpeningMm"; }))
-            control.parameters.emplace_back("jawOpeningMm", control.operation == "grasp" ?
-                                             shape.minAperture : shape.defaultAperture);
+                         [](const auto& p){ return p.first == "jawOpeningMm"; })) {
+            double opening = control.operation == "grasp" ? shape.minAperture : shape.defaultAperture;
+            // Unclamping a wide rigid piece must not close the cups through its faces
+            // before the next rigid sweep. An explicit opening remains an operator command.
+            if (control.operation == "release" && grasp && grasp->hand(slot).body) {
+                const auto& params = scene.instrument(h.instrument)->numbers;
+                if (std::any_of(params.begin(), params.end(), [](const auto& p) {
+                        return p.first == "cupReleaseRevision" && p.second == 2.;
+                    })) opening = std::max(opening, h.aperture(shape));
+            }
+            control.parameters.emplace_back("jawOpeningMm", opening);
+        }
         Outcome o;
-        const auto* grasp = world.find<Grasp>();
-        if (grasp && h.instrument.empty() && world.find<Rigid>()->version() >= 5) {
+        if (control.operation == "move" && shape.maxAperture <= 0. &&
+            (jaw_motion(control.parameters, 1.) || jaw_motion(control.parameters, 2.))) {
+            o.slot = slot_name(slot);
+            o.operation = control.operation;
+            o.status = "refused";
+            o.reasonCode = "TOOL_HAS_NO_JAWS";
+        } else if (grasp && h.instrument.empty() && world.find<Rigid>()->version() >= 5) {
             o.slot = slot_name(slot);
             o.operation = control.operation;
             o.status = "refused";

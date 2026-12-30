@@ -26,7 +26,9 @@ export const UNDER_PIA_INSET_MM: Partial<Record<string, number>> = {white: 0.6, 
 /** Display-only outward offset of the assumed dura sheet (mm): clears the cortical vessels lying on the pia. */
 export const DURA_DISPLAY_LIFT_MM = 0.2;
 
-export type Piece = {mesh: THREE.Mesh; layer: string; kind: string; cells: Int32Array; group: 'brain' | 'vessel' | 'head'};
+export type Piece = {mesh: THREE.Mesh; layer: string; kind: string; cells: Int32Array; group: 'brain' | 'vessel' | 'head';
+  /** Of a freed piece of brain: the layers of all it holds. It is shown while one of them is. */
+  layers?: string[]};
 /** Gate level of the removed-tissue field (σ 0.6 cell): about a cell beyond the removed boundary. */
 export const VACANCY_GATE_LEVEL = 0.12;
 /** Taubin rounds of the cavity wall: enough to round a cut's corners to the half-cell bound. */
@@ -338,8 +340,10 @@ export function runs(flags: Uint8Array) {
 }
 
 /** The assumed dura sheet is the inner table where the engine's dura lies within 3 mm,
- * so it has small gaps that read as holes once the bone is off: close loops under 40 mm. */
+ * so it has small gaps that read as holes once the bone is off: close loops under 40 mm.
+ * A sheet held to the engine's dura cells keeps its holes (a sinus, the tumour): drawing them closed would show a membrane no tool meets. */
 export function closeDuraGaps(surface: SourceSurface): SourceSurface {
+  if (surface.heldByCells) return surface;
   const filled = fillSmallHoles(surface.positions, surface.normals, surface.triangles, 40);
   if (!filled.loops.length) return surface;
   const extend = <T extends Int32Array | Uint8Array | Float32Array>(values: T | undefined, pick: (loop: number[]) => number): T | undefined => {

@@ -17,7 +17,6 @@ from resectionlab.geometry import (
     check_pose,
     check_route,
     interpolate_pose,
-    point_segment_distances,
     segment_segment_distance,
 )
 

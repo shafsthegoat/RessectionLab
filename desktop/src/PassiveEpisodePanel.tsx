@@ -18,7 +18,7 @@ export function PassiveEpisodePanel({view,step,busy,visible,onExecute,onStep,onS
         <span>5 actions · 6 recorded states · two tools</span></div>
       <div className="episode-replay-buttons"><button className="outline-button" onClick={onShow} disabled={busy||visible}>Show this episode</button>
         <button className="text-button" onClick={onSource} disabled={!visible}>Source view</button></div>
-      <ReplayStepControl id="passive-replay-step" requestedStep={step} appliedStep={step} stepCount={5} disabled={busy} onRequest={onStep}/>
+      <ReplayStepControl id="passive-replay-step" step={step} stepCount={5} disabled={busy} onRequest={onStep}/>
       <div className="episode-replay-buttons"><button className="outline-button" disabled={busy||step===0} onClick={()=>onStep(step-1)}>Previous state</button>
         <button className="outline-button" disabled={busy||step===5} onClick={()=>onStep(step+1)}>Next state</button></div>
       <p className="episode-pose"><strong>{frame.phase.replaceAll('_',' ')} · t={frame.elapsedGeneratedSeconds.toFixed(1)} generated seconds</strong>

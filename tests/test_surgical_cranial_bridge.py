@@ -5,7 +5,7 @@ from types import ModuleType, SimpleNamespace
 
 import pytest
 
-from resectionlab.core import SourceRef, freeze_json, thaw_json
+from resectionlab.core import SourceRef, thaw_json
 from resectionlab.desktop_bridge import BridgeSession, _Request
 from resectionlab.surgical_cranial_planning_roots import (
     bind_branch_root, create_registry, scene_for_branch, source_binding)

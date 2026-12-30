@@ -12,9 +12,6 @@ from resectionlab.surgical_episode_loop import CHECKPOINT_PERIOD_S, EpisodeLoop,
 
 from test_surgical_stepping_revision_3 import CUT, coupon, pose, prepared
 
-DOWN = [1., 0., 0., 0.]
-
-
 def cutter_ready(engine):
     for action in ({'slot': 'right', 'operation': 'exchange', 'instrument': 'cusa', 'duration': .1},
                    {'slot': 'right', 'operation': 'place', 'duration': .1, 'pose': pose([-8., 60., 86.4])}):
@@ -515,7 +512,6 @@ def test_tick_rows_keep_a_window_and_exact_aggregates_without_changing_any_id(mo
     assert report['tickMs'] == {'p50': float(np.percentile(ms, 50)), 'p95': float(np.percentile(ms, 95)), 'max': max(ms)}
     assert rows.behind_max == max(row['behindTicks'] for row in shadow)
     assert report['behindTicks'] == shadow[-1]['behindTicks']
-
 
 
 @pytest.mark.parametrize('reference', [False, True])

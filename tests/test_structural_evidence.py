@@ -26,9 +26,9 @@ def source_case():
 
 
 def proposal(case, mask=None):
-    return StructuralEvidence("model-envelope", case.brain_mask if mask is None else mask,
-        array_digest(case.mri), structural_frame_hash(case), "a" * 64, "b" * 64,
-        "c" * 64, "test model native-grid envelope", metadata={"anatomy_accuracy": "unknown"})
+    return StructuralEvidence("fixture-envelope", case.brain_mask if mask is None else mask,
+        array_digest(case.mri), structural_frame_hash(case), "a" * 64, None,
+        "c" * 64, "analytic test envelope on the native grid", metadata={"anatomy_accuracy": "unknown"})
 
 
 def review(evidence, **changes):

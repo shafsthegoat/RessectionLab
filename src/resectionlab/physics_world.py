@@ -121,6 +121,7 @@ def tool_shape_input(index, assembly=2, default_aperture=2.):
 
 # The declared wedge of a sharp-edged instrument (cutting.hpp, law 1): edge radius and included angle. Measured blades
 # are 1-12 um at the edge and about 25 deg (manifest amendment ``cuttingModeEvidenceDec14``, bladeGeometry).
+ASSUMED_BLADE = 'assumed-research'
 BLADE_WEDGE = {
     'edgeRadiusMm': (.01, 'assumed-research: 10 um, the B2 fixture edge radius; measured blades 1 um (Swann-Morton No. 16, '
                                     'McCarthy 2010) to 12 um (No. 11 tip, thesis abstract); No. 10 and 15 NOT MEASURED'),
@@ -128,6 +129,39 @@ BLADE_WEDGE = {
                                   '2010), the measured blade nearest the scalpel profile'),
 }
 SHARP_FORMS = ('blade-heel', 'blade-point', 'scissor-edge')
+BLADE_FORMS = ('blade-heel', 'blade-point')
+# Blade revision 2 (opt-in, ``RESECTIONLAB_NATIVE_BLADE=2``): the scalpel's blade as thin as a blade. The profile's bevels are
+# .42 and .48 mm in radius, a slab almost 1 mm thick, and what an edge severs is as wide as the edge's own body.
+BLADE_2 = {
+    'radiusMm': (.19, ASSUMED_BLADE + ': half of .38 mm, the usual thickness of a surgical blade blank; the maker\'s drawing of a '
+                      'No. 10 or No. 22 blade NOT READ'),
+    'couplingStiffnessNPerMm': (4., ASSUMED_BLADE + ': a firm grip on a knife; the general instrument has 2 N/mm. NOT MEASURED'),
+    'couplingForceCapN': (20., ASSUMED_BLADE + ' (range 10-40 N): the most a hand puts on a scalpel before it gives way; the '
+                               'general instrument has 10 N. No measured force of a scalp incision was found (2026-12-27)'),
+}
+# How firmly the hand holds a blade of revision 2 or 3 (opt-in, ``RESECTIONLAB_NATIVE_BLADE_HOLD=2``). With 4 N/mm the hand leads the blade by 2 to
+# 3 mm before scalp gives way, and the stretched grip draws the blade on, cutting, for a second after the hand has stopped. This is no claim that a
+# scalpel is held 28 times more firmly than a dissector: 2 N/mm for every other tool (P2a, 2026-12-14) and 4 for the blade (2026-12-27) were both
+# assumed, and at 2 N/mm a tool trails its hand by half a millimetre per newton. The number is the hand's in general, tried on the blade alone so far.
+FIRM_BLADE_HOLD = {
+    'couplingStiffnessNPerMm': (56., ASSUMED_BLADE + ': the 8 to 15 N of the recorded scalp strokes over less than .35 mm. Stiffer than a '
+                                'relaxed grip: it stands for a surgeon who watches the tool and corrects the hand. NOT MEASURED'),
+}
+def blade_stroke():
+    """The law a drawn scalpel follows (opt-in, ``RESECTIONLAB_NATIVE_BLADE_STROKE`` 2 through 5, physics/hands.hpp STROKE); 0 where none is
+    declared: the page then steers the scalpel like any other tool. Under 2 a blade turns to the line asked for as it travels. Under 3 a blade more than 20 degrees across the line asked for is first rolled to it at 240 degrees a second. Both numbers are ASSUMED, not measured on a
+    surgeon's fingers. Under 4 it is also drawn at the depth the hand gives it; 2 and 3 lean on it with 4 N or more, so it goes down until bone
+    stops it. Law 5 lets the hand yield on a rise and ends blocked, released strokes across the flat.
+    The scene keeps it with the blade (``strokeRevision``), the episode's start tells the page, and the page writes it into each goal, so a
+    recording keeps the law it was made with."""
+    value = os.environ.get('RESECTIONLAB_NATIVE_BLADE_STROKE')
+    if value is None:
+        return 0
+    if value not in ('2', '3', '4', '5'):
+        raise ValueError('RESECTIONLAB_NATIVE_BLADE_STROKE must be 2, 3, 4 or 5')
+    return int(value)
+
+
 # F6c: the closing force of a scissor's jaws (cutting.hpp, closing jaws: a step is taken while its cost is at most the
 # grip times the edges' travel). Declared on every instrument with scissor edges; without it the law takes 1 N.
 SHARP_CAPACITY = {
@@ -161,22 +195,82 @@ for _form in ROTARY_DRIVES:
     })
 
 
+def _hand_hold(entry):
+    """Declare hand tracking at scene creation, after any tool-specific coupling."""
+    roll = os.environ.get('RESECTIONLAB_NATIVE_HAND_ROLL', '1')
+    if roll not in ('1', '2'):
+        raise ValueError('RESECTIONLAB_NATIVE_HAND_ROLL must be 1 or 2')
+    if roll == '2':
+        entry['handRollRevision'] = 2
+    revision = os.environ.get('RESECTIONLAB_NATIVE_HAND_HOLD', '1')
+    if revision not in ('1', '2'):
+        raise ValueError('RESECTIONLAB_NATIVE_HAND_HOLD must be 1 or 2')
+    if revision == '2':
+        # ASSUMED. The same tracking spring follows the hand on every tool. At
+        # 56 N/mm the 8–15 N in the scalp fixture cost .14–.27 mm of travel.
+        # Preserve each tool's axial limit and the old rigid interface law.
+        entry.setdefault('couplingForceCapN', 10.)
+        entry.update(handHoldRevision=2, interfaceStiffnessNPerMm=entry.get('couplingStiffnessNPerMm', 2.),
+                     couplingStiffnessNPerMm=56.)
+    return entry
+
+
+def revision_of(name):
+    """Read the opt-in law (default 1) for ``RESECTIONLAB_NATIVE_<name>``."""
+    value = os.environ.get('RESECTIONLAB_NATIVE_' + name, '1')
+    if name == 'BLADE':
+        if value not in ('1', '2', '3'):
+            raise ValueError('RESECTIONLAB_NATIVE_BLADE must be 1, 2 or 3')
+    elif name in ('SCALP_LAW', 'SCRAPE'):
+        if value not in ('1', '2', '3'):
+            raise ValueError(f'RESECTIONLAB_NATIVE_{name} must be 1, 2 or 3')
+    elif value not in ('1', '2'):
+        raise ValueError(f'RESECTIONLAB_NATIVE_{name} must be 1 or 2')
+    return int(value)
+
+
 def _instrument_input(engine, name, tool):
     entry = {'id': str(name), **tool}
+    if revision_of('BRING_PATH') == 2:
+        entry['bringPathRevision'] = 2      # over soft tissue instead of through it (physics_clearance.way_over)
     if getattr(engine, '_operative', False):
         from . import surgical_cusa_flat_tip as flat
 
         # This resolves the operative revision, navigation alias and removal-field override in one place.
         params = engine.parameters({'instrument': name, 'parameters': {}})
         entry.update(CLOSURE_DEVICES.get(tool['effect'], {}))
+        entry.update({key: value for key, (value, _) in STAY_DEVICES.get(name, {}).items()})
+        if name in STAY_DEVICES and _stay_declared() >= 2:
+            entry['stayBiteRevision'] = 2.
+        if name in STAY_DEVICES and _stay_declared() >= 3:
+            entry['stayTransferRevision'] = 2.
         if tool['effect'] in ('dissect', 'elevate'):
             entry['bluntSeparation'] = 1.
+            plane = os.environ.get('RESECTIONLAB_NATIVE_EPIDURAL_PLANE', '1')
+            if plane not in ('1', '2'):
+                raise ValueError('RESECTIONLAB_NATIVE_EPIDURAL_PLANE must be 1 or 2')
+            if plane == '2':
+                if os.environ.get('RESECTIONLAB_NATIVE_PEEL') not in ('2', '3'):
+                    raise ValueError('RESECTIONLAB_NATIVE_EPIDURAL_PLANE=2 needs PEEL=2 or 3')
+                entry.update(bondReleaseRevision=2, bondReleaseClass=1 + INTERFACE_CLASSES.index('dura'))
         if tool['effect'] in ('probe', 'navigate'):
             entry['readoutRadiusMm'] = params['radiusMm']
             entry['mappingReadout'] = float(tool['effect'] == 'probe')
             # Sensing electrodes are not powered coagulators.
             entry['electrodePowerW'] = 0.
         index = params['operativeToolProfileV1']
+        if name == 'navigation_pointer' and os.environ.get('RESECTIONLAB_NATIVE_POINTER') == '2':
+            # The native scene freezes both the revision and the actual
+            # assembly. Loading a recorded scene never consults the switch.
+            from .surgical_tool_profiles import PROFILE_INDEX, NAVIGATION_BALL_RADIUS_MM
+            index = PROFILE_INDEX[name]
+            entry.update(pointerGeometryRevision=2, radiusMm=NAVIGATION_BALL_RADIUS_MM,
+                         readoutRadiusMm=NAVIGATION_BALL_RADIUS_MM)
+        if os.environ.get('RESECTIONLAB_NATIVE_FOOTPLATE') == '2':
+            from .surgical_tool_profiles import PROFILE_INDEX
+            if index == PROFILE_INDEX['craniotome_router']:
+                index = PROFILE_INDEX['craniotome_dura_guard']
+                entry['footplateRevision'] = 2
         shape = tool_shape_input(index, params.get('operativeToolAssemblyRevision', 1), params['jawOpeningMm'])
         if index == flat.profile_index():
             shape['flatTube'] = dict(start=(0., 0., -flat.exact_length(engine)), end=(0., 0., 0.),
@@ -184,9 +278,11 @@ def _instrument_input(engine, name, tool):
                                      openBore=flat.open_bore(engine))
         entry['toolShape'] = shape
         cups = os.environ.get('RESECTIONLAB_NATIVE_CUP_SEAT')
-        if (cups in ('2', '3') and
-                sum(p['form'] == 'gripping-cup' for p in shape['parts']) == 2):
-            entry['cupSeatRevision'] = int(cups)
+        if sum(p['form'] == 'gripping-cup' for p in shape['parts']) == 2:
+            if cups in ('2', '3'):
+                entry['cupSeatRevision'] = int(cups)
+            if os.environ.get('RESECTIONLAB_NATIVE_CUP_RELEASE') == '2':
+                entry['cupReleaseRevision'] = 2
         # ASSUMED existing grasp defaults for the whole patch. No measured
         # jaw stiffness or clinical force limit is implied by this choice.
         if os.environ.get('RESECTIONLAB_NATIVE_APERTURE') == '2' and shape['maxAperture'] > 0:
@@ -204,10 +300,68 @@ def _instrument_input(engine, name, tool):
                     entry['rotaryRevision'] = 3
                 if os.environ.get('RESECTIONLAB_NATIVE_ROTARY_UNLOAD') == '2':
                     entry['rotaryUnloadRevision'] = 2
+                if os.environ.get('RESECTIONLAB_NATIVE_ROTARY_CONTACT') == '2':
+                    entry.update(rotaryRevision=3, rotaryUnloadRevision=2, rotaryContactRevision=2)
         if 'flatTube' in shape:
             entry.update(ultrasonic_numbers(engine))
+        if revision_of('BONE_SURFACE') == 2:
+            entry['boneSurfaceRevision'] = 2
+        if os.environ.get('RESECTIONLAB_NATIVE_BURR_FACE') == '2':
+            burr = next((p for p in shape['parts'] if p['form'] == 'fluted-burr'), None)
+            if burr:
+                # The same diameter and axial extent as the ball. Use the existing
+                # closed cylinder for the working envelope, with no lumen or clutch.
+                r = burr['radius']
+                burr.update(a0=(0., 0., -r), b0=(0., 0., r))
+                shape['flatTube'] = dict(start=burr['a0'], end=burr['b0'], outerRadius=r,
+                                         innerRadius=.1, openBore=False)
+                entry.update(rotaryRevision=3, rotaryUnloadRevision=2, rotaryContactRevision=2, burrFaceRevision=2)
+        shoe = os.environ.get('RESECTIONLAB_NATIVE_SHOE_LEAD', '1')
+        if shoe not in ('1', '2'):
+            raise ValueError('RESECTIONLAB_NATIVE_SHOE_LEAD must be 1 or 2')
+        if shoe == '2' and os.environ.get('RESECTIONLAB_NATIVE_ROUTER_SHOE') != '2':
+            raise ValueError('RESECTIONLAB_NATIVE_SHOE_LEAD=2 needs ROUTER_SHOE=2')
+        if os.environ.get('RESECTIONLAB_NATIVE_ROUTER_SHOE') == '2':
+            flute = next((p for p in shape['parts'] if p['form'] == 'side-cutter'), None)
+            if flute:
+                # Assumed dimensions in mm. The closed cylinder replaces only the working
+                # capsule for contact. The blunt shoe is tangent to its distal face and
+                # its original nose is flush with the leading edge. The post trails along +X.
+                entry.update(rotaryRevision=3, rotaryUnloadRevision=2, routerShoeRevision=2)
+                shape['flatTube'] = dict(start=flute['a0'], end=flute['b0'], outerRadius=flute['radius'],
+                                         innerRadius=.1, openBore=False)
+                # The footplate profile defines its own post and six guard segments.
+                # The closed flute still applies, but the single shoe cannot replace them.
+                footplate = entry.get('footplateRevision') == 2
+                if footplate and shoe == '2':
+                    raise ValueError('RESECTIONLAB_NATIVE_SHOE_LEAD=2 requires the single router shoe')
+                r, x, lead = .27, 1.15, 0.
+                if shoe == '2':
+                    # Rotatable duraguard US4071030A describes forward projection.
+                    # No scale. Dimension assumed as one sample of the 1 mm fixture.
+                    lead = .25
+                    entry.update(shoeLeadRevision=2, assumedShoeLeadMm=lead, assumedShoeThicknessMm=2. * r)
+                if not footplate:
+                    for part in shape['parts']:
+                        if part['form'] == 'guard-post':
+                            part.update(a0=(x, 0., flute['a0'][2]), b0=(x, 0., r), radius=r)
+                        elif part['form'] == 'guard-foot':
+                            part.update(a0=(x, 0., r), b0=(r - flute['radius'] - lead, 0., r), radius=r)
+        if entry.get('rotaryRevision') == 3 and os.environ.get('RESECTIONLAB_NATIVE_ROTARY_PUNCTURE') == '2':
+            entry['rotaryPunctureRevision'] = 2
         if any(part['form'] in SHARP_FORMS for part in shape['parts']):
             entry.update({key: value for key, (value, _) in BLADE_WEDGE.items()})
+            blade = revision_of('BLADE')
+            if blade >= 2 and any(part['form'] in BLADE_FORMS for part in shape['parts']):
+                entry['bladeRevision'] = blade
+                for part in shape['parts']:
+                    if part['form'] in BLADE_FORMS:
+                        part['radius'] = BLADE_2['radiusMm'][0]
+                entry.update({key: value for key, (value, _) in BLADE_2.items() if key != 'radiusMm'})
+            if revision_of('EDGE_BALANCE') == 2:
+                entry['edgeBalanceRevision'] = 2
+            if blade_stroke() and any(part['form'] in BLADE_FORMS for part in shape['parts']):
+                entry['strokeRevision'] = blade_stroke()
         if any(part['form'] == 'scissor-edge' for part in shape['parts']):
             entry.update({key: value for key, (value, _) in SHARP_CAPACITY.items()})
             closing = os.environ.get('RESECTIONLAB_NATIVE_CLOSING_EDGE', '1')
@@ -215,7 +369,26 @@ def _instrument_input(engine, name, tool):
                 raise ValueError('RESECTIONLAB_NATIVE_CLOSING_EDGE must be 1, 2 or 3')
             if closing != '1':
                 entry['closingEdgeRevision'] = int(closing)
+        # Keep the interface spring set by the tool before either hand override.
+        _hand_hold(entry)
+        if 'bladeRevision' in entry and revision_of('BLADE_HOLD') == 2:
+            entry.update({key: value for key, (value, _) in FIRM_BLADE_HOLD.items()})
+        return entry
     return entry
+
+
+def bone_punch_input():
+    # Assumed capacity. The catalogue opening is the unloaded travel,
+    # not a strength rating or a measured maximum bone thickness.
+    from .surgical_tools import BONE_PUNCH
+    from .surgical_tool_profiles import bone_punch_assembly
+    entry = dict(BONE_PUNCH, toolShape=bone_punch_assembly(), biteRevision=1,
+                 biteThicknessMm=1.5, biteForceN=80., biteShearRatio=.4)
+    if os.environ.get('RESECTIONLAB_NATIVE_SHOE_LEAD') == '2':
+        entry.update(punchDimensionsRevision=2, fk948bCatalogueWidthMm=1., fk948bCatalogueOpeningMm=8.,
+                     assumedFootThicknessMm=1., assumedFootReachMm=1.35, assumedPostRadiusMm=.35,
+                     assumedRamAxisOffsetMm=.85, otherDimensionsAssumed=1)
+    return _hand_hold(entry)
 
 
 def scene_from_engine(engine, *, material=True, cache=None, soft=True):
@@ -237,7 +410,13 @@ def scene_inputs(engine, *, material=True, cache=None, soft=True):
                 **{key: value for key, value in region.items() if key not in ('id', 'material')},
                 **cutting.get(int(region['id']), {}), **density.get(int(region['id']), {})}
                for region in scene.regions]
-    instruments = [_instrument_input(engine, name, tool) for name, tool in engine.tools.items()]
+    table = instrument_table(engine)
+    if table is not engine.tools:
+        engine = copy.copy(engine)   # the caller's engine keeps its own tray
+        engine.tools = table
+    instruments = [_instrument_input(engine, name, tool) for name, tool in table.items()]
+    if getattr(engine, '_operative', False) and os.environ.get('RESECTIONLAB_NATIVE_BONE_PUNCH') == '1':
+        instruments.append(bone_punch_input())
     grid = material_input(engine, cache=cache) if material else None
     tissue = soft_input(engine) if soft and grid is not None else None
     from .surgical_position import describe_position
@@ -261,6 +440,54 @@ CLOSURE_DEVICES = {
     'apply_clip': dict(clipForceN=.2, clipRadiusMm=1.),
     'place_dressing': dict(padRadiusMm=.95, padThicknessMm=.4, padMassKg=1.e-6),
 }
+# The lines that hold a flap open (physics/stay.hpp), opt-in: ``RESECTIONLAB_NATIVE_STAY=1`` adds their instruments to the scene.
+# 2 also lets a bite fill itself with the tissue nearest the tip (``stayBiteRevision``), so what it holds does not hang on the roughness of the scan.
+# 3 also gives a hand that takes an instrument off its arm the pull it had there (``stayTransferRevision``).
+# 4 also records the initial rest length law on new bites (physics_episode.py).
+# (value, provenance); forces in N, lengths in mm.
+STAY_ENV = 'RESECTIONLAB_NATIVE_STAY'
+STAY_DEVICES = {
+    'scalp_hook': {
+        'stayStiffnessN': (63.8, 'unverified-secondary: pull of a scalp retraction hook on 200 mm of elastic tubing, 63.8 N per '
+                                 'unit strain (Quintana et al. 2025, J Neurol Surg B 86 S01, doi:10.1055/s-0045-1803346, as '
+                                 'quoted by a search summary; the unit of strain is our reading)'),
+        'stayPullN': (12., ASSUMED + ': inside the 6 to 13 N that the same line gives at 10 to 20 % stretch'),
+        'stayStrengthN': (40., ASSUMED + ': elastic tubing does not break in use'),
+        'stayBiteRadiusMm': (3., ASSUMED + ': the tissue a scalp hook gathers'),
+        'stayMassKg': (.002, ASSUMED + ': a small steel hook'),
+        'holdingForceN': (45., ASSUMED + ': the line is clipped to a bar on the head frame, which does not slip before the line '
+                                         'breaks; the 5 N of a hand instrument on its arm let every flap spring back'),
+    },
+    'stay_suture': {
+        'stayStiffnessN': (50., ASSUMED + ': 4-0 thread, 0.15 to 0.2 mm across, about 2 GPa'),
+        'stayPullN': (2., ASSUMED + ': no measured pull of a dural stay suture was found'),
+        'stayStrengthN': (5.9, 'verified-from-source: least average knot-pull strength of 4-0 class I nonabsorbable suture, '
+                               '0.60 kgf (USP 35)'),
+        'stayBiteRadiusMm': (1., ASSUMED + ': a bite about 1 mm from the edge'),
+        'holdingForceN': (8., ASSUMED + ': the thread is clamped to the drape, which holds more than the thread'),
+    },
+}
+# The pull a whole bite (half a ball of ``stayBiteRadiusMm``, stay.hpp) holds in each layer before it tears out (N). Neither is measured.
+STAY_PURCHASE = {
+    'scalp': (20., ASSUMED + ': more than the 6 to 13 N that hooks are used at'),
+    'dura': (5., ASSUMED + ': below the roughly 10 N at which a stitch 2 mm from the edge would shear two strips of 0.7 mm dura '
+                           'at its 7 MPa tensile strength'),
+}
+
+
+def _stay_declared():
+    value = os.environ.get(STAY_ENV, '0')
+    if value not in ('0', '1', '2', '3', '4'):
+        raise ValueError(f'{STAY_ENV} must be 0, 1, 2, 3 or 4')
+    return int(value)
+
+
+def instrument_table(engine):
+    """The engine's instruments, with those of the stay law where it is declared."""
+    from .surgical_tools import RETAINING_TOOLS
+    return {**engine.tools, **RETAINING_TOOLS} if _stay_declared() and getattr(engine, '_operative', False) else engine.tools
+
+
 # Ordered pair: the first label supplies the one-sample opening, the second stays intact.
 # Replace by work per detached area from hydrated, rate-matched peel coupons (subtract
 # bending and friction). No separate periosteum in the host: scalp is the tied layer.
@@ -272,6 +499,57 @@ INTERFACE_ENERGY_N_PER_MM = {
     ('tumour', 'brain'): (.001, ASSUMED + ': label interface only'),
 }
 INTERFACE_CLASSES = ('scalp', 'bone', 'dura', 'membrane', 'brain', 'tumour')
+# Scalp law revision 2 (opt-in, ``RESECTIONLAB_NATIVE_SCALP_LAW=2``). Its three parts:
+# * 22.5 MPa is the steep end of a tension curve that starts soft; bent, as a reflected flap is, the layer works at its soft
+#   start. One linear modulus still stands for that curve.
+# * Skin is tough, the fat and galea under it are less so.
+# * Where the start names them, the two inner layers are told apart: pericranium is held to the bone and stays on it, and the
+#   loose areolar tissue between it and the galea is where a scalp flap comes away. The names are read, never guessed.
+SCALP_LAYERS = (('areolar', 'loose areolar tissue'), ('pericranium', 'pericranium'))
+SCALP_LAW_2 = {
+    'youngPa': (4.4e6, 'derived: initial modulus 3 mu of the Ogden fit to human scalp in tension at 15-100 /s, mu 1.48 MPa, '
+                       'alpha 8.1 (Trotta and Ni Annaidh 2019, J Mech Behav Biomed Mater 100:103381, Table 6); slower loading '
+                       'is softer still, NOT MEASURED for human scalp there; ASSUMED for this patient'),
+    'tensileTearStrain': (.26, 'verified-from-source: stretch at failure of human scalp 1.22 to 1.37, median 1.26 (the same '
+                               'paper, Table 2)'),
+    'tiedLabels': ('bone', ASSUMED + ': tied to the pericranium where the start names it and to bone elsewhere'),
+}
+SCALP_LAW_2_TOUGHNESS = {
+    'subcutaneous': (.94, ASSUMED + ': by thickness, .5 mm of galea at the skin value 2.79 and 3.5 mm of fat at .24 of it, the '
+                                    'ratio of adipose tissue to dermis in tearing, 4.1 to 17 kJ/m^2 (Comley and Fleck 2010, '
+                                    'porcine); no blade measurement of either'),
+    'areolar': (.67, ASSUMED + ': the fat value above'),
+    'pericranium': (2.79, ASSUMED + ': the skin value; NOT MEASURED'),
+}
+# Scalp law revision 3 (opt-in, ``RESECTIONLAB_NATIVE_SCALP_LAW=3``) is revision 2 with a stiffness of their own for the soft layers
+# under the skin, with a viscosity, and with necks of a cut that part at any slant. Under 2 the whole thickness bends as one plate of skin.
+# The skin keeps the 4.4 MPa of revision 2, which was measured on whole scalp.
+SCALP_LAW_3_YOUNG_PA = {
+    'subcutaneous': (.56e6, 'derived, by thickness: .5 mm of galea in 4 mm, the split SCALP_LAW_2_TOUGHNESS uses, the rest fat. Fat is '
+                            '1.6 +/- .8 kPa at small and 11.7 +/- 6.4 kPa at large strain (human subcutaneous, uniaxial tension; Alkhouli '
+                            '2013, doi 10.1152/ajpendo.00111.2013, abstract) and adds nothing. Galea ' + ASSUMED + ' at the skin value 4.4 MPa: '
+                            'no measurement of it alone was found; range .28 to 1.1 MPa for a galea half to twice as stiff'),
+    'areolar': (.25e6, ASSUMED + ': loose tissue is far softer (rat subcutaneous 2.75 to 4.77 kPa in tension; Iatridis 2003, doi 10.1080/03008200390244069, abstract), but the '
+                                 'bond under this layer already carries its give, 1 mm at failure. Softer than .23 MPa the layer would pass the tear strain '
+                                 'before that bond bears its .06 MPa and come apart at less than AREOLAR_PEEL_N_PER_MM; range .23 to .5 MPa'),
+}
+SCALP_LAW_3_VISCOSITY_S = (
+    .1, ASSUMED + ' (range .03 to .3 s): shear viscosity over shear modulus, so a flap that is let go comes back in a few tenths of a second. '
+        'Skin has no one such time: its damping over its stiffness is 1 to 2 ms at 10 to 60 Hz and a few micrometres (human forearm in '
+        'vivo; Boyer 2007, abstract), while pulled skin relaxes over .31 to 1.9 s (mouse, abstract); no measurement of a released flap')
+# Opt-in, ``RESECTIONLAB_NATIVE_SCRAPE=2``: a pressed elevator strips the pericranium off the bone where it is moved.
+SCRAPE = {'scrapeNPerMm': (.3, ASSUMED + ' (range .1-1): N per mm of edge; no peel test of human calvarial periosteum was found'),
+          'scrapePressN': (2., ASSUMED + ': under this press the elevator glides on the layer; NOT MEASURED')}
+AREOLAR_PEEL_N_PER_MM = (.03, ASSUMED + ' (range .01-.1): loose areolar tissue parts under a finger; NOT MEASURED')
+
+
+def scalp_layer(region):
+    """The scalp layer a region's own name declares under scalp law 2, or None."""
+    name = str(region.get('name', '')).lower()
+    if revision_of('SCALP_LAW') < 2:
+        return None
+    return next((layer for layer, word in SCALP_LAYERS if name.startswith(word)),
+                'subcutaneous' if name.startswith('subcutaneous') else None)
 # The edge law's numbers per class (cutting.hpp, law 1): Gc in N/mm (= kJ/m^2) matched to the mode of the measurement
 # (blade or wire cutting, not tearing), and H, the indentation hardness of the wedge term H x t (MPa). For soft tissue the
 # opening of a cut is elastic and recoverable, so no plastic work is done on the flanks: H is 0 by declaration. Owner
@@ -485,6 +763,8 @@ def cutting_properties(engine):
                 numbers['clipPurchase'] = 1.
             if interface in ('scalp', 'dura', 'membrane'):
                 numbers['threadPurchase'] = 1.
+            if _stay_declared() and interface in STAY_PURCHASE:
+                numbers['stayPurchaseN'] = STAY_PURCHASE[interface][0]
             for (layer, support), (energy, _) in INTERFACE_ENERGY_N_PER_MM.items():
                 if layer == interface:
                     numbers[f'peelNPerMm{1 + INTERFACE_CLASSES.index(support)}'] = energy
@@ -492,6 +772,27 @@ def cutting_properties(engine):
             if value is None and key == 'wedgeResistanceMPa':
                 value = float(law['youngsModulusPa'][v4.tissue_class(region)] * law['modulusScale']) * 1e-6
             numbers[key] = float(value)
+        if 'bluntRevision' in numbers and revision_of('INDENTATION') == 2:
+            numbers['indentationRevision'] = 2.   # only a load-bearing contact row selects an element for indentation
+        if cls == 'scalp' and revision_of('BONE_SURFACE') == 2:
+            numbers['outsideBone'] = 1.   # which face of the skull is its outer one (bone_surface.hpp)
+        layer = scalp_layer(region) if cls == 'scalp' else None
+        if layer:
+            numbers['cuttingToughnessNPerMm'] = SCALP_LAW_2_TOUGHNESS[layer][0]
+        if layer == 'pericranium':
+            # The support a flap comes away from, and thin cover of the bone for whatever slides on it.
+            numbers.update(interfaceClass=float(1 + len(INTERFACE_CLASSES)), boneCover=1.)
+            numbers.pop('clipPurchase', None)
+            scrape = revision_of('SCRAPE')
+            if scrape >= 2:
+                numbers.update({key: value for key, (value, _) in SCRAPE.items()})
+                if scrape == 3:
+                    numbers['scrapeRevision'] = 3.
+        elif cls == 'scalp' and revision_of('SCALP_LAW') >= 2:
+            numbers[f'peelNPerMm{1 + len(INTERFACE_CLASSES)}'] = AREOLAR_PEEL_N_PER_MM[0]
+            numbers['necksTear'] = revision_of('SCALP_LAW') - 1.   # the threads a cut leaves part when pulled (soft.hpp NECKS)
+        if cls == 'scalp' and revision_of('SCALP_LAW') >= 2:
+            numbers['tipOverloads'] = 1.   # an elevator parts the layers at their interfaces; pressed on skin it bruises
         if profile is not None:
             kind = cusa._region_kind(profile, region)
             if kind is not None:
@@ -565,14 +866,30 @@ SLIDING_MATERIALS = ('bone', 'dura')
 # fit to cycle-three elastic averages. W = 2 mu/alpha² (sum lambda_bar^alpha - 3).
 # Units here are kPa. No SD of the simultaneous parameters was reported.
 OGDEN_1 = {'C': (1.43, -19.), 'CR': (.66, -24.3), 'BG': (.70, -18.7), 'CC': (.35, -25.3)}
+# Elastic cycle-average variant. Only CR is calibrated (bonded A1a, 1 mm).
+# The existing native Ogden kernel already supports an empty memory vector.
+OGDEN_ELASTIC = 'ogden-elastic-1'
+ELASTIC_NU = .49
+ELASTIC_CR_SCALE = .7192866084977152
 BRAIN_LAW_ENV = 'RESECTIONLAB_NATIVE_BRAIN_LAW'
 CONTACT_ENV = 'RESECTIONLAB_NATIVE_CONTACT'
 SOFT_SOLVER_ENV = 'RESECTIONLAB_NATIVE_SOFT_SOLVER'   # S8: '2' declares the soft family's solver revision 2
 
 
-def ogden_brain(region, labels):
+def ogden_parameters(site, brain_law):
+    mu, alpha = OGDEN_1[site]
+    if brain_law == OGDEN_ELASTIC:
+        return (mu * ELASTIC_CR_SCALE if site == 'CR' else mu), alpha
+    if brain_law != 'ogden-1':
+        raise ValueError('unknown Ogden brain law')
+    return mu, alpha
+
+
+def ogden_brain(region, labels, *, brain_law='ogden-1'):
     """Return an opt-in scene input. Only exact anatomical names override the existing grey/white classification."""
     from .surgical_tissue_mechanics_v4 import tissue_class
+    if brain_law == OGDEN_ELASTIC:
+        region = dict(region, poissonRatio=ELASTIC_NU, prony=[])
     by_id = {row['id']: row for row in labels}
     young, alpha, evidence = [], [], []
     for label in region['labels']:
@@ -582,7 +899,7 @@ def ogden_brain(region, labels):
         sites = {'cerebral cortex': 'C', 'cortex': 'C', 'corona radiata': 'CR',
                  'basal ganglia': 'BG', 'corpus callosum': 'CC'}
         site = sites.get(name, 'CR' if cls == 'white' else 'C') if cls != 'tumour' else 'C'
-        mu, exponent = OGDEN_1[site]
+        mu, exponent = ogden_parameters(site, brain_law)
         if cls == 'tumour':
             mu *= 1038. / 866.  # assumed transfer of the v4 indentation modulus ratio
         young.append(2000. * (1. + region['poissonRatio']) * mu)
@@ -594,6 +911,12 @@ def ogden_brain(region, labels):
     provenance = {'materialLaw': 'ogden-1', 'parameters': evidence,
                   'source': 'Budday Acta Biomater 2017 Table 7 simultaneous fit, verified-from-source',
                   'prony': 'assumed-research, retained from scene', 'baseProvenance': region.get('provenanceJson')}
+    if brain_law == OGDEN_ELASTIC:
+        # The scene digest binds this declaration as well as the actual native
+        # constants. Keep ogden-1 provenance byte-for-byte on its own path.
+        provenance.update(brainLaw=brain_law, crScale=ELASTIC_CR_SCALE,
+                          source='Budday 2017 Table 7 simultaneous, CR scale and common nu calibrated on A1a only',
+                          poissonRatio=ELASTIC_NU, prony='none, third-cycle elastic mean only')
     return dict(region, materialLaw='ogden-1', youngPa=young, ogdenAlpha=alpha,
                 provenanceJson=json.dumps(provenance, sort_keys=True))
 
@@ -638,10 +961,10 @@ def soft_input(engine):
                 'immersionDensityKgPerM3': CSF_DENSITY[0],
                 'provenanceJson': json.dumps(provenance, sort_keys=True)}] if soft else []
     material_law = os.environ.get(BRAIN_LAW_ENV, 'linear-corotational')
-    if material_law not in ('linear-corotational', 'ogden-1'):
-        raise ValueError(f'{BRAIN_LAW_ENV} must be linear-corotational or ogden-1')
-    if regions and material_law == 'ogden-1':
-        regions[0] = ogden_brain(regions[0], scene.regions)
+    if material_law not in ('linear-corotational', 'ogden-1', OGDEN_ELASTIC):
+        raise ValueError(f'{BRAIN_LAW_ENV} must be linear-corotational, ogden-1 or {OGDEN_ELASTIC}')
+    if regions and material_law != 'linear-corotational':
+        regions[0] = ogden_brain(regions[0], scene.regions, brain_law=material_law)
     out = {'regions': regions + layer_regions(engine, set(soft))}
     contact = os.environ.get(CONTACT_ENV, '1')
     if contact not in ('1', '4'):
@@ -649,10 +972,12 @@ def soft_input(engine):
     if contact == '4':
         out['contactRevision'] = 4
     solver = os.environ.get(SOFT_SOLVER_ENV, '1')
-    if solver not in ('1', '2', '3', '4'):
-        raise ValueError(f'{SOFT_SOLVER_ENV} must be 1, 2, 3 or 4')
+    if solver not in ('1', '2', '3', '4', '5', '6'):
+        raise ValueError(f'{SOFT_SOLVER_ENV} must be 1, 2, 3, 4, 5 or 6')
     if solver != '1':   # absent for revision 1, so earlier scenes keep their digest
         out['solverRevision'] = int(solver)
+    if revision_of('SCALP_LAW') >= 2:
+        out['failureRevision'] = 8   # each wall of a corner of the bone bears its own load, so a flap held over it comes to rest
     try:
         surface = pial._surface(scene)
     except (AttributeError, KeyError, ValueError):
@@ -710,26 +1035,48 @@ def layer_regions(engine, brain=()):
     out = []
     for name, classes in (('scalp', ('scalp',)), ('dura', ('dura',))):
         labels = sorted(label for cls in classes for label in by_class.get(cls, []))
+        table, tied, law2 = LAYER_PARAMETERS[name], bone, name == 'scalp' and revision_of('SCALP_LAW') >= 2
+        if law2:
+            table = {**table, **SCALP_LAW_2}
+            held = {int(region['id']) for region in scene.regions if scalp_layer(region) == 'pericranium'}
+            labels, tied = [label for label in labels if label not in held], sorted({*bone, *held})
         if not labels:
             continue
-        table = LAYER_PARAMETERS[name]
         provenance = {key: text for key, (_, text) in {**table, **LAYER_COMMON}.items()}
-        out.append({'name': name, 'labels': labels, 'youngPa': [float(table['youngPa'][0])] * len(labels),
+        young = [float(table['youngPa'][0])] * len(labels)
+        if law2 and revision_of('SCALP_LAW') == 3:
+            layers = {int(region['id']): scalp_layer(region) for region in scene.regions}
+            young = [SCALP_LAW_3_YOUNG_PA[layers[label]][0] if layers.get(label) in SCALP_LAW_3_YOUNG_PA else value for label, value in zip(labels, young)]
+            provenance.update({f'youngPa.{layer}': text for layer, (_, text) in SCALP_LAW_3_YOUNG_PA.items()},
+                              viscositySeconds=SCALP_LAW_3_VISCOSITY_S[1])
+        out.append({'name': name, 'labels': labels, 'youngPa': young,
                     'poissonRatio': float(table['poissonRatio'][0]), 'prony': list(table['prony'][0]),
                     'robinCoefficient': LAYER_COMMON['robinCoefficient'][0],
                     'slidingPenaltyRatio': LAYER_COMMON['slidingPenaltyRatio'][0], 'slidingLabels': [],
-                    'tiedPenaltyRatio': LAYER_COMMON['tiedPenaltyRatio'][0], 'tiedLabels': bone,
+                    'tiedPenaltyRatio': LAYER_COMMON['tiedPenaltyRatio'][0], 'tiedLabels': tied,
                     'cellsPerElement': int(table['cellsPerElement'][0]),
                     'contusionStrain': LAYER_COMMON['contusionStrain'][0], 'contusionDoseStrainSeconds': 1.,
                     'tensileTearStrain': float(table['tensileTearStrain'][0]), 'immersionDensityKgPerM3': 0.,
+                    **({'drawnElements': True} if law2 else {}),
+                    **({'viscositySeconds': SCALP_LAW_3_VISCOSITY_S[0]} if law2 and revision_of('SCALP_LAW') == 3 else {}),
                     'provenanceJson': json.dumps(provenance, sort_keys=True)})
         peel = os.environ.get('RESECTIONLAB_NATIVE_PEEL', '1')
-        if peel not in ('1', '2'):
-            raise ValueError('RESECTIONLAB_NATIVE_PEEL must be 1 or 2')
-        if bone and peel == '2':
-            energy, provenance['peelEnergyNPerMm'] = INTERFACE_ENERGY_N_PER_MM[name, 'bone']
+        if peel not in ('1', '2', '3'):
+            raise ValueError('RESECTIONLAB_NATIVE_PEEL must be 1, 2 or 3')
+        if bone and peel in ('2', '3'):
+            energy, provenance['peelEnergyNPerMm'] = (
+                AREOLAR_PEEL_N_PER_MM if tied != bone else INTERFACE_ENERGY_N_PER_MM[name, 'bone'])
             provenance['peelStiffnessNPerMm3'] = ASSUMED + ': linear spring, 1 mm separation at failure'
-            out[-1].update(peelRevision=2, peelEnergyNPerMm=energy, peelStiffnessNPerMm3=2. * energy,
+            stiffness = 2. * energy
+            if peel == '3' and name == 'dura':
+                # Parameter revision of the same cohesive spring. The native scene
+                # archives both its numeric stiffness and this provenance.
+                opening = .125
+                stiffness = 2. * energy / opening ** 2
+                provenance.update(peelOpeningRevision=3, peelOpeningMm=opening,
+                                  peelStiffnessNPerMm3=ASSUMED + ': RMS failure opening of half a 0.25 mm sample. '
+                                  'PMID 484154 reports adhesion force per width, no critical stretch.')
+            out[-1].update(peelRevision=2, peelEnergyNPerMm=energy, peelStiffnessNPerMm3=stiffness,
                            provenanceJson=json.dumps(provenance, sort_keys=True))
     return out
 

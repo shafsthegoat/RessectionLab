@@ -590,6 +590,61 @@ def _deliver(consumer, frames):
     return revision
 
 
+def test_native_recording_has_a_replayable_prefix_before_the_runner_stops(tmp_path):
+    from resectionlab.physics_episode import _Recording
+    from test_physics_world import _hands, _replay, _scene, RATE
+
+    scene = _scene()
+    runner = physics_world.module().Runner(scene, _hands(), RATE, real_time=False)
+    runner.post(dict(command='setGoal', goal=dict(kind='steer', slot='right', velocityMmPerSecond=[0., 3., 0.])))
+    runner.step(7)
+    before = runner.snapshot()
+    # A boundary read can race the next tick. The logged cancellation has no place in the prior prefix.
+    runner.post(dict(command='cancelGoal', slot='right'))
+    runner.step(1)
+    earlier = SimpleNamespace(revision=7, baseline=runner.baseline, command_log=runner.command_log)
+    journal = _Recording(tmp_path, 'prefix', earlier, (1, 2), _hands(), RATE, scene.digest, 4)
+    try:
+        wait_for(lambda: list(tmp_path.glob('*/recording.partial.json')))
+        path = next(tmp_path.glob('*/recording.partial.json'))
+        prefix = json.loads(path.read_text())
+        assert not (path.parent / 'recording.json').exists()
+        assert (path.parent / 'baseline.bin').read_bytes() == runner.baseline()
+        assert prefix['schema'] == 'resectionlab.native-prefix.v1' and prefix['inputAdmissionRevision'] == 4
+        assert len(prefix['log']) == 1 and 'finalDigest' not in prefix
+        assert _replay(prefix['log'], prefix['revision']).snapshot() == before
+    finally:
+        journal.runner = runner
+        journal.finish(dict(inputAdmissionRevision=4))
+    assert not path.exists()
+    final = json.loads((path.parent / 'recording.json').read_text())
+    assert final['finalDigest'] == runner.digest()
+    assert _replay(final['log'], final['revision']).snapshot() == (path.parent / 'final.bin').read_bytes()
+
+
+def test_the_hands_of_a_recording_drive_a_live_episode_at_their_own_ticks(tmp_path):
+    goal = dict(command='setGoal', slot='right', goal=dict(kind='steer', slot='right', velocityMmPerSecond=[0., 5., 0.]))
+    stop = dict(command='cancelGoal', slot='right')
+    (tmp_path / 'recording.json').write_text(json.dumps(dict(log=[[3, 1, goal], [3, 2, dict(command='pause')], [6, 3, stop]])))
+    owner, runner, posts = NativeEpisodeRunner('replayed', real_time=True), SimpleNamespace(revision=0), []
+    owner._post_native = lambda seq, commands, arrived, epoch=None: posts.append((runner.revision, seq, commands))
+    thread = threading.Thread(target=owner._replay_inputs, args=(runner, str(tmp_path)), daemon=True)
+    thread.start()
+    for _ in range(8):
+        time.sleep(.02)
+        runner.revision += 1
+    thread.join(5)
+    assert not thread.is_alive()
+    # The hands only, in order, none before its tick, under the episode's own numbers.
+    assert [(c['command'], c['internal']) for _, _, [c] in posts] == [('setGoal', True), ('cancelGoal', True)]
+    assert posts[0][0] >= 3 and posts[1][0] >= 6 and posts[0][1] < posts[1][1]
+    # An episode that ends takes no more.
+    runner.revision, owner._stop = 0, 'stopped'
+    posts.clear()
+    owner._replay_inputs(runner, str(tmp_path))
+    assert not posts
+
+
 def test_native_mailbox_keeps_the_gesture_clock_without_the_latency_meter():
     owner = NativeEpisodeRunner('time', real_time=True)
     owner._measure_latency = False
@@ -661,6 +716,132 @@ def test_native_admission_counts_warns_blocks_and_rearms_on_the_runner_clock():
         reader._refuse(seq, payload)
     assert [e['inputSeq'] for e in events if e['kind'] == 'goal' and e['reasonCode'] == 'SIMULATION_BEHIND'] == denied
     assert [e['effects'][0]['inputSeq'] for e in events if e['kind'] == 'inputEffects'] == denied
+
+
+@pytest.mark.parametrize('lost', [False, True])
+def test_overdue_line_toggle_cannot_take_another_bite(monkeypatch, lost):
+    from test_physics_grasp import bite, tongues
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_INPUT_ADMISSION', '5')
+    world = tongues()
+    assert bite(world)['effect'] == 'stay'
+    world.tick()
+    frame = dict(hands=world.hands())
+    assert frame['hands'][1]['holding'] == 'stay'
+    owner = NativeEpisodeRunner('release')
+    owner._epoch_start = time.time() - 20
+    commands = []
+
+    def capture(command, *, input_wall):
+        commands.append(command)
+        return len(commands)
+
+    owner._runner = SimpleNamespace(post=capture, input_admission_revision=5, rate_hz=40.,
+                                    input_status=lambda: dict(blocked=True, warnTicks=4, behindTicks=80))
+    owner._publication = SimpleNamespace(frame=frame)
+    toggle = dict(kind='apply', slot='right', parameters={'jawOpeningMm': 2.})
+    owner.post('setGoal', goal=dict(toggle, slot='left'))
+    owner.post('setGoal', goal=dict(toggle, parameters={'pressN': 1.}))
+    assert not commands
+    owner.post('setGoal', goal=toggle)
+    assert len(commands) == 1 and commands[0]['goal']['kind'] == 'release'
+    if lost:  # same ordinary release wins before the delayed control reaches physics
+        world.set_goal(dict(kind='release', slot='right'))
+        world.tick()
+        assert not world.stays()
+    world.set_goal(commands[0]['goal'])
+    world.tick()
+    assert not world.stays()
+    owner._publication.frame = dict(hands=world.hands())
+    owner.post('setGoal', goal=toggle)
+    assert len(commands) == 1
+
+
+@pytest.mark.parametrize('cut', [False, True], ids=['sideways-on-bone', 'in-scalp-cut'])
+@pytest.mark.parametrize('revision', [2, 3, 4, 5])
+@pytest.mark.parametrize('hold', ['1', '2'])
+def test_loaded_hand_admission_and_replay(monkeypatch, cut, revision, hold):
+    """T01: load the spring with ordinary steering, then try both hands at 80 ticks of debt."""
+    from resectionlab import reference_paths
+    from test_physics_cutting import blade, coupon_scene, hands, params
+
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_INPUT_ADMISSION', str(max(3, revision)))
+    monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', 'native-input-block-all' if revision == 2 else '')
+    monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', frozenset(['native-input-block-all'] if revision == 2 else []))
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_HAND_HOLD', hold)
+    scene = coupon_scene(params('scalp'), tools=[physics_world._hand_hold(blade(cap=20.))])
+    start = hands(right=('blade', (10., 5., 2.6) if cut else (10., -2., -1.)), left=('blade', (10., 30., 3.)))
+    runner = physics_world.module().Runner(scene, start, 40., real_time=False)
+    into = [0., 0., -15.] if cut else [0., 15., 0.]
+    push = dict(kind='steer', slot='right', velocityMmPerSecond=into)
+    runner.post(dict(command='setGoal', goal=push))
+    removed = 0
+    for _ in range(60):
+        runner.step()
+        removed += runner.frame()['hands'][1]['removedSubSamples']
+    loaded = runner.frame()['hands'][1]
+    runner.post(dict(command='cancelGoal', slot='right'))
+    runner.step(10)
+    frame = runner.frame()
+    held = frame['hands'][1]
+    if hold == '2' and cut:
+        # The firm spring reaches the same cap, then relaxes with the scalp.
+        assert np.linalg.norm(loaded['contactForceN']) == pytest.approx(20.)
+        assert held['contact'] and 19.5 < np.linalg.norm(held['contactForceN']) <= 20. + 1e-9
+        assert np.linalg.norm(np.subtract(held['position'], loaded['position'])) < .01
+    else:
+        assert held['contact'] and np.linalg.norm(held['contactForceN']) == pytest.approx(20.)
+    if cut:
+        assert removed > 0
+    else:
+        assert stream.STOP_BODIES[held['stopBodies'][0]] == 'bone'
+
+    owner = NativeEpisodeRunner('loaded')
+    owner._epoch_start = 0.
+    wall = (runner.revision + 80) / 40.
+    owner._runner = SimpleNamespace(input_status=lambda: runner.input_status(wall), rate_hz=40.,
+                                    input_admission_revision=runner.input_admission_revision, post=runner.post)
+    owner._publication = SimpleNamespace(frame=frame)
+    assert owner._admission()['inputAdmissionRevision'] == revision
+
+    def post(goal, allowed):
+        seq = owner.post('setGoal', goal=goal, inputEpochMs=1000 * wall)
+        refused = [p['reason'] for i, op, p, _ in owner._pymail if op == 'refuse' and i == seq]
+        assert refused == ([] if allowed else ['SIMULATION_BEHIND'])
+
+    pull = dict(push, velocityMmPerSecond=[-v for v in into])
+    post(push, False)
+    post(dict(pull, apply=True), False)
+    post(dict(pull, parameters={'pressN': 1.}), False)
+    post(dict(kind='activate', slot='left'), False)
+    post(dict(pull, slot='left'), revision >= 3)
+    post(pull, revision >= 3)
+    assert runner.step(80) == 80
+    assert len(runner.command_log()) == 2  # no new input on an older tick
+    runner.step(4)
+    left, right = runner.frame()['hands']
+    if revision >= 3:
+        assert left['position'] != start['left']['position']
+        assert np.linalg.norm(right['contactForceN']) < 20.
+        assert np.dot(np.subtract(right['position'], held['position']), into) < 0.
+        assert owner._admission()['inputAdmission']['acceptedBehind'] == 2
+    else:
+        assert left['position'] == start['left']['position']
+        assert len(runner.command_log()) == 2  # native relaxation alone can change the resting force
+    again = physics_world.module().Runner(scene, start, 40., real_time=False)
+    for at, seq, command in runner.command_log():
+        again.step(at - again.revision)
+        assert again.post(command) == seq
+    again.step(runner.revision - again.revision)
+    assert again.digest() == runner.digest()
+
+    wall += 3.
+    post(dict(kind='withdraw', slot='right'), revision >= 3)
+    post(dict(kind='move', slot='right', pose=dict(position=[10., -3., 8.], quaternion=[1., 0., 0., 0.])), revision >= 3)
+    for kind in ('deactivate', 'release', 'letGo'):
+        post(dict(kind=kind, slot='right'), True)
+    owner.post('cancelGoal', slot='left')
+    owner.post('stopEpisode')
+    assert owner._stop
 
 
 def test_native_publisher_retires_only_translated_commands(monkeypatch):
@@ -783,7 +964,8 @@ def test_a_synthetic_native_delta_round_trips_through_the_episode_consumer():
                 'woundsV1': ('f64', np.arange(12.)[None]), 'coagulationV1': ('f64', np.array([[1.25]])),
                 'rigidBodies': ('f64', np.arange(13.)[None]), 'detachedCells': ('u32', np.array([[7]], '<u4')),
                 'temperatureV1': ('f64', np.array([[61., 3., .5]])),
-                'fluidLedgerV1': ('f64', np.arange(12.)[None]), 'injuryV1': ('u32', np.array([[65, 1]], '<u4'))}
+                'fluidLedgerV1': ('f64', np.arange(12.)[None]), 'injuryV1': ('u32', np.array([[65, 1]], '<u4')),
+                'bodyCellsV1': ('u32', np.array([[1 << 20, 2**32 - 1, 7]], '<u4'))}
     for name, (kind, rows) in families.items():
         publication.replace(name, kind, np.array([33]), rows, 6)
     frames.clear()
@@ -967,6 +1149,8 @@ def test_the_working_site_of_a_native_episode_is_chosen_by_clearance_from_the_wo
         # whether the straight way to the nearest site's stand-off (about 2 mm above the prepared one, among the bone samples of the opening's rim) is
         # clear is the world's answer, not the test's: it is a flag either way
         assert isinstance(answer['routeViaExterior'], bool)
+        # a hand lifted over tissue is lifted from where the engine has it, which the desktop may not have drawn yet
+        assert answer['routeFrom']['position'] == pytest.approx(right['position']) and answer['routeFrom']['quaternion'] == pytest.approx(right['quaternion'])
         # the tool comes down the corridor's own axis (toward the tissue), the stand-off is on it
         assert np.dot(-np.asarray(answer['approachRasUnit']), -np.asarray(answer['outwardRasUnit'])) > .999
         # the Python rule is untouched when no clearance is given
@@ -1069,18 +1253,33 @@ def test_a_hand_holding_with_a_placed_or_suction_grip_has_the_held_bit_and_a_lef
         return {'slot': slot, 'instrument': instrument, 'position': [0., 0., 0.], 'quaternion': Q, 'active': False,
                 'inserted': True, 'holding': holding, 'contact': False}
 
-    def pose_bits(hands, placed=()):
+    def pose_bits(hands, placed=(), outcomes=()):
         frames.clear()
-        frame = {'hands': hands, 'placed': list(placed), 'outcomes': [], 'revision': 3, 'worldTicks': 3, 'simSeconds': .075,
+        frame = {'hands': hands, 'placed': list(placed), 'outcomes': list(outcomes), 'revision': 3, 'worldTicks': 3, 'simSeconds': .075,
                  'behindTicks': 0, 'control': False}
         pub._pose(frame, 1, 0)
         kind, payload = frames[-1]
         header = stream.parse_header(payload)
+        left[:] = stream.decode_pose(payload[header[1]:]).get('left', ())
         return stream.decode_pose(payload[header[1]:])['slots']
 
+    left = []
     slots = pose_bits([hand('left', 'placed', 'brain_retractor'), hand('right', 'jaw')])
     assert slots['left']['held'] and not slots['left']['grip'] and not slots['left']['placed']
     assert slots['right']['grip'] and slots['right']['held']
+    assert 'gripContents' not in slots['right']  # old publication, no evidence about what the jaws hold
+
+    def jaw(side, contents):
+        return dict(hand(side, 'jaw', 'tumor_forceps'), gripContents=contents, reactionN=[.003, .004, 0.],
+                    stopBodies=[0] * 4, stiffForceN=0., jawOpeningMm=1., softReactionN=0., stopForceN=0.)
+
+    slots = pose_bits([jaw('right', 2), jaw('left', 1)])
+    assert slots['left']['gripContents'] == 'attached' and slots['right']['gripContents'] == 'free'
+    assert slots['right']['gripReactionN'] == pytest.approx(.005, abs=1e-5)
+    assert slots['right']['softReactionN'] == 0.
+    slots = pose_bits([jaw('left', 3), dict(jaw('right', 2), holding=None)])
+    assert slots['left']['gripContents'] == 'mixed'
+    assert 'gripContents' not in slots['right'] and 'gripReactionN' not in slots['right']
     slots = pose_bits([hand('left', 'suction', 'frazier_suction'), hand('right')])
     assert slots['left']['held'] and not slots['right']['held']
     tool = {'id': 1, 'attached': False, 'owner': 'left', 'instrument': 'brain_retractor'}
@@ -1108,9 +1307,59 @@ def test_a_hand_holding_with_a_placed_or_suction_grip_has_the_held_bit_and_a_lef
     slots = pose_bits([{**hand('left', 'placed', 'brain_retractor'), **split}, {**hand('right'), **split}],
                       [{**tool, 'attached': True, 'reactionN': (0., 0., 0.)}])
     assert slots['left']['placedReactionN'] == 0.
+    # Revision 5: the jaws' opening; driven is the engine's own rule (an apply that was not refused, or the latched switch, of a
+    # tool in the field); an instrument left in the field comes with its pose, one still in the hand does not.
+    pub.instrument_ids = ['cusa', 'brain_retractor']
+    full = {**split, 'stiffForceN': 0., 'stopBodies': (0, 0, 0, 0), 'jawOpeningMm': 2.}
+    resting = {**tool, 'jawOpeningMm': 0., 'position': (1., 2., 3.), 'quaternion': Q}
+    press = {'slot': 'right', 'operation': 'apply', 'status': 'partial', 'reasonCode': None}
+    slots = pose_bits([{**hand('left'), **full}, {**hand('right'), **full, 'jawOpeningMm': .5}], [resting], [press])
+    assert (slots['left']['driven'], slots['right']['driven'], slots['right']['jawOpeningMm']) == (False, True, .5)
+    assert left == [{'id': 1, 'index': 1, 'jawOpeningMm': 0., 'position': [1., 2., 3.], 'quaternion': list(Q)}]
+    for hands, outcomes in (([{**hand('left'), **full}, {**hand('right'), **full}], [{**press, 'status': 'refused'}]),
+                            ([{**hand('left'), **full}, {**hand('right'), **full}], [{**press, 'operation': 'steer'}]),
+                            ([{**hand('left'), **full}, {**hand('right'), **full, 'inserted': False}], [press])):
+        assert not pose_bits(hands, [{**resting, 'attached': True}], outcomes)['right']['driven'] and left == []
+    assert pose_bits([{**hand('left'), **full}, {**hand('right'), **full, 'active': True}])['right']['driven']
     # A build without the split view stays revision 2.
     assert 'placedReactionN' not in pose_bits([hand('left', 'placed', 'brain_retractor'), hand('right')],
                                               [{**tool, 'attached': True, 'reactionN': (0., .6, .8)}])['left']
+
+
+def test_steer_release_is_recorded_only_on_opted_in_hand_motion(monkeypatch):
+    from resectionlab.physics_episode import _native_goal
+    steer = dict(kind='steer', slot='left', velocityMmPerSecond=[0., 0., -5.])
+    key = 'steerReleaseRevision'
+    monkeypatch.delenv('RESECTIONLAB_NATIVE_STEER_RELEASE', raising=False)
+    assert key not in _native_goal(steer)['parameters']
+    for release in (2, 3):
+        monkeypatch.setenv('RESECTIONLAB_NATIVE_STEER_RELEASE', str(release))
+        assert _native_goal(steer)['parameters'][key] == release
+    assert _native_goal(dict(steer, parameters={key: 1.}))['parameters'][key] == 1
+    for other in (dict(steer, parameters={'pressN': 2.}), dict(kind='move', slot='right'),
+                  dict(kind='apply', slot='right'), dict(kind='steer', slot='left', pose={})):
+        assert key not in _native_goal(other).get('parameters', {})
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_STEER_RELEASE', '4')
+    move = dict(kind='move', slot='left', pose=dict(position=[1., 2., 3.], quaternion=Q))
+    assert _native_goal(move)['parameters'][key] == 4.
+    assert _native_goal(steer)['parameters'][key] == 4.
+    for other in [dict(move, apply=True), dict(move, pivot=[0., 0., 1.]),
+                  *(dict(move, parameters={name: 2.}) for name in ('pressN', 'poseSampleRevision', 'jawMotionRevision'))]:
+        assert key not in _native_goal(other).get('parameters', {})
+
+
+def test_the_scene_keeps_the_stroke_law_and_the_bring_path_a_session_declares_and_says_neither_otherwise(monkeypatch):
+    from resectionlab.physics_episode import _native_goal
+    goal = {'kind': 'steer', 'slot': 'right', 'parameters': {'stroke': 4., 'releasePush': 1.}}
+    assert _native_goal(goal) is goal           # the goal goes to the world with the law it was given
+    monkeypatch.delenv('RESECTIONLAB_NATIVE_BLADE_STROKE', raising=False)
+    assert physics_world.blade_stroke() == 0
+    for value in ('2', '3', '4', '5'):
+        monkeypatch.setenv('RESECTIONLAB_NATIVE_BLADE_STROKE', value)
+        assert physics_world.blade_stroke() == int(value)
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_BLADE_STROKE', '6')
+    with pytest.raises(ValueError, match='BLADE_STROKE'):
+        physics_world.blade_stroke()
 
 
 def test_a_live_goal_names_the_irrigators_flow_and_the_release_of_a_lean():
@@ -1148,6 +1397,60 @@ def test_native_probe_contact_without_coagulation(name):
         sample = world.tick()['outcomes'][0]['tipSample']
         assert sample['contact'] and sample['contactClasses'] and sample['cells']
     assert world.fluid.ledger()['electricalJ'] == 0.
+
+
+def test_navigation_ball_replaces_only_the_pointer_and_rests_at_its_reported_pole(monkeypatch):
+    from resectionlab.surgical_tools import NAVIGATION_POINTER, OPERATIVE_TOOLS, navigation_pointer_parameters
+    from test_physics_cutting import hands, soft_block
+
+    params = navigation_pointer_parameters({'jawOpeningMm': 0.}, 3)
+    engine = SimpleNamespace(_operative=True, parameters=lambda slot: params)
+    name = 'navigation_pointer'
+    monkeypatch.delenv('RESECTIONLAB_NATIVE_POINTER', raising=False)
+    old = physics_world._instrument_input(engine, name, NAVIGATION_POINTER)
+    probe = physics_world._instrument_input(engine, 'cortical_probe', OPERATIVE_TOOLS['cortical_probe'])
+    assert old['toolShape'] == probe['toolShape']
+    assert [s['radius'] for s in probe['toolShape']['parts'] if s['role'] == 'working'] == [.32, .32]
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_POINTER', '2')
+    assert physics_world._instrument_input(engine, 'cortical_probe', OPERATIVE_TOOLS['cortical_probe']) == probe
+    tool = physics_world._instrument_input(engine, name, NAVIGATION_POINTER)
+    shape = tool['toolShape']
+    assert shape['profileId'] == name and tool['pointerGeometryRevision'] == 2
+    tip, = (s for s in shape['parts'] if s['role'] == 'working')
+    assert tip['a0'] == tip['b0'] == (0., 0., -1.25) and tip['radius'] == 1.25
+    assert not any(tip['a1'] + tip['b1']) and tool['electrodePowerW'] == 0.
+    native = physics_world.module()
+    scene = soft_block(dict(bluntRevision=2., punctureStrengthMPa=.010), young=866., tools=[tool])
+    monkeypatch.delenv('RESECTIONLAB_NATIVE_POINTER')
+    assert next(t for t in scene.instruments if t['id'] == name)['numbers']['pointerGeometryRevision'] == 2
+    assert scene.tool_shape(name)['profileId'] == name
+    assert physics_world._instrument_input(engine, name, NAVIGATION_POINTER) == old
+    world = native.World(scene, hands(right=(name, (8., 8., 10.2))), 40.)
+    world.soft.set_parameters(dict(workers=2))
+    world.contact.set_parameters({'regionHalfMm': (10., 10., 10.)})
+    world.set_goal(dict(slot='right', kind='steer', velocityMmPerSecond=[0., 0., -1.]))
+    for _ in range(200):
+        world.tick()
+        if np.linalg.norm(world.contact.hand('right')['softForceN']) >= .00495:
+            break
+    world.set_goal(dict(slot='right', kind='steer', velocityMmPerSecond=[0., 0., 0.],
+                        parameters=dict(pressN=.005, pressDirZ=-1.)))
+    for _ in range(20):
+        world.tick()
+    assert np.linalg.norm(world.contact.hand('right')['softForceN']) == pytest.approx(.005, abs=.00025)
+    checkpoint = world.snapshot()
+    for trial in range(2):
+        if trial:
+            world.restore(checkpoint)
+        world.set_goal(dict(slot='right', kind='apply', seconds=.025))
+        sample = world.tick()['outcomes'][0]['tipSample']
+        assert sample['contact'] and sample['tipRasMm'] == pytest.approx(world.hands()[1]['position'])
+        if trial:
+            assert world.digest() == prior
+        prior = world.digest()
+    ledger = world.cutting.ledger()
+    # A blunt overload remains visible. A 5 mN rest is not a safety criterion.
+    assert set(ledger['lacerated'].values()) == {256} and not ledger['removedByLabel']
 
 
 def test_native_bipolar_outcome_reports_each_ticks_delivered_heat():
@@ -1508,6 +1811,10 @@ def test_native_signed_wall_folds_edits_until_the_display_fence():
 def test_ordered_native_units_keep_a_sent_base_across_stalls_and_pause(thermal, monkeypatch, window):
     monkeypatch.setenv('RESECTIONLAB_NATIVE_UNIT_WINDOW', str(window))
     monkeypatch.setenv('RESSECTIONLAB_EPISODE_LATENCY', '1')
+    if window == 2:
+        from resectionlab import reference_paths
+
+        monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', frozenset({'episode-ordered-unit'}))
     open_session, child = thermal
     session, identity = open_session('s')
     reply = child(session)
@@ -1515,7 +1822,7 @@ def test_ordered_native_units_keep_a_sent_base_across_stalls_and_pause(thermal, 
     runners.append(runner)
     events, frames, summaries = [], [], []
     args = dict(caseHash=identity, expectedEpisodeId=reply['branchId'], expectedStateId=reply['view']['stateId'],
-                stateStream=True)
+                stateStream=True, **({'poseLaneVersion': 1} if window == 2 else {}))
     thread = threading.Thread(target=lambda: summaries.append(runner.run(
         session, args, events.append, lambda kind, data: frames.append((kind, data)))))
     thread.start()
@@ -1577,6 +1884,60 @@ def test_zero_travel_move_requires_unchanged_native_orientation_and_position():
     assert rotation['rotated'] and 'noEffectReason' not in rotation
     outcome.update(status='partial', reasonCode='CONTACT_FORCE_LIMIT')
     assert report(frame)['noEffectReason'] == 'CONTACT_FORCE_LIMIT'
+
+
+@pytest.mark.parametrize('instrument', ['scalp_hook', 'stay_suture'])
+def test_stay_release_followed_by_held_apply_keeps_the_release_and_real_miss(instrument):
+    pub, _ = _publication({})
+    pub.owner._lock, pub.owner._pending_cancels, pub.owner._seqmap = threading.Lock(), {}, {}
+    pub._stay_tools = {instrument}
+    pub.emit = (events := []).append
+    hand = dict(slot='right', instrument=instrument, inserted=True, holding=None)
+    outcome = dict(slot='right', operation='apply', status='accepted', inputSeq=1, reasonCode=None, movedMm=.125)
+    previous = None
+
+    def press(**changes):
+        nonlocal previous
+        frame = dict(hands=[hand], outcomes=[{**outcome, **changes}], control=False, revision=3,
+                     goalEvents=[], lastAppliedInputSeq=2)
+        pub._report(frame, previous)
+        previous = frame
+        return events[-1]['effects'][0]
+
+    assert press(effect='stay')['placedDevice'] == 'stay'
+    for _ in range(2):
+        repeated = press(inputSeq=2, movedMm=0.)
+        assert repeated.get('noEffectReason') == 'TOOL_STATE_ALREADY_SET'
+        assert not repeated.get('toolStateChanged')
+    assert press(status='refused', reasonCode='NO_PURCHASE')['noEffectReason'] == 'NO_PURCHASE'
+    hand['instrument'] = 'unsupported'
+    assert press()['noEffectReason'] == 'NOT_YET_NATIVE'
+
+
+def test_a_navigation_pointer_that_touches_is_read_without_a_key():
+    from resectionlab import surgical_navigation as navigation
+    from test_surgical_navigation import small_scene
+    engine = SimpleNamespace(scene=small_scene(navigationV1=navigation.default_property()))
+    engine._navigation = navigation.declaration(engine.scene)
+    pub = _Publication.__new__(_Publication)
+    pub.owner = SimpleNamespace(episode_id='e', _measure_latency=False, _lock=threading.Lock(), _pending_cancels={}, _seqmap={},
+                                _jaw_moves=set())
+    pub.engine, pub.sampled, pub.emit = engine, set(), (events := []).append
+    hand = dict(slot='right', instrument='navigation_pointer', position=[3., 4., 5.], quaternion=Q, inserted=True, contact=True)
+    outcome = dict(slot='right', operation='steer', status='accepted', inputSeq=2, reasonCode=None, movedMm=.4)
+
+    def readout(status='accepted', **state):
+        pub._report(dict(hands=[{**hand, **state}], outcomes=[{**outcome, 'status': status}], control=False, revision=5, goalEvents=[],
+                         lastAppliedInputSeq=2))
+        return events[-1]['effects'][0].get('readout')
+
+    # What the system reports is the tip through the declared registration, not the tip: the scene says the two differ.
+    for tip in ([3., 4., 5.], [6., 2., 7.]):
+        reported = readout(position=tip)['reportedImageRasMm']
+        assert reported == pytest.approx(navigation.registration(engine).to_image(tip)) and reported != pytest.approx(tip)
+    assert readout('partial')['contact'] is True
+    # Clear of tissue, out of the field, refused, or another tool: no reading of its own.
+    assert not any((readout(contact=False), readout(inserted=False), readout('refused'), readout(instrument='cusa')))
 
 
 DWELL, STEER = {'kind': 'apply', 'slot': 'right'}, {'kind': 'steer', 'slot': 'right', 'velocityMmPerSecond': [0., 0., 4.], 'apply': True}
@@ -1672,12 +2033,77 @@ def test_install_credit_between_ticks_releases_only_the_current_complete_sample(
     assert not pub.outstanding
 
 
+def test_first_removal_credit_is_opt_in_and_reversible(monkeypatch):
+    from resectionlab import physics_episode as module
+    monkeypatch.delenv('RESECTIONLAB_NATIVE_UNIT_WINDOW', raising=False)
+    monkeypatch.delenv('RESECTIONLAB_NATIVE_REMOVAL_CREDIT', raising=False)
+    monkeypatch.setattr(module.reference_paths, 'REFERENCE_PATHS', frozenset())
+    assert module._native_unit_policy() == (1, False)
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_REMOVAL_CREDIT', '1')
+    assert module._native_unit_policy() == (2, True)
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_UNIT_WINDOW', '2')
+    assert module._native_unit_policy() == (2, False)
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_UNIT_WINDOW', '1')
+    monkeypatch.setattr(module.reference_paths, 'REFERENCE_PATHS', {'episode-single-credit'})
+    assert module._native_unit_policy() == (1, False)
+
+
+@pytest.mark.parametrize('credits', [(1, 3), (3, 1)])
+def test_reserved_credit_drains_both_units_before_another_exception(credits):
+    from collections import deque
+    owner = SimpleNamespace(_measure_latency=True, episode_id='e', unit_window=2, removal_credit=True,
+                            _lock=threading.Lock(), _pymail=deque())
+    sent = []
+    pub = _Publication(owner, None, None, None, lambda kind, data: sent.append(kind), None, 'start', 0, 40)
+    published = []
+    pub._pose = lambda frame, applied, skipped: b'p' * 8
+    pub._send_fields = lambda revision, bundled=False: b'f' * 8
+
+    def accept(revision):
+        assert revision > pub.publisher.last_sent
+        pub.publisher.last_sent = revision
+        published.append(revision)
+        return True
+
+    pub.publisher = SimpleNamespace(coalesced_frames=0, current={}, ack=accept, last_sent=0)
+
+    def tick(revision, seq, loss=0, slot='right'):
+        pub.timings.append({'revision': revision})
+        pub.frame = dict(revision=revision, control=False, paused=False,
+                         outcomes=[dict(slot=slot, inputSeq=seq, removedSubSamples=loss)])
+        pub._unit(pub.frame, seq)
+
+    def retire(revision):
+        owner._pymail.append((11, 'episodeAck', {'revision': revision}, None))
+        pub._mail()
+
+    tick(1, 30)
+    tick(2, 31)
+    tick(3, 31, 2)
+    assert published == [1, 3] and pub.timings[-1]['extraRemovalCredit']
+    tick(4, 31, 4)
+    retire(credits[0])
+    retire(credits[0])
+    tick(5, 32, 5, 'left')
+    assert published == [1, 3] and pub.timings[-1]['waitingForAck']
+    retire(credits[1])
+    assert published == [1, 3, 5] and pub.outstanding == {5}
+    tick(6, 31, 7)
+    tick(7, 32, 8, 'left')
+    assert published == [1, 3, 5]  # still the same strokes
+    tick(8, 33, 3)
+    assert published == [1, 3, 5, 8] and len(sent) == 4 and pub.extra_cuts == 2
+    assert pub.outstanding == {5, 8} and pub.publisher.coalesced_frames == 4
+
+
 def test_credit_retry_timing_row_names_the_wall_it_sends():
     """A unit sent on a credit between ticks carries the newest wall; its fresh timing row must name it (A11)."""
     from resectionlab import surgical_state_stream as stream
     pub = _Publication.__new__(_Publication)
     pub.owner = SimpleNamespace(_measure_latency=True, episode_id='e')
     pub.timings, pub.outstanding, pub.unit_window, pub.occupancy = [], set(), 1, [0, 0]
+    pub.pose_lane, pub.removal_credit = False, False
+    pub.pose_row, pub.pose_resync, pub.units_sent = None, False, 0
     pub.envelope_bytes, pub.window = 0, {'bytes': 0}
     pub.publisher = SimpleNamespace(coalesced_frames=1, current={stream.WALL: (41, b'')}, ack=lambda revision: True)
     pub._pose = lambda frame, applied, skipped: b'p' * 8
@@ -1688,3 +2114,221 @@ def test_credit_retry_timing_row_names_the_wall_it_sends():
     assert sent == [stream.UNIT]
     assert pub.timings[-1]['creditRetry'] and pub.timings[-1]['wallRevision'] == 41
     assert pub.timings[-1]['unitBytes'] > 0
+
+
+def test_opt_in_keyboard_jaws_use_the_same_revision_as_an_explicit_finger(monkeypatch):
+    from resectionlab.physics_episode import _native_goal
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_JAW_MOTION', '2')
+    for fields in [dict(kind='move', apply=True), dict(kind='steer', apply=True), dict(kind='grasp'), dict(kind='apply')]:
+        goal = {**fields, 'parameters': {'jawOpeningMm': 0.}}
+        assert _native_goal(goal)['parameters']['jawMotionRevision'] == 2
+        assert 'jawMotionRevision' not in goal['parameters']
+        goal['parameters']['jawMotionRevision'] = 1
+        assert _native_goal(goal)['parameters']['jawMotionRevision'] == 1
+    assert 'jawMotionRevision' not in _native_goal(dict(kind='move'))['parameters']
+    assert 'jawMotionRevision' not in _native_goal(dict(kind='move', parameters={'jawOpeningMm': 0.}))['parameters']
+
+
+def test_untracked_native_outcome_does_not_read_or_report_a_mailbox_jaw_target():
+    pub = _Publication.__new__(_Publication)
+    pub.owner = SimpleNamespace(episode_id='direct', _measure_latency=False, _lock=threading.Lock(),
+                                _pending_cancels={}, _seqmap={})
+    pub.sampled, pub.goal_ends, pub.emit = set(), [], (events := []).append
+    hand = dict(slot='right', instrument='tumor_forceps', position=[1., 2., 3.], quaternion=Q, jawOpeningMm=1.)
+    outcome = dict(slot='right', operation='move', status='accepted', inputSeq=2, reasonCode=None, movedMm=0.)
+    frame = dict(hands=[hand], outcomes=[outcome], control=False, revision=5, goalEvents=[], lastAppliedInputSeq=2)
+    pub._report(frame, {'hands': [dict(hand, jawOpeningMm=2.)]})
+    effect = events[-1]['effects'][0]
+    assert effect['inputSeq'] == 2 and effect['noEffectReason'] == 'NO_POSE_CHANGE'
+    assert 'jawTargetMm' not in effect and 'toolStateChanged' not in effect
+
+
+@pytest.mark.parametrize('jaw_revision', [1, 2])
+def test_stationary_jaw_effect_reports_actual_opening_including_under_load(jaw_revision):
+    pub = _Publication.__new__(_Publication)
+    owner = pub.owner = NativeEpisodeRunner('jaw')
+    owner._measure_latency = True
+    owner._runner = SimpleNamespace(post=lambda _: 2)
+    owner._post_native(7, [dict(command='setGoal', goal=dict(kind='move', parameters=dict(
+        jawMotionRevision=jaw_revision, jawOpeningMm=6. if jaw_revision == 2 else 1.5)))], None)
+    pub.sampled, pub.goal_ends = set(), []
+    events = []
+    pub.emit = events.append
+    hand = dict(slot='right', instrument='tumor_forceps', position=[1., 2., 3.], quaternion=Q,
+                inserted=True, active=False, contact=True, jawOpeningMm=1.5)
+    outcome = dict(slot='right', operation='move', status='accepted', inputSeq=2, reasonCode=None, movedMm=0.)
+    frame = dict(hands=[hand], outcomes=[outcome], control=False, revision=5, goalEvents=[], lastAppliedInputSeq=2)
+
+    def report(before):
+        pub._report(frame, {'hands': [before]})
+        return events[-1]['effects'][0]
+
+    changed = report(dict(hand, jawOpeningMm=2.))
+    assert changed['toolStateChanged'] and changed['acceptedHand']['jawOpeningMm'] == 1.5
+    if jaw_revision == 2:
+        assert changed['jawTargetMm'] == 6. and changed['jawOpeningMm'] == 1.5
+        assert changed['jawTargetReached'] is False
+    else:
+        assert 'jawTargetMm' not in changed
+    assert 'noEffectReason' not in changed and not changed.get('rotated') and changed['movedMm'] == 0.
+    assert report(hand)['noEffectReason'] == 'CONTACT_NO_TRAVEL'
+    assert 'toolStateChanged' not in report(dict(hand, instrument='other'))
+    outcome.update(status='partial', reasonCode='CONTACT_FORCE_LIMIT')
+    limited = report(dict(hand, jawOpeningMm=2.))
+    assert limited['toolStateChanged'] and limited['contactStop'] == 'CONTACT_FORCE_LIMIT'
+
+    outcome.update(status='accepted', reasonCode=None)
+    frame['goalEvents'] = [dict(slot='right', kind='move', inputSeq=2, endSeq=2, status='done', reason='')]
+    pub._report(frame, frame)
+    assert not owner._jaw_moves
+    frame['goalEvents'] = []
+    # A remembered tray setting must not borrow an unrelated opening change.
+    assert report(dict(hand, jawOpeningMm=2.))['noEffectReason'] == 'CONTACT_NO_TRAVEL'
+
+
+def test_ordered_pose_ring_preserves_each_hand_without_changing_a_tick_or_reset():
+    from test_physics_world import _hands, _scene, RATE
+
+    scene = _scene()
+    plain, lane = [physics_world.module().Runner(scene, _hands(), RATE, real_time=False, pose_lane=enabled)
+                   for enabled in (False, True)]
+    before = []
+    for tick in range(1, 73):
+        for runner in (plain, lane):
+            if tick in (1, 11, 27, 50):
+                for slot, speed in [('left', 4.), ('right', -3.)]:
+                    runner.post({'command': 'setGoal', 'goal': {'kind': 'steer', 'slot': slot,
+                                 'velocityMmPerSecond': [0., speed if tick != 11 else -speed, 0.]}})
+            if tick == 30:
+                runner.post({'command': 'reset'})
+            runner.step(1)
+        assert plain.digest() == lane.digest()
+        before.append(plain.frame())
+    assert plain.snapshot() == lane.snapshot()
+    assert plain.take_poses(before[-1]['serial']) == []
+    # The first eight older poses have expired. Splitting the drain at a
+    # previous serial cannot pull a newer hand into the previous field.
+    batch = lane.take_poses(before[19]['serial']) + lane.take_poses(before[-1]['serial'])
+    assert len(batch) == 64
+    assert lane.take_poses(before[-1]['serial']) == []
+    for expected, pose in zip(before[-64:], batch, strict=True):
+        for key in ('serial', 'revision', 'lastAppliedInputSeq', 'hands', 'placed'):
+            np.testing.assert_equal(pose.get(key), expected.get(key))
+        assert 0 < pose['poseGeometry'] <= pose['revision']
+        assert pose['poseGeneration'] == (1 if pose['revision'] < 30 else 2)
+
+
+def test_ordered_pose_lane_keeps_sending_while_the_only_install_credit_is_held(thermal, monkeypatch):
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_UNIT_WINDOW', '1')
+    open_session, child = thermal
+    session, identity = open_session('s')
+    reply = child(session)
+    runner = NativeEpisodeRunner('pose-lane')
+    runners.append(runner)
+    events, frames, summaries = [], [], []
+    args = dict(caseHash=identity, expectedEpisodeId=reply['branchId'], expectedStateId=reply['view']['stateId'],
+                stateStream=True, poseLaneVersion=1)
+    thread = threading.Thread(target=lambda: summaries.append(runner.run(
+        session, args, events.append, lambda kind, data: frames.append((kind, data)))))
+    thread.start()
+    def revisions(kind):
+        return [stream.parse_header(data)[3] for lane, data in frames if lane == kind]
+    try:
+        wait_for(lambda: len(revisions(stream.POSE)) >= 5)
+        assert next(e for e in events if e['kind'] == 'started')['poseLaneVersion'] == 1
+        first, = revisions(stream.UNIT)
+        assert len(revisions(stream.POSE)) >= 5
+        runner.post('episodeAck', revision=first)
+        wait_for(lambda: len(revisions(stream.UNIT)) >= 2)
+    finally:
+        runner.post('stopEpisode')
+        thread.join(30)
+    summary, = summaries
+    assert summary['status'] == 'stopped' and summary['poseOverflows'] == 0
+    rows, units = revisions(stream.POSE), revisions(stream.UNIT)
+    assert rows == sorted(set(rows)) and sorted({*rows, *units}) == list(range(1, summary['ticks'] + 1))
+    assert first not in rows and summary['poseRows'] == len(rows) and summary['poses'] == summary['ticks']
+    assert [k for k, _ in frames[-2:]] == [stream.FIELD, stream.END]
+    consumer = EpisodeConsumer()
+    for kind, data in frames[:-2]:
+        if kind == stream.POSE:
+            assert int.from_bytes(data[22:24], 'little') == 1
+            continue
+        assert kind == stream.UNIT
+        _, offset, _, revision, *_ = stream.parse_header(data)
+        pose = stream.parse_header(data, offset)
+        field = data[offset + pose[1] + pose[2]:]
+        assert consumer.take(field[stream.parse_header(field)[1]:]) == revision
+    assert _deliver(consumer, frames[-2:]) == summary['ticks'] + 1
+
+
+def test_pose_overflow_resumes_at_a_complete_unit_without_using_install_credit():
+    from test_physics_world import _scene, _hands, RATE
+
+    runner = physics_world.module().Runner(_scene(), _hands(), RATE, real_time=False, pose_lane=True)
+    events, frames = [], []
+
+    def offer(kind, data):
+        revision = stream.parse_header(data)[3]
+        if kind == stream.POSE and revision == 3:
+            return False
+        frames.append((kind, revision))
+
+    owner = SimpleNamespace(episode_id='lane', _measure_latency=False, clock=time.perf_counter, unit_window=1,
+                            pose_lane=True, applied_sequence=lambda n: n)
+    pub = _Publication(owner, None, runner, events.append, offer, None, 's', 0, RATE)
+    pub._send_fields = lambda revision, bundled: b'f'
+    pub.publisher.ack = lambda r: True
+    for tick in (1, 2, 3, 4, 5):
+        runner.step(1)
+        frame = runner.frame()
+        pub._drain_poses(frame)
+        if tick == 4:
+            pub.outstanding.remove(1)
+        pub._unit(frame, 0)
+    assert frames == [(stream.UNIT, 1), (stream.POSE, 2), (stream.UNIT, 4), (stream.POSE, 5)]
+    assert len(events) == 1 and (events[0]['kind'], events[0]['after'], events[0]['revision']) == ('poseOverflow', 2, 3)
+    assert pub.pose_overflows == pub.pose_restarts == 1
+    # With the same field held, a stopped reader can also overrun the native ring.
+    runner.step(65)
+    pub._drain_poses(runner.frame())
+    assert events[-1]['after'] == 5 and events[-1]['revision'] == 7
+    assert pub.outstanding == {4} and pub.pose_resync
+    pub.outstanding.clear()
+    pub._unit(runner.frame(), 0)
+    assert frames[-1] == (stream.UNIT, 70)
+    assert pub.pose_overflows == pub.pose_restarts == 2
+
+
+def test_a_reset_while_paused_sends_restored_tissue_only_with_its_restored_hands():
+    from test_physics_world import _hands, _scene, RATE
+
+    runner = physics_world.module().Runner(_scene(), _hands(), RATE, real_time=False, pose_lane=True)
+    frames = []
+    owner = SimpleNamespace(episode_id='lane', _measure_latency=False, clock=time.perf_counter, unit_window=1,
+                            pose_lane=True, applied_sequence=lambda n: n)
+    pub = _Publication(owner, None, runner, lambda row: None, lambda kind, data: frames.append((kind, data)),
+                       None, 's', 0, RATE)
+    pub._send_fields = lambda revision, bundled: b'f'
+    pub.publisher.ack = lambda r: True
+
+    def turn():
+        runner.step(1)
+        frame = runner.frame()
+        pub.frame = frame
+        pub._drain_poses(frame)
+        if not frame['control'] or frame['paused']:
+            pub._unit(frame, 0)
+        return frame
+
+    assert turn()['revision'] == 1
+    pub.outstanding.clear()
+    runner.post({'command': 'pause'})
+    runner.post({'command': 'reset'})
+    paused = turn()
+    assert paused['control'] and paused['revision'] == 1 and paused['poseGeometry'] == 2
+    assert [kind for kind, _ in frames] == [stream.UNIT]
+    runner.post({'command': 'resume'})
+    first = turn()
+    assert not first['control'] and first['poseGeneration'] == 2 and first['poseGeometry'] <= first['revision'] == 2
+    assert [(kind, stream.parse_header(data)[3]) for kind, data in frames[1:]] == [(stream.UNIT, 2)]

@@ -21,7 +21,6 @@ from test_surgical_episode_pause_reset import CUT, Writer, cutter, engine_of, po
 TUMOUR_ABOVE = pose(11., 10., -5.)
 TUMOUR_SURFACE = pose(11., 10., 11.5)     # the tumour's lower face is z = 11.5 mm (the inactive jaws stop at 11.0)
 INTO_TUMOUR = pose(11., 10., 12.)
-EXIT = pose(11., 10., -4.)                # beyond the occupied anatomy's bounding box (z < 3 after the shift)
 JAWS_CLOSED = {'jawOpeningMm': 0.}
 # The closing stroke: the jaws close while the hand advances onto the tumour, at the declared speed caps; it ends at the
 # first tick on which the hand holds.

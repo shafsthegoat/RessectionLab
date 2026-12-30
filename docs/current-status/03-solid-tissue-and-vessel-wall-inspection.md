@@ -62,7 +62,7 @@ sightline through the planned corridor reaches solid material 9 mm deeper
 after excavation. That comparison includes any tissue motion. The separate
 pale disc in the ordinary 327 image is retained generated rim. At 332
 the folded dura occludes the disc from the new camera angle.
-[Flap and jaw measurements](../../testcases/outputs/surgical-realism-20261128-continuation/material-followup/bone-holder/renderer-geometry.json) · [Native depth readback](../../testcases/outputs/surgical-realism-20261128-continuation/cavity-disc-audit/readback.json)
+Flap and jaw measurements (local file `testcases/outputs/surgical-realism-20261128-continuation/material-followup/bone-holder/renderer-geometry.json`) · Native depth readback (local file `testcases/outputs/surgical-realism-20261128-continuation/cavity-disc-audit/readback.json`)
 
 | Gap | Evidence on the corrected rehearsal | Remaining limit |
 | --- | --- | --- |
@@ -108,7 +108,7 @@ matched baseline. The scalp subset reached 169.3 / 1,011.1 ms versus
 excavation, a separate renderer correction turned the wall's lighting
 normals toward the cavity. The margin remained difficult to identify in
 the ordinary microscope at both sizes.
-[Matched opening measurements](../rehearsal-performance/01-manual-rehearsal-on-apple-m2-pro.md#opening-response-on-the-source-supported-lumen-release) · [Cavity images](../../testcases/outputs/surgical-realism-20261128-continuation/material-followup/cavity-lighting-ab/native-optical-review/native-cavity-crop-pairs.png)
+[Matched opening measurements](../rehearsal-performance/01-manual-rehearsal-on-apple-m2-pro.md#opening-response-on-the-source-supported-lumen-release) · Cavity images (local file `testcases/outputs/surgical-realism-20261128-continuation/material-followup/cavity-lighting-ab/native-optical-review/native-cavity-crop-pairs.png`)
 
 The next run uses the same acquired CTRL_1277 anatomy, estimated skull and
 generated lesion. Its intact case hash is
@@ -186,4 +186,4 @@ single-window threshold. Four of the same columns refilled. The revised
 operator must account for that recurrence before closing. A dressing can
 hide the bed beneath it, so even a stable exposed edge leaves central
 haemostasis unknown.
-[Intact-material readback](../../testcases/outputs/surgical-realism-20261128-continuation/material-followup/intact-material-cpp.json) · [Exposed-field readback](../../testcases/outputs/surgical-realism-20261128-continuation/material-followup/exposed-return-f3-audit.json)
+Intact-material readback (local file `testcases/outputs/surgical-realism-20261128-continuation/material-followup/intact-material-cpp.json`) · Exposed-field readback (local file `testcases/outputs/surgical-realism-20261128-continuation/material-followup/exposed-return-f3-audit.json`)

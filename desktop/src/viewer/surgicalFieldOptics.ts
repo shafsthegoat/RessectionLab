@@ -7,7 +7,7 @@ import {placeInSourceFrame} from './sceneGeometry.ts';
 import {liquidBodies,LIQUID_BODY_STEP,liquidBodyBackend,type LiquidBodies,type LiquidBodyBackend,type LiquidBodyBackendFactory} from './liquidBody.ts';
 import {sameSurgicalGrid,sameFieldEntries} from './surgicalDisplayInputs.ts';
 import {FRESH_FILM_BACKSCATTER,FRESH_FILM_TRANSMITTANCE,LAMP_DEPTH_GAIN} from './cavityWallFinish.ts';
-import {CLEAR_FLUID,CLEAR_POOL,WHOLE_BLOOD_ABSORPTION_PER_MM,WHOLE_BLOOD_SCATTERING_PER_MM,WHOLE_BLOOD_REFLECTANCE,POOL_ROUGHNESS,POOL_LAMP_RADIUS_MM,POOL_LAMP_OFF_AXIS_DEG,POOL_HIGHLIGHT_PEAK,POOL_SURROUND_RADIANCE,poolLampDirection} from './liquidOptics.ts';
+import {CLEAR_FLUID,CLEAR_POOL,WHOLE_BLOOD_ABSORPTION_PER_MM,WHOLE_BLOOD_SCATTERING_PER_MM,WHOLE_BLOOD_REFLECTANCE,POOL_ROUGHNESS,POOL_LAMP_RADIUS_MM,POOL_HIGHLIGHT_PEAK,POOL_SURROUND_RADIANCE,poolLampDirection} from './liquidOptics.ts';
 export {WHOLE_BLOOD_ABSORPTION_PER_MM,WHOLE_BLOOD_SCATTERING_PER_MM,WHOLE_BLOOD_REFLECTANCE,POOL_ROUGHNESS,POOL_LAMP_RADIUS_MM,POOL_LAMP_OFF_AXIS_DEG,POOL_HIGHLIGHT_PEAK,POOL_SURROUND_RADIANCE,poolLampDirection} from './liquidOptics.ts';
 import {LevelLiquid,fluidBodiesV2,levelLiquidEnabled} from './liquidLevel.ts';
 import {SupportedFluidGeometry,withinFluidIncidence,type FluidFloorSource,type FluidFloorTriangle,type FluidFloorVertex} from './supportedFluidFilm.ts';
@@ -201,7 +201,7 @@ export function poolGroup(view:SurgicalView,fraction:number|null,body:LiquidBodi
   const up=Array.isArray(pools.gravityRasUnit)?new THREE.Vector3(...pools.gravityRasUnit).negate().normalize():new THREE.Vector3(0,0,1);
   const absorption=new THREE.Mesh(geometry,poolAbsorptionMaterial(shared,f));
   absorption.name='field:pool-absorption';absorption.raycast=()=>{};absorption.renderOrder=3;absorption.visible=fraction!==null||!!shares;
-  const surface=new THREE.Mesh(geometry,poolSurfaceMaterial(shared,f,up));
+  const surface=new THREE.Mesh(geometry,poolSurfaceMaterial(shared,up));
   surface.name='field:pool-surface';surface.raycast=()=>{};surface.renderOrder=4;
   // The camera in voxel index space, for the march (both layers share the uniforms).
   const inverse=new THREE.Matrix4(),eye=new THREE.Vector3();
@@ -268,7 +268,7 @@ function poolAbsorptionMaterial(shared:Record<string,THREE.IUniform>,f:number){
         gl_FragColor=vec4(pow(exp(-2.*L*uExtinction*vShare),vec3(1./2.2)),1.);
       }`});
 }
-function poolSurfaceMaterial(shared:Record<string,THREE.IUniform>,f:number,up:THREE.Vector3){
+function poolSurfaceMaterial(shared:Record<string,THREE.IUniform>,up:THREE.Vector3){
   return new THREE.ShaderMaterial({
     uniforms:{...shared,uUp:{value:up.clone()},uLampDir:{value:new THREE.Vector3(0,0,1)},uLampIrradiance:{value:new THREE.Color(0,0,0)},
       uLampRadius:{value:POOL_LAMP_RADIUS_MM},uRoughness:{value:POOL_ROUGHNESS},uPeak:{value:POOL_HIGHLIGHT_PEAK},

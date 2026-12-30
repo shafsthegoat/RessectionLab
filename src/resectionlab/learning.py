@@ -1,36 +1,24 @@
-"""Bounded, patient-specific masked policy-gradient optimization.
+"""Inspect policy inputs and record deterministic rollouts on supplied simulators.
 
-This module has no final-evaluation entry point. Checkpoints are selected only
-on explicitly designated selection worlds. The simulator supplies observations
-and legal macro-actions; latent anatomy is never an actor input. Rewards are
-declared simulator surrogates, and learning need not outperform search.
-
-The compact baseline is REINFORCE with a learned state-value baseline, Adam,
-entropy regularization and gradient clipping. CPU execution and a private random
-generator make local runs small and resumable without a shared GPU service.
+Legacy patient training and checkpoint loading still reject calls before
+accessing a simulator, patient or file. Historical sources and receipts are
+indexed in docs/artifact-reproducibility.md.
 """
 
 from __future__ import annotations
 
-from .data_policy import historical_only
-
 import copy
-import functools
 import hashlib
-import inspect
-import json
 import math
-import os
-import platform
-import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Mapping, Protocol
+from typing import Any, Callable, Mapping, NoReturn, Protocol
 
 import numpy as np
 import torch
 from torch import nn
 
+from .data_policy import DataPolicyError
 from .policy_inputs import policy_input_profile
 
 
@@ -210,25 +198,6 @@ class PolicyRollout:
     metrics: dict[str, Any]
 
 
-@dataclass(frozen=True)
-class TrainingResult:
-    status: str
-    optimizer_mode: str
-    initial_checkpoint_hash: str
-    selected_checkpoint_hash: str
-    latest_checkpoint_hash: str
-    decision_model_hash: str
-    gradient_steps: int
-    optimization_environment_steps: int
-    selection_environment_steps: int
-    elapsed_seconds: float
-    initial_selection_return: float | None
-    selected_selection_return: float | None
-    output_dir: str
-    shared_checkpoint_hash: str | None = None
-    initialization_seconds: float | None = None
-
-
 class RolloutInterrupted(RuntimeError):
     """Partial rollouts retain their resource count but cannot rank a checkpoint."""
 
@@ -370,9 +339,7 @@ def _validate_simulator_profile(simulator: Simulator, profile_id: str,
     if profile_id == "RAW":
         return
     from .native_simulation import NATIVE_ACTION_FEATURE_NAMES, NativeSequentialSimulator
-    from .procedural_learning import _ProceduralPool, native_observation_schema
-    if type(simulator) is _ProceduralPool:
-        simulator = simulator.active
+    from .procedural_learning import native_observation_schema
     if type(simulator) is not NativeSequentialSimulator:
         raise ValueError("FEATURE_UNITS requires actual native observation semantics")
     schema = native_observation_schema(simulator)
@@ -381,11 +348,6 @@ def _validate_simulator_profile(simulator: Simulator, profile_id: str,
             or tuple(schema["action_feature_names"]) != profile.action_feature_names
             or tuple(schema["state_feature_names"]) != profile.state_feature_names):
         raise ValueError("Policy input profile native feature order or semantics changed")
-
-
-def _json_hash(value: Any) -> str:
-    return "sha256:" + hashlib.sha256(json.dumps(value, sort_keys=True, allow_nan=False,
-                                                separators=(",", ":")).encode()).hexdigest()
 
 
 def numerical_source_hashes() -> dict[str, str]:
@@ -436,37 +398,12 @@ def _assert_partition_binding(simulator: Simulator, manifest: Any) -> None:
         raise ValueError("world partition generator differs from actual simulator sampler")
 
 
-def _atomic_json(path: Path, value: Any) -> None:
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    temporary.write_text(json.dumps(value, indent=2, sort_keys=True, allow_nan=False) + "\n")
-    os.replace(temporary, path)
+def load_policy(*args: Any, **kwargs: Any) -> NoReturn:
+    raise DataPolicyError("WEIGHT_LINEAGE_UNVERIFIED", "load_policy")
 
 
-def _atomic_checkpoint(path: Path, value: Any) -> None:
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    torch.save(value, temporary)
-    os.replace(temporary, path)
-
-
-@historical_only("WEIGHT_LINEAGE_UNVERIFIED")
-def load_policy(checkpoint: str | Path, *, selected: bool = True,
-                expected_input_profile: str | None = None) -> MaskedPatientPolicy:
-    """Load only tensor/primitive checkpoints, never arbitrary pickled classes."""
-    state = torch.load(checkpoint, map_location="cpu", weights_only=True)
-    profile = checkpoint_input_profile(state, expected_input_profile=expected_input_profile)
-    policy = MaskedPatientPolicy(*state["dimensions"], input_profile=profile.profile_id)
-    weights = state["selected_policy"] if selected and "selected_policy" in state else state["policy"]
-    policy.load_state_dict(weights)
-    expected = state.get("selected_hash" if selected and "selected_policy" in state else "policy_hash")
-    if expected is not None and policy_hash(policy) != expected:
-        raise ValueError("checkpoint weight hash mismatch")
-    policy.eval()
-    return policy
-
-
-def clone_checkpoint_policy(checkpoint: str | Path, *, expected_input_profile: str | None = None) -> MaskedPatientPolicy:
-    """Independent weights for a future adaptation caller; no evaluation claim."""
-    return copy.deepcopy(load_policy(checkpoint, expected_input_profile=expected_input_profile))
+def clone_checkpoint_policy(*args: Any, **kwargs: Any) -> NoReturn:
+    raise DataPolicyError("WEIGHT_LINEAGE_UNVERIFIED", "load_policy")
 
 
 def rollout_policy(policy: MaskedPatientPolicy | None, simulator: Simulator, *, seed: int,
@@ -522,430 +459,5 @@ def rollout_policy(policy: MaskedPatientPolicy | None, simulator: Simulator, *, 
     raise ValueError("simulator did not terminate after STOP")
 
 
-def _record_failures(function: Callable[..., TrainingResult]) -> Callable[..., TrainingResult]:
-    @functools.wraps(function)
-    def run(*args: Any, **kwargs: Any) -> TrainingResult:
-        try:
-            return function(*args, **kwargs)
-        except Exception as error:
-            if "output_dir" in kwargs:
-                try:
-                    directory = Path(kwargs["output_dir"]).resolve()
-                    directory.mkdir(parents=True, exist_ok=True)
-                    failure = {"status": "failed", "exception": type(error).__name__,
-                               "reason": str(error), "at_unix_seconds": time.time(),
-                               "latest_checkpoint_may_precede_failure": True}
-                    with (directory / "failures.jsonl").open("a") as log:
-                        log.write(json.dumps(failure, allow_nan=False) + "\n")
-                except OSError:
-                    pass  # Preserve the original error when its destination is unwritable.
-            raise
-    return run
-
-
-@historical_only("RECORDED_EXPERIENCE_REQUIRED")
-@_record_failures
-def train_patient_policy(
-    simulator_factory: Callable[[], Simulator],
-    optimization_manifest: Any,
-    selection_manifest: Any,
-    *,
-    config: TrainingConfig = TrainingConfig(),
-    output_dir: str | Path,
-    cancelled: Callable[[], bool] | None = None,
-    progress: Callable[[dict[str, Any]], None] | None = None,
-    resume: bool = False,
-    shared_checkpoint: str | Path | None = None,
-    population_case_group: str | None = None,
-    population_case_aliases: tuple[str, ...] = (),
-    procedural_checkpoint: str | Path | None = None,
-    procedural_target: Any = None,
-    input_profile: str = "RAW",
-    procedural_study_id: str | None = None,
-    decision_observer: DecisionObserver | None = None,
-) -> TrainingResult:
-    """Train a fresh policy or isolated clone, with selection-world-only ranking.
-
-    Cancellation is checked before every transition. An interrupted unfinished
-    batch is discarded, its executed transitions remain counted, and the latest
-    optimizer/RNG state is saved. Resume preserves *total* limits; it cannot
-    silently extend a run. This function never opens final-evaluation manifests.
-    Initialization is measured separately; initial selection and subsequent
-    optimization/selection share the cumulative learner wall-time budget.
-    """
-    initialization_started = time.perf_counter()
-    partitions = _validate_partitions(optimization_manifest, selection_manifest)
-    directory = Path(output_dir).resolve()
-    directory.mkdir(parents=True, exist_ok=True)
-    checkpoint_path = directory / "checkpoint.pt"
-    if checkpoint_path.exists() and not resume:
-        raise FileExistsError("run exists; use resume or a new output directory")
-    if resume and not checkpoint_path.exists():
-        raise FileNotFoundError("no checkpoint to resume")
-    if resume and (shared_checkpoint is not None or procedural_checkpoint is not None):
-        raise ValueError("resume uses the saved initialization, not a new shared checkpoint")
-    if shared_checkpoint is not None and (procedural_checkpoint is not None or procedural_target is not None):
-        raise ValueError("A run cannot mix population and procedural initializations")
-    if procedural_target is not None and procedural_checkpoint is None and not resume:
-        raise ValueError("Procedural target requires its validated initialization checkpoint")
-    simulator = simulator_factory()
-    _assert_partition_binding(simulator, optimization_manifest)
-    frozen_hash = simulator.decision_model_hash
-    first = simulator.reset(optimization_manifest.seeds[0])
-    dimensions = (np.asarray(first.action_features).shape[1], np.asarray(first.state_features).size,
-                  config.hidden_features)
-    axis_observation = _validate_simulator_profile(simulator, input_profile, first)
-    if axis_observation is not None and (resume or shared_checkpoint is not None
-            or procedural_checkpoint is not None or procedural_target is not None):
-        raise ValueError("Axis policy compatibility permits fresh scratch training only; no transfer or resume")
-    with torch.random.fork_rng(devices=[]):
-        torch.manual_seed(config.seed)
-        policy = MaskedPatientPolicy(*dimensions, input_profile=input_profile)
-    shared_hash = None
-    population_context = None
-    procedural_context = None
-    if resume:
-        initialization = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
-        checkpoint_input_profile(initialization, expected_input_profile=input_profile)
-        saved_population = initialization.get("population_initialization")
-        if saved_population is not None:
-            shared_checkpoint = directory / "population-source.pt"
-            if population_case_group is None:
-                population_case_group = saved_population["target_group"]
-                population_case_aliases = tuple(saved_population["target_aliases"])
-        saved_procedural = initialization.get("procedural_initialization")
-        if saved_procedural is not None:
-            from .procedural_learning import TransferTarget
-            if saved_population is not None:
-                raise ValueError("Saved run mixes incompatible initialization domains")
-            procedural_checkpoint = directory / "procedural-source.pt"
-            if procedural_target is None:
-                procedural_target = TransferTarget(**saved_procedural["target"])
-            if procedural_study_id is None:
-                procedural_study_id = saved_procedural.get("study_id")
-    if shared_checkpoint is not None:
-        if input_profile != "RAW":
-            raise ValueError("Analytic population initialization requires its original RAW profile")
-        from .population_learning import feature_schema, validate_population_checkpoint
-        source = torch.load(shared_checkpoint, map_location="cpu", weights_only=True)
-        if source.get("kind") != "population_checkpoint":
-            raise ValueError("population adaptation requires an actual shared training checkpoint with provenance")
-        if population_case_group is None:
-            raise ValueError("Population adaptation requires the declared target patient group and aliases")
-        validation = validate_population_checkpoint(shared_checkpoint, target_case_hash=optimization_manifest.case_hash,
-            target_group=population_case_group, target_aliases=population_case_aliases,
-            expected_dimensions=dimensions, expected_feature_schema=feature_schema(simulator))
-        copied = directory / "population-source.pt"
-        if not resume:
-            copied.write_bytes(Path(shared_checkpoint).read_bytes())
-        if hashlib.sha256(copied.read_bytes()).hexdigest() != validation["checkpoint_file_sha256"]:
-            raise ValueError("Shared population checkpoint changed while copying or resuming")
-        population_context = {"target_case_hash": optimization_manifest.case_hash,
-            "target_group": population_case_group, "target_aliases": list(population_case_aliases),
-            "checkpoint_file_sha256": validation["checkpoint_file_sha256"],
-            "provenance_hash": validation["provenance_hash"], "scope": validation["scope"]}
-        shared = clone_checkpoint_policy(copied, expected_input_profile=input_profile)
-        policy.load_state_dict(copy.deepcopy(shared.state_dict()))
-        shared_hash = policy_hash(shared)
-    if procedural_checkpoint is not None:
-        from .procedural_learning import validate_procedural_adaptation
-        validation = validate_procedural_adaptation(procedural_checkpoint, procedural_target,
-            simulator, optimization_manifest, selection_manifest, config,
-            input_profile=input_profile, study_id=procedural_study_id)
-        copied = directory / "procedural-source.pt"
-        if not resume:
-            copied.write_bytes(Path(procedural_checkpoint).read_bytes())
-        if hashlib.sha256(copied.read_bytes()).hexdigest() != validation["checkpoint_file_sha256"]:
-            raise ValueError("Procedural checkpoint changed while copying or resuming")
-        procedural_context = {"target": asdict(procedural_target),
-            "checkpoint_file_sha256": validation["checkpoint_file_sha256"],
-            "provenance_hash": validation["provenance_hash"], "scope": validation["scope"]}
-        if procedural_study_id is not None:
-            procedural_context["study_id"] = procedural_study_id
-        procedural_context.update(policy.checkpoint_profile())
-        shared = clone_checkpoint_policy(copied, expected_input_profile=input_profile)
-        if policy_hash(shared) != validation["policy_hash"]:
-            raise ValueError("Procedural actor changed after provenance validation")
-        policy.load_state_dict(copy.deepcopy(shared.state_dict()))
-        shared_hash = policy_hash(shared)
-    generator = torch.Generator(device="cpu").manual_seed(config.seed)
-    initial_hash = policy_hash(policy)
-    initial_trainable_hash = trainable_parameter_hash(policy)
-    state: dict[str, Any] = {
-        "gradient_steps": 0, "optimization_environment_steps": 0,
-        "selection_environment_steps": 0, "episode_index": 0,
-        "completed_episodes": 0, "discarded_partial_batches": 0,
-        "elapsed_seconds": 0.0, "selection_seconds": 0.0,
-        "initial_selection_return": None, "selected_selection_return": None,
-        "initial_actor_hash": policy_hash(policy.actor),
-        "initial_trainable_parameter_hash": initial_trainable_hash,
-        "selection_history": [], "optimization_history": [],
-    }
-    selected_weights = copy.deepcopy(policy.state_dict())
-    selected_hash = initial_hash
-    simulator_source = Path(inspect.getfile(type(simulator)))
-    contract = {"schema_version": 1, "algorithm": "masked_reinforce_state_value_v2",
-                **policy.checkpoint_profile(),
-                "implementation_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
-                "simulator_implementation_sha256": hashlib.sha256(simulator_source.read_bytes()).hexdigest(),
-                "numerical_source_sha256": numerical_source_hashes(),
-                "runtime": {"torch": str(torch.__version__), "numpy": str(np.__version__),
-                            "python": platform.python_version(), "device": "cpu"},
-                "config": asdict(config), "partitions": partitions,
-                "population_initialization": population_context,
-                "procedural_initialization": procedural_context,
-                "timing_contract": "optimization_selection_budget_v2_initialization_separate",
-                "elapsed_seconds_scope": "cumulative optimization and selection, including initial selection; initialization excluded",
-                "decision_model_hash": frozen_hash, "dimensions": list(dimensions)}
-    if axis_observation is not None:
-        contract["axis_observation_contract"] = axis_observation
-    contract_hash = _json_hash(contract)
-    if resume:
-        saved = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
-        if saved["contract_hash"] != contract_hash:
-            raise ValueError("resume contract changed: model, worlds or optimization settings differ")
-    optimizer = torch.optim.Adam(policy.parameters(), lr=config.learning_rate)
-    if resume:
-        policy.load_state_dict(saved["policy"])
-        if policy_hash(policy) != saved["policy_hash"]:
-            raise ValueError("latest checkpoint weight hash mismatch")
-        optimizer.load_state_dict(saved["optimizer"])
-        generator.set_state(saved["random_state"])
-        state = saved["state"]
-        initial_hash, shared_hash = saved["initial_hash"], saved["shared_hash"]
-        selected_weights, selected_hash = saved["selected_policy"], saved["selected_hash"]
-        if policy_hash(selected_weights) != selected_hash:
-            raise ValueError("selected checkpoint weight hash mismatch")
-    else:
-        _atomic_checkpoint(directory / "initial.pt", {"dimensions": list(dimensions),
-                           **policy.checkpoint_profile(), "trainable_parameter_hash": initial_trainable_hash,
-                           "policy": copy.deepcopy(policy.state_dict()), "policy_hash": initial_hash})
-        _atomic_json(directory / "contract.json", {**contract, "contract_hash": contract_hash,
-                     "initial_checkpoint_hash": initial_hash, "shared_checkpoint_hash": shared_hash,
-                     "code_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
-                     "hardware": {"platform": platform.platform(), "machine": platform.machine(),
-                                  "processor": platform.processor(), "torch": str(torch.__version__),
-                                  "device": "cpu", "torch_threads": torch.get_num_threads()},
-                     "clinical_deficit_probability": None,
-                     "final_evaluation_used_for_optimization": False})
-    # Each invocation measures setup independently. Resume retains only the
-    # already consumed optimization/selection budget from this same contract.
-    # Initial selection below is part of the learner budget, not preparation.
-    started = time.perf_counter()
-    initialization_seconds = started - initialization_started
-    state["initialization_seconds"] = state.get("initialization_seconds", 0.0) + initialization_seconds
-    state["initialization_seconds_this_invocation"] = initialization_seconds
-    elapsed_before = state["elapsed_seconds"]
-    cancelled = cancelled or (lambda: False)
-
-    def elapsed() -> float:
-        return elapsed_before + time.perf_counter() - started
-
-    def save(status: str) -> TrainingResult:
-        state["elapsed_seconds"] = elapsed()
-        latest_hash = policy_hash(policy)
-        checkpoint_export_started = time.perf_counter()
-        _atomic_checkpoint(checkpoint_path, {
-            "contract_hash": contract_hash, "dimensions": list(dimensions),
-            **policy.checkpoint_profile(), "trainable_parameter_hash": trainable_parameter_hash(policy),
-            "policy": policy.state_dict(), "policy_hash": latest_hash,
-            "selected_policy": selected_weights, "selected_hash": selected_hash,
-            "optimizer": optimizer.state_dict(), "random_state": generator.get_state(),
-            "initial_hash": initial_hash, "shared_hash": shared_hash, "state": state,
-            "population_initialization": population_context,
-            "procedural_initialization": procedural_context,
-        })
-        checkpoint_export_seconds = time.perf_counter() - checkpoint_export_started
-        optimizer_mode = ("PROCEDURAL_PRETRAINED_ADAPTED" if procedural_context is not None
-                          else "POPULATION_ADAPTED" if shared_hash else "PATIENT_SCRATCH_RL")
-        result = TrainingResult(status, optimizer_mode,
-                                initial_hash, selected_hash, latest_hash, frozen_hash,
-                                state["gradient_steps"], state["optimization_environment_steps"],
-                                state["selection_environment_steps"], state["elapsed_seconds"],
-                                state["initial_selection_return"], state["selected_selection_return"],
-                                str(directory), shared_hash, state["initialization_seconds"])
-        _atomic_json(directory / "result.json", {**asdict(result), **state,
-                     **policy.checkpoint_profile(),
-                     "latest_trainable_parameter_hash": trainable_parameter_hash(policy),
-                     "final_checkpoint_export_seconds": checkpoint_export_seconds if status != "running" else None,
-                     "final_checkpoint_export_seconds_scope": "last atomic checkpoint write only; result JSON write and return are outside this measurement",
-                     "latest_actor_hash": policy_hash(policy.actor),
-                     "actor_parameters_changed": policy_hash(policy.actor) != state["initial_actor_hash"],
-                     "selection_rule": "maximum mean deterministic selection return; earliest wins ties",
-                     "wall_limit_semantics": "cooperative; a simulator/gradient call may overrun the deadline",
-                     "elapsed_seconds_scope": contract["elapsed_seconds_scope"],
-                     "initialization_seconds_scope": "cumulative model/policy/provenance/optimizer/contract setup across invocations; excluded from learner budget",
-                     "clinical_deficit_probability": None, "learning_improvement_guaranteed": False})
-        return result
-
-    def select() -> bool:
-        nonlocal selected_weights, selected_hash
-        rewards: list[float] = []
-        selection_started = time.perf_counter()
-        for selection_episode, seed in enumerate(selection_manifest.seeds):
-            if cancelled() or elapsed() >= config.max_wall_seconds:
-                state["selection_seconds"] += time.perf_counter() - selection_started
-                return False
-            instance = simulator_factory()
-            _assert_partition_binding(instance, selection_manifest)
-            _assert_model(instance, frozen_hash)
-            try:
-                replay = rollout_policy(policy, instance, seed=seed, max_steps=config.max_episode_steps,
-                                        expected_model_hash=frozen_hash,
-                                        interrupt=lambda: cancelled() or elapsed() >= config.max_wall_seconds,
-                                        decision_observer=decision_observer,
-                                        decision_context=DecisionContext("selection", state["gradient_steps"],
-                                            selection_episode, len(state["selection_history"])))
-            except RolloutInterrupted as interrupted:
-                state["selection_environment_steps"] += interrupted.environment_steps
-                state["selection_seconds"] += time.perf_counter() - selection_started
-                return False
-            rewards.append(replay.total_reward)
-            state["selection_environment_steps"] += replay.environment_steps
-        panel_elapsed_seconds = time.perf_counter() - selection_started
-        state["selection_seconds"] += panel_elapsed_seconds
-        mean = float(np.mean(rewards))
-        state["selection_history"].append({"gradient_steps": state["gradient_steps"],
-            "optimization_environment_steps": state["optimization_environment_steps"],
-            "panel_elapsed_seconds": panel_elapsed_seconds,
-            "mean_return": mean, "world_count": len(rewards), "checkpoint_hash": policy_hash(policy)})
-        if state["initial_selection_return"] is None:
-            state["initial_selection_return"] = mean
-        if state["selected_selection_return"] is None or mean > state["selected_selection_return"]:
-            selected_weights = copy.deepcopy(policy.state_dict())
-            selected_hash = policy_hash(selected_weights)
-            state["selected_selection_return"] = mean
-        return True
-
-    if state["initial_selection_return"] is None:
-        if not select():
-            return save("cancelled" if cancelled() else "wall_time_budget")
-        save("running")
-    status = "gradient_budget"
-    while state["gradient_steps"] < config.max_gradient_steps:
-        if cancelled():
-            status = "cancelled"
-            break
-        if elapsed() >= config.max_wall_seconds:
-            status = "wall_time_budget"
-            break
-        remaining = config.max_environment_steps - state["optimization_environment_steps"]
-        if remaining <= 0:
-            status = "environment_budget"
-            break
-        losses: list[torch.Tensor] = []
-        episode_returns: list[float] = []
-        episode_source_hashes: list[str] = []
-        for _ in range(config.episodes_per_update):
-            if state["optimization_environment_steps"] >= config.max_environment_steps:
-                break
-            seed = optimization_manifest.seeds[state["episode_index"] % len(optimization_manifest.seeds)]
-            state["episode_index"] += 1
-            instance = simulator_factory()
-            _assert_partition_binding(instance, optimization_manifest)
-            _assert_model(instance, frozen_hash)
-            observation = instance.reset(seed)
-            log_probs, entropies, values, rewards = [], [], [], []
-            complete = False
-            for step in range(config.max_episode_steps):
-                if cancelled() or elapsed() >= config.max_wall_seconds:
-                    break
-                remaining = config.max_environment_steps - state["optimization_environment_steps"]
-                if remaining <= 0:
-                    break
-                if decision_observer is None:
-                    logits, value = policy(observation)
-                else:
-                    captured = []
-                    logits, value = policy(observation, capture_inputs=captured.append)
-                distribution = torch.distributions.Categorical(logits=logits)
-                forced_stop = step == config.max_episode_steps - 1 or remaining == 1
-                action = 0 if forced_stop else int(torch.multinomial(distribution.probs, 1, generator=generator))
-                if decision_observer is not None:
-                    reasons = []
-                    if step == config.max_episode_steps - 1:
-                        reasons.append("episode_step_limit")
-                    if remaining == 1:
-                        reasons.append("optimization_transition_budget")
-                    _emit_decision(decision_observer, captured[0], logits, value,
-                        context=DecisionContext("optimization", state["gradient_steps"], state["episode_index"] - 1),
-                        seed=seed, step=step, action=action,
-                        rule="forced_stop" if forced_stop else "sampled_categorical",
-                        forced_reason="+".join(reasons) if reasons else None)
-                transition = instance.step(action)
-                state["optimization_environment_steps"] += 1
-                _assert_model(instance, frozen_hash)
-                reward = float(transition.reward)
-                if not math.isfinite(reward):
-                    raise ValueError("nonfinite simulator reward")
-                # A budget-forced STOP is outside the behavior policy and has no actor term.
-                log_probs.append(None if forced_stop else distribution.log_prob(torch.tensor(action)))
-                entropies.append(distribution.entropy())
-                values.append(value)
-                rewards.append(reward)
-                observation = transition.observation
-                if transition.terminated:
-                    complete = True
-                    break
-            if not complete:
-                state["discarded_partial_batches"] += 1
-                losses.clear()
-                break
-            state["completed_episodes"] += 1
-            episode_returns.append(sum(rewards))
-            episode_source_hashes.append(getattr(instance, "optimization_source_hash", instance.case_hash))
-            future = 0.0
-            returns: list[float] = []
-            for reward in reversed(rewards):
-                future = reward + config.gamma * future
-                returns.append(future)
-            returns.reverse()
-            terms = []
-            for time_index, (log_prob, entropy, value, target) in enumerate(zip(log_probs, entropies, values, returns)):
-                advantage = target - value
-                term = config.value_weight * advantage.square()
-                if log_prob is not None:
-                    term = term - (config.gamma ** time_index) * log_prob * advantage.detach() - config.entropy_weight * entropy
-                terms.append(term)
-            # Sum within each episode, then average episodes. Dividing by the
-            # sampled episode length would downweight longer action sequences
-            # and bias the episodic-return gradient toward short trajectories.
-            losses.append(torch.stack(terms).sum())
-        if cancelled() or elapsed() >= config.max_wall_seconds:
-            status = "cancelled" if cancelled() else "wall_time_budget"
-            break
-        if not losses:
-            status = "environment_budget"
-            break
-        loss = torch.stack(losses).mean()
-        if not torch.isfinite(loss):
-            raise ValueError("nonfinite policy loss")
-        optimizer.zero_grad(set_to_none=True)
-        loss.backward()
-        norm = torch.nn.utils.clip_grad_norm_(policy.parameters(), config.max_gradient_norm)
-        if not torch.isfinite(norm):
-            raise ValueError("nonfinite gradient")
-        actor_norm = math.sqrt(sum(float(parameter.grad.square().sum()) for parameter in policy.actor.parameters()
-                                   if parameter.grad is not None))
-        optimizer.step()
-        state["gradient_steps"] += 1
-        state["optimization_history"].append({"gradient_steps": state["gradient_steps"],
-            "optimization_environment_steps": state["optimization_environment_steps"],
-            "episode_source_case_hashes": episode_source_hashes,
-            "mean_return": float(np.mean(episode_returns)), "loss": float(loss.detach()),
-            "gradient_norm_before_clip": float(norm), "actor_gradient_norm_after_clip": actor_norm})
-        if state["gradient_steps"] % config.checkpoint_interval == 0:
-            if not select():
-                status = "cancelled" if cancelled() else "wall_time_budget"
-                break
-            snapshot = save("running")
-            if progress:
-                progress(asdict(snapshot))
-    # Rank only checkpoints with completed selection panels. A time/cancel stop
-    # retains the last valid selection rather than ranking a partial world panel.
-    if status not in ("cancelled", "wall_time_budget"):
-        last_selected_update = state["selection_history"][-1]["gradient_steps"]
-        if last_selected_update != state["gradient_steps"]:
-            if not select():
-                status = "cancelled" if cancelled() else "wall_time_budget"
-    return save(status)
+def train_patient_policy(*args: Any, **kwargs: Any) -> NoReturn:
+    raise DataPolicyError("RECORDED_EXPERIENCE_REQUIRED", "train_patient_policy")

@@ -1,7 +1,9 @@
 # Brain RL: patient-specific, instrument-aware glioma resection planning
 
-Repository upkeep follows the [maintenance policy](CONTRIBUTING.md): keep current-use material,
-retire obsolete code/docs/artifacts, and archive useful history outside the tracked tree.
+This October 2026 plan records the original design. For work on this branch,
+start with the [agent guide](AGENTS.md) and [current Sandbox goal](docs/current-status.md).
+Check the [retired training entry points](docs/artifact-reproducibility.md#retired-training-entry-points)
+before reproducing an older experiment.
 
 ## Research and product master plan
 
@@ -17,7 +19,8 @@ Prepared for Shafrir | Original research snapshot: **October 2, 2026**
 
 **Evidence status:** Source documentation, research papers and dataset listings were investigated for this plan. Full imaging cohorts were not downloaded, reconstructed or experimentally validated. Some literature entries were verified only at the abstract/metadata level; the annotated bibliography explicitly says so. Dataset counts are release counts, not guaranteed usable training counts. The search is substantial and targeted, not an exhaustive systematic review.
 
-**How to use these three documents:** Read this plan, `ANNOTATED_REFERENCES.md` and `IMPLEMENTING_AGENT_HANDOFF.md` together. They are sufficient to begin. `DATASET_MANIFEST.json`, `EXPERIMENT_PROTOCOL.md` and earlier acquisition checklists are optional supporting artifacts: reuse them when present, or create their minimal equivalents from this plan when absent. Missing ancillary files are not a blocker. Citations such as [D01] resolve to the reference directory and detailed bibliography. For project-design conflicts, this dated revision supersedes older chat prompts; it does not override repository security, permissions or applicable `AGENTS.md` instructions.
+Citations such as [D01] refer to the [annotated bibliography](ANNOTATED_REFERENCES.md).
+The [original protocol](EXPERIMENT_PROTOCOL.md) describes the proposed patient pilot.
 
 ---
 

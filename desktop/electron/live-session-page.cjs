@@ -11,6 +11,7 @@ const install = `(()=>{if(window.__episodeHarness)return;const h=window.__episod
   window.resectionApi?.onEvent?.(e=>{if(e?.event==='live'&&e.live?.kind==='holdEnded')h.holdsEnded.push({at:performance.now(),episodeId:e.id,slot:e.live.slot,reason:e.live.reason});});
   document.addEventListener('surgical-accepted-pose',e=>{
     const {loopId,quantum,slots,receivedAt}=e.detail;
+    // Only --cut-revisit needs a past tip position indexed by the accepted cut revision.
     if(h.rightPoses&&slots.right?.inserted) {
       if(h.poseEpisode!==loopId){h.rightPoses.clear();h.poseEpisode=loopId;}
       h.rightPoses.set(quantum,slots.right.position);
@@ -70,7 +71,7 @@ const install = `(()=>{if(window.__episodeHarness)return;const h=window.__episod
           .map(b=>[b.id,b.drawn,b.levelMm,b.cells,b.bloodShare]))}}:{}),
       slots:eng.slots,removal:eng.settledStateId?eng.removal:null});
     h.submittedPose={serial:d.serial,episodeId:run.id,revision:eng.poseRevision??-1};
-    if(h.rightPoses&&eng.slots?.right)h.lastDrawnFrame={serial:d.serial,poseRevision:eng.poseRevision,
+    if(eng.slots?.right)h.lastDrawnFrame={serial:d.serial,poseRevision:eng.poseRevision,
       wallRevision:d.episodeWall?.wallRevision,settled:!!eng.settledStateId,slots:eng.slots,removal:eng.removal};
     if(eng.poseRevision!==null)for(const [slot,hand] of Object.entries(eng.slots??{})){
       const s=h.motion[slot]??={position:hand.position,maxMm:0};
@@ -133,12 +134,13 @@ function summarizeEpisode(run, latency, mixed = false) {
   const began = performance.now(), summary = run.meter.summary();
   const effect = e => ({status: e.status, movedMm: e.movedMm, removedSubSamples: e.removedSubSamples, removedCells: e.removedCells,
     aspiratedMm3: e.aspiratedMm3, irrigatedMm3: e.irrigatedMm3, noEffectReason: e.noEffectReason, contactStop: e.contactStop, outcomeClass: e.outcomeClass,
-    ...(mixed ? {revision: e.revision, operation: e.operation, removalLaw: e.removalLaw, noRemovalReason: e.noRemovalReason, instrument: e.acceptedHand?.instrument,
+    removedByLabel: e.removedByLabel, removalLaw: e.removalLaw, noRemovalReason: e.noRemovalReason,
+    ...(mixed ? {revision: e.revision, operation: e.operation, instrument: e.acceptedHand?.instrument,
       ...(e.contactStop && e.acceptedHand?.instrument === 'cranial_drill' ? {acceptedHand: e.acceptedHand} : {})} : {})});
   return {episodeId: run.id, startedAt: l.startedAt, finished: run.finished, paused: run.paused, readMs: 0, sent: l.sent.length, refused: l.refused,
-    ...(latency ? {latency: {...run.meter.latencyTrace(), matches: summary.matches, firstVisible: summary.firstVisible, fieldOrCard: summary.fieldOrCard, ...(run.meter.native ? {engineResponse: summary.engineResponse} : {}), cutDisplay: summary.cutDisplay, fields: l.fields,
-      commands: summary.commandEvidence.map(({seq, slot, inputAt, sentAt, kind, classificationEvidence, engineEffects, outcome, next}) =>
-        ({seq, slot, inputAt, sentAt, kind, classificationEvidence, first: engineEffects?.[0], last: engineEffects?.at(-1), outcome, next})),
+    ...(latency ? {latency: {...run.meter.latencyTrace(), matches: summary.matches, drawnTool: summary.drawnTool, firstVisible: summary.firstVisible, fieldOrCard: summary.fieldOrCard, ...(run.meter.native ? {engineResponse: summary.engineResponse} : {}), cutDisplay: summary.cutDisplay, fields: l.fields,
+      commands: summary.commandEvidence.map(({seq, slot, inputAt, sentAt, kind, eventTimed, transport, responseEvidence, classificationEvidence, engineEffects, outcome, next}) =>
+        ({seq, slot, inputAt, sentAt, kind, eventTimed, transport, responseEvidence, classificationEvidence, first: engineEffects?.[0], last: engineEffects?.at(-1), outcome, next})),
       native: l.rates.flatMap(row => row.nativeLatency ?? [])}} : {}),
     poses: l.poses.length, behindPoses: l.poses.filter(p => p.behind).length,
     rates: l.rates.map(r => ({at: r.at, ticksPerSecond: r.ticksPerSecond, simulatedOverWall: r.simulatedOverWall, behindTicks: r.behindTicks,
@@ -187,6 +189,26 @@ function installSessionRecorder(latency = false, summarize = summarizeEpisode) {
     for (const r of hold?.released ?? []) s.poseHolds.push([r.at, r.quantum, r.geometryRevision, r.heldMs]); });
   s.heldSerials = new Map(); s.held = []; s.poseHolds = [];
   s.drawnSerials = new Map(); s.drawn = [];
+  /** On request (a stream of hand poses is played): what both hands did, on the page's clock. `handPoses`: every pose the engine published, when the
+   * page had it and at which simulated time, with its hold and its forces (null: the engine gave none). `handFrames`: the pose each completed frame showed, from its submission to its GPU fence. They meet at `loop` and `revision`. */
+  s.recordHands = () => {
+    if (s.handPoses) return;
+    s.handPoses = []; s.handFrames = [];
+    const waiting = new Map(), row = (h, more) => ({instrument: h.instrument, position: [...h.position], quaternion: [...h.quaternion], active: !!h.active, inserted: !!h.inserted, ...more});
+    const both = (slots, more) => Object.fromEntries(Object.entries(slots ?? {}).filter(([, h]) => h?.position && h.quaternion).map(([slot, h]) => [slot, row(h, more(h))]));
+    document.addEventListener('surgical-accepted-pose', ({detail: d}) => s.handPoses.push({at: d.receivedAt, loop: loopIndex(d.loopId), revision: d.quantum, simulatedS: d.simulatedS, inputSeq: d.inputSeq ?? null,
+      slots: both(d.slots, h => ({jawOpeningMm: h.jawOpeningMm ?? null, grip: h.grip ?? null, held: h.held ?? null, softReactionN: h.softReactionN ?? null, stopForceN: h.stopForceN ?? null, reactionN: h.reactionN ?? null}))}));
+    document.addEventListener('anatomy-frame', ({detail: d}) => {
+      const e = d.engineFrame;
+      if (e?.poseStateId?.startsWith('episode:') && e.poseRevision != null) waiting.set(d.serial, {serial: d.serial, startedAt: d.at, submittedAt: d.submittedAt, loop: loopIndex(e.poseStateId.split(':')[1]), revision: e.poseRevision, slots: both(e.slots, h => ({visible: !!h.visible, jawOpeningMm: h.jawOpeningMm ?? null}))});
+    });
+    document.addEventListener('anatomy-gpu', ({detail: d}) => {
+      const frame = waiting.get(d.serial);
+      if (!frame) return;
+      waiting.delete(d.serial);
+      if (d.completed !== false && Number.isFinite(d.completionAt)) s.handFrames.push({...frame, completedAt: d.completionAt});
+    });
+  };
   // Each episode's first frame that draws it whole (wall, liquid and removal of one revision, nothing pending), at its GPU fence. After a
   // Reset this is when the baseline is back on the screen; `running` comes earlier.
   s.firstComplete = {};

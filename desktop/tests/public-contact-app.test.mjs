@@ -16,7 +16,7 @@ test('actual ordinary reopen clears contact and restores aspiration workflow and
  assert.equal(calls.diagnosticClears,1);assert.equal(calls.setPublicContactView,null);assert.equal(calls.setContactStep,0);assert.equal(calls.setEpisodeWorkflow,'aspiration');assert.equal(calls.setEpisodeView,actor);assert.equal(calls.setEpisodeStep,7);assert.equal(calls.setEpisodeVisible,true);
 });
 test('actual imported actor step/show restores aspiration workflow and primary source view',()=>{
- const calls=[],context={displayedEpisodeView:{source:{caseHash:'same'},frames:[{},{}]},activeCaseHash:{current:'same'},comparison:{arm:'actor'},resetDisplayToPrimary:()=>calls.push('primary'),inspection:{invalidate(){}},clearPrior(){},clearProposal(){},setCertifiedReplay(){},setEpisodeVisible:v=>calls.push(['visible',v]),setEpisodeWorkflow:v=>calls.push(['workflow',v]),setCameraMode(){},setMessage(){},setEpisodeStep:v=>calls.push(['step',v])};
+ const calls=[],context={displayedEpisodeView:{source:{caseHash:'same'},frames:[{},{}]},activeCaseHash:{current:'same'},comparison:{arm:'actor'},resetDisplayToPrimary:()=>calls.push('primary'),inspection:{invalidate(){}},clearPrior(){},clearProposal(){},setEpisodeVisible:v=>calls.push(['visible',v]),setEpisodeWorkflow:v=>calls.push(['workflow',v]),setCameraMode(){},setMessage(){},setEpisodeStep:v=>calls.push(['step',v])};
  vm.runInNewContext(functionText('showEpisode','  const selectComparisonArm')+'\nglobalThis.step=requestEpisodeStep;',context);context.step(1);
  assert(calls.some(v=>Array.isArray(v)&&v[0]==='workflow'&&v[1]==='aspiration'));assert(calls.includes('primary'));assert(calls.some(v=>Array.isArray(v)&&v[0]==='step'&&v[1]===1));
 });

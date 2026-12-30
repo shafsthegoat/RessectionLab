@@ -4,7 +4,6 @@ Every retained source owner is represented: a displaced local Q1 cell, or its
 declared resting affine cube outside the field. No tissue effect is applied.
 """
 import copy
-import numpy as np
 
 from .surgical_source_contacts import SourceContactGeometry
 from .surgical_motion import envelopes,pair_conflict

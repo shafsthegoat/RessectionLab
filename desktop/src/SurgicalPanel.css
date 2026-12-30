@@ -177,27 +177,39 @@
 .walkthrough-cue small { text-transform: capitalize; color: #a0bbb7; }
 
 /* Sandbox: Rehearse's panel with the one-shot procedure controls out of the way. */
-.sandbox-controls{display:grid;gap:7px;min-width:0}
-.sandbox-top{position:sticky;top:46px;z-index:2;display:grid;gap:6px;padding:4px 0 6px;background:var(--panel,#0e1517)}
-/* Four lines are kept: the clock and "slower than real time" rewrap it, and the tray below must not move. */
-.sandbox-status{min-height:4lh;font-size:11px;color:#c6e4df;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
-.sandbox-actions{display:flex;gap:5px}
-.sandbox-actions button{flex:1;display:flex;align-items:center;justify-content:center;gap:6px;text-align:center;min-width:0}
-.sandbox-actions kbd{font:inherit;font-size:10px;color:#9ab0bc;border:1px solid #35505b;border-radius:3px;padding:0 4px}
+.poc-workbench .surgical-panel.sandbox-panel{padding:5px 10px;gap:4px;overflow-anchor:none}
+.sandbox-controls{display:contents}
+.sandbox-top{position:sticky;top:46px;z-index:2;display:grid;gap:4px;padding:2px 0 4px;background:var(--panel,#0e1517)}
+.sandbox-status{min-height:4lh;font-size:10.5px;line-height:1.25;color:#c6e4df;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.sandbox-status .sandbox-model{line-height:inherit}
+.sandbox-actions{display:flex;gap:4px}
+.sandbox-actions button{flex:auto;display:flex;align-items:center;justify-content:center;gap:3px;text-align:center;min-width:0;white-space:nowrap;padding:4px 3px;font-size:10.5px}
+.sandbox-actions kbd{font:inherit;font-size:10px;color:#9ab0bc}
 .sandbox-confirm{display:flex;flex-wrap:wrap;align-items:center;gap:5px;padding:6px 8px;border-left:3px solid #dcb77f;background:#352e23;color:#f1dcb5}
 .sandbox-confirm span{flex:1 1 100%}
 .sandbox-confirm button{flex:1;text-align:center}
 .sandbox-fault{display:grid;gap:5px;padding:6px 8px;border-left:3px solid #d98b86;background:#3a2626;color:#f3d6d3}
 .sandbox-fault p{margin:0;overflow-wrap:anywhere}
 .sandbox-mode button{display:flex;align-items:center;justify-content:center;gap:5px}
-/* A fixed height: card lines come and go, and the tool tray's buttons below must stay under the pointer. */
-.sandbox-hands{display:flex;flex-direction:column;gap:4px;height:346px;overflow-y:auto;scrollbar-width:thin}
+/* Reserve the ordinary pair of cards. A loaded hand needs its full reading even when
+   the other hand is selected. The panel's single scrollbar still serves the tray. */
+.sandbox-hands{display:flex;flex-direction:column;gap:4px;min-height:clamp(212px,calc(100vh - 546px),324px)}
 .sandbox-hands>*{flex:none}
-.sandbox-injury{color:#f2b3a0;font-size:10px;line-height:1.35}
+.sandbox-hands>.sandbox-hand{flex:1 0 auto;align-content:start}
+@media(max-width:1130px){
+  .sandbox-hands>.sandbox-hand.is-selected{flex-grow:1.35}
+  .sandbox-hand .sandbox-hand-actions{gap:2px}
+  .sandbox-hand .sandbox-hand-actions>button{padding:2px 3px;gap:2px;font-size:10px}
+  .sandbox-hand .sandbox-hand-actions kbd{display:none}
+  .sandbox-hand .sandbox-hand-state{font-size:9.5px}
+}
+.sandbox-hand>.sandbox-hand-pick{position:sticky;top:-4px;z-index:1}
+/* Ruled off from the line of what is touched above it: the overload is not said to be of that structure. */
+.sandbox-injury{color:#f2b3a0;font-size:10px;line-height:1.35;margin-top:6px;padding-top:4px;border-top:1px solid rgba(242,179,160,.4)}
 .sandbox-hand{min-width:0;display:grid;gap:2px;padding:4px 6px 5px;border:1px solid #27414a;border-radius:6px}
 .sandbox-hand.is-selected{border-color:#76d4bd}
 /* The sidebar's stacked buttons cost the fixed region of the two cards a line each: the card's own are one row. */
-.sandbox-hand>.sandbox-hand-pick{display:flex;flex-direction:row;align-items:baseline;gap:6px;min-width:0;padding:0;border:0;background:none;white-space:nowrap;font-size:11.5px}
+.sandbox-hand>.sandbox-hand-pick{display:flex;flex-direction:row;align-items:baseline;gap:6px;min-width:0;padding:0;border:0;background:var(--panel,#0e1517);white-space:nowrap;font-size:11.5px}
 .sandbox-hand>.sandbox-hand-pick strong{text-transform:capitalize;flex:none}
 .sandbox-hand>.sandbox-hand-pick span{min-width:0;overflow:hidden;text-overflow:ellipsis;color:#9ab0bc;font-size:10.5px}
 .sandbox-hand-row{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:2px 4px;min-width:0}
@@ -214,17 +226,18 @@
 .sandbox-progress{color:#9ad9c9;font-size:10px;line-height:1.35}
 .sandbox-space{color:#9ab0bc;font-size:10px;line-height:1.35}
 .sandbox-hand .sandbox-space-ask{justify-self:start;min-height:0;padding:1px 6px;font-size:10px;line-height:1.35}
-.sandbox-effect{font-size:10px;line-height:1.35;color:#c6e4df;border-left:2px solid #76d4bd;padding-left:5px}
-.sandbox-effect.is-none{color:#e6c488;border-left-color:#dcb77f}
+.sandbox-effect,.sandbox-delay{font-size:10px;line-height:1.35;color:#c6e4df;border-left:2px solid #76d4bd;padding-left:5px}
+.sandbox-effect.is-none,.sandbox-delay{color:#e6c488;border-left-color:#dcb77f}
 .sandbox-effect.is-refused{color:#f2b3a0;border-left-color:#d98b72}
 .sandbox-tray{display:grid;gap:3px;min-width:0}
 .sandbox-tray-head{font-size:11px;color:#9ab0bc}
 .sandbox-tray-head strong{color:#d9ebee;font-weight:600}
-.sandbox-tray-scroll{display:grid;gap:3px;max-height:132px;overflow:auto;border:1px solid #27414a;border-radius:6px;padding:4px 5px;scrollbar-width:thin}
-.sandbox-tray-group{display:grid;grid-template-columns:76px minmax(0,1fr);align-items:start;gap:4px}
-.sandbox-tray-label{font-size:8.5px;letter-spacing:.02em;text-transform:uppercase;color:#7f98a4;padding-top:5px}
-.sandbox-tray-tools{display:flex;flex-wrap:wrap;gap:3px;min-width:0}
-.surgical-panel .sandbox-tool{padding:3px 6px;font-size:10.5px;line-height:1.3;border-radius:4px;max-width:112px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sandbox-tray-scroll{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1px 2px}
+.sandbox-tray-group{display:contents}
+.surgical-panel .sandbox-tool{display:grid;gap:0;min-width:0;padding:1px 4px;font-size:10.5px;line-height:1.1;border-radius:4px}
+.sandbox-tool small{color:#9ab0bc;font-size:9.5px}
+.sandbox-tool.is-current small{color:inherit}
+.sandbox-tool.is-current{box-shadow:inset 2px 0 #76d4bd}
 .sandbox-change{color:#9ad9c9;font-size:10px}
 .live-keys{font-size:10px;line-height:1.4}
 
@@ -234,7 +247,8 @@
 .sandbox-hand-actions kbd{font-size:9px;opacity:.7}
 .sandbox-line{font-size:10px;line-height:1.35;color:#9fd4a4}
 .sandbox-line[data-on-line="on"]{color:#b8f0b0;font-weight:600}
-.sandbox-depth{font-size:10px;line-height:1.35;color:#c6e4df}
+.sandbox-depth,.sandbox-bore,.sandbox-touching,.sandbox-navigation{font-size:10px;line-height:1.35;color:#c6e4df}
+.sandbox-felt,.surgical-note.sandbox-cut-line{font-size:11px;line-height:1.35;color:#f0d9aa}
 .sandbox-depth[data-depth-state="touching"]{color:#e6c488}
 .sandbox-depth[data-depth-state="inside"]{color:#f2b3a0}
 .sandbox-depth-chip{position:fixed;z-index:20;pointer-events:none;font-size:11px;line-height:1.3;padding:2px 7px;border-radius:5px;background:rgba(10,24,30,.82);
@@ -246,3 +260,4 @@
 .sandbox-world-switch button{flex:1 1 0;font-size:12px;line-height:1.2;padding:5px 6px}
 .sandbox-world-name{align-self:center;color:#9aa6ad;font-size:12px}
 .sandbox-start{margin:0}
+.surgical-panel .field-display-choice{border:0;padding:0;margin:0 0 8px;display:flex;flex-wrap:wrap;gap:4px 14px}.surgical-panel .field-display-choice legend{float:left;width:100%;padding:0}.surgical-panel .field-display-choice label{display:inline-flex;align-items:center;gap:6px}.surgical-panel .field-display-choice .surgical-note{flex-basis:100%;margin:0}

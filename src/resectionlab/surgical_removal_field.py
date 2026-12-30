@@ -1271,12 +1271,6 @@ def point_refiner(engine, start, end, radius):
     return refine
 
 
-def partial_contacts(engine, point, ids):
-    """The CUSA tip sphere at ``point`` against remaining sub-cubes (see refine_contacts)."""
-    from . import surgical_cusa_v4 as cusa_v4
-    return refine_contacts(engine, point, point, cusa_v4.TIP_RADIUS_MM, ids)
-
-
 def sub_volume_mm3(engine):
     field = state(engine)
     return float(engine.scene.voxel_mm3) / field['declaration']['subSamplesPerAxis'] ** 3

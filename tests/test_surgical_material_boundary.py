@@ -5,7 +5,6 @@ box lies inside the top layer of cell boxes. The checks are oracles for the
 declared research laws (one material field for contact, removal and display;
 exact conservation; snapshot and opt-in isolation), not tissue validation.
 """
-from copy import deepcopy
 import json
 
 import numpy as np
@@ -16,7 +15,7 @@ from resectionlab import surgical_material_boundary as boundary
 from resectionlab import surgical_removal_field as rf
 from resectionlab.surgical_engine import SurgicalEngine
 
-from registered_cortex_coupon import LO, HI, registered_cortex
+from registered_cortex_coupon import HI, registered_cortex
 
 Q = [1., 0., 0., 0.]  # tool +Z points down (-z RAS) onto the coupon top
 TOP = 84.2  # pia 0.3 mm below the cell-box top at 84.5
@@ -88,7 +87,7 @@ def test_powered_tube_stops_on_the_pia_and_removes_only_ahead_of_its_face(coupon
     assert engine.view()['slots']['right']['contactGeometry'][0]['radiusMm'] == 1.
     assert engine.step(op('activate'))['status'] == 'accepted'
     settings = {'amplitude': 1., 'aspiration': .5, 'irrigation': 4.}
-    result = engine.step({**op('apply', 82.), 'duration': .1, 'parameters': settings})
+    engine.step({**op('apply', 82.), 'duration': .1, 'parameters': settings})
     face = engine.state['slots']['right']['position'][2]
     assert TOP - 1e-6 <= face <= TOP + .05  # the face stopped on the pia, not on the 84.5 box
     field = rf.state(engine)

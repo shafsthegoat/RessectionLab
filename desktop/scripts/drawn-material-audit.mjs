@@ -163,7 +163,6 @@ if (flag('--bone-rim') && scene.boneRim) {
   const bone = new Set(regions.filter(r => r.material === 'bone').map(r => r.id));
   const removedBone = new Set(view.removed.filter(c => bone.has(labels[c])));
   const columns = new Set([...removedBone].map(c => Math.floor(c / shape[2])));
-  const inColumns = (x, y) => columns.has(Math.round(x) * shape[1] + Math.round(y));
   const columnDistance = (x, y) => {
     // In-plane distance to the nearest face between a removed and a kept column.
     let best = Infinity; const cx = Math.round(x), cy = Math.round(y);

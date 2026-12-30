@@ -1,10 +1,9 @@
-import type {CasePayload,Vec3} from './types';
+import type {Vec3} from './types';
 import type {DisplaySeriesPayload} from './workspace-imaging-types';
 import type {DevelopmentEpisode,EpisodeAuthorship} from './episode-types';
 import type {PersistentPassiveEpisode,PersistentPassiveResult} from './persistent-passive-types';
 export interface ImageViewState {cursor:Vec3|null;visibleLayers:Record<string,boolean>;viewer?:import('./viewer/workspaceSettings').ViewerWorkspaceSettings}
 export interface ImagingSessionState {selectedSeriesId:string|null;states:Record<string,ImageViewState>}
-export interface EpisodeReplaySelection {episodeId:string;frameIndex:number;visible:boolean}
 export interface WorkspaceEvidenceRow {
   seriesId:string;sourceCaseHash:string;sourceFrameHash:string;modality:string;
   sourceKind:'primary_source'|'source_image'|'source_annotation'|'estimated_annotation';
@@ -25,4 +24,3 @@ export interface WorkspaceSessionPayload {
   evidenceInventory:WorkspaceEvidenceRow[];
   originalFiles?:{name:string;sha256:string;bytes:number;role:string;sourceUri?:string}[];
 }
-export type WorkspaceCasePayload = CasePayload & {workspaceSession?:WorkspaceSessionPayload};

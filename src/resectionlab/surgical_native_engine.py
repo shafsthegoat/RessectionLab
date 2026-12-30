@@ -1,11 +1,12 @@
 """Conversion at the Python boundary of the resident C++ simulator."""
 from dataclasses import asdict
+import contextlib
 import copy
 import importlib
 import sys
 from types import CodeType, FunctionType, ModuleType, BuiltinFunctionType
 
-from . import native_backend
+from . import native_backend, reference_paths
 
 _FIELDS = ('state', 'actions', 'history')
 _MODULES = ('surgical_engine', 'geometry', 'surgical_motion', 'surgical_tools',
@@ -65,6 +66,29 @@ def _codes(code):
             yield from _codes(item)
 
 
+_LIVE_SCOPES = frozenset(('_ledger_digest_scope', 'sole_writer', 'without_step_metrics', 'replaying'))
+_SCOPE_HELPER = contextlib.contextmanager(lambda: iter(())).__code__
+
+
+def _declared_body(module, name, method):
+    """Compare a live scope's generator with source, keeping its wrapper in the runtime signature."""
+    if type(method) is not FunctionType:
+        return None
+    if module.__name__ != 'resectionlab.surgical_engine' or name not in _LIVE_SCOPES:
+        return method.__code__
+    body = vars(method).get('__wrapped__')
+    cells = method.__closure__
+    if (method.__code__ is not _SCOPE_HELPER or method.__globals__ is not vars(contextlib)
+            or method.__module__ != module.__name__ or method.__qualname__ != name
+            or type(body) is not FunctionType or body.__globals__ is not vars(module)
+            or not cells or len(cells) != 1):
+        return None
+    try:
+        return body.__code__ if cells[0].cell_contents is body else None
+    except ValueError:  # Empty closure cell.
+        return None
+
+
 def _stock(engine):
     global _stock_capture, _stock_bindings, _stock_constants, _stock_constant_json
     global _read_capture, _read_bindings
@@ -118,14 +142,14 @@ def _stock(engine):
                     elif type(method) is property:
                         method = method.fget
                     expected_name = key if owner is module else owner.__qualname__ + '.' + key
-                    if expected_name in declared and (type(method) is not FunctionType
-                            or method.__code__ not in declared[expected_name]):
+                    body = _declared_body(module, expected_name, method)
+                    if expected_name in declared and body not in declared[expected_name]:
                         return False
                     if type(method) is FunctionType and method.__module__ == module.__name__:
                         codes = declared.get(method.__qualname__)
                         if codes is None:
                             continue  # Dataclass-generated methods have no source body.
-                        if method.__code__ not in codes:
+                        if body not in codes:
                             return False
                         try:
                             signature = _default(method, _pairs=dispatch)
@@ -324,6 +348,20 @@ def clone(engine):
 
 def prepare(engine, action, check):
     if native_backend._module is None:
+        return NotImplemented
+    if reference_paths.use_reference('resident-scopes'):
+        detach(engine)
+        return NotImplemented
+    if (engine.__dict__.get('_recorded_jaw_type') is int
+            and '_restoring_legacy_guard_partial' in engine.__dict__
+            and engine._integer_jaw_request(action)):
+        # A guarded placement recorded by the Python executor keeps the
+        # request's integer type. The resident actor would store a double.
+        detach(engine)
+        return NotImplemented
+    # Only the Python actor validates the declared opening and seals the start.
+    if 'startEditsV1' in engine.state or (isinstance(action, dict) and 'startEdits' in action):
+        detach(engine)
         return NotImplemented
     # The resident actor predates clinician assessments. Use one reference
     # contract for recording them and rejecting malformed/nonoperative requests.

@@ -15,7 +15,7 @@ from PIL import Image, ImageDraw
 from scipy import ndimage as ndi
 
 from build_cta_native_showcases import register
-from data_integrated_hosts import UUID, binding, checked_file
+from data_integrated_hosts import UUID, checked_file
 from resectionlab.anatomy_package import referenced_files
 from resectionlab.data_root import atomic_json, checked_root, safe_path, sha256_file
 from resectionlab.patient_anatomy import PatientImagingCollection, reconstruction_lock

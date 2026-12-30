@@ -42,6 +42,23 @@ def open_generated(bridge, tmp_path, identity="load", shape=(24, 24, 24)):
     return result["result"]
 
 
+def test_only_an_explicit_extended_native_episode_can_exceed_one_hour(bridge, monkeypatch):
+    from resectionlab.physics_episode import NativeEpisodeRunner
+    monkeypatch.delenv("RESECTIONLAB_SANDBOX_WORLD", raising=False)
+    assert NativeEpisodeRunner("ordinary").max_wall_seconds == 3600
+    assert NativeEpisodeRunner("operator", max_wall_seconds=21720).max_wall_seconds == 21720
+    with pytest.raises(ValueError, match="maxWallSeconds"):
+        NativeEpisodeRunner("too-long", max_wall_seconds=21721)
+    args = {"sandbox": True, "maxWallSeconds": 21720}
+    # No indexed case. A valid budget must reach the episode guard, never start a world.
+    error = request(bridge, "long", "surgicalEpisode", args, timeoutMs=21780000)
+    assert "indexed practice episode" in error["error"]["message"]
+    for i, (payload, ms) in enumerate([(args, 21780001), ({"sandbox": True}, 3600001),
+                                       (dict(args, sandbox=False), 21780000), (dict(args, maxWallSeconds=21721), 21780000)]):
+        error = request(bridge, f"bad-{i}", "surgicalEpisode", payload, timeoutMs=ms)
+        assert "timeoutMs" in error["error"]["message"]
+
+
 def test_an_open_episode_s_mailbox_commands_do_not_use_up_the_session_s_request_ids(bridge):
     runtime, events = bridge
     runtime._seen.update(f"used-{n}" for n in range(99999))  # one short of the limit

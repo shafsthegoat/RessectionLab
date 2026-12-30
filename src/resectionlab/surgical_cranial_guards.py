@@ -84,7 +84,10 @@ def enforce(engine, key, op, position, quaternion, working_cells=()):
     # Milling remains a bone-only operation after clearance too. Keeping its
     # inner-boundary guard does not require rescanning replay history at every
     # physical microstep; completion is evaluated at accepted checkpoints.
-    evacuated = False if milling else aperture_evacuated(engine, contract)
+    # A flap's evacuation status is an execution gate here. Reading the
+    # descriptive state elsewhere remains possible with unreviewed evidence.
+    # Match bone_transport::aperture_evacuated even on an exterior approach.
+    evacuated = False if milling else aperture_evacuated(engine, require_coverage(contract))
     for hand, slot in engine.state['slots'].items():
         if not _posed(engine, hand) and (hand != key or op in ('exchange', 'inspect', 'deactivate')):
             continue
@@ -97,7 +100,8 @@ def enforce(engine, key, op, position, quaternion, working_cells=()):
             raise ValueError('CRANIAL_ACCESS_OUTSIDE_REVIEWED_WORKSPACE')
         if not _inside_entry(contract, segments):
             continue
-        require_coverage(contract)
+        if milling:
+            require_coverage(contract)
         if milling and slot['instrument'] not in preparation_tools:
             # Bone-only clearance is not evidence of a dural opening or a
             # qualified intracranial treatment task.

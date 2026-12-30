@@ -3,11 +3,13 @@ import {buildMaterialBand,emptyBand,labelBoundaryRow, MaterialBandBuilder, type 
 import {DeepProbes,NativeTissueTable,TissueClassField, wallTissueAttributes} from './cavityTissue.ts';
 import {PialDepthIndex} from './pialDepthIndex.ts';
 import {NativeHeadCuts, buildHeadCuts, corticalRows, type HeadCut, type HeadSource} from './nativeHeadBand.ts';
+import {TiledHeadCuts} from './headCutTiles.ts';
 import {NativeFrontTiles, type NativeUpdate} from './nativeFrontTiles.ts';
 import type {Shape3} from './coordinates';
 
 export interface MaterialBandInit {
-  head?: HeadSource & {bandMm:number};
+  /** `whole`: every cut in one piece, built whole at each edit (`native-head-whole`). */
+  head?: HeadSource & {bandMm:number; whole?:boolean};
   shape: Shape3; n: number; spacingMm: number;
   labels: Uint16Array;
   pialRegions: number[];
@@ -48,7 +50,11 @@ export class MaterialBandCore {
   private builder?: MaterialBandBuilder;
   private native?: NativeFrontTiles;
   private headOnly=false;
-  private head?:NativeHeadCuts;
+  private head?:NativeHeadCuts|TiledHeadCuts;
+  private headCuts(base:BandBase,source:NonNullable<MaterialBandInit['head']>,quantum:number,gaps?:boolean){
+    return source.whole||!this.persistent?new NativeHeadCuts(base,source,this.init.regions,quantum,gaps,this.persistent):
+      new TiledHeadCuts(base,source,this.init.regions,quantum,gaps);
+  }
   /** A native scalp, skull or dura edit can arrive after cortical
    * cutting. Index the existing row base once, including companion
    * distances. The next edit is relative to that exact same base. */
@@ -56,7 +62,7 @@ export class MaterialBandCore {
     if(this.head||this.stagedNative)return false;
     this.init.head=source;
     if(!this.native)return true;   // the first build makes them
-    this.head=new NativeHeadCuts(this.base(),source,this.init.regions,quantum,gaps);
+    this.head=this.headCuts(this.base(),source,quantum,gaps);
     this.head.stage({set:rows,drop:[]});
     return true;
   }
@@ -88,6 +94,7 @@ export class MaterialBandCore {
     if(this.head){
       const start=performance.now();
       result.nativeUpdate!.head=this.head.build();
+      if(this.head instanceof TiledHeadCuts)result.nativeUpdate!.headFacing=this.head.facing;
       result.stats.ms.head=performance.now()-start;
       result.stats.ms.total+=result.stats.ms.head;
     }
@@ -121,9 +128,11 @@ export class MaterialBandCore {
       if(this.persistent)this.builder=undefined;
       const base=this.base();
       if(!this.headOnly)this.native=new NativeFrontTiles(base,request.quantumMm,this.depthIndex,request.nativeGapRows,options.reference,this.direct||this.persistent,this.persistent);
-      if(this.init.head)this.head=new NativeHeadCuts(base,this.init.head,this.init.regions,request.uncutQuantumMm??request.quantumMm,request.nativeGapRows);
+      if(this.init.head)this.head=this.headCuts(base,this.init.head,request.uncutQuantumMm??request.quantumMm,request.nativeGapRows);
       this.stage({set:request.rows,drop:[],quantumMm:request.quantumMm,digest:request.digest});
-      return this.finishNative(request.digest);
+      const whole=this.finishNative(request.digest);
+      whole.nativeUpdate!.headWhole=true;
+      return whole;
     }
     if (this.init.head) {
       const started = performance.now(), base = this.base();
@@ -155,6 +164,8 @@ export class MaterialBandCore {
     this.builder.stage(edit);
   }
   private get isNative() { return this.headOnly||!!this.native; }
+  /** The surface is built in one step: no message is received while it runs. */
+  get atOnce() { return this.isNative; }
   get hasStaged() { return this.isNative?this.stagedNative:!!this.builder?.hasStaged; }
   /** The surface of the staged edits as phase steps (see `MaterialBandBuilder.surfaceSteps`), for `digest`. */
   *surfaceSteps(digest: string): Generator<void, MaterialBandResult> {

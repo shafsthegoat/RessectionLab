@@ -191,8 +191,24 @@ def test_pose_frame_layout_and_outcome_classes():
     unknown = stream.decode_pose(stream.pose_payload(Engine, {'stateId': state_id}))['slots']['right']
     assert unknown['stiffForceN'] is None and unknown['stopShaft'] == 'vein'
     assert slots['left'] == {**left, 'stiffForceN': 0., 'stopTip': 'contactLimit', 'stopShaft': None, 'instrumentTip': None, 'instrumentShaft': None}
+    # Revision 5: the jaws' opening in the slot's last two spare bytes and the driven bit; a row per instrument left in the
+    # field after the slots, and not a byte without one.
+    assert not decoded['flags'] & stream.POSE_INSTRUMENT and 'left' not in decoded and 'driven' not in slots['right']
+    Engine.state['slots']['right'].update(stiffForceN=1.5, jawOpeningMm=3.7, driven=True)
+    Engine.state['slots']['left'].update(jawOpeningMm=0.)
+    jaws = stream.pose_payload(Engine, {'stateId': state_id})
+    drawn = stream.decode_pose(jaws)
+    assert len(jaws) == len(payload) and drawn['left'] == [] and drawn['flags'] & stream.POSE_INSTRUMENT
+    assert drawn['slots']['right'] == {**slots['right'], 'driven': True, 'jawOpeningMm': pytest.approx(3.7, abs=1e-3)}
+    assert drawn['slots']['left'] == {**slots['left'], 'driven': False, 'jawOpeningMm': 0.}
+    Engine.state['left'] = [{'id': 7, 'index': 2, 'jawOpeningMm': 2., 'position': (1.5, -2.25, 90.125), 'quaternion': (0., .6, 0., .8)}]
+    resting = stream.pose_payload(Engine, {'stateId': state_id})
+    assert len(resting) == len(payload) + 36 and stream.decode_pose(resting)['slots'] == drawn['slots']
+    assert stream.decode_pose(resting)['left'] == [{'id': 7, 'index': 2, 'jawOpeningMm': 2., 'position': [1.5, -2.25, 90.125],
+                                                    'quaternion': pytest.approx([0., .6, 0., .8], abs=1e-6)}]
+    del Engine.state['left']
     for slot in Engine.state['slots'].values():
-        for key in ('softReactionN', 'stopForceN', 'placedReactionN', 'stiffForceN', 'stopBodies'):
+        for key in ('softReactionN', 'stopForceN', 'placedReactionN', 'stiffForceN', 'stopBodies', 'jawOpeningMm', 'driven'):
             slot.pop(key, None)
     for slot in Engine.state['slots'].values():
         del slot['reactionN']
@@ -451,3 +467,60 @@ def test_native_wall_changed_indices_require_the_exact_sent_snapshot():
             reference = stream.record(stream.WALL, revision, expected, held)
             assert stream._record_section(actual) == stream._record_section(reference)
         history.append(current)
+
+
+def test_the_page_reads_every_field_the_engine_can_send():
+    """A field number the page does not know ends the session at its first record (surgical-state-stream.ts, ``SPEC``)."""
+    import re
+    from pathlib import Path
+    source = (Path(__file__).parents[1] / 'desktop/src/surgical-state-stream.ts').read_text()
+    numbers = {name: int(value) for name, value in re.findall(r'(FIELD_\w+)=(\d+)', source)}
+    page = {numbers[name]: (label, kind, dtype) for name, label, kind, dtype in
+            re.findall(r"\[(FIELD_\w+)\]:\{name:(?:'(\w+)'|\w+),kind:'(\w+)',dtype:DTYPE_(\w+)", source)}
+    for field, spec in stream.TYPED.items():
+        if field == stream.WALL:
+            continue
+        assert field in page, f'field {field} ({spec[0]}) is unknown to the page'
+        assert page[field][0] in (spec[0], '') and page[field][1] == spec[1]
+
+
+def test_negotiated_pose_writer_reports_overflow_and_recovers_in_order(monkeypatch):
+    import os
+    import threading
+
+    monkeypatch.setenv('RESSECTIONLAB_EPISODE_LATENCY', '1')
+    r, w = os.pipe()
+    writer = stream.StreamWriter(w)
+    release = threading.Event()
+    waiting = threading.Event()
+
+    def block():
+        waiting.set()
+        assert release.wait(10)
+        return b'x'
+
+    def packet(revision):
+        return stream.frame(stream.POSE, 'lane', revision, revision, revision, b'', pose_generation=2)
+
+    try:
+        writer.put(stream.POSE, block)
+        assert waiting.wait(5)
+        send, skipped = writer.native_delivery()
+        packets = [packet(tick) for tick in range(1, 65)]
+        assert all(send(stream.POSE, p) is True for p in packets)
+        assert send(stream.POSE, packet(65)) is False
+        pair = stream.frame(stream.UNIT, 'lane', 66, 66, 66, packet(66))
+        send(stream.UNIT, pair)
+        release.set()
+        writer.flush()
+        assert send(stream.POSE, packet(67)) is True
+        send(stream.END, b'end')
+        writer.flush()
+        assert writer.failure is None
+        assert os.read(r, 4096) == b''.join([b'x', *packets, pair, packet(67), b'end'])
+        assert skipped == {'pose': 0, 'field': 0}
+    finally:
+        release.set()
+        writer.close()
+        os.close(w)
+        os.close(r)

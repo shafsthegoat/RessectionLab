@@ -6,7 +6,6 @@ because of this cache. Unavailable, stale or corrupt cache data is a miss.
 """
 from __future__ import annotations
 from dataclasses import dataclass
-import copy
 import hashlib
 import hmac
 import importlib
@@ -16,10 +15,9 @@ import os
 from pathlib import Path
 import shutil
 import struct
-import sys
 import tempfile
 
-from .core import freeze_json, thaw_json, semantic_digest
+from .core import freeze_json, semantic_digest
 from .surgical_verified_cache import (VerifiedSurgicalCache, STATE_SCHEMA, MAX_JSON_BYTES,
     _encode, _encode_sized, _decode, _restore_state, _state_overhead, _read,
     implementation_fingerprint, _MODULES, _code_signature)

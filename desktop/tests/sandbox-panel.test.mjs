@@ -252,15 +252,17 @@ test('a hand card shows what it holds and its last effect, and the effect text r
   const tree=controls(c);
   assert.match(text(find(tree,'small','Right hand holding')),/^Holding tissue$/);
   assert.equal(find(tree,'small','Left hand holding'),undefined);
-  assert.equal(text(find(tree,'small','Right hand last effect')),'Removed tissue.');
+  assert.equal(text(find(tree,'small','Right hand last effect')),'Last effect · Removed tissue.');
+  const status=panel=>text(nodes(panel).find(n=>n.props?.className==='sandbox-status'));
+  assert.equal(status(tree),status(controls(controller())));
   assert.equal(find(tree,'small','Left hand last effect'),undefined);
 });
 
-test('a hold taken or let go in place is on the card with the accepted pose, before any new field view',()=>{
+test('a current hold needs the frame even when a newer accepted pose exists',()=>{
   const c=controller({native:true},{right:{instrument:'brain_retractor',inserted:true}}),drawn=held=>{c.view.episodeDisplay={episodeId:'episode',hands:{right:{grip:false,held,contact:true,contactLimited:false,outcomeClass:null}}};};
   const card=held=>find(controls(c,[false,0,{loopId:'episode',quantum:17,inputSeq:9,slots:{right:{instrument:'brain_retractor',inserted:true,active:false,grip:false,held}}}]),'small','Right hand holding');
   drawn(false);
-  assert.match(text(card(true)),/^Holding tissue/);
+  assert.equal(card(true),undefined);
   drawn(true);
   assert.equal(card(false),undefined);
 });
@@ -276,7 +278,7 @@ test('each hand card has a Bring button (F) that asks for the working point; the
   c.view.catalog.push({id:'frazier_suction',name:'Frazier suction',category:'Fluid',effect:'suction',materials:[],radiusMm:1});
   c.view.episodeDisplay={hands:{left:{grip:false,held:false,contact:false,contactLimited:false,outcomeClass:null},right:{grip:false,held:false,contact:false,contactLimited:false,outcomeClass:null}}};
   c.view.physics={suctionTractionV1:{enabled:true,profile:{schema:'resectionlab.suction-traction.v2'}}};
-  const cue={cue:{state:'above',text:'3.0 mm above the surface',words:'3.0 mm above the surface',atLimit:false,mm:3},tip:null,material:null};
+  const cue={of:'right:frazier_suction',cue:{state:'above',text:'3.0 mm above the surface',words:'3.0 mm above the surface',atLimit:false,mm:3},tip:null,material:null};
   const tree=controls(c,[false,0,null,cue]);
   const bring=find(tree,'button','Bring right hand to the working point');
   assert.ok(bring,'a Bring button on the right hand card');assert.ok(find(tree,'button','Bring left hand to the working point'));
@@ -308,20 +310,48 @@ test('a card says its tool is active while Space applies it, though the engine l
   assert.deepEqual(state(controls(controller({handState:()=>null,applying:slot=>slot==='right'},out))),['Withdrawn','Inserted · active']);
 });
 
-test('a retained native grip keeps the jaws closed while steering until release',()=>{
+test('a move asks at send time what it may tell the jaws; the panel hands its tray on unchanged, however late the card is',()=>{
   const c=controller({native:true,handState:()=>null},{right:{instrument:'tumor_forceps',inserted:true}});
-  const hands={right:{grip:true,held:true}};
-  c.view.episodeDisplay={episodeId:'episode',hands};
+  c.view.episodeDisplay={episodeId:'episode',hands:{right:{grip:true,held:true}}};
   const params={jawOpeningMm:2,gripForceN:.5};
-  const render=(pose=null)=>withHooks([false,0,pose],()=>Controls({c,blocked:false,params}));
-  const steering=pose=>named(render(pose),'LiveManipulation').props.params;
-  assert.deepEqual(steering(),{jawOpeningMm:0,gripForceN:.5});
-  assert.equal(text(find(render(),'small','Right hand holding')),'Jaws gripping');
-  const released={loopId:'episode',slots:{right:{instrument:'tumor_forceps',inserted:true,grip:false}}};
-  assert.equal(steering(released).jawOpeningMm,2);
-  hands.right.grip=false;
-  assert.equal(steering().jawOpeningMm,2);
-  assert.equal(params.jawOpeningMm,2);
+  const tree=withHooks([false,0,null],()=>Controls({c,blocked:false,params}));
+  assert.equal(named(tree,'LiveManipulation').props.params,params);
+  assert.equal(find(tree,'small','Right hand holding'),undefined,'no frame confirms the hold yet');
+  const hands=twoHands(),asked=[];
+  try{
+    hands.c.sandbox.jawParameters=(slot,tray,apply)=>{asked.push([slot,apply]);return {kept:1};};
+    hands.down('ArrowUp');
+    assert.deepEqual(asked.at(-1),['right',false]);
+    assert.deepEqual(hands.loops.at(-1).intent.parameters,{kept:1});
+  }finally{hands.done();}
+});
+
+test('G closes from the newest pose without steering at a flap',()=>{
+  const flap=twoHands(),taken=[];
+  try{
+    flap.c.view.slots.right={...flap.c.view.slots.right,instrument:'tumor_forceps',position:[0,0,40]};
+    flap.c.view.operativeExposureV1={exteriorNormalRas:[0,0,1],bodies:{dura:{gripMm:[0,0,0]}}};
+    flap.c.episodeHand=()=>({position:[0,0,2],quaternion:[0,0,0,1],instrument:'tumor_forceps',active:false});
+    flap.c.runEpisodeControl=goal=>taken.push(goal);
+    flap.down('KeyG');
+    assert.deepEqual(taken.map(g=>g.kind),['grasp']);
+    assert.deepEqual(taken[0].pose.position,[0,0,6]);
+  }finally{flap.done();}
+});
+
+test('a hand card clicked gives the keyboard back to the pad at once: a key in the same frame does not go to the box typed in before',()=>{
+  const c=controller(),focused=[],frames=[];
+  c.selectSlot=()=>{};
+  const before=[globalThis.document,globalThis.requestAnimationFrame];
+  globalThis.document={querySelector:q=>q==='[aria-label="Manipulation pad"]'?{focus:()=>focused.push(q)}:null};
+  globalThis.requestAnimationFrame=fn=>{frames.push(fn);return frames.length;};
+  try{
+    const card=nodes(controls(c)).find(n=>n.props['data-hand']==='right');
+    nodes(card).find(n=>n.props.className==='sandbox-hand-pick').props.onClick({timeStamp:1});
+    assert.equal(focused.length,1,'before any frame');
+    frames.splice(0).forEach(fn=>fn());
+    assert.equal(focused.length,2,'and again after the next frame, for a panel that is renewed by the click');
+  }finally{[globalThis.document,globalThis.requestAnimationFrame]=before;for(const k of ['document','requestAnimationFrame'])if(globalThis[k]===undefined)delete globalThis[k];}
 });
 
 test('only the current native episode can replace the displayed mounted tool and stamp its card',()=>{
@@ -713,4 +743,47 @@ test('G switches suction off that stayed on after its release failed, and is a n
     hands.fire('keydown',{code:'KeyG',stamp:400});
     assert.deepEqual([hands.loops.length,hands.loops.at(-1).at,sent.length],[2,400,1]);
   }finally{hands.done();}
+});
+
+test('the visible tray distinguishes a dressing from a grasp and uses the selected hand',()=>{
+  const c=controller();
+  c.view.catalog.push({id:'navigation_pointer',name:'Navigation pointer',category:'Navigation',effect:'navigate'});
+  c.view.catalog.push({id:'dressing_forceps',name:'Dressing forceps',category:'Field materials',effect:'place_dressing'});
+  const tray=trayOf(c);
+  const dressing=find(tray,'button','Dressing forceps');
+  assert.match(text(dressing),/places a dressing/i);
+  assert.match(text(find(tray,'button','Navigation pointer')),/reports position/i);
+  assert.match(text(find(tray,'button','Tumor forceps')),/grasps/i);
+  dressing.props.onClick({timeStamp:1});
+  assert.deepEqual(c.calls.at(-1),['tool','right','dressing_forceps']);
+});
+
+test('choosing a view or a hand returns to the whole tray, settings keep their scroll position',()=>{
+  const root=find(panel(controller(),{sandbox:true,preparedEntry:true}),'section','Surgical instrument toolbox');
+  const inspector={scrollTop:520};
+  const click=control=>root.props.onClick({target:{closest:selector=>selector.split(',').map(s=>s.trim()).includes(control)?{}:null},
+    currentTarget:{closest:selector=>selector==='.case-panel'?inspector:null}});
+  click('.surgeon-view input');assert.equal(inspector.scrollTop,520);
+  click('.surgeon-view-modes button');assert.equal(inspector.scrollTop,0);
+  inspector.scrollTop=180;click('.sandbox-hand-pick');assert.equal(inspector.scrollTop,0);
+});
+
+test('the tray stays available to replace a Bring, but not during withdrawal or exchange',()=>{
+  for(const stage of ['moving','placing','switching-off','withdrawing','exchanging','deactivating']){
+    const c=controller({toolChanges:{right:{stage,to:'',message:null}}});
+    const blocked=['withdrawing','exchanging','deactivating'].includes(stage);
+    assert.equal(find(trayOf(c),'button','Bipolar forceps').props.disabled,blocked,stage);
+  }
+});
+
+test('a navigation reading: the card says the reported position and its error, and the panel never the region there or the way to the plan',async()=>{
+  const {decodeEpisodeInputEffects}=await server.ssrLoadModule('/src/surgical-episode.ts');
+  const effect=decodeEpisodeInputEffects({revision:3,effects:[{inputSeq:4,slot:'right',status:'accepted',operation:'steer',readout:{kind:'navigation',reportedImageRasMm:[12.34,-7.06,81.5],tipRasMm:[11.111,-6.666,80.888],contact:true,
+    imageRegion:{regionId:7,name:'PRIVATE REGION',material:'soft_tissue'},distanceToPlannedTumourMm:4.321,nearestPlannedTumourImageRasMm:[1.111,2.222,3.333],registration:{declaredTargetErrorRmsMm:2,evidenceClass:'assumed-research'}}}]})[0];
+  const c=controller({pointerReading:{...effect.pointer,slot:'right',index:1}},{right:{instrument:'navigation_pointer',inserted:true}});
+  c.view.catalog.push({id:'navigation_pointer',name:'Navigation pointer',category:'Navigation',effect:'navigate',materials:[],radiusMm:1});
+  const said=tree=>nodes(tree).filter(n=>n.props['aria-label']==='Right hand navigation').map(text),whole=JSON.stringify(controls(c),(key,value)=>key==='c'||key==='_owner'?undefined:value);
+  assert.deepEqual(said(controls(c)),['Navigation · RAS 12.3 / -7.1 / 81.5 mm · declared registration RMS 2.0 mm · uncompensated for shift']);
+  for(const word of ['PRIVATE','4.3','1.1','2.2','11.1','umour','umor to'])assert.ok(!text(controls(c)).includes(word)&&!whole.includes('PRIVATE'),word);
+  c.view.slots.right.instrument='cusa';assert.deepEqual(said(controls(c)),[],'another tool in the hand: the reading is gone from its card');
 });

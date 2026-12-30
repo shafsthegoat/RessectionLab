@@ -62,7 +62,6 @@ REVISION = 4
 APERTURE_REACH_BORE_RADII = 1.
 # Spacing (mm) of the deterministic sample lattice of the capture cylinder.
 APERTURE_SAMPLE_MM = .2
-DIAGNOSTICS_KEPT = 16
 # RESECTIONLAB_REFERENCE_PATHS name: the per-cell Python container lookups, flood rebuild on every container
 # change and no quiescent-tick reuse (the implementation the resident-array path must reproduce exactly).
 REFERENCE = 'fluid-container'
@@ -801,7 +800,7 @@ def solve(flood, volume_q, geo, lookup, capacity_q):
     The structure of revision 2's ``solve`` (group boundaries by entry level,
     fill-and-spill at a saddle, outlet) with the element volume-height relation.
     """
-    z, theta, n = flood.z, flood.theta, len(flood.cells)
+    theta, n = flood.theta, len(flood.cells)
     if volume_q <= 0 or not n:
         return np.zeros(0, np.int64), np.zeros(0, np.int64), int(max(volume_q, 0)), None, None
     pos, ze, te, ce = lookup.flood_elements(flood, geo)
@@ -905,7 +904,6 @@ def wet_bodies(engine, law, geo, points, lookup_caps):
     points, index = points[inside], index[inside]
     cells = np.ravel_multi_index(index.T, scene.shape)
     fluid = engine.state['fluid']
-    capacity_q = law['capacityQ']
     heights = points @ geo.up
     hit = []
     for body in law['bodies']:

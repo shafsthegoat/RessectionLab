@@ -1315,7 +1315,7 @@ class _Grid:
 
     def values(self, lo, hi):
         """Field on points lo..hi inclusive (grid indices; may extend past the grid)."""
-        model, seg = self.model, self.model.segments
+        model = self.model
         size = hi - lo + 1
         out = np.full(size, self.fill)
         hit = np.flatnonzero(np.all((self.seg_lo <= hi) & (self.seg_hi >= lo), axis=1))

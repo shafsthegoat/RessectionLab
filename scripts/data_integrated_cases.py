@@ -15,7 +15,7 @@ import numpy as np
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(REPO / 'src')]
-from resectionlab.core import SourceRef, array_digest, thaw_json, semantic_digest
+from resectionlab.core import SourceRef, array_digest, thaw_json
 from resectionlab.data_root import checked_root, atomic_json, safe_path, sha256_file
 from resectionlab.surgical_scene import from_case
 from resectionlab.workspace_bundle import load_workspace, save_workspace, view_state

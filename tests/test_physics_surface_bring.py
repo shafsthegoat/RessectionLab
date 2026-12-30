@@ -71,9 +71,15 @@ class AnalyticGrid:
             if self.empty is not None:
                 inside &= ~self.empty(centres)
             if inside.any():
-                cells.append(int(np.ravel_multi_index(tuple(cell_ijk), self.geometry.shape)))
+                cell = int(np.ravel_multi_index(tuple(cell_ijk), self.geometry.shape))
+                if names is not None and self.material_classes[self.material_class(cell)] not in names:
+                    continue   # the native grid answers for the asked classes only
+                cells.append(cell)
                 masks.append(int(sum(1 << int(s) for s in np.flatnonzero(inside))))
         return np.array(cells, dtype=np.int64), np.array(masks, dtype=np.uint64)
+
+    def mask(self, cells):
+        return np.where(self.geometry.labels.ravel()[np.asarray(cells, np.int64)] > 0, np.uint64(2 ** 64 - 1), np.uint64(0))
 
     def owner(self, cell):
         return 1 if int(cell) in self.owned else 0
@@ -167,6 +173,51 @@ def test_bone_and_dura_are_named_by_their_regions():
     assert why is None and chosen['surface'] == 'Dura (assumed)' and chosen['tiltDeg'] < 15.
 
 
+class FoldedFlap:
+    """The scalp of ``_covered_bone`` with the part over x < 0 folded back about the line x = 0: what the soft solve reports of it."""
+    regions = ['scalp']
+
+    def __init__(self, folded):
+        self.folded = folded
+
+    def region_input(self, name):
+        return {'labels': [1]}
+
+    def displacement_at(self, name, rest):
+        return self.deformed(name, rest) - np.asarray(rest, float)
+
+    def deformed(self, name, rest):
+        rest = np.asarray(rest, float).reshape(-1, 3)
+        turned = rest * [-1., 1., -1.] + [0., 0., 13.]
+        return np.where(self.folded & (rest[:, :1] < -.5), turned, rest)
+
+
+def _covered_bone():
+    """Bone below z = 0 under 6 mm of scalp."""
+    return Lattice(lambda p: np.where(p[:, 2] <= 0., 4, np.where(p[:, 2] <= 6., 1, 0)))
+
+
+def test_bone_uncovered_by_a_folded_flap_is_a_surface_and_bone_still_covered_is_not(monkeypatch):
+    geometry = _covered_bone()
+    scene, world = _world(geometry)
+    place, covered = [-14., 0., .4], [14., 0., .4]
+
+    def answer(folded, point):
+        world.soft = FoldedFlap(folded)
+        chosen, _, why = _choose(scene, geometry, world, point)
+        return chosen['surface'] if chosen else why.code
+
+    assert answer(False, place) == 'NO_SURFACE' and answer(False, covered) == 'NO_SURFACE'   # whole scalp lies on it
+    assert answer(True, place) == 'Skull cortical bone'
+    assert answer(True, covered) != 'Skull cortical bone'
+    # The flap itself is a surface where it now lies, its underside up.
+    now = pc.standing_world(world, geometry, [14., 0., 13.])
+    turned = pc.surface_at(geometry, now, 'right', [14., 0., 13.2], [], UP)
+    assert turned['label'] == 'Scalp skin' and np.allclose(turned['normal'], UP, atol=.1)
+    monkeypatch.setattr(pc.reference_paths, 'REFERENCE_PATHS', frozenset({'bring-tissue-at-rest'}))
+    assert answer(True, place) == 'NO_SURFACE'
+
+
 def _cavity(x=4., y=4., depth=8.):
     """Brain with a box cavity cut from its top (cavity |x| < ``x``, |y| < ``y``, down ``depth``), open above."""
     solid = Lattice(lambda p: np.where(p[:, 2] <= 0., 7, 0))
@@ -207,9 +258,10 @@ def test_a_tool_is_not_offered_a_way_through_the_material_of_the_world_and_the_r
     chosen, tried, why = _choose(scene, cap, world, [0., 0., -10.2])
     n = len(tried)
     assert chosen is None and why.code == 'SURFACE_BLOCKED' and n >= 100
-    assert str(why) == ('no clear approach for the cusa to Dura (assumed) within 80 degrees of its surface normal; the way that gets nearest (0 degrees) is stopped by '
-                        f'Skull cortical bone 0 mm behind the stand-off; in the way: Skull cortical bone ({n} of {n} ways)')
+    assert str(why) == ('no clear approach for the cusa to Dura (assumed) within 80 degrees of its surface normal; '
+                        f'in the way: Skull cortical bone ({n} of {n} ways)')
     assert all(t['blocker'] == 'Skull cortical bone' for t in tried) and len(tried) >= 100
+    assert why.told == {}     # no other instrument, and without the native sweep no distance is claimed
 
 
 def test_a_retractor_beside_the_point_re_aims_the_approach_and_one_across_it_refuses_naming_it():
@@ -225,7 +277,32 @@ def test_a_retractor_beside_the_point_re_aims_the_approach_and_one_across_it_ref
     across.posed_tool = lambda slot: {'capsules': np.array([[-50., 0., 2.5, 50., 0., 2.5, 3.]])}
     chosen, tried, why = _choose(scene, slot, across, [0., 0., -7.9])
     assert chosen is None and why.code == 'SURFACE_BLOCKED' and 'left instrument (brain retractor)' in why and 'Skull cortical bone' in why
+    assert why.told == {'instrumentInTheWay': {'name': 'left instrument (brain retractor)', 'everyWay': False}}
     assert why.startswith('no clear approach for the cusa to Skull cortical bone')
+
+
+DECLARED = [{'id': 'cusa', 'numbers': {'bringPathRevision': 2}}]
+
+
+def test_a_hand_is_lifted_over_soft_tissue_its_straight_way_would_touch_where_the_scene_declares_it():
+    """A blade that touches skin on its way to the next place cuts it (the scratches of 2026-12-27): over a ridge the hand is lifted, on a plain it goes straight."""
+    def placed(geometry, declared=True):
+        scene, world = _world(geometry, right_inserted=True)
+        scene.instruments = DECLARED if declared else [{'id': 'cusa', 'numbers': {}}]
+        world.hands = lambda: [{'slot': 'right', 'instrument': 'cusa', 'inserted': True, 'position': [-14., 0., 4.], 'quaternion': DOWN},
+                               {'slot': 'left', 'instrument': 'brain_retractor', 'inserted': True}]
+        return scene, world
+    ridge = Lattice(lambda p: np.where((p[:, 2] <= 0.) | ((np.abs(p[:, 0]) < 3.) & (p[:, 2] <= 7.)), 1, 0))
+    scene, world = placed(ridge)
+    chosen, tried, why = _choose(scene, ridge, world, [14., 0., .2])
+    assert why is None and (chosen['liftMm'], chosen['viaExterior']) == (8., False)
+    assert tried[0]['direct']['clear'], 'soft tissue does not stop the tool: only the lift keeps it off'
+    scene, world = placed(ridge, declared=False)
+    chosen, _, _ = _choose(scene, ridge, world, [14., 0., .2])
+    assert (chosen['liftMm'], chosen['viaExterior']) == (0., False), 'nothing declared: straight, as before'
+    flat = _flat()
+    scene, world = placed(flat)
+    assert _choose(scene, flat, world, [14., 0., .2])[0]['liftMm'] == 0.
 
 
 def test_a_retractor_left_in_the_field_is_a_surface_and_the_hands_own_tool_is_not():
@@ -346,7 +423,6 @@ def test_without_a_registered_pia_or_with_the_dura_attached_or_far_from_any_site
 
 def test_the_python_rule_and_a_query_without_a_hand_keep_their_refusals():
     assert _ask(_bridge_scene(registered=False), None)['code'] == 'NO_REGISTERED_PIA'
-    assert _ask(_bridge_scene(registered=False), Recorder(None, SURFACE), slot=None) if False else True
     engine = SimpleNamespace(scene=_bridge_scene(registered=False), state={})
     session = SimpleNamespace(surgical_sessions={'case': (None, engine)})
     handless = bridge.sandbox_working_site(session, dict(caseHash='case', pointRasMm=[0., 0., 0.]), Recorder(None, SURFACE))
@@ -424,6 +500,7 @@ def test_on_the_intact_head_bring_is_offered_on_the_scalp_at_any_place_and_names
         assert covered['status'] in ('site', 'refused')
         if covered['status'] == 'refused':
             assert covered['code'] in ('SURFACE_BLOCKED', 'NO_SURFACE') and ('in the way' in covered['reason'] or 'no tissue surface' in covered['reason'])
+            assert (covered['code'] == 'SURFACE_BLOCKED') == ('straightStopMm' in covered)
         open_air = bridge.sandbox_working_site(session, {'caseHash': identity, 'pointRasMm': [0., 0., 400.], 'slot': 'right'}, runner.working_site)
         assert open_air['status'] == 'refused' and open_air['reason'].startswith('no tissue surface within 6 mm of that place')
     finally:
@@ -766,6 +843,36 @@ def test_a_way_into_a_slot_too_narrow_for_the_shaft_ends_at_the_first_touch_not_
     capped, _, why = _choose(scene, geometry, world, [0., 0., -9.8])
     assert why is None and capped['touchBackMm'] == 0.
     assert _end_pose_depth(scene, geometry, world, capped) > TOUCH_DEPTH_MM
+
+
+def _way_depth(scene, geometry, world, chosen):
+    """The deepest that the tool reaches into soft material anywhere on the last 20 mm of an offered way (mm)."""
+    return max(_end_pose_depth(scene, geometry, world, {**chosen, 'touchBackMm': back}) for back in np.arange(0., 20.5, 1.))
+
+
+def test_a_blade_is_stood_above_a_cut_too_narrow_for_it_clear_of_the_skin_and_a_blunt_tool_still_presses_in():
+    # an incision in the scalp, and a tool that does not fit it
+    def world_of(form, declared=True):
+        scene, geometry, world = _slot_world(1)
+        scene.instruments = DECLARED if declared else []
+        scene.tool_shape = lambda name: {'defaultAperture': 0., 'parts': [{'form': form}]}
+        return scene, geometry, world
+    for form in pc.BLADE_FORMS:
+        scene, geometry, world = world_of(form)
+        chosen, _, why = _choose(scene, geometry, world, [0., 0., -9.8])
+        assert why is None and chosen['rule'] == 'above the cut' and not chosen.get('yields')
+        assert np.allclose(chosen['site'][:2], [0., 0.], atol=1.) and float(np.dot(chosen['axis'], -UP)) > .95
+        assert _way_depth(scene, geometry, world, chosen) <= .1, 'the blade is brought without touching the skin'
+    # the same blade over uncut scalp is brought to the skin as before
+    chosen, _, why = _choose(scene, geometry, world, [15., 12., .2])
+    assert why is None and chosen['rule'] == 'surface normal'
+    # a blunt tool is pressed aside into the cut; so is a blade in a scene that declares nothing
+    scene, geometry, world = world_of('capsule')
+    blunt, _, why = _choose(scene, geometry, world, [0., 0., -9.8])
+    assert why is None and blunt['yields'] == ['Scalp skin']
+    scene, geometry, world = world_of('blade-point', declared=False)
+    before, _, why = _choose(scene, geometry, world, [0., 0., -9.8])
+    assert why is None and before['yields'] == ['Scalp skin']
 
 
 def test_the_end_of_a_way_to_soft_tissue_is_the_first_touch_wherever_the_walls_are():

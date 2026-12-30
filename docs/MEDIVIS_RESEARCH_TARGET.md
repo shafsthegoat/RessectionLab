@@ -39,5 +39,5 @@ describes supervised execution of approved plans. These are product/research
 statements from MEDiVIS, not validation of RessectionLab or proof of clinical
 performance for any proposed extension.
 
-See [PROJECT_STATUS](retired-docs-20261126.md) for actual runs, artifacts and open
+See [current status](current-status.md) for actual runs, artifacts and open
 issues. Do not promote a claim because code or a software test exists alone.

@@ -21,11 +21,21 @@ PROFILE_IDS = (
     'scalpel_long_blade', 'craniotome_router',
     # Flat-faced CUSA tube, selected only by the removal field's cusaTipRevision 2.
     'cusa_flat_tip',
+    # Native pointer geometry revision 2. Preserve all recorded profile indices.
+    'navigation_pointer',
+    # Craniotome with a dura guard, selected only by a scene's ``footplateRevision`` 2.
+    'craniotome_dura_guard',
 )
 PROFILE_INDEX = {name: index for index, name in enumerate(PROFILE_IDS, 1)}
+# Medtronic Navigation 9732296 long pointer, 2.5 mm ball diameter.
+# https://accessgudid.nlm.nih.gov/devices/00885074416922
+# The shaft, handle and tracking reference remain research assumptions.
+NAVIGATION_BALL_RADIUS_MM = 1.25
 # Instrument geometry revision 3 keeps every revision 2 device except these two,
 # whose distal working lengths reach through real scalp and skull thickness.
 REVISION_3_PROFILES = {'scalpel': 'scalpel_long_blade', 'craniotome': 'craniotome_router'}
+# Instruments that are a hook or needle in another instrument's jaws have that instrument's body.
+CARRIED_BY = {'scalp_hook': 'needle_driver', 'stay_suture': 'needle_driver'}
 # assumed-research: a No. 10/No. 22 class blade presents roughly 20-30 mm of
 # cutting edge. 22 mm is assigned so the full scalp (up to 11 mm on the 1 mm
 # host grid) lies on the edge with the shaft outside the tissue.
@@ -45,8 +55,19 @@ CUSA_FLAT_TIP_RADIUS_MM = 1.
 CUSA_FLAT_TIP_EXACT_LENGTH_MM = 12.
 
 
+# The dura guard of ``craniotome_dura_guard`` (mm, assumed-research; no maker's drawing was found). A plate wider than
+# the 1.5 mm cutter closes its end, so what the plate pushes aside cannot reach the flute, and the nose falls away from
+# the bone ahead of the cut. US 6506199 describes a footplate at 100-135 degrees to its stem: the nose here is at 129.
+# US 4340060 describes a narrow leading tip that parts the dura and a wider heel that depresses it. The whole guard is
+# 3.3 mm long, so it enters through the 4 mm burr's own hole.
+GUARD_POST_MM = (1.15, .26)          # offset behind the cutter's axis, radius
+GUARD_PLATE_MM = (.24, .5, .32)      # depth of its centre plane, half width between edge centres, edge radius
+GUARD_NOSE_MM = (-.55, -1.55, .8)    # where the nose starts and ends ahead of the axis, its fall
+
+
 def operative_profile(instrument, revision):
     """Profile index of one operative instrument under an instrument geometry revision."""
+    instrument = CARRIED_BY.get(instrument, instrument)
     name = REVISION_3_PROFILES.get(instrument, instrument) if revision == 3 else instrument
     return PROFILE_INDEX[name]
 
@@ -85,6 +106,17 @@ def profile_segments(index, aperture_mm):
         axial(flute,0,.75,'side-cutter')
         part((1.55,0,flute),(1.55,0,.7),.34,'guard-post','shaft')
         part((1.55,0,.7),(-.55,0,.7),.36,'guard-foot','shaft')
+    elif name == 'craniotome_dura_guard':
+        flute = -ROUTER_FLUTE_MM
+        (behind, post), (deep, half_width, edge), (start, end, fall) = GUARD_POST_MM, GUARD_PLATE_MM, GUARD_NOSE_MM
+        shaft(flute, .85)
+        axial(flute,0,.75,'side-cutter')
+        part((behind,0,flute),(behind,0,deep),post,'guard-post','shaft')
+        part((behind,0,deep),(start,0,deep),edge,'guard-foot','shaft')
+        part((start,0,deep),(end,0,deep+fall),edge,'guard-foot','shaft')
+        for side in (-1,1):
+            part((.5,side*half_width,deep),(start,side*half_width,deep),edge,'guard-foot','shaft')
+            part((start,side*half_width,deep),(end+.3,side*.5*half_width,deep+.75*fall),edge,'guard-foot','shaft')
     elif name == 'scalpel_long_blade':
         # The revision 1 bevel pair scaled along the edge; the belly keeps its offset.
         heel = -LONG_BLADE_EDGE_MM
@@ -131,6 +163,12 @@ def profile_segments(index, aperture_mm):
         end=(.6,0,0) if name=='dissector' else (0,0,0)
         form={'dissector':'blunt-hook','subcortical_probe':'probe-tip','fixation_driver':'driver-bit'}[name]
         part((0,0,-3),end,.48,form)
+    elif name=='navigation_pointer':
+        # The distal pole is the tracked point
+        # (local origin), one radius beyond the centre of the ball.
+        r = NAVIGATION_BALL_RADIUS_MM
+        shaft(-r)
+        axial(-r, -r, r, 'probe-tip')
     elif name=='cortical_probe':
         shaft(-4)
         for side in (-1,1):
@@ -174,6 +212,7 @@ ASSEMBLIES = {
     'periosteal_elevator':(165.,65.,4.3,'flat'),
     'dissector':(175.,76.,3.,'pencil'),
     'cortical_probe':(165.,72.,3.8,'pencil'),
+    'navigation_pointer':(165.,72.,3.8,'pencil'),
     'subcortical_probe':(165.,72.,3.8,'pencil'),
     'fixation_driver':(136.,48.,6.5,'driver'),
     'bipolar_forceps':(195.,75.,2.1,'spring'),
@@ -188,6 +227,7 @@ ASSEMBLIES = {
     # Revision 3 distal profiles mount on the unchanged handle and handpiece.
     'scalpel_long_blade':(143.,43.,4.2,'flat'),
     'craniotome_router':(172.,70.,9.,'motor'),
+    'craniotome_dura_guard':(172.,70.,9.,'motor'),
     # The flat tube mounts on the unchanged ultrasonic handpiece.
     'cusa_flat_tip':(194.,80.,10.,'ultrasonic'),
 }
@@ -260,3 +300,27 @@ def assembly_geometry_hash(index):
     endpoints=[assembly_segments(index,jaw,2) for jaw in (0.,12.)]
     contract=['operative-full-device-segments-mm-v2',PROFILE_IDS[index-1],[0.,12.],endpoints]
     return 'sha256:'+sha256(json.dumps(contract,separators=(',',':'),allow_nan=False).encode()).hexdigest()
+
+
+def bone_punch_assembly():
+    """Opt-in native profile, outside the numbered operative geometry revisions.
+
+    FK948B catalogue width and opening. All other dimensions are assumptions.
+    The rod slides axially above a fixed shoe. Its end advances by changing
+    aperture and its rear stays inside the fixed head. Local +X is the bite.
+    """
+    parts = []
+
+    def member(a, b, radius, form, *, working=False, slides=False):
+        parts.append(dict(a0=a, b0=b, a1=(0., 0., 0.), b1=(0., 0., -1. if slides else 0.),
+                          radius=radius, role='working' if working else 'shaft', form=form))
+
+    member((0., 0., -40.), (0., 0., -11.), .85, 'shaft')
+    member((0., 0., -11.), (0., 0., .5), .35, 'guard-post')
+    member((0., 0., .5), (.85, 0., .5), .5, 'guard-foot', working=True)
+    member((.85, 0., -11.), (.85, 0., -.5), .5, 'blunt-toe', working=True, slides=True)
+    member((0., 0., -40.), (0., 0., -140.), .85, 'proximal-shank')
+    member((0., 0., -140.), (-10., 0., -188.), 3., 'lever-arm')
+    member((0., 0., -140.), (11., 0., -183.), 3., 'lever-arm')
+    return dict(profileId='bone_punch', parts=parts, distalCount=4, minAperture=0.,
+                maxAperture=8., defaultAperture=8.)

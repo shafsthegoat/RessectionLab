@@ -1,7 +1,5 @@
 """Source, observation and authoritative-transition checks for anatomy A/B IPC."""
-import copy
 import json
-from pathlib import Path
 from types import SimpleNamespace
 
 import nibabel as nib
@@ -149,7 +147,7 @@ def test_segmentation_revision_rejects_stale_planning_and_source_rehearsal(tmp_p
         opened = call(session, 'anatomyOpen', {'path': str(collection.root / 'patient-anatomy.json')})
         source = {'collectionId': opened['collectionId'], 'snapshotId': opened['document']['snapshot_id']}
         plan_args = {**source, 'start': [10., 10., -2.], 'end': [10., 10., 12.], 'radiusMm': .6}
-        plan = call(session, 'anatomyPlan', plan_args)
+        call(session, 'anatomyPlan', plan_args)
         old_identity = collection.identity()
         mask = collection.mask(collection.layer('vessels')).copy(); mask[11, 9, 8] = True
         collection.commit_edit('vessels', mask, author='revision test', expected=old_identity, operations=[])

@@ -2782,7 +2782,6 @@ def return_sheet(live, name, holding, assistant, *, cap_deg=70.):
     """
     from resectionlab.surgical_exposure_geometry import grip_trajectory
     from scipy.spatial.transform import Rotation
-    from glioma_bimanual_routes import retained_site
     sheet = body(live, name)
     angle = sheet['angleRad']
     site = np.asarray(sheet['gripMm'])
@@ -2798,8 +2797,6 @@ def return_sheet(live, name, holding, assistant, *, cap_deg=70.):
     if not any(e['kind'] == 'exposure_body_grasped' and e['body'] == name for e in grasp['events']):
         raise ValueError('The forceps did not register the ' + name + ' grip')
     offset = np.asarray(body(live, name)['gripOffsetMm'])
-    stay = next(o for o in live.view['operativeExposureV1']['objects']
-                if o['kind'] == 'retaining-stay' and o['body'] == name and o['status'] == 'placed')
     oblique = (Rotation.from_euler('y', -22., degrees=True)
                * Rotation.from_quat(edge_quaternion([0, 0], [0, 1]))).as_quat().tolist()
     retrieve_stay(live, name, assistant, orientation=oblique)
@@ -2863,7 +2860,6 @@ def retrieve_stay(live, name, hand, *, orientation):
         live.step('Select ' + tool, dict(slot=hand.side, instrument=tool, operation='exchange', duration=.1))
     hand.action('Mount ' + tool + ' at the parked hand', 'place', at=hand.slot['position'],
                 orientation=hand.slot['quaternion'], parameters={'jawOpeningMm': 0.})
-    origin = pose(hand.slot['position'], hand.slot['quaternion'])
     path, contact = external_route(hand, stay['positionMm'], orientation, operation='grasp',
                                    parameters={'jawOpeningMm': 0.}, expected_event='exposure_object_grasped',
                                    expected_object=stay['id'], surface_normal=stay['normal'],

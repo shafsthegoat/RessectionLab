@@ -37,8 +37,10 @@ async function findWorlds(openPath) {
     const receipt = await readReceipt(other);
     if (!receipt || !samePatient(own, dir, receipt, other) || worldOf(receipt) === worldOf(own)) continue;
     const file = await startFile(other, receipt);
-    if (file) found.push({world: worldOf(receipt), path: file});
+    if (file) found.push({world: worldOf(receipt), path: file, sameCase: !!own.caseHash && receipt.caseHash === own.caseHash});
   }
-  return {current: worldOf(own), siblings: found};
+  // Several builds of one patient may lie side by side: the caller keeps the last of each world, so the one made on this very case comes last.
+  found.sort((a, b) => a.sameCase - b.sameCase);
+  return {current: worldOf(own), siblings: found.map(({world, path: file}) => ({world, path: file}))};
 }
 module.exports = {findWorlds, worldOf};

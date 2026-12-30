@@ -209,7 +209,7 @@ export function invertAffine(A:readonly (readonly number[])[]):number[][]{
     [b[0]*c[1]-b[1]*c[0],a[1]*c[0]-a[0]*c[1],a[0]*b[1]-a[1]*b[0]]];
   const det=a[0]*m[0][0]+a[1]*m[1][0]+a[2]*m[2][0];
   const L=m.map(row=>row.map(x=>x/det));
-  return L.map((row,r)=>[...row,-(row[0]*a[3]+row[1]*b[3]+row[2]*c[3])]);
+  return L.map(row=>[...row,-(row[0]*a[3]+row[1]*b[3]+row[2]*c[3])]);
 }
 /** Rigid poses: body id -> centre and unit quaternion (x, y, z, w), from `rigidBodies` (F64 x 13). */
 export function nativeBodyPoses(rows:NativeRows|undefined){
@@ -219,23 +219,37 @@ export function nativeBodyPoses(rows:NativeRows|undefined){
     out.set(rows.keys[i],{position:[r[0],r[1],r[2]],quaternion:[r[3],r[4],r[5],r[6]]});}
   return out;
 }
-/** Body id -> its cells, from `detachedCells` (U32 x 1). */
+/** Cells that no longer hold material where they were at rest: the emptied ones and those a free body took along. The
+ * same list is returned for the same fields (`view.removed` itself while no body is free), so callers may compare it. */
+export function absentCells(view:{removed:number[];bodyCellsV1?:NativeRows}):number[]{
+  const rows=view.bodyCellsV1;if(!rows?.keys.length)return view.removed;
+  const held=absent.get(rows);if(held?.removed===view.removed)return held.cells;
+  const cells=[...new Set([...view.removed,...rows.keys])].sort((a,b)=>a-b);
+  absent.set(rows,{removed:view.removed,cells});return cells;
+}
+const absent=new WeakMap<NativeRows,{removed:number[];cells:number[]}>();
+/** The source cells of a free body, ascending, and the sub-samples each still holds (low word, high word). */
+export interface BodyCells {cells:Int32Array;masks:Uint32Array}
+/** Body id -> its cells, from `bodyCellsV1` (U32 x 3: id, mask low, mask high). */
 export function nativeBodyCells(rows:NativeRows|undefined){
-  const out=new Map<number,number[]>();if(!rows||rows.width!==1)return out;
-  for(let i=0;i<rows.keys.length;i++){const id=rows.rows[i];let list=out.get(id);if(!list)out.set(id,list=[]);list.push(rows.keys[i]);}
+  const order=new Map<number,number[]>(),out=new Map<number,BodyCells>();if(!rows||rows.width!==3)return out;
+  for(let i=0;i<rows.keys.length;i++){const id=rows.rows[3*i];let list=order.get(id);if(!list)order.set(id,list=[]);list.push(i);}
+  for(const [id,list] of order){
+    list.sort((a,b)=>rows.keys[a]-rows.keys[b]);
+    out.set(id,{cells:Int32Array.from(list,i=>rows.keys[i]),masks:Uint32Array.from(list.flatMap(i=>[rows.rows[3*i+1],rows.rows[3*i+2]]))});
+  }
   return out;
 }
-/** Rest centre of mass of a body's cells: the mean of their retained sub-sample centres (equal densities). */
-export function nativeRestCentre(cells:readonly number[],shape:readonly number[],affine:readonly (readonly number[])[],wall?:WallRows,n=4):Vec3{
-  const [,ny,nz]=shape,words=Math.ceil(n**3/32),sum=[0,0,0];let count=0;
-  for(const c of cells){
-    const [i,j,k]=ijkOf(c,ny,nz),kept=retainedMask(wall,c,words);
-    for(let a=0;a<n;a++)for(let b=0;b<n;b++)for(let d=0;d<n;d++){const bit=(a*n+b)*n+d;
-      if(kept&&!((kept[bit>>5]>>>(bit&31))&1))continue;
-      const p=[i+(a+.5)/n-.5,j+(b+.5)/n-.5,k+(d+.5)/n-.5];
-      for(let r=0;r<3;r++)sum[r]+=affine[r][0]*p[0]+affine[r][1]*p[1]+affine[r][2]*p[2]+affine[r][3];count++;}
-  }
-  return count?[sum[0]/count,sum[1]/count,sum[2]/count]:[0,0,0];
+/** Rest centre of mass of a body, voxel coordinates: the mean of its retained sub-sample centres, each weighted by the
+ * density of its cell (all equal without one), as the engine places its body (`attach.cpp`, `make_body`). */
+export function nativeRestCentre({cells,masks}:BodyCells,shape:readonly number[],density:(cell:number)=>number=()=>1):Vec3{
+  const [,ny,nz]=shape,sum=[0,0,0];let mass=0;
+  cells.forEach((c,at)=>{
+    const p=ijkOf(c,ny,nz),m=density(c);
+    for(let bit=0;bit<64;bit++)if(masks[2*at+(bit>>5)]>>>(bit&31)&1){
+      [bit>>4,bit>>2&3,bit&3].forEach((s,a)=>{sum[a]+=m*(p[a]+(s+.5)/4-.5);});mass+=m;}
+  });
+  return sum.map(x=>x/(mass||1)) as Vec3;
 }
 /** The rigid map of a body: rest RAS point -> current RAS point, p + R(q)(x - c0), as a column-major 4x4 (three.js order). */
 export function bodyMatrix(pose:{position:readonly number[];quaternion:readonly number[]},rest:readonly number[]):number[]{
@@ -321,6 +335,66 @@ export class NativeDeformation {
     }
   }
   get empty(){return this.cells.size===0;}
+  private lastTissue?: (cell: number) => boolean;
+  private readonly blocks = new Map<number, number>();
+  private rowBlocks = new Int32Array(0);
+  private blockStart = 0;
+  /** One membership and row lookup per lattice corner of each distinct half-cell stencil.
+   * Row ids refer to this publication only. -2 is missing tissue, -1 is tissue at rest. */
+  gatherStencil(x:readonly number[], tissue?:(cell:number)=>boolean) {
+    if(!this.index || originalStencil)return false;
+    const base=this.nearBase,[nx,ny,nz]=this.shape;
+    for(let c=0;c<3;c++){
+      base[c]=Math.floor(x[c]-.5);
+      if(Math.floor(x[c]+.5)+1-base[c]>2)return false;
+    }
+    if(this.lastTissue!==tissue){this.lastTissue=tissue;this.blocks.clear();}
+    // inBox admits coordinates up to 1.5 voxels outside the grid. Include those
+    // bases in the stride so opposite faces never alias, even on a one-cell axis.
+    const key=((base[0]+2)*(ny+4)+base[1]+2)*(nz+4)+base[2]+2;
+    let first=this.blocks.get(key);
+    if(first===undefined){
+      first=27*this.blocks.size;
+      if(first+27>this.rowBlocks.length){
+        const grown=new Int32Array(Math.max(27*128,this.rowBlocks.length*2));
+        grown.set(this.rowBlocks);
+        this.rowBlocks=grown;
+      }
+      for(let i=0;i<27;i++){
+        const a=base[0]+Math.floor(i/9),b=base[1]+Math.floor(i/3)%3,c=base[2]+i%3;
+        const cell=(a*ny+b)*nz+c;
+        this.rowBlocks[first+i]=a<0||b<0||c<0||a>=nx||b>=ny||c>=nz||(tissue&&!tissue(cell))?-2:this.index.row(cell);
+      }
+      this.blocks.set(key,first);
+    }
+    this.blockStart=first;
+    return true;
+  }
+  /** Read the centre or one of the six ±0.5 differences after gatherStencil. Same
+   * corner order and per-component arithmetic as at(), including tissue at rest. */
+  atStencil(p:readonly number[],out:Vec3,member:boolean){
+    const rows=this.rowBlocks,v=this.index!.values,base=this.nearBase;
+    const i0=Math.floor(p[0]),j0=Math.floor(p[1]),k0=Math.floor(p[2]);
+    const x=p[0]-i0,y=p[1]-j0,z=p[2]-k0,start=this.blockStart+(i0-base[0])*9+(j0-base[1])*3+k0-base[2];
+    let dx=0,dy=0,dz=0,total=0;
+    // Four pairs of neighbours in the contiguous z direction. The other
+    // two strides in the 3×3×3 block are 3 and 9.
+    for(let i=0;i<4;i++){
+      const at=start+cornerPairs[i],xy=(i&2?x:1-x)*(i&1?y:1-y);
+      const a=rows[at],b=rows[at+1];
+      if(a!==-2){
+        const w=xy*(1-z);total+=w;
+        if(a>=0){dx+=w*v[3*a];dy+=w*v[3*a+1];dz+=w*v[3*a+2];}
+      }
+      if(b!==-2){
+        const w=xy*z;total+=w;
+        if(b>=0){dx+=w*v[3*b];dy+=w*v[3*b+1];dz+=w*v[3*b+2];}
+      }
+    }
+    if(member&&total>0&&total<1){dx/=total;dy/=total;dz/=total;}
+    out[0]=dx;out[1]=dy;out[2]=dz;
+    return out;
+  }
   /** The displacement at continuous voxel index p (cell centres at integers): trilinear over the eight centres. With
    * `tissue`, only the centres of cells of the vertex's own tissue count (a cell of that tissue without a row is at
    * rest), renormalised by their weights: air, kerf and other layers beside a sheet carry no displacement of its tissue
@@ -408,51 +482,27 @@ export class NativeDeformation {
 /** Rest positions and normals (voxel space) of a posed geometry. `posePialPatch` copies every attribute of the sheet
  * it clips, so a patch built from a posed sheet inherits its rest coordinates by the same face and barycentric weights. */
 export const REST_POSITION='nativeRestVoxel',REST_NORMAL='nativeRestNormal';
-/** Offset (voxel units) along -normal at which a vertex reads the cell it belongs to: the material behind it. */
-export const BIND_INSET=.25;
 type M3=number[];   // row-major 3x3
-const mul3=(a:M3,b:M3):M3=>[0,1,2].flatMap(r=>[0,1,2].map(c=>a[3*r]*b[c]+a[3*r+1]*b[3+c]+a[3*r+2]*b[6+c]));
-function inv3(m:M3):M3{return inv3Into(m,new Array(9));}
+export function inv3(m:M3):M3{return inv3Into(m,new Array(9));}
 function inv3Into(m:M3,out:M3):M3{
   const a=m[0],b=m[1],c=m[2],d=m[3],e=m[4],f=m[5],g=m[6],h=m[7],i=m[8],A=e*i-f*h,B=-(d*i-f*g),C=d*h-e*g,det=a*A+b*B+c*C;
   out[0]=A/det;out[1]=-(b*i-c*h)/det;out[2]=(b*f-c*e)/det;out[3]=B/det;out[4]=(a*i-c*g)/det;out[5]=-(a*f-c*d)/det;
   out[6]=C/det;out[7]=-(a*h-b*g)/det;out[8]=(a*e-b*d)/det;
   return out;
 }
-/** Everything a pass needs, in voxel space: per body its voxel map (3x3 linear row-major + translation) and its cells. */
+/** Everything a pass needs, in voxel space. */
 export interface NativePose {shape:readonly number[];L:M3;Linv:M3;deformation:NativeDeformation;
-  bodies:Map<number,{linear:M3;normal:M3;t:Vec3}>;cellBody:Map<number,number>;
-  /** Voxel boxes (inclusive, grown by one cell) outside which nothing moves. */
-  deformBox:[Vec3,Vec3]|null;bodyBox:[Vec3,Vec3]|null;
+  /** Voxel box (inclusive, grown by one cell) outside which nothing moves. */
+  deformBox:[Vec3,Vec3]|null;
   /** Sheets of one tissue rule share this pose's support bins (R1). */
   shareBins?:boolean}
-export function nativePose(shape:readonly number[],affine:readonly (readonly number[])[],deformation:NativeDeformation,
-  poses:Map<number,{position:Vec3;quaternion:[number,number,number,number]}>,cells:Map<number,number[]>,rest:Map<number,Vec3>):NativePose{
-  const L=[affine[0][0],affine[0][1],affine[0][2],affine[1][0],affine[1][1],affine[1][2],affine[2][0],affine[2][1],affine[2][2]],Linv=inv3(L);
-  const t0:Vec3=[affine[0][3],affine[1][3],affine[2][3]];
-  const [,ny,nz]=shape,bodies=new Map<number,{linear:M3;normal:M3;t:Vec3}>(),cellBody=new Map<number,number>();
-  const box=(list:Iterable<number>):[Vec3,Vec3]|null=>{let lo:Vec3=[Infinity,Infinity,Infinity],hi:Vec3=[-Infinity,-Infinity,-Infinity],any=false;
-    for(const c of list){any=true;const p=ijkOf(c,ny,nz);for(let a=0;a<3;a++){lo[a]=Math.min(lo[a],p[a]-1);hi[a]=Math.max(hi[a],p[a]+1);}}
-    return any?[lo,hi]:null;};
-  for(const [id,list] of cells){
-    const pose=poses.get(id),c0=rest.get(id);if(!pose||!c0)continue;
-    const m=bodyMatrix(pose,c0),R=[m[0],m[4],m[8],m[1],m[5],m[9],m[2],m[6],m[10]],T:Vec3=[m[12],m[13],m[14]];
-    // Voxel map: x -> Linv (R (L x + t0) + T - t0) = (Linv R L) x + Linv (R t0 + T - t0).
-    const linear=mul3(Linv,mul3(R,L)),rt=[0,1,2].map(r=>R[3*r]*t0[0]+R[3*r+1]*t0[1]+R[3*r+2]*t0[2]+T[r]-t0[r]);
-    const t:Vec3=[0,1,2].map(r=>Linv[3*r]*rt[0]+Linv[3*r+1]*rt[1]+Linv[3*r+2]*rt[2]) as Vec3;
-    const li=inv3(linear),normal=[li[0],li[3],li[6],li[1],li[4],li[7],li[2],li[5],li[8]];
-    bodies.set(id,{linear,normal,t});
-    for(const c of list)cellBody.set(c,id);
-  }
-  return {shape,L,Linv,deformation,bodies,cellBody,deformBox:box(deformation.cells.keys()),bodyBox:box(cellBody.keys())};
+export function nativePose(shape:readonly number[],affine:readonly (readonly number[])[],deformation:NativeDeformation):NativePose{
+  const L=[affine[0][0],affine[0][1],affine[0][2],affine[1][0],affine[1][1],affine[1][2],affine[2][0],affine[2][1],affine[2][2]];
+  const [,ny,nz]=shape;let lo:Vec3=[Infinity,Infinity,Infinity],hi:Vec3=[-Infinity,-Infinity,-Infinity],any=false;
+  for(const c of deformation.cells.keys()){any=true;const p=ijkOf(c,ny,nz);for(let a=0;a<3;a++){lo[a]=Math.min(lo[a],p[a]-1);hi[a]=Math.max(hi[a],p[a]+1);}}
+  return {shape,L,Linv:inv3(L),deformation,deformBox:any?[lo,hi]:null};
 }
 const inBox=(b:[Vec3,Vec3]|null,x:number,y:number,z:number)=>!!b&&x>=b[0][0]-.5&&x<=b[1][0]+.5&&y>=b[0][1]-.5&&y<=b[1][1]+.5&&z>=b[0][2]-.5&&z<=b[1][2]+.5;
-/** The cell a vertex at rest voxel x with rest normal n belongs to (the material just behind it), or -1. */
-export function bindingCell(x:readonly number[],n:readonly number[],shape:readonly number[]){
-  const l=Math.hypot(n[0],n[1],n[2])||1;
-  const p0=Math.round(x[0]-BIND_INSET*n[0]/l),p1=Math.round(x[1]-BIND_INSET*n[1]/l),p2=Math.round(x[2]-BIND_INSET*n[2]/l);
-  return p0>=0&&p0<shape[0]&&p1>=0&&p1<shape[1]&&p2>=0&&p2<shape[2]?(p0*shape[1]+p1)*shape[2]+p2:-1;
-}
 /** Math.hypot of three numbers by V8's own algorithm (largest magnitude, Kahan-summed squares of the ratios),
  * written out so the hot pose loop does not box three doubles into the builtin each call (R1). Identical results
  * to Math.hypot on Node 22's and Electron 44's V8 over 20 million random and edge triples (`hypot3` test).
@@ -471,31 +521,28 @@ export function hypot3(a:number,b:number,c:number){
   n=z/max;s=n*n-comp;p=sum+s;comp=(p-sum)-s;sum=p;
   return Math.sqrt(sum)*max;
 }
+const originalStencil=useReference('native-sheet-stencil');
+const cornerPairs=new Int32Array([0,3,9,12]);
 const scratch={d:[0,0,0] as Vec3,a:[0,0,0] as Vec3,b:[0,0,0] as Vec3,p:[0,0,0],J:[1,0,0,0,1,0,0,0,1] as M3,Ji:[0,0,0,0,0,0,0,0,0] as M3};
-/** A tissue that never deforms (bone: it moves only with a body). */
+/** A tissue that never deforms (bone; a freed piece of it is a body of its own, `freeBodies.ts`). */
 export const NO_TISSUE=(_cell:number)=>false;
 /** One vertex: its posed voxel position and normal (out), and whether it moved. */
 export function poseVertex(pose:NativePose,x:readonly number[],n:readonly number[],out:number[],outN:number[],tissue?:(cell:number)=>boolean){
   out[0]=x[0];out[1]=x[1];out[2]=x[2];outN[0]=n[0];outN[1]=n[1];outN[2]=n[2];
-  if(inBox(pose.bodyBox,x[0],x[1],x[2])){
-    const id=pose.cellBody.get(bindingCell(x,n,pose.shape)),b=id===undefined?undefined:pose.bodies.get(id);
-    if(b){const m=b.linear,q=b.normal;
-      for(let r=0;r<3;r++){out[r]=m[3*r]*x[0]+m[3*r+1]*x[1]+m[3*r+2]*x[2]+b.t[r];outN[r]=q[3*r]*n[0]+q[3*r+1]*n[1]+q[3*r+2]*n[2];}
-      const l=hypot3(outN[0],outN[1],outN[2])||1;outN[0]/=l;outN[1]/=l;outN[2]/=l;return true;}
-  }
   if(!inBox(pose.deformBox,x[0],x[1],x[2])||tissue===NO_TISSUE)return false;
   // Scratch arrays instead of a dozen small arrays per vertex (A12); every value is computed as before.
-  const d=pose.deformation.at(x,scratch.d,tissue),Li=pose.Linv;
+  const field=pose.deformation,member=!!tissue,fast=pose.shareBins&&field.gatherStencil(x,tissue);
+  const d=fast?field.atStencil(x,scratch.d,member):field.at(x,scratch.d,tissue),Li=pose.Linv;
   const dv0=Li[0]*d[0]+Li[1]*d[1]+Li[2]*d[2],dv1=Li[3]*d[0]+Li[4]*d[1]+Li[5]*d[2],dv2=Li[6]*d[0]+Li[7]*d[1]+Li[8]*d[2];
   if(!(Math.abs(dv0)+Math.abs(dv1)+Math.abs(dv2)>0))return false;
   out[0]+=dv0;out[1]+=dv1;out[2]+=dv2;
   // Normals follow the deformation: n' = J^-T n with J = I + grad u (central differences over half a cell).
   const h=.5,J=scratch.J,p=scratch.p;
   J[0]=1;J[1]=0;J[2]=0;J[3]=0;J[4]=1;J[5]=0;J[6]=0;J[7]=0;J[8]=1;p[0]=x[0];p[1]=x[1];p[2]=x[2];
-  const field=pose.deformation,near=field.gatherNear(x,h,tissue),member=!!tissue;
+  const near=!fast&&field.gatherNear(x,h,tissue);
   for(let c=0;c<3;c++){
-    p[c]=x[c]+h;const a=(near&&field.atNear(p,scratch.a,member))||field.at(p,scratch.a,tissue);
-    p[c]=x[c]-h;const b=(near&&field.atNear(p,scratch.b,member))||field.at(p,scratch.b,tissue);p[c]=x[c];
+    p[c]=x[c]+h;const a=fast?field.atStencil(p,scratch.a,member):(near&&field.atNear(p,scratch.a,member))||field.at(p,scratch.a,tissue);
+    p[c]=x[c]-h;const b=fast?field.atStencil(p,scratch.b,member):(near&&field.atNear(p,scratch.b,member))||field.at(p,scratch.b,tissue);p[c]=x[c];
     for(let r=0;r<3;r++)J[3*r+c]+=(Li[3*r]*(a[0]-b[0])+Li[3*r+1]*(a[1]-b[1])+Li[3*r+2]*(a[2]-b[2]))/(2*h);
   }
   const Ji=inv3Into(J,scratch.Ji);
@@ -503,8 +550,8 @@ export function poseVertex(pose:NativePose,x:readonly number[],n:readonly number
   const l=hypot3(outN[0],outN[1],outN[2])||1;outN[0]/=l;outN[1]/=l;outN[2]/=l;
   return true;
 }
-// Bucket rest vertices once, including the seam vertices of newly clipped patches. A body can reach .75
-// cells from a centre, trilinear interpolation one, and the normal stencil another half cell.
+// Bucket rest vertices once, including the seam vertices of newly clipped patches. Trilinear interpolation
+// reaches one cell from a centre, and the normal stencil another half cell.
 const sheetBin=(x:number)=>Math.floor(x/4);
 const sheetKey=(x:number,y:number,z:number)=>x+4096*(y+4096*z);
 interface SheetIndex {
@@ -535,7 +582,6 @@ function sheetBinsOf(pose:NativePose|null,tissue?: (cell:number)=>boolean){
       for(let j=sheetBin(y-1.5);j<=sheetBin(y+1.5);j++)
         for(let k=sheetBin(z-1.5);k<=sheetBin(z+1.5);k++)bins.add(sheetKey(i,j,k));
   }
-  for(const cell of pose.cellBody.keys())add(cell);
   if(tissue!==NO_TISSUE)for(const cell of pose.deformation.cells.keys())if(!tissue||tissue(cell))add(cell);
   return bins;
 }
@@ -598,21 +644,26 @@ export function poseNativeGeometry(geometry:import('three').BufferGeometry,pose:
     for(const key of next)prior.add(key);
     for(const key of prior)visitKey(key);
   }
-  if(hi>lo){
-    // Include pending writes on an invisible sheet until Three uploads it.
-    for(const attr of [position,normal]){
-      if(!attr)continue;
-      if('addUpdateRange' in attr){
-        for(const r of attr.updateRanges){lo=Math.min(lo,r.start);hi=Math.max(hi,r.start+r.count);}
-        attr.clearUpdateRanges();
-        attr.addUpdateRange(lo,hi-lo);
-      }
-      attr.needsUpdate=true;
-    }
-    geometry.computeBoundingSphere();
-  }
+  if(hi>lo)markWritten(geometry,[position,normal],lo,hi);
   return moved;
 }
+/** Upload the written range of a posed geometry's attributes. */
+export function markWritten(geometry:import('three').BufferGeometry,
+  attributes:readonly (import('three').BufferAttribute|import('three').InterleavedBufferAttribute|undefined)[],lo:number,hi:number,sphere=true){
+  // Include pending writes on an invisible sheet until Three uploads it.
+  for(const attr of attributes){
+    if(!attr)continue;
+    if('addUpdateRange' in attr){
+      for(const r of attr.updateRanges){lo=Math.min(lo,r.start);hi=Math.max(hi,r.start+r.count);}
+      attr.clearUpdateRanges();
+      attr.addUpdateRange(lo,hi-lo);
+    }
+    (attr as import('three').BufferAttribute).needsUpdate=true;
+  }
+  if(sphere)geometry.computeBoundingSphere();
+}
+/** Another law poses this geometry from now on (`softField.ts`). */
+export function forgetNativePose(geometry:import('three').BufferGeometry){sheetIndices.delete(geometry);}
 
 /** Display only. The native temperature row holds °C, accumulated degree-seconds above 37 °C and time at
  * or above 47 °C. Do not turn long, mild warming into char. Ω is independently published by the fluid family. */

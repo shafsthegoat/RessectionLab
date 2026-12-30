@@ -12,7 +12,7 @@ the gate table, the known defects and the order to resume are in
 [Real-time engine branch closed](../operative-rehearsal-resume.md#real-time-engine-branch-closed-december-12-2026).
 The summary below is the record up to December 11.
 
-Branch `shaf/the-game-engine-branch` works toward real-time simulator
+Branch `shaf/the-game-engine-branch` investigated real-time simulator
 infrastructure on the paused CTRL_1277 operation: an acquired healthy head with a generated tumour and estimated
 skull, cortex, vessels and tracts. The timed interactive workloads use one Apple M2 Pro and CTRL_1277. The separate access experiment also uses CTRL_1686. It is a research
 prototype, not a medical device. The authoritative statement of what is met is the
@@ -137,7 +137,7 @@ have not been run. The [resume guide](../operative-rehearsal-resume.md) gives th
 pause, the engine-speed evidence and where the files are. The dated ledgers below record earlier iterations and are
 true only of the runs they name.
 
-Work on branch `shaf/surgical-realism` aims at one complete, realistic rehearsal,
+Work on branch `shaf/surgical-realism` targeted one complete, realistic rehearsal,
 positioning to closure. The needs it serves (N1–N7) are listed in the
 [surgeon rehearsal guide](../surgeon-rehearsal.md#what-the-surgeon-needs-the-night-before).
 The integration case is EDEN2020 CTRL_1277, synthetic tumour 02 on an acquired

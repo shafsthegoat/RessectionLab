@@ -165,29 +165,58 @@ function newRemovals(cache:Cache,view:SurgicalView):number[]|undefined {
   if(kept!==ledger.removed.size||current.overrides instanceof LayeredChanges&&current.overrides.extra.size+added.size>4096)return;
   return [...added];
 }
+/** A cavity sample needs a clear radius of three cells in each axis.
+ * A seven-cell interval overlaps at most two seven-cell bins. Check the
+ * original coordinates in those bins, including both ends of every move. */
+function cavityBlocker([nx,ny,nz]:ViewerVolume['shape'],moved:SurgicalView['moved'],sparse:boolean){
+  const yz=ny*nz;
+  if(!sparse){
+    const cells=new Set(moved.flat());
+    return (index:number)=>{
+      const x=Math.floor(index/yz),y=Math.floor(index/nz)%ny,z=index%nz;
+      for(let a=Math.max(0,x-3);a<=Math.min(nx-1,x+3);a++)
+        for(let b=Math.max(0,y-3);b<=Math.min(ny-1,y+3);b++)
+          for(let c=Math.max(0,z-3);c<=Math.min(nz-1,z+3);c++)
+            if(cells.has(a*yz+b*nz+c))return true;
+      return false;
+    };
+  }
+  const bins=new Map<number,number[]>(),sy=Math.ceil(ny/7),sz=Math.ceil(nz/7);
+  const bin=(i:number)=>Math.floor(i/7);
+  for(const pair of moved)for(const index of pair){
+    const x=Math.floor(index/yz),y=Math.floor(index/nz)%ny,z=index%nz;
+    const key=(bin(x)*sy+bin(y))*sz+bin(z);
+    let points=bins.get(key);
+    if(!points)bins.set(key,points=[]);
+    points.push(x,y,z);
+  }
+  return (index:number)=>{
+    const x=Math.floor(index/yz),y=Math.floor(index/nz)%ny,z=index%nz;
+    const hiX=bin(Math.min(nx-1,x+3)),hiY=bin(Math.min(ny-1,y+3)),hiZ=bin(Math.min(nz-1,z+3));
+    for(let a=bin(Math.max(0,x-3));a<=hiX;a++)
+      for(let b=bin(Math.max(0,y-3));b<=hiY;b++)
+        for(let c=bin(Math.max(0,z-3));c<=hiZ;c++){
+          const points=bins.get((a*sy+b)*sz+c);
+          if(!points)continue;
+          for(let i=0;i<points.length;i+=3)
+            if(Math.abs(points[i]-x)<=3&&Math.abs(points[i+1]-y)<=3&&Math.abs(points[i+2]-z)<=3)return true;
+        }
+    return false;
+  };
+}
 /** Accept only vacant cells from the removal ledger. Displaced tissue keeps
  * its ordinary surface wherever a moved source or destination enters the
  * filter footprint. Sparse supports never allocate another full patient grid. */
-function attachCavitySupport(state:State,base:Base,view:SurgicalView){
-  const [nx,ny,nz]=state.volume.shape,yz=ny*nz,blocked=new Set<number>();
+function attachCavitySupport(state:State,base:Base,view:SurgicalView,sparse:boolean){
   // Above this budget the source-faithful shared implicit surface remains
   // available. No voxel or accepted effect is omitted from that surface.
   const byRegion=new Map<number,number[]>();
   if(view.removed.length<=4096&&view.moved.length<=4096&&view.removed.length){
-    const moved=new Set(view.moved.flat());
+    const blocked=view.moved.length?cavityBlocker(state.volume.shape,view.moved,sparse):undefined;
     for(const index of view.removed){
       const id=base.owner[index];
-      if(!id||state.overrides.get(index)!==0||base.surfaceReference.protectedRegions.includes(id))continue;
-      if(moved.size){
-        const x=Math.floor(index/yz),y=Math.floor(index/nz)%ny,z=index%nz;
-        scan:for(let a=Math.max(0,x-3);a<=Math.min(nx-1,x+3);a++)
-          for(let b=Math.max(0,y-3);b<=Math.min(ny-1,y+3);b++)
-            for(let c=Math.max(0,z-3);c<=Math.min(nz-1,z+3);c++)
-              if(moved.has(a*yz+b*nz+c)){blocked.add(index);break scan;}
-      }
-      if(!blocked.has(index)){
-        const group=byRegion.get(id)??[];group.push(index);byRegion.set(id,group);
-      }
+      if(!id||state.overrides.get(index)!==0||base.surfaceReference.protectedRegions.includes(id)||blocked?.(index))continue;
+      const group=byRegion.get(id)??[];group.push(index);byRegion.set(id,group);
     }
   }
   // Exact pending CUSA work on retained cells of the same region (display only).
@@ -245,7 +274,11 @@ export function modeledVolume(source:ViewerVolume,view:SurgicalView):ViewerVolum
     const patch=(index:number)=>{const before=previous.overrides.get(index)??base.owner[index],after=next.get(index)??base.owner[index];if(before===after)return;changedCells++;delta?.indices.push(index);
       base.regions.forEach((region,r)=>{if(region.id!==before&&region.id!==after)return;const old=Number(before===region.id),value=Number(after===region.id),{layer,labels}=base.originals[r];
         if(layer){const sourceValue=Number(labels?labels[index]===layer.labelValue:!!layer.mask[index]);differences[r]+=Number(value!==sourceValue)-Number(old!==sourceValue);}
-        const cells=patches.get(r)??[];cells.push([index,value]);patches.set(r,cells);
+        // A native replacement reads the complete overlay. Only dense masks
+        // or a removal following a seeded mask need the individual patches.
+        let cells=patches.get(r);
+        if(!cells)patches.set(r,cells=[]);
+        if(!sparse||vacated)cells.push([index,value]);
       });
     };
     if(vacated){
@@ -278,7 +311,7 @@ export function modeledVolume(source:ViewerVolume,view:SurgicalView):ViewerVolum
     cache.current=state;
     measurement={fullBuild:false,sourceCellsScanned:0,copiedMaskBytes,patchedCells:changedCells,baseOwnerBytes:base.owner.byteLength};
   }
-  attachCavitySupport(state,cache.base,view);
+  attachCavitySupport(state,cache.base,view,!!sparse);
   if(view.operativeExposureV1)state.volume.compartments=state.volume.compartments.map((layer,i)=>{
     const kind=exposureDisplayKind(cache.base.originals[i]?.layer?.kind);
     return kind&&(!layer.generatedFinish||layer.displayKind!==kind)?withLayerFields(layer,{generatedFinish:true,displayKind:kind}):layer;
@@ -286,7 +319,19 @@ export function modeledVolume(source:ViewerVolume,view:SurgicalView):ViewerVolum
   state.partition=partitionExposureSurfaces(state.volume,view,cache.base.owner,state.overrides,added&&partition?{partition,added}:undefined);
   if(sparse)state.from={scene:view.scene,removed:view.removed,moved:view.moved,operativeExposureV1:view.operativeExposureV1};
   const base=cache.base,vessels=acceptedVesselSurfaces(base.vessels,base.owner,state.overrides,view,base.vesselTopology);
-  registerModeledAnatomy(source,state.volume,mappingKey,added?()=>[...view.removed,...view.moved.flat()]:[...view.removed,...view.moved.flat()],base.surfaceReference,vessels,delta);
+  // Consecutive native states compare by delta. A seek needs the full
+  // sorted union only on demand. Capture just the indices, never the view.
+  const {removed,moved}=view;
+  const collect=()=>{
+    const cells=removed.slice();
+    for(const [a,b] of moved)cells.push(a,b);
+    return cells;
+  };
+  // Only the removal fast path already requires immutable stream arrays.
+  // Snapshot other inputs now, even when sorting can wait.
+  const snapshot=added?undefined:collect();
+  const indices=snapshot?(delta?()=>snapshot:snapshot):collect;
+  registerModeledAnatomy(source,state.volume,mappingKey,indices,base.surfaceReference,vessels,delta);
   cache.frames.set(key,state);if(cache.frames.size>3)cache.frames.delete(cache.frames.keys().next().value!);
   work.set(state.volume,measurement);return state.volume;
 }

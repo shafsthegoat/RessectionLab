@@ -87,8 +87,3 @@ def rescue_plan(engine):
             'limits': ['Peripheral supplied vessel access, separate from the tumor approach.',
                        'Declared uncalibrated wound and fluid model; no patient blood-loss prediction.',
                        'Local aspiration clears reachable fluid and does not repair the severed vessel.']}
-
-
-def rescue_actions(engine):
-    """Return the concrete public actions for :func:`rescue_plan`."""
-    return rescue_plan(engine)['actions']

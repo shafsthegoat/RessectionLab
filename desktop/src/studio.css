@@ -61,7 +61,6 @@
 
 /* A single hierarchy for studies, scans and anatomical layers. */
 .poc-workbench .case-panel { grid-column: 2; background: var(--panel); border-color: var(--line); padding: 0 0 16px; scrollbar-gutter: stable; }
-.poc-workbench .panel-heading { min-height: 43px; padding: 10px 16px; margin: 0; }
 .poc-workbench .eyebrow { color: #939e99; font-size: 9px; font-weight: 500; letter-spacing: 1.1px; }
 .poc-workbench .icon-button { color: #919c97; }
 .poc-workbench .case-panel > h1 { margin: 0 16px; font-size: 14px; font-weight: 550; line-height: 1.5; letter-spacing: -.15px; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
@@ -73,8 +72,8 @@
 .poc-workbench input[type=checkbox], .poc-workbench input[type=range] { accent-color: var(--teal); }
 .poc-workbench input[type=range] { height: 3px; }
 .poc-workbench :is(button, input, select, textarea, summary):focus-visible { outline: 2px solid var(--teal); outline-offset: 2px; }
-.poc-workbench :is(.outline-button, .unified-sidebar button, .unified-research button, .unified-correction button) { background: var(--studio-control); border-color: var(--studio-border); color: #ccd6cf; border-radius: 5px; font-size: 11px; min-height: 32px; }
-.poc-workbench :is(.outline-button, .unified-sidebar button, .unified-research button):hover:not(:disabled) { background: #262c29; border-color: #577463; }
+.poc-workbench :is(.outline-button, .unified-sidebar button, .unified-correction button) { background: var(--studio-control); border-color: var(--studio-border); color: #ccd6cf; border-radius: 5px; font-size: 11px; min-height: 32px; }
+.poc-workbench :is(.outline-button, .unified-sidebar button):hover:not(:disabled) { background: #262c29; border-color: #577463; }
 .poc-workbench .text-button { color: #a2c3b1; }
 .poc-workbench .muted-note { color: #8e9993; line-height: 1.65; }
 .poc-workbench .case-section { border-color: var(--line); }
@@ -97,14 +96,8 @@
 .poc-workbench .compact-layer { min-height: 37px; margin: 2px 0; border: 1px solid transparent; padding: 1px 7px; border-radius: 5px; }
 .poc-workbench .compact-layer:hover { background: #1a1e1c; }
 .poc-workbench .compact-layer.selected { background: #26302a; border-color: var(--studio-border); }
-.poc-workbench .unified-sidebar .layer-name { background: none; border: 0; min-height: 32px; color: #d4dcd6; padding: 6px 0; }
 .poc-workbench .layer-swatch { width: 4px; height: 18px; }
-.poc-workbench .review-dot { background: #87998d; }
 .poc-workbench .layer-inspector { background: var(--studio-control); border-color: var(--studio-border); border-radius: 6px; }
-.poc-workbench .scan-cards button { background: var(--studio-control); border-color: var(--studio-border); }
-.poc-workbench .scan-cards button.selected { background: #20352b; border-color: #4d7662; }
-.poc-workbench .scan-cards span { color: #959e9a; }
-.poc-workbench .scan-cards small { color: #91d7ae; }
 .poc-workbench .unified-correction { background: #1b2920; border-color: #425b4a; }
 .poc-workbench .anatomy-layer-panel { padding: 16px; border-color: var(--line); color: #d7ded9; }
 .poc-workbench .anatomy-panel-heading h2 { font-size: 11px; color: #b5c0b8; }
@@ -157,9 +150,9 @@
 .poc-workbench .welcome-overlay p { color: var(--muted); margin: 0; max-width: 42ch; font-size: 13px; }
 /* Radix dialogs are portaled outside the app shell. */
 .dialog-overlay { background: #000a; }
-.evidence-drawer, .structural-import-dialog { background: #171a19; border-color: #3b443f; color: #dce0df; }
-.evidence-drawer :is(input, select), .structural-import-dialog :is(input, select) { background: var(--studio-control); border-color: var(--studio-border); color: #dce0df; }
-.evidence-drawer :is(.record-section, .proposal-record), .structural-import-dialog .proposal-import-note { border-color: var(--studio-border); }
+.evidence-drawer { background: #171a19; border-color: #3b443f; color: #dce0df; }
+.evidence-drawer :is(input, select) { background: var(--studio-control); border-color: var(--studio-border); color: #dce0df; }
+.evidence-drawer .record-section { border-color: var(--studio-border); }
 
 /* Semantic amber/red warnings and all anatomy swatches keep their meaning. */
 .poc-workbench ::-webkit-scrollbar { width: 5px; height: 5px; }

@@ -1,7 +1,6 @@
 """Patch-centre rule of resectionlab.surgical_patch_centre on a generated host scene (no patient data)."""
 from __future__ import annotations
 
-from dataclasses import replace
 from types import SimpleNamespace
 
 import numpy as np

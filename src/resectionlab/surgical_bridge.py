@@ -1838,6 +1838,9 @@ def _dispatch(session, operation, args, request, progress):
         getattr(session, 'surgical_saved_state_resumes', {}).pop(identity, None)
         getattr(session, 'surgical_practice_baselines', {}).pop(identity, None)
     if resume_saved:
+        if command == 'resumeSavedState' and args.get('retainBaseline') is not True and 'startEditsV1' in engine.state:
+            from .surgical_start_edits import SANDBOX_ONLY   # the Sandbox resumes with its baseline retained, Rehearse without
+            raise ValueError(SANDBOX_ONLY)
         command = 'practice'  # The resumed engine starts a new practice child below.
     def owner_for_branch(branch_id, current_engine):
         snapshot = record['branches'][branch_id]
@@ -2292,7 +2295,7 @@ def _dispatch(session, operation, args, request, progress):
         from .surgical_sector_planning import validate_saved_sector_comparison
         if entry is None:
             raise ValueError('Save and prepare a declared DEVELOPMENT source before staged execution')
-        role = require_staged_development(entry.case)
+        require_staged_development(entry.case)
         access, sectors = record.get('planning'), record.get('sectorPlanning')
         if (not isinstance(access, dict) or not isinstance(sectors, dict) or
                 sectors.get('sourceAccessComparisonSeal') != access.get('comparisonSeal')):

@@ -1368,6 +1368,35 @@ test('failed checkpoint cannot advertise a completed frame',()=>fencedFrame(f=>{
   assert.equal(f.events.find(e=>e.type==='anatomy-gpu').detail.completed,false);
 }));
 
+test('native flush lets the GPU draw during depth probes while publication still waits for its fence',()=>{
+  for(const which of ['live','reference','scan'])fencedFrame(f=>{
+    const order=[];
+    if(which==='reference')window.resectionApi={viewerReferencePaths:['native-late-flush']};
+    const request=f.request(which);
+    if(which!=='scan')Object.assign(request.view,{nativeWorldV1:{},episodeDisplay:{episodeId:'bone',revision:1,fieldRevisions:{}}});
+    f.gl.flush=()=>order.push('flush');
+    f.onEvent=e=>{if(e.type==='anatomy-frame')order.push('probe');};
+    f.tick();
+    assert.deepEqual(order,which==='live'?['flush','probe','flush']:['probe','flush']);
+    assert.deepEqual(f.ready,[]);
+    assert.equal(f.live.size,1);
+    f.complete();
+    assert.deepEqual(f.ready,[which]);
+    assert.equal(f.live.size,0);
+  });
+});
+
+test('a failed early flush rejects a live publication without advertising a frame',()=>fencedFrame(f=>{
+  const request=f.request('failed');
+  Object.assign(request.view,{nativeWorldV1:{},episodeDisplay:{episodeId:'bone',revision:1,fieldRevisions:{}}});
+  f.gl.throwFlush=true;
+  f.tick();
+  assert.equal(f.errors.length,1);
+  assert.deepEqual(f.ready,[]);
+  assert.equal(f.live.size,0);
+  assert.equal(f.events.some(e=>e.type==='anatomy-frame'),false);
+}));
+
 test('native 3D changes leave slice contents intact and invalidate the microscope target',()=>fencedFrame(f=>{
   const v={nativeWorldV1:{},episodeDisplay:{episodeId:'cut',revision:1}};
   f.r.sceneRevision=0;
@@ -1432,3 +1461,121 @@ test('the refresh-paced reference keeps drawing an unchanged live field',()=>pol
   f.r.acceptPosePacket(pose(2));await Promise.resolve();
   assert.equal(f.r.renderSerial,2);
 }));
+
+test('a new native unit can resolve the same image but never reuse changed field, tool or lamp inputs',()=>fencedFrame(f=>{
+  const r=f.r;
+  const {pose}=liveNative(f);
+  const base=r.surgicalInteraction.view;
+  Object.assign(base.episodeDisplay,{slotGeometryRevisions:{right:1},slotGeometryPending:[],hands:{}});
+  Object.assign(base,{deformation:[],removed:[],fluid:{},leftInstruments:[]});
+  let tick=1;
+  const image=(update={},metadata={})=>{
+    const view={...r.surgicalInteraction.view,...update};
+    view.episodeDisplay={...view.episodeDisplay,revision:++tick,poseRevision:tick,elapsedSeconds:tick/40,...metadata};
+    r.surgicalInteraction={...r.surgicalInteraction,view};
+    r.requestSurgicalRender(view,true);
+    return r.microscopeRevision(view);
+  };
+  const unchanged=()=>{const rev=image();assert.equal(image(),rev);return rev;};
+  let rev=unchanged();
+  const changed=(update={},metadata={})=>{
+    const next=image(update,metadata);
+    assert.notEqual(next,rev);assert.equal(image(),next);rev=next;
+  };
+  r.acceptPosePacket({...pose(tick),slots:pose(1).slots});
+  assert.equal(image(),rev,'the tick is newer, the instrument has not moved');
+  r.acceptPosePacket(pose(tick));changed();
+  for(const delta of [{active:true},{driven:true},{jawOpeningMm:.25},{inserted:true},{instrument:'another'},
+    {quaternion:[0,1,0,0]},{position:[1.00000001,0,0]}]){
+    const packet=pose(tick);packet.slots.right={...pose(1).slots.right,...delta};r.acceptPosePacket(packet);changed();
+  }
+  const left=[{id:1,index:0,jawOpeningMm:1,position:[0,2,0],quaternion:[0,0,0,1]}];
+  r.acceptPosePacket({...pose(tick),left});changed();
+  r.acceptPosePacket({...pose(tick),slots:r.posePacket.slots,left:[{...left[0],jawOpeningMm:0}]});changed();
+  changed({deformation:[]});changed({removed:[1]});changed({fluid:{0:1}});
+  changed({materialBoundaryV1:{bandDigest:'wall'}});
+  changed({},{slotGeometryRevisions:{right:2}});
+  changed({},{fieldRevisions:{deformation:8}});
+  changed({},{episodeId:'reset'});
+  r.requestSurgicalRender(base);changed(); // light probe
+  r.requestRender(false);changed(); // non-surgical update
+  window.resectionApi={viewerReferencePaths:['native-unit-redraw']};
+  assert.notEqual(image(),image());
+  r.disposed=true;
+}));
+
+test('two unchanged native publications composite and fence twice from one anatomy image',()=>polled(async f=>{
+  const {r}=f,rect={left:0,top:0,width:100,height:100},draws=[];
+  const {done}=liveNative(f);
+  Object.assign(r,{panes:{...r.panes,anatomy:{dataset:{},getBoundingClientRect:()=>rect}},
+    workspaceSettings:{showOrientationGuide:false,microscope:{fieldMm:35},operativeView:'surgeon'},
+    prepareVesselDepth(){},hasTranslucentCranialSurfaces:()=>false,visibleVesselSlabContext:()=>undefined,
+    microscopeOptics:{render(...args){draws.push(args[9]);return {adaptive:false,width:100,height:100};}}});
+  Object.assign(r.renderer,{setViewport(){},setScissor(){}});
+  await Promise.resolve();done();assert.ok(await until(()=>r.gpuSync===null));
+  const previous=r.surgicalInteraction,view={...previous.view,stateId:'next'};
+  view.episodeDisplay={...view.episodeDisplay,revision:2,elapsedSeconds:2/40};
+  r.surgicalInteraction={...previous,view};r.queueSurgicalPublication(r.surgicalInteraction);
+  await Promise.resolve();done();assert.ok(await until(()=>r.gpuSync===null));
+  assert.deepEqual(f.ready,['first','next']);
+  assert.equal(f.events.filter(e=>e.type==='anatomy-gpu'&&e.detail.completed).length,2);
+  assert.equal(draws.length,2);assert.ok(Number.isFinite(draws[0]));assert.equal(draws[1],draws[0]);
+}));
+
+test('the native microscope keeps off-camera shadow casters and restores the editing geometry',async t=>{
+  const {MicroscopeOpticsPass}=await import('./microscopeOptics.ts');
+  let clock=0;
+  t.mock.method(performance,'now',()=>clock);
+  const scene=new THREE.Scene(),camera=new THREE.PerspectiveCamera(20,1,.1,100),lamp=new THREE.DirectionalLight();
+  camera.position.set(0,0,10);
+  lamp.position.set(7,0,10);lamp.target.position.set(7,0,0);lamp.castShadow=true;
+  const original=new THREE.BufferGeometry(),mesh=new THREE.Mesh(original,new THREE.MeshStandardMaterial());
+  mesh.name='source-fixed:skullOuter';mesh.userData.sourceSurface=true;mesh.castShadow=true;
+  scene.add(lamp,lamp.target,mesh);
+  const positions=[0,7,24].flatMap(x=>[x,0,0,x+.5,0,0,x,.5,0]);
+  const each=200*96*3, ids=Uint32Array.from({length:3*each},(_,i)=>3*Math.floor(i/each)+i%3);
+  original.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));
+  original.setIndex(new THREE.BufferAttribute(ids,1));
+  let drawn,fail=false;
+  const pass=new MicroscopeOpticsPass(),renderer={getPixelRatio:()=>1,clear(){},setRenderTarget(){},setScissorTest(){},setViewport(){},
+    compileAsync:async()=>{},render(s){if(s===scene){drawn=mesh.geometry;if(fail)throw new Error('draw failed');}}};
+  const draw=(atlas)=>{
+    clock+=500;
+    pass.render(renderer,scene,camera,200,200,{focusDistanceMm:10,fieldMm:20},()=>{},undefined,true,undefined,undefined,atlas);
+    assert.equal(mesh.geometry,original);
+    return drawn.index.count;
+  };
+  assert.equal(draw(),3*each);
+  camera.position.x+=1e-12;
+  assert.equal(draw(),2*each,'a stationary orbit can still drift in the last bits of the matrix');
+  const compact=drawn;
+  camera.position.x+=1e-10;
+  lamp.target.position.x+=1e-10;
+  assert.equal(draw(),2*each,'the invisible third run misses the lamp and camera');
+  assert.equal(drawn,compact,'the retained set is still conservative for both projections');
+  assert.deepEqual(drawn.index.array,ids.subarray(0,2*each));
+  assert.equal(drawn.attributes,original.attributes);
+  fail=true;assert.throws(draw,/draw failed/);fail=false;
+  assert.equal(mesh.geometry,original);
+  camera.position.x=24;
+  assert.equal(draw(),3*each);
+  assert.equal(draw(),2*each);
+  assert.deepEqual(drawn.index.array,ids.subarray(each));
+  lamp.target.position.x=lamp.position.x=24;
+  assert.equal(draw(),3*each);
+  assert.equal(draw(),each);
+  original.index.array.set([6,7,8],0);
+  original.index.needsUpdate=true;
+  assert.equal(draw(),3*each);
+  assert.equal(draw(),each+96*3);
+  original.getAttribute('position').setX(3,24);
+  original.getAttribute('position').needsUpdate=true;
+  assert.equal(draw(),3*each);
+  assert.equal(draw(),2*each+96*3);
+  mesh.name='source-surface:white';
+  original.setAttribute('nativeLookup',new THREE.Float32BufferAttribute(positions,3));
+  assert.equal(draw(),3*each,'unknown displacement retains the whole sheet');
+  assert.equal(draw({margin:30}),3*each,'new displacement can bring an old vertex into view');
+  assert.equal(draw({margin:Infinity}),3*each);
+  pass.dispose();original.dispose();mesh.material.dispose();
+});

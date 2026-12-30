@@ -2,10 +2,40 @@
 
 const { contextBridge, ipcRenderer } = require('electron');
 
+// Only this opt-in preload translates local acquisition clocks. The renderer
+// has no new callable API. Return the handling status, never the anchor pose.
+if (typeof process !== 'undefined' && process.argv?.includes('--rl-hand-sources')) {
+  ipcRenderer.on('research:hand-sample', (_event, id, row) => {
+    const {epochMs,...sample} = row;
+    let status = 'no-receipt';
+    const answer = ({detail}) => {
+      if (detail?.source === row.source && detail.slot === row.slot && detail.seq === row.seq)
+        status = detail.status;
+    };
+    window.addEventListener('sandbox-hand-receipt', answer);
+    try {
+      window.dispatchEvent(new CustomEvent('sandbox-hand-sample',
+        {detail:{...sample,inputAt:epochMs-performance.timeOrigin}}));
+    } finally {
+      window.removeEventListener('sandbox-hand-receipt', answer);
+      ipcRenderer.send('research:hand-receipt', id, status);
+    }
+  });
+}
+
 // Expose only the named viewer comparisons. Other engine flags stay in the sidecar.
 const referencePaths = typeof process === 'undefined' ? [] :
   (process.env?.RESECTIONLAB_REFERENCE_PATHS || '').split(',').map(name => name.trim())
-    .filter(name => name === 'native-lazy-wall' || name === 'native-motion-resolution' || name === 'wet-floor-bounds' || name === 'native-wet-texture' || name === 'native-probe-full-wall-pose' || name === 'accepted-surface-cpu-pose' || name === 'native-override-per-vertex' || name === 'native-cortical-fresh-field' || name === 'native-display-cpu' || name === 'native-vessel-paths' || name === 'native-worker-first' || name === 'native-first-surface' || name === 'native-timer-only' || name === 'native-full-redraw' || name === 'native-temporary-buffers' || name === 'native-full-reductions' || name === 'native-reset-rebuild' || name === 'native-head-rebuild' || name === 'native-content-admitted-only' || name === 'native-cortical-tent' || name === 'native-depth-ray-every-call' || name === 'native-head-pose-maps' || name === 'native-math-hypot' || name === 'native-reset-lookups' || name === 'episode-page-wall');
+    .filter(name => [
+      'native-lazy-wall', 'native-motion-resolution', 'wet-floor-bounds', 'native-wet-texture', 'native-probe-full-wall-pose',
+      'accepted-surface-cpu-pose', 'native-override-per-vertex', 'native-cortical-fresh-field', 'native-display-cpu',
+      'native-vessel-paths', 'native-worker-first', 'native-first-surface', 'native-timer-only', 'native-full-redraw',
+      'native-temporary-buffers', 'native-full-reductions', 'native-reset-rebuild', 'native-head-rebuild', 'head-wall-search', 'native-head-whole',
+      'native-head-in-step', 'native-soft-bind', 'native-soft-nearest', 'native-soft-bounds', 'native-content-admitted-only',
+      'native-cortical-tent', 'native-depth-ray-every-call', 'native-ray-through', 'native-head-pose-maps', 'native-cell-pose',
+      'native-sheet-stencil', 'bone-inspection-rays', 'native-math-hypot', 'native-reset-lookups', 'episode-page-wall', 'episode-ordered-unit',
+      'native-unit-redraw', 'native-all-indices', 'native-late-flush'
+    ].includes(name));
 
 // Explicit benchmark startup mode only. Keep the ordinary invoke promise and
 // preload dependencies unchanged when the flag is absent (including VM tests).
@@ -65,6 +95,7 @@ if (receiptFlag === '1') {
 
 contextBridge.exposeInMainWorld('resectionApi', Object.freeze({
   viewerReferencePaths: Object.freeze(referencePaths),
+  sandboxPoseLane: typeof process !== 'undefined' && process.env?.RESECTIONLAB_SANDBOX_POSE_LANE === '1',
   openWorkspace: () => ipcRenderer.invoke('research:openWorkspace'),
   startupWorkspace: () => ipcRenderer.invoke('research:startupWorkspace'),
   openListedWorkspace: id => ipcRenderer.invoke('research:openListedWorkspace',id),

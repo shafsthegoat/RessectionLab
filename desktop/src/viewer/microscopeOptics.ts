@@ -1,4 +1,7 @@
 import * as THREE from 'three';
+import {NativeDrawRanges} from './nativeDrawRanges.ts';
+import type {NativeDisplacement} from './nativeDisplacement.ts';
+import {useReference} from './referencePaths.ts';
 import {instrumentFinish} from './operativeInstrument.ts';
 import {renderTargetBytes} from './renderResourceEstimate.ts';
 import {renderAnatomyScene, type VesselSlabContext} from './vesselSlabContext.ts';
@@ -66,7 +69,7 @@ uniform sampler2D uDepth;
 uniform vec2 uSize;
 uniform float uNear;
 uniform float uFar;
-uniform float uFocus;
+varying float vFocus;
 uniform float uPixelAngle;
 uniform float uPixelsPerMm;
 uniform float uAperture;
@@ -81,7 +84,7 @@ float distanceAt(vec2 uv){
   return d>=1.?uFar:-perspectiveDepthToViewZ(d,uNear,uFar);
 }
 float cocAt(vec2 uv){
-  return min(uMaxRadius,max(0.,abs(distanceAt(uv)-uFocus)-uTolerance)*uAperture*uPixelsPerMm);
+  return min(uMaxRadius,max(0.,abs(distanceAt(uv)-vFocus)-uTolerance)*uAperture*uPixelsPerMm);
 }
 // Opposite horizon slopes cancel on a plane. Only a nearby rise above
 // the tangent darkens a recess. Depth is from this draw, including tools.
@@ -110,7 +113,7 @@ float contactLight(float z){
 }
 void main(){
   float z=distanceAt(vUv);
-  float coc=min(uMaxRadius,max(0.,abs(z-uFocus)-uTolerance)*uAperture*uPixelsPerMm);
+  float coc=min(uMaxRadius,max(0.,abs(z-vFocus)-uTolerance)*uAperture*uPixelsPerMm);
   vec4 sum=texture2D(uColor,vUv);float weight=1.;
   if(coc>.5){
     // Golden-angle disk; a sample only spreads onto this pixel when it is
@@ -138,26 +141,55 @@ void main(){
   #include <colorspace_fragment>
 }`;
 
+/** In a running episode the microscope focuses itself, on what fills the middle of the field: the median of nine depths
+ * about the centre, so that a tool or a gap there does not take the focus from the tissue. The camera's own target can lie
+ * centimetres under an unopened scalp and blurred all of it. Elsewhere, and over empty space, the given distance stands. */
+const vertexShader = `
+#include <packing>
+uniform sampler2D uDepth;
+uniform float uNear;
+uniform float uFar;
+uniform float uFocus;
+uniform bool uSelfFocus;
+varying vec2 vUv;
+varying float vFocus;
+void main(){
+  vUv=uv;gl_Position=vec4(position.xy,0.,1.);vFocus=uFocus;
+  if(!uSelfFocus)return;
+  float z[9];
+  for(int i=0;i<9;i++){
+    vec2 at=vec2(.5)+.08*vec2(float(i%3)-1.,float(i/3)-1.);
+    float d=texture2D(uDepth,at).x;
+    z[i]=d>=1.?uFar:-perspectiveDepthToViewZ(d,uNear,uFar);
+    for(int j=i;j>0&&z[j]<z[j-1];j--){float held=z[j];z[j]=z[j-1];z[j-1]=held;}
+  }
+  if(z[4]<uFar)vFocus=z[4];
+}`;
+
 export class MicroscopeOpticsPass {
   private target: THREE.WebGLRenderTarget | null = null;
+  private readonly ranges=new NativeDrawRanges();
   private restRevision?:number;
   private readonly viewMatrix=new THREE.Matrix4();
   private readonly projection=new THREE.Matrix4();
   // Disposing the last tool can evict its program before the next
   // exchange. Keep one owner of each native tool variant on this pass.
   private nativeTools?: THREE.MeshStandardMaterial[];
+  // Samples whose programs are linked and that were not drawn yet. The graphics driver builds a pipeline only at a
+  // program's first draw, so linking alone still stalled the first cut.
+  private firstDraws: THREE.Object3D[] = [];
   private readonly scene = new THREE.Scene();
   private readonly camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
   private readonly geometry = new THREE.PlaneGeometry(2, 2);
   readonly material = new THREE.ShaderMaterial({
-    vertexShader: 'varying vec2 vUv;void main(){vUv=uv;gl_Position=vec4(position.xy,0.,1.);}',
+    vertexShader,
     fragmentShader,
     depthTest: false,
     depthWrite: false,
     toneMapped: true,
     uniforms: {
       uPixelAngle: {value: 0}, uColor: {value: null}, uDepth: {value: null}, uSize: {value: new THREE.Vector2(1, 1)},
-      uNear: {value: 0.1}, uFar: {value: 1000}, uFocus: {value: 160}, uPixelsPerMm: {value: 10},
+      uNear: {value: 0.1}, uFar: {value: 1000}, uFocus: {value: 160}, uSelfFocus: {value: false}, uPixelsPerMm: {value: 10},
       uAperture: {value: 0.02}, uTolerance: {value: 5}, uMaxRadius: {value: 6}, uFalloff: {value: 0.3},
       uOpening: {value: new THREE.Vector3()}, uOpeningStrength: {value: OPENING_FALLOFF.strength},
     },
@@ -169,14 +201,17 @@ export class MicroscopeOpticsPass {
     return this.target ? renderTargetBytes(this.target) : 0;
   }
   render(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera, width: number, height: number,
-    optics: MicroscopeOpticsParameters, restore: () => void, context?: VesselSlabContext, native=false, restRevision?:number, walls?:()=>THREE.Object3D|undefined) {
+    optics: MicroscopeOpticsParameters, restore: () => void, context?: VesselSlabContext, native=false, restRevision?:number, walls?:()=>THREE.Object3D|undefined, atlas?:NativeDisplacement, redraw?:()=>void) {
     const ratio = renderer.getPixelRatio(),
       w = Math.max(1, Math.round(width * ratio)),
       h = Math.max(1, Math.round(height * ratio));
     // Only an unchanged, settled episode may reuse the resolved MSAA
     // colour/depth pair. Always composite to the current framebuffer.
     if(restRevision!==undefined)camera.updateWorldMatrix(true,false);
-    const reuse=native&&restRevision!==undefined&&restRevision===this.restRevision&&!context&&
+    const first=native&&!context?this.firstDraws.shift():undefined,samples=first?.parent;
+    // The owner of a disposed sample hangs in the scene it was disposed with.
+    const warm=first&&samples&&!samples.parent;
+    const reuse=native&&!first&&restRevision!==undefined&&restRevision===this.restRevision&&!context&&
       this.target?.width===w&&this.target.height===h&&this.viewMatrix.equals(camera.matrixWorld)&&
       this.projection.equals(camera.projectionMatrix);
     if (!this.target) {
@@ -189,7 +224,14 @@ export class MicroscopeOpticsPass {
       renderer.setScissorTest(false);
       renderer.setViewport(0, 0, w / ratio, h / ratio);
       renderer.clear();
-      renderAnatomyScene(renderer, scene, camera, context);
+      const draw=()=>renderAnatomyScene(renderer,scene,camera,context);
+      // One sample a frame, without area, in the real scene: the lights, the lamp's shadow pass and this target are the ones
+      // the first cut will use.
+      if(warm){first.frustumCulled=false;scene.add(first);}
+      try{
+        if(native&&!context&&!useReference('native-all-indices'))this.ranges.render(scene,camera,atlas,draw);
+        else draw();
+      }finally{if(warm)samples.add(first);}
       if(native&&!this.nativeTools){
         // Compile against this render target and the actual scene lights.
         // Three prepares both sides of a translucent two-sided surface.
@@ -207,7 +249,8 @@ export class MicroscopeOpticsPass {
         void renderer.compileAsync(variants,camera,scene).catch(()=>{});
       }
       const programs=native&&walls?.();
-      if(programs)void renderer.compileAsync(programs,camera,scene).catch(()=>{});
+      if(programs)void renderer.compileAsync(programs,camera,scene).then(()=>{this.firstDraws=[...programs.children];redraw?.();}).catch(()=>{});
+      if(first&&this.firstDraws.length)redraw?.();
       if(native&&restRevision!==undefined&&!context){
         this.viewMatrix.copy(camera.matrixWorld);
         this.projection.copy(camera.projectionMatrix);
@@ -228,6 +271,7 @@ export class MicroscopeOpticsPass {
     u.uNear.value = camera.near;
     u.uFar.value = camera.far;
     u.uFocus.value = optics.focusDistanceMm;
+    u.uSelfFocus.value = native;
     u.uPixelsPerMm.value = h / Math.max(1e-6, optics.fieldMm);
     if (optics.opening) {
       const centre = new THREE.Vector3(...optics.opening.centerMm).project(camera),
@@ -240,6 +284,7 @@ export class MicroscopeOpticsPass {
   }
   dispose() {
     this.restRevision=undefined;
+    this.firstDraws=[];
     for(const material of this.nativeTools??[])material.dispose();
     this.nativeTools=undefined;
     this.target?.dispose();

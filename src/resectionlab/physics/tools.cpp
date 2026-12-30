@@ -104,6 +104,23 @@ std::vector<Capsule> posed(const ToolShape& shape, const Pose& pose, double aper
     return out;
 }
 
+Capsule punch_throat(const ToolShape& shape, const Pose& pose, double opening) {
+    const ToolPart *ram = nullptr, *shoe = nullptr;
+    for (const auto& part : shape.parts) {
+        if (part.form == Form::BluntToe) ram = &part;
+        if (part.form == Form::GuardFoot) shoe = &part;
+    }
+    if (!ram || !shoe || !(opening > 0.) || opening > shape.maxAperture ||
+        any_nonzero(shoe->b1) || any_nonzero(ram->a1) || std::abs(norm(ram->b1) - 1.) > 1e-9)
+        invalid("punch assembly");
+    const auto edge = ram->b0 - ram->radius * ram->b1;
+    if (norm(edge - (shoe->b0 + shoe->radius * ram->b1)) > 1e-9 || shoe->radius < ram->radius)
+        invalid("punch faces");
+    const auto q = unit(pose.quaternion);
+    return {pose.position + rotate(q, edge + opening * ram->b1),
+            pose.position + rotate(q, edge), ram->radius};
+}
+
 Tube posed(const Tube& t, const Pose& pose) {
     const auto q = unit(pose.quaternion);
     return {pose.position + rotate(q, t.start), pose.position + rotate(q, t.end), t.innerRadius, t.outerRadius, t.openBore};

@@ -1,5 +1,4 @@
 """Source-bound seed loader; no solve or state-driven outcome is prescribed."""
-from pathlib import Path
 from fractions import Fraction
 from types import SimpleNamespace
 import gzip
@@ -16,7 +15,7 @@ from resectionlab.surgical_continuum_program import field_hash
 from resectionlab.surgical_pre_effect_witness import pre_event_fields
 from resectionlab import surgical_cusa_v3 as cusa
 from survey_continuum_pre_effects import require_join
-from profile_continuum_exterior import ROOT,bound,sha,load_geometry,free_partition
+from profile_continuum_exterior import ROOT,bound,load_geometry,free_partition
 
 
 def seed(p,inputs,check):

@@ -353,11 +353,12 @@ def fill_skull_gaps(role, shape, centre, *, radius_mm, spacing_mm, roof_mm=30.):
     return filled
 
 
-def working_anatomy(case, roles, tracts, shape, affine, *, fill_centre=None, fill_radius_mm=0.):
+def working_anatomy(case, roles, tracts, shape, affine, *, fill_centre=None, fill_radius_mm=0., assume_dura=True):
     """Sample the host once into the working grid and derive the assumed dura.
 
     With ``fill_centre``, gaps in the skull estimate within ``fill_radius_mm``
-    are closed first (see fill_skull_gaps) and returned as the fourth value.
+    are closed first (see fill_skull_gaps) and returned as the fourth value. Without ``assume_dura`` the dura is left
+    empty for ``surgical_brain_surface`` (surface revision 2), which derives it after correcting the brain surface.
     """
     host_affine = np.asarray(case.affine, dtype=float)
     if case.frame == 'LPS+':
@@ -395,7 +396,7 @@ def working_anatomy(case, roles, tracts, shape, affine, *, fill_centre=None, fil
     k = np.arange(shape[2])[None, None, :]
     upper = bone & (k >= shape[2] - 1 - int(round(80. / float(np.linalg.norm(affine[:3, 2])))))
     top = np.where(upper.any(axis=2), shape[2] - 1 - np.argmax(upper[:, :, ::-1], axis=2), -1)[:, :, None]
-    role['dura'] = intracranial & against_bone & (k < top)
+    role['dura'] = intracranial & against_bone & (k < top) if assume_dura else np.zeros(shape, dtype=bool)
     for name in ('csf', *_BRAIN_ROLES):
         role[name] = role[name] & ~role['dura']
     if fill_centre is not None:
@@ -987,7 +988,8 @@ def build_host_rehearsal(case, *, outward=None, spacing_mm=1., bone_radius_mm=22
                          depth_mm=110., above_mm=56., epidural_mm=EPIDURAL_PLANE_MM,
                          operative_scenario=False, pilot_azimuth_deg=0., prepared_exposure=None,
                          prepared_validator=None, prepared_attempts=None, prepared_check=lambda: None,
-                         intact_opening=None, scalp_hinge_azimuth_deg=90., dural_fold_search=False):
+                         intact_opening=None, scalp_hinge_azimuth_deg=90., dural_fold_search=False, vein_estimate=None,
+                         surface_revision=1, brain_surface=None, scalp_layers=False):
     """Return the derived working-grid case, its region mapping and the operative landmarks.
 
     The study needs layers declaring scalp or skin, skull, cerebral cortex,
@@ -1003,6 +1005,20 @@ def build_host_rehearsal(case, *, outward=None, spacing_mm=1., bone_radius_mm=22
 
     ``dural_fold_search`` (intact opening only) chooses the dural hinge by rule (``_intact_dural_fold``) and records
     it in ``openingPlan.duralFlap``; without it the dural hinge is the default one.
+
+    ``vein_estimate`` (intact opening only) is a ``resectionlab.vein-estimate.v1`` record of cortical veins traced on
+    the scan. Each branch becomes its own vessel region under the modelled dura (``surgical_vein_estimate``), and the
+    trace, its uncertainty and the displaced cells are recorded in ``corticalVeinEstimateV1``.
+
+    ``surface_revision=2`` (intact opening only; ``surgical_brain_surface``) gives the whole head its assumed dura, lays
+    it against the bone instead of stripping an epidural plane in advance, repairs gaps and flecks of the skull estimate
+    over the whole grid instead of only round the planned opening and, with ``brain_surface`` (a
+    ``resectionlab.brain-surface-estimate.v1`` record), raises the brain to the edge read on the scan. Recorded in
+    ``surfaceEstimateV1``.
+
+    ``scalp_layers`` (intact opening only; part of surface revision 2) keeps the scalp on the bone instead of emptying a
+    subgaleal plane under the planned flap, and labels its two inner cells as assumed loose areolar tissue and
+    pericranium over the vault (``surgical_scalp_layers``). Recorded in ``scalpLayersV1``.
     """
     from dataclasses import replace as dc_replace
     from .core import CaseData, SourceRef, thaw_json
@@ -1018,6 +1034,23 @@ def build_host_rehearsal(case, *, outward=None, spacing_mm=1., bone_radius_mm=22
         raise ValueError('HOST_REHEARSAL_INVALID_PILOT_AZIMUTH')
     if intact_opening is not None and (prepared_exposure is not None or not operative_scenario):
         raise ValueError('HOST_REHEARSAL_INTACT_OPENING_REQUIRES_OPERATIVE_ATTACHED_SCENE')
+    if vein_estimate is not None:
+        from . import surgical_vein_estimate as veins
+        if intact_opening is None:
+            raise ValueError('HOST_REHEARSAL_VEIN_ESTIMATE_REQUIRES_INTACT_OPENING')
+        veins.validate(vein_estimate, host_case_hash=case.semantic_hash)
+    from . import surgical_brain_surface as surfaces
+    if surface_revision not in surfaces.REVISIONS:
+        raise ValueError('HOST_REHEARSAL_SURFACE_REVISION_UNKNOWN')
+    if surface_revision == 1 and brain_surface is not None or surface_revision != 1 and intact_opening is None:
+        raise ValueError('HOST_REHEARSAL_SURFACE_REVISION_2_REQUIRED: a brain surface needs surface revision 2, '
+                         'and that revision an intact opening')
+    from . import surgical_scalp_layers as scalps
+    scalp_layers = bool(scalp_layers) or surface_revision >= 2
+    if scalp_layers and intact_opening is None:
+        raise ValueError('HOST_REHEARSAL_SCALP_LAYERS_REQUIRE_INTACT_OPENING')
+    if brain_surface is not None:
+        surfaces.validate(brain_surface, host_case_hash=case.semantic_hash)
     scalp_orientation = {}
     if float(scalp_hinge_azimuth_deg) != 90.:
         if intact_opening is None or not math.isfinite(scalp_hinge_azimuth_deg):
@@ -1060,23 +1093,64 @@ def build_host_rehearsal(case, *, outward=None, spacing_mm=1., bone_radius_mm=22
                                           depth_mm=depth_mm, above_mm=above_mm)
     role, membership, image, filled = working_anatomy(
         case, roles, tracts, shape, affine, fill_centre=centre,
-        fill_radius_mm=bone_radius_mm + EPIDURAL_MARGIN_MM + 2.)
-    islands = scalp_bone_islands(role, shape, centre, radius_mm=bone_radius_mm + 24.,
+        fill_radius_mm=bone_radius_mm + EPIDURAL_MARGIN_MM + 2. if surface_revision == 1 else half_width_mm,
+        assume_dura=surface_revision == 1)
+    surface_record = sinus_roof = None
+    if surface_revision >= 2:
+        surface_record = surfaces.correct(role, shape, affine, brain_surface=brain_surface, vein_estimate=vein_estimate,
+                                          revision=surface_revision)
+        epidural_mm = 0.
+    islands = scalp_bone_islands(role, shape, centre,
+                                 radius_mm=bone_radius_mm + 24. if surface_revision == 1 else half_width_mm,
                                  spacing_mm=spacing_mm)
     plane = epidural_plane(role, shape, centre, inner_mm=bone_radius_mm - EPIDURAL_INNER_MM,
                            radius_mm=bone_radius_mm + EPIDURAL_MARGIN_MM, depth_mm=epidural_mm,
                            interior_mm=EPIDURAL_INTERIOR_MM,
                            spacing_mm=spacing_mm)
-    subgaleal = subgaleal_plane(role, shape, centre, spacing_mm=spacing_mm, bone_radius_mm=bone_radius_mm,
-                               **scalp_geometry, **scalp_orientation,
-                               **({'deep_face': True} if intact_opening is not None else {}))
+    scalp_record = None
+    if scalp_layers:
+        scalp_record, subgaleal = scalps.correct(role, shape, affine), np.zeros(shape, dtype=bool)
+    else:
+        subgaleal = subgaleal_plane(role, shape, centre, spacing_mm=spacing_mm, bone_radius_mm=bone_radius_mm,
+                                    **scalp_geometry, **scalp_orientation,
+                                    **({'deep_face': True} if intact_opening is not None else {}))
     tract_layers = tuple((name + ' (tract)', 'soft_tissue', 'tract', '#d6c79a', name, provenance.get('tract'))
                          for name in sorted(tracts))
-    rows = [*LAYERS, *tract_layers, *TUMOUR_LAYERS, *VESSEL_LAYERS]
+    vein_rows, vein_masks, vein_receipt = (), {}, None
+    if vein_estimate is not None:
+        # Placed after the assumed epidural plane, which moved the dura the veins lie under.
+        vein_masks, vein_receipt = veins.place(vein_estimate, role, shape, affine)
+        vein_rows = tuple((row['name'], 'vessel', veins.KIND, veins.COLOUR, veins.ROLE, veins.PROVENANCE)
+                          for row in vein_estimate['branches'])
+        vein_masks = {row['name']: vein_masks[row['id']] for row in vein_estimate['branches']}
+    if surface_revision >= 2:
+        placed = np.any(list(vein_masks.values()), axis=0) if vein_masks else None
+        bone = role['cortical_bone'] | role['cancellous_bone']
+        looser = surfaces.sinus_roof(dict(role), affine, branches=placed, join_faces=False)[1]
+        sinus_roof, receipt = surfaces.sinus_roof(role, affine, branches=placed)
+        thinned = np.array(receipt.get('fromBoneColumns') or np.zeros((0, 2)), int)
+        under = np.hypot(*(thinned - centre[:2]).T) * spacing_mm <= bone_radius_mm
+        upper = bone[:, :, int(centre[2] - 30. / spacing_mm):].sum(axis=2) * spacing_mm
+        surface_record['sinusRoof'] = {**receipt, 'declaredUncertainty': {
+            'use': 'vary in sensitivity runs: the roof is assumed, and how it was taken is a choice',
+            'lumenCellsBeforeAndAfter': [receipt['lumenCellsBefore'], receipt['lumenCellsAfter']],
+            'boneThinnedColumns': len(thinned), 'boneThinnedColumnsWithinPlannedFlapRadius': int(under.sum()),
+            'boneThicknessBeforeThereMedianMm': float(np.median(upper[tuple(thinned[under].T)])) if under.any() else None,
+            'looserRule': {'rule': 'a lumen joined only at edges counts as one; not built',
+                           **{key: looser[key] for key in ('fromLumenCells', 'fromBoneCells', 'lumenCellsAfter',
+                                                           'faceJoinedLumenAfter') if key in looser}}}}
+        if surface_revision >= 4:
+            surface_record['duraClosed'] = surfaces.close_dura(role, affine, declared=placed,
+                                                               floor=int(centre[2] - 30. / spacing_mm))
+        surface_record['duraCells'] = int(role['dura'].sum())
+        vein_masks[surfaces.ROOF] = sinus_roof      # its own region: the later row owns the cell
+    rows = [*LAYERS, *tract_layers, *TUMOUR_LAYERS, *VESSEL_LAYERS, *vein_rows, *(scalps.ROWS if scalp_layers else ()),
+            *((surfaces.ROOF_ROW,) if sinus_roof is not None else ())]
     brain = np.any([role[name] for name in ('white', 'deep', 'cortex')], axis=0)
     compartments, kept = {}, []
     for name, material, kind, colour, source, declared in rows:
-        mask = membership[source] & brain if source in membership else role.get(source)
+        mask = (vein_masks[name] if name in vein_masks
+                else membership[source] & brain if source in membership else role.get(source))
         if mask is None or not mask.any():
             continue
         compartments[name] = mask
@@ -1086,13 +1160,17 @@ def build_host_rehearsal(case, *, outward=None, spacing_mm=1., bone_radius_mm=22
     labels = np.zeros(shape, dtype=np.uint16)
     for region in mapping:
         labels[compartments[region['name']]] = region['id']
+    if surface_revision >= 3:
+        surface_record['flecks'] = surfaces.join_flecks(
+            labels, mapping, {index: 'tract' if kind == 'tract' else source for index, (_, _, kind, _, source, _) in enumerate(kept, 1)})
+        surface_record['vesselTies'] = surfaces.unheld_vessels(labels, mapping)
     owner = {name: labels == region['id'] for region, (name, *_) in zip(mapping, kept)}
     # Each cell has one owner, so a source mask and its engine membership agree.
     compartments = dict(owner)
     absent = np.zeros(shape, dtype=bool)
     final_role = {'skin': owner['Scalp skin'], 'subcutaneous': owner.get('Subcutaneous tissue and galea', absent),
                   'cortical_bone': owner['Skull cortical bone'],
-                  'cancellous_bone': owner.get('Diploe', absent), 'dura': owner['Dura (assumed)']}
+                  'cancellous_bone': owner.get('Diploe', absent), 'dura': owner['Dura (assumed)'] | owner.get(surfaces.ROOF, absent)}
     rotation = affine[:3, :3] / spacing_mm
     lateral, toward_hinge, outward_unit = rotation[:, 0], rotation[:, 1], rotation[:, 2]
     forward0 = np.cross(lateral, outward_unit)
@@ -1188,7 +1266,8 @@ def build_host_rehearsal(case, *, outward=None, spacing_mm=1., bone_radius_mm=22
                                 'pointRasMm': (entry_point + outward_unit * 4.).tolist()}
         return exposure, members, bone_body
 
-    assumed = ['Dura (assumed)']
+    assumed = ['Dura (assumed)', *(name for name, *_ in scalps.ROWS if scalp_layers and name in compartments),
+               *([surfaces.ROOF] if surfaces.ROOF in compartments else [])]
     overlay_memberships = {**{name: array_digest(mask) for name, mask in sorted(membership.items())
                               if name not in tracts},
                            'Bone estimate inside the scalp, reassigned to galea': array_digest(islands),
@@ -1217,7 +1296,8 @@ def build_host_rehearsal(case, *, outward=None, spacing_mm=1., bone_radius_mm=22
     references = (*case.source_refs, SourceRef('host-rehearsal-working-grid', f'derived://host-rehearsal/{version}/'
                                                 + case.semantic_hash.removeprefix('sha256:'), provenance='estimated'))
     unknowns = tuple(sorted({*case.unknowns, 'dura_assumed', 'epidural_plane_assumed',
-                             'subgaleal_plane_assumed', 'skull_estimate_gaps_filled',
+                             'subgaleal_plane_assumed' if scalp_record is None else 'scalp_layers_assumed',
+                             'skull_estimate_gaps_filled',
                              'working_grid_resampled'}))
 
     dural_record = {}
@@ -1256,7 +1336,9 @@ def build_host_rehearsal(case, *, outward=None, spacing_mm=1., bone_radius_mm=22
                 'The opening (scalp incision, pilot burr-hole port, craniotome kerf, hinges, dural seam) is authored '
                 'by rule as a plan for the operator; nothing of it is performed.',
                 'Dura (assumed), epidural plane, subgaleal plane and skull-gap fills are model assumptions derived '
-                'from source anatomy.',
+                'from source anatomy.' if scalp_record is None else
+                'Dura, pericranium, loose areolar tissue and skull-gap fills are model assumptions derived from source '
+                'anatomy; no subgaleal plane is elevated in advance.',
             ],
         }
 
@@ -1265,6 +1347,12 @@ def build_host_rehearsal(case, *, outward=None, spacing_mm=1., bone_radius_mm=22
                  'operativeExposureV1': exposure, PROPERTY: copy.deepcopy(declaration_block)}
         if prepared_block is not None:
             props[PREPARED_PROPERTY] = copy.deepcopy(prepared_block)
+        if vein_receipt is not None:
+            props[veins.PROPERTY] = veins.declaration(copy.deepcopy(vein_estimate), vein_receipt)
+        if surface_record is not None:
+            props[surfaces.PROPERTY] = copy.deepcopy(surface_record)
+        if scalp_record is not None:
+            props[scalps.PROPERTY] = copy.deepcopy(scalp_record)
         md = {
             'patient_group': host.get('patient_group'), 'patient_id': host.get('patient_id'),
             'split': host.get('split'), 'training_admitted': False, 'is_synthetic': host.get('is_synthetic'),

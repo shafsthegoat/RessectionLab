@@ -22,8 +22,10 @@ repository root before running `verify-sidecar.cjs`:
 
 The [acquisition guide](data_acquisition.md) records its provenance and limits;
 equivalence to official TCIA bytes remains unverified. This fixture is required
-by the real-imaging verifier, while the app's synthetic fixture can be opened
-without downloading imaging. Then, from the repository root:
+by the real-imaging verifier. To check sidecar startup and policy refusals
+without imaging, run `node --test desktop/electron/sidecar-lifecycle.test.cjs`
+with the local Python environment installed. For a full build with the
+imaging fixture, start at the repository root.
 
 ```sh
 cd desktop
@@ -34,12 +36,10 @@ pnpm build
 cd ..
 .venv/bin/python scripts/build_electron_sidecar.py
 node desktop/electron/verify-sidecar.cjs --frozen
-node desktop/electron/verify-training.cjs --frozen
 cd desktop
 pnpm package:mac
 cd ..
 node desktop/electron/verify-sidecar.cjs --bundle
-node desktop/electron/verify-training.cjs --bundle
 ```
 
 The output is `desktop/release/RessectionLab-darwin-arm64/RessectionLab.app`.
@@ -57,8 +57,9 @@ Sandbox does not start and names the reason and these two remedies.
 No loopback server is required for packaged operation. A browser-only preview at port 5173 is a
 separate development convenience. Preview patient arrays are not bundled.
 
-The native launch accepts `--case /absolute/path/to/case.ressectionlab` or
-`--demo`. Omitting both starts an empty workspace. Developer ID signing and
+Use `--case /absolute/path/to/case.ressectionlab` for a saved workspace.
+The previous synthetic demo and training commands are
+[closed](artifact-reproducibility.md#retired-training-entry-points). Developer ID signing and
 Apple notarization have not been performed; the build uses local ad-hoc signing.
 This is an Apple Silicon research build, not a clinically validated release.
 Historical scientific report regeneration and audit reconstruction have separate
@@ -97,8 +98,8 @@ the public inspect step has no resident geometry actor. The packaging check
 still requires that actor.
 
 The current builder includes Torch and the captured Python source files used
-by the learning contract integrity checks. Frozen-engine validation exercises
-actual gradient updates, independent selection replay, export, restart and
+by the learning contract integrity checks. An earlier frozen-engine
+validation exercised gradient updates, selection replay, export, restart and
 modified-report rejection. An initial frozen test safely refused training
 because its integrity check could not find the raw `learning.py`; including
 the captured package sources fixed that packaging omission. Raw package sources come from the same immutable
@@ -165,11 +166,9 @@ rollback, bounded logging, structural-import file grants, and matching the
 installed Electron version to the captured lockfile. Renderer tests
 independently enforce imaging dtype, shape, coordinate and volume contracts.
 
-`verify-cancellation.cjs --bundle` targets the engine inside the actual `.app`
-and writes `artifacts/electron-cancellation-packaged.json`. Both modes record
-the executable and embedded source identities; packaged mode also records the
-renderer archive hash. The verifier rejects changes to these identities between
-cancellation and restart. The first packaged run passed in 13.93 seconds:
+The retired cancellation verifier recorded `artifacts/electron-cancellation-packaged.json`
+against the bundled engine. It checked the executable, embedded source and
+renderer archive identities across cancellation and restart. The first packaged run passed in 13.93 seconds:
 cancellation after two real updates was acknowledged in 1.98 ms; restart and
 resume performed 14 additional updates under the original contract. Its receipt
 identifies Python source digest `ddec6f6f…` and renderer archive `98acd274…`.
@@ -193,8 +192,8 @@ working anatomy. This source inspection is separate from packaged validation.
 
 The `artifacts/electron-refinement-v2/` receipts identify the subsequent arm64
 build with Python source `377284f6…` and the unique Electron bundle identifier
-`org.ressectionlab.electron`. The historical Qt app retains its earlier identity;
-the Electron application keeps its existing local research-run directory.
+`org.ressectionlab.electron`. The Electron application keeps its existing local
+research-run directory.
 The numerical snapshot built in 80.20 seconds; the first updated shell built in
 10.91 seconds. All 41 bundled symlinks were internal and valid, and local deep
 strict signature verification passed.
@@ -491,12 +490,17 @@ accessibility snapshots are preserved separately. The previous application
 remains recoverable at the publication path in `app-build.json`. Existing
 source-provenance limitations, two notice-source gaps and lack of
 notarization remain unchanged.
-## Runtime staging maintenance · November 16, 2026
 
-`desktop/electron/runtime-files.cjs` now stages the explicit transitive main,
-preload and sidecar dependency closure (34 files). The packager still captures
-the complete Electron source tree and `sourceHashes`; the separate
-`electronRuntime` build-manifest field records installed file sizes/hashes and
+## Runtime staging
+
+[`runtime-files.cjs`](../desktop/electron/runtime-files.cjs) stages the modules required by the main process,
+preload and sidecar. The installed runtime includes the Sandbox hand source sockets and their IPC binding.
+The hand file player, generated trials and scripted
+opening driver stay in the development checkout.
+Run `node --test desktop/electron/runtime-files.test.cjs` from the repository root to check the staged dependencies.
+
+The packager captures the complete Electron source tree and `sourceHashes`. The
+`electronRuntime` build-manifest field records installed file sizes and hashes and
 each excluded development source path. Tests, benchmarks, verifiers, fixtures
 and Python bytecode remain available in the repository/source snapshot.
 Missing, changed, computed or unreviewed runtime dependencies refuse packaging.

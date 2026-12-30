@@ -105,7 +105,7 @@ if (mode === 'record') {
   const snapshotAt = (rest[rest.indexOf('--snapshots') + 1] ?? '').split(',').map(Number).filter(v => rest.includes('--snapshots') && Number.isFinite(v));
   const report = {stream: path.resolve(streamFile), fromS, toS, cpuProfile, heap, referencePaths: process.env.RESECTIONLAB_REFERENCE_PATHS ?? '',
     units: 0, creditWaits: 0, creditWaitMs: 0, lateUnits: 0, lateMs: 0, timeouts: 0, events: 0};
-  let page = null, started = null;
+  let page = null;
   app.on('browser-window-created', (_, win) => { page ??= win.webContents; });
   const {run, input} = SurgicalEpisodeIpc.prototype;
   let replaying = null;

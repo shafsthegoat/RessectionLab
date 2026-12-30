@@ -56,7 +56,34 @@ struct Thermal {
         std::array<std::int64_t, 3> lo{}, hi{};
         std::vector<double> energy;
         std::vector<HeatCell*> rows;  // map nodes stay put across inserts; discarded on restore
-        std::vector<std::uint8_t> conduct;
+        std::vector<std::uint8_t> conduct, touchesLiquid;
+        // Half-open z spans of the inventory and its one-face halo. A new
+        // deposit or diffusion front can only enlarge them until the next fit.
+        struct Span {
+            int first = 0, end = 0;
+            void add(int z) {
+                if (!end || z < first) first = z;
+                if (end <= z) end = z + 1;
+            }
+        };
+        std::vector<Span> spans;
+        void insert(std::size_t i, HeatCell* row) {
+            rows[i] = row;
+            if (spans.empty()) return;
+            const std::size_t dz = hi[2] - lo[2] + 1, dy = hi[1] - lo[1] + 1;
+            const auto line = i / dz;
+            const int z = static_cast<int>(i % dz);
+            // A new outer slot forces a fit before the next scatter. It
+            // already belongs to the current step's receiving span.
+            if (!z || i % dz + 1 == dz || line % dy == 0 || line % dy + 1 == dy ||
+                line < dy || line + dy >= spans.size()) return;
+            spans[line].add(z - 1);
+            spans[line].add(z + 1);
+            spans[line - 1].add(z);
+            spans[line + 1].add(z);
+            spans[line - dy].add(z);
+            spans[line + dy].add(z);
+        }
         std::uint64_t revision = 0;
         std::size_t covered = 0;
     } box;
@@ -66,6 +93,7 @@ struct Thermal {
     bool mapHeat = false;
     bool scanFaces = false;
     bool mapRows = false;
+    bool fullBox = false;
     bool refitDeposits = false;
     std::uint64_t gridRevision = 0;
     // Derived publication record (not state): the rows last written, ascending by cell.

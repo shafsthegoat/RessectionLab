@@ -3,10 +3,12 @@
 
 const {loadavg} = require('node:os');
 const {shaft} = require('./live-scenario.cjs');
-const {sessionInputRows, sessionAccounting, isBoneSurface, boneStop, wetTarget, nearbyVesselSamples, observeBleeding, mixedSessionCoverage} = require('./live-session-accounting.cjs');
+const {operatorInputClocks, archivedRemoval, stepRemovals, sessionInputRows, sessionAccounting, isBoneSurface, boneStop, wetTarget, nearbyVesselSamples, observeBleeding, mixedSessionCoverage} = require('./live-session-accounting.cjs');
 const {summarizeEpisode, installSessionRecorder} = require('./live-session-page.cjs');
-const {delay: delay_, keyCodes, SESSION_TOOLS, arrowFor, sub3, dot3, norm3, lateralOf, SessionOver, arrowSolve, solve3} = require('./live-session-tools.cjs');
+const {delay: delay_, keyCodes, SESSION_TOOLS, arrowFor, sub3, dot3, norm3, lateralOf, fieldCamera, pixelOf: projectPixel, SessionOver, arrowSolve, solve3} = require('./live-session-tools.cjs');
 const {alignRendererClock} = require('./practice-performance-evidence.cjs');
+const {cardStop, stopsAt} = require('./live-card-stop.cjs');
+const {footprintRow, footprintRounds, processLedger} = require('./session-footprint.cjs');
 
 async function sandboxSession(ctx) {
   // R2: the contact steps of the mixed programme (held steers, loaded cutting), only with the harness's --contact-steps.
@@ -46,7 +48,7 @@ async function sandboxSession(ctx) {
   const knownPlaces = known?.places?.filter(row => !(otherWay || cross || resting) || !['wall drawn aside', 'shelf'].includes(row.name)) ?? null;
   if (placesFrom && !knownPlaces?.length) throw Error('no places in ' + placesFrom + ': it is not a verification run');
   const runKind = !placesFrom ? 'verification' : process.argv.includes('--record') || process.env.RESECTIONLAB_NATIVE_RECORD_DIR ? 'film' : 'timed';
-  const {js, q, press, wait, send, ipcRows, log, appMetrics, durationS, seed, size, steps: stepFilter = null, shot = null, persist = () => {}, launch = null} = ctx;
+  const {js, q, press, wait, send, ipcRows, log, appMetrics, durationS, seed, size, steps: stepFilter = null, shot = null, persist = () => {}, launch = null, film = null} = ctx;
   // With --contact-steps the session also keeps its pictures: the first wet field, loaded cut and bleeding, and the end. --operation
   // keeps the field before the load, under it, after the release and on the return.
   // Each records the view mode and the liquid the world holds (bodies, wounds); a still taken in a cut inspection is repeated in the working view.
@@ -103,9 +105,11 @@ async function sandboxSession(ctx) {
   /** A hand's tool. --operation steers by what an operator sees: the tool as the last frame drew it, and whether the hand holds by its card's words. The engine's
    * contact flag and forces are not in it: those are `enginePose`, for the record only. */
   const openingRun = stepFilter?.includes('o');
-  const pose = operation ? slot => js(`(()=>{const p=(window.__episodeHarness.lastDrawnFrame?.slots??JSON.parse(document.querySelector('[data-accepted-tools]')?.dataset.acceptedTools??'null'))?.[${q(slot)}],
+  const extraction = process.argv.includes('--extract-pixel');
+  if (extraction && stepFilter?.join() !== 'x') throw Error('--extract-pixel X,Y requires --steps x');
+  const pose = extraction || operation ? slot => js(`(()=>{const p=(window.__episodeHarness.lastDrawnFrame?.slots??(${extraction}?null:JSON.parse(document.querySelector('[data-accepted-tools]')?.dataset.acceptedTools??'null')))?.[${q(slot)}],
     said=document.querySelector('[aria-label="${cap(slot)} hand holding"]')?.textContent??'';
-    return p?{instrument:p.instrument,inserted:p.inserted,position:p.position,quaternion:p.quaternion,held:!!said&&!/nothing gripped/.test(said)}:null})()`) : openingRun ? slot => require('./sandbox-opening.cjs').drawnHand(js, slot) : enginePose;
+    return p?{instrument:p.instrument,inserted:p.inserted,position:p.position,quaternion:p.quaternion,jaw:p.jawOpeningMm??null,held:!!said&&!/nothing gripped/.test(said)}:null})()`) : openingRun || ctx.handStream ? slot => require('./sandbox-opening.cjs').drawnHand(js, slot) : enginePose;
   // The engine may be behind. A pose is current once it has consumed the newest input this run sent.
   const lastSeq = () => js(`(()=>{const r=globalThis.__resectionlabEpisode;if(!r||r.finished)return null;let m=0;for(const x of r.log.sent)if(x.command==='setGoal'&&x.seq!==null&&x.seq>m)m=x.seq;return m})()`);
   const consumedSeq = () => js('globalThis.__resectionlabEpisode?.poses.newest?.inputSeq??null');
@@ -130,7 +134,7 @@ async function sandboxSession(ctx) {
     }
   };
   const freshPose = async (slot, maxMs = 8000) => {
-    if (operation || openingRun) {   // the tool as drawn, once it has stood still in the picture for 0.4 s
+    if (operation || openingRun || extraction || ctx.handStream) {   // the tool as drawn, once it has stood still in the picture for 0.4 s
       const began = Date.now();
       let p = await pose(slot), since = began;
       while (p && (!openingRun || p.inserted) && Date.now() - since < 400 && Date.now() - began < maxMs) {
@@ -165,7 +169,7 @@ async function sandboxSession(ctx) {
     try { return await fn(); }
     finally { const b = await now(); out.phases.push({phase: name, step: stepId, start: a, end: b}); if (excluded) out.excluded.push([a, b]); }
   };
-  // A step is recorded when it ends; the steps that cut are judged again at the end of the session on the engine's own effect rows
+  // A step is recorded when it ends; its removal is read at the end of the session from the engine's archived effect rows (stepRemovals)
   // (the removal the drawn frame shows can be seconds behind an engine that is behind).
   const stepRuns = [], REMOVAL_STEPS = new Set(['b', 'd', 'f', 'g', 'k']);
   const record = (id, ok, reason) => {
@@ -173,24 +177,6 @@ async function sandboxSession(ctx) {
     stepRuns.push({id, ok: !!ok, reason: reason ?? null, cycle: out.cycles.at(-1)?.index ?? null, start: mine?.start ?? null, end: mine?.end ?? null});
     note('step', id, ok ? 'ok' : 'FAILED', reason ?? '');
   };
-  const finalizeSteps = episodesList => {
-    const effects = episodesList.flatMap(e => (e.meter?.commandEvidence ?? []).filter(c => c.slot === 'right').map(c => ({inputAt: c.inputAt,
-      removed: (c.effects ?? []).reduce((a, x) => a + (x.removedSubSamples ?? 0) + (x.removedCells ?? 0), 0)})));
-    const steps = {};
-    for (const run of stepRuns) {
-      const removed = REMOVAL_STEPS.has(run.id) && run.start !== null ? effects.filter(x => x.inputAt >= run.start && x.inputAt <= run.end).reduce((a, x) => a + x.removed, 0) : null;
-      run.removed = removed;
-      const ok = run.ok && (removed === null || removed > 0);
-      const reason = run.ok && removed === 0 ? 'the engine reported no removal for its strokes' : run.reason;
-      const row = steps[run.id] ??= {attempted: true, count: 0, okCount: 0, failCount: 0, ok: null, reasons: [], removed: 0};
-      row.count++; row.removed += removed ?? 0;
-      if (ok) row.okCount++; else { row.failCount++; if (reason && !row.reasons.includes(reason)) row.reasons.push(reason); }
-      row.ok = row.failCount === 0;   // one step that did nothing or was blocked is a failed step, whatever another cycle did
-    }
-    out.stepRuns = stepRuns;
-    return steps;
-  };
-
   // ---- primitives (trusted input only) ----
   const takeHand = async slot => {
     if ((await selectedHand()) === slot + ' hand') return;
@@ -227,7 +213,6 @@ async function sandboxSession(ctx) {
     await takeHand(slot);
     if ((await pose(slot))?.instrument === instrument) return {instrument, skipped: true};
     if (slot === 'right') { const cleared = await clearHand('left', remaining); if (!cleared.skipped) out.exchanges.push({slot: 'left', cleared, at: await now()}); await takeHand(slot); }
-    const goals = [];
     const t0 = await now();
     await wait(() => enabled(name), name + ' enabled in the tray', remaining(20000));
     const row = await phase('exchange', null, async () => {
@@ -235,8 +220,9 @@ async function sandboxSession(ctx) {
       await wait(async () => {
         if ((await pose(slot))?.instrument === instrument) return true;
         const stopped = await card(slot[0].toUpperCase() + slot.slice(1), 'tool change stopped');
-        if (stopped) throw Error(name + ' was not taken: ' + stopped);
-        return false;
+        // The card can also say why the tool now in the hand stays withdrawn: the exchange itself is done.
+        if (stopped && (await pose(slot))?.instrument !== instrument) throw Error(name + ' was not taken: ' + stopped);
+        return !!stopped;
       }, name + ' exchanged into the ' + slot + ' hand', remaining(90000));
       await waitIdleChange(slot, remaining(90000));
       await delay_(250);
@@ -333,11 +319,11 @@ async function sandboxSession(ctx) {
         guard();
         const text = await card(cap(slot), 'depth');
         // --operation: the card's words. Its `inside` state is set before the card says anything, and its "Touching" is the engine's contact flag as shown.
-        const state = !operation ? await depthStateOf(slot) : /past the drawn surface/.test(text ?? '') ? 'inside' : /Touching|[\d.]+ N/.test(text ?? '') ? 'touching' : null;
+        const state = !operation && !ctx.handStream ? await depthStateOf(slot) : /past the drawn surface/.test(text ?? '') ? 'inside' : /touching|stopped on|[\d.]+ N/i.test(text ?? '') ? 'touching' : null;
         if (!seen.length || seen.at(-1).text !== text) seen.push({t: Date.now() - began, text, state});
         if (state === 'touching' || state === 'inside') return {ok: true, state, trace: seen, ms: Date.now() - began};
         // A wide blade can touch tissue while the displayed depth still reads above the surface.
-        const flagged = operation ? null : await pose(slot);
+        const flagged = operation || ctx.handStream ? null : await pose(slot);
         if (Date.now() - began > 300 && flagged?.inserted && flagged.contact) return {ok: true, state: 'contact', trace: seen, ms: Date.now() - began};
         // The engine's own stop at a contact limit is touching too (the cue reads the displayed surface and can still say "above" for a wide blade).
         if (Date.now() - began > 1500 && /Contact limit reached|Stopped at contact/.test(await effectText(slot) ?? '')) return {ok: true, state: 'contact-limit', trace: seen, ms: Date.now() - began};
@@ -358,7 +344,7 @@ async function sandboxSession(ctx) {
         await delay_(80);
         const text = await card(cap(slot), 'depth') ?? '', shown = what => Number(new RegExp(what + ' ([\\d.]+) N').exec(text)?.[1] ?? 0);
         p = await pose(slot);
-        state = shown('stopped on [^·]*·') >= .1 ? 'stiff' : shown('tissue') >= loadN ? 'loaded' : Date.now() - began > maxMs ? 'no load' : null;
+        state = stopsAt(text, .1) ? 'stiff' : shown('tissue') >= loadN ? 'loaded' : Date.now() - began > maxMs ? 'no load' : null;
       }
     } finally { await key('KeyW', false); }
     const row = {state, softN: p?.softReactionN ?? null, stopN: p?.stopForceN ?? null, card: await card(cap(slot), 'depth'), ms: Date.now() - began};
@@ -369,14 +355,9 @@ async function sandboxSession(ctx) {
   };
   /** The tissue a cutter standing at `ref` works: the engine's stand-off (4 mm) ahead of the tip along its shaft. */
   const workSurface = ref => { const a = shaft(ref.quaternion); return ref.position.map((v, i) => v + 4 * a[i]); };
-  const camera = () => js(`(()=>{const el=document.querySelector('[data-accepted-tools][data-steer-projection]'),pr=JSON.parse(el.dataset.steerProjection),rect=el.getBoundingClientRect();
-    const sub=(a,b)=>a.map((x,i)=>x-b[i]),dot=(a,b)=>a.reduce((s,x,i)=>s+x*b[i],0),norm=a=>{const l=Math.hypot(...a);return a.map(x=>x/l)};
-    const f=norm(sub(pr.target,pr.position)),u=norm(sub(pr.up,f.map(x=>x*dot(pr.up,f)))),r=[f[1]*u[2]-f[2]*u[1],f[2]*u[0]-f[0]*u[2],f[0]*u[1]-f[1]*u[0]];
-    return {position:pr.position,forward:f,up:u,right:r,fov:pr.verticalFovDeg,rect:[rect.left,rect.top,rect.right,rect.bottom]}})()`);
+  const camera = () => fieldCamera(js);
   const pixelOf = (cam, point) => {
-    const rel = sub3(point, cam.position), depth = dot3(rel, cam.forward);
-    const scale = ((cam.rect[3] - cam.rect[1]) / 2) / Math.tan(cam.fov * Math.PI / 360) / depth;
-    const x = (cam.rect[0] + cam.rect[2]) / 2 + dot3(rel, cam.right) * scale, y = (cam.rect[1] + cam.rect[3]) / 2 - dot3(rel, cam.up) * scale;
+    const {x, y} = projectPixel(cam, point);
     return {x: Math.min(cam.rect[2] - 30, Math.max(cam.rect[0] + 30, x)), y: Math.min(cam.rect[3] - 30, Math.max(cam.rect[1] + 30, y))};
   };
   const pxPerMm = cam => (cam.rect[3] - cam.rect[1]) / 2 / Math.tan(cam.fov * Math.PI / 360) / dot3(sub3(workSurface(siteState.A0), cam.position), cam.forward);
@@ -456,7 +437,7 @@ async function sandboxSession(ctx) {
       const bed = {label, at: await now(), bedMm2: area((cut, d) => cut === 1 && d > 2), pressedInMm2: area((cut, d) => cut === 0 && d > 2), widthMm: Math.round(widths[widths.length >> 1] * 10) / 10};
       // A shelf: tissue left standing across the trough, less than 2 mm deep between deeper cut faces above and below it in the picture. Pointed at where most of it is.
       const deep = n => grid.rows[n]?.[1] === 1 && deeper[n] > 2, soft = n => grid.rows[n]?.[1] >= 0, reach = [1, 2, 3, 4, 5, 6, 7];
-      const shelf = grid.rows.map((row, n) => soft(n) && deeper[n] !== null && deeper[n] <= 2 && [29, -29].every(way => reach.some(k => deep(n + k * way))));
+      const shelf = grid.rows.map((_, n) => soft(n) && deeper[n] !== null && deeper[n] <= 2 && [29, -29].every(way => reach.some(k => deep(n + k * way))));
       const near = [-2, -1, 0, 1, 2].flatMap(j => [-2, -1, 0, 1, 2].map(i => 29 * j + i)), most = shelf.map((on, n) => on && near.every(d => soft(n + d)) ? near.filter(d => shelf[n + d]).length : 0);
       const at = most.indexOf(Math.max(...most));
       bed.shelfMm2 = Math.round(shelf.filter(Boolean).length * mm * mm * 10) / 10;
@@ -602,7 +583,7 @@ async function sandboxSession(ctx) {
         if (gone > best + .1) { best = gone; moved = Date.now(); }
         text = await card(cap(slot), 'depth') ?? '';
         // A cutter sweeping along bone goes on while it slides (`slide`): it is stopped when it also stands still.
-        if ((!slide || Date.now() - moved > 250) && stopN(text) >= .1 || enough(text)) break;
+        if ((!slide || Date.now() - moved > 250) && stopsAt(text, .1) || enough(text)) break;
       }
     } finally { await key(code, false); }
     return {movedMm: gone, stopped: text};
@@ -716,8 +697,6 @@ async function sandboxSession(ctx) {
   };
   /** The load the hand card reads on a tool from tissue, N. */
   const tissueN = text => Number(/tissue ([\d.]+) N/.exec(text ?? '')?.[1] ?? 0);
-  /** The force the hand card gives a stop by something stiff, N, whether or not it names the thing. */
-  const stopN = text => Number(/stopped on [^·]*· ([\d.]+) N/.exec(text ?? '')?.[1] ?? 0);
   /** Draw a hand's tool with a key for `mm`, or until its card says it is stopped on something stiff. */
   const drawAside = async (slot, code, mm, enough) => {
     const from = (await freshPose(slot, 5000)).position, {stopped: text} = await moveBy(slot, code, mm, enough);
@@ -812,7 +791,7 @@ async function sandboxSession(ctx) {
     const delta = lateralOf(sub3(point, from), axis), offset = arrowSolve(lateralOf(cam.right, axis), lateralOf(cam.up, axis), delta);
     if (!offset || norm3(delta) <= .4 || norm3(delta) > maxMm) return null;
     // F can set the tip down on the edge of the folded dura beside the place. The card then reads a stop and every arrow press would end at once, so the tip is drawn back 3 mm first.
-    if (operation && stopN(await card('Right', 'depth')) >= .1) { await holdKey('KeyS', 600); await delay_(400); }
+    if (operation && stopsAt(await card('Right', 'depth'), .1)) { await holdKey('KeyS', 600); await delay_(400); }
     for (const [mm, plus, minus] of [[offset.right, 'ArrowRight', 'ArrowLeft'], [offset.up, 'ArrowUp', 'ArrowDown']]) {
       if (Math.abs(mm) < .25) continue;
       await moveBy('right', mm > 0 ? plus : minus, Math.abs(mm));
@@ -1081,7 +1060,7 @@ async function sandboxSession(ctx) {
   };
   const environment = () => {
     let swap = null;
-    try { const s = execFileSync('/usr/sbin/sysctl', ['-n', 'vm.swapusage'], {encoding: 'utf8'}).trim(); const m = /used = ([\d.]+)M/.exec(s); swap = {text: s, usedMiB: m ? Number(m[1]) : null}; } catch { /* unavailable */ }
+    try { const s = execFileSync('/usr/sbin/sysctl', ['-n', 'vm.swapusage'], {encoding: 'utf8', timeout: 2000}).trim(); const m = /used = ([\d.]+)M/.exec(s); swap = {text: s, usedMiB: m ? Number(m[1]) : null}; } catch { /* unavailable */ }
     return {at: new Date().toISOString(), loadAverage: loadavg(), swap};
   };
 
@@ -1262,7 +1241,7 @@ async function sandboxSession(ctx) {
                     for (const [mm, plus, minus] of [[step[0], 'ArrowRight', 'ArrowLeft'], [step[1], 'ArrowUp', 'ArrowDown']]) if (mm) await moveBy('left', mm > 0 ? plus : minus, Math.abs(mm));
                   }
                   // A blade that stands on the floor (0.3 N on the card) is not pressed in: it is lifted until the card says the tissue has let it go.
-                  const into = await drawAside('left', 'KeyW', Math.max(1, (await offLine()).mm), text => tissueN(text) >= .3), stiff = stopN(into.stopped) >= .1, shortMm = (await offLine()).mm;
+                  const into = await drawAside('left', 'KeyW', Math.max(1, (await offLine()).mm), text => tissueN(text) >= .3), stiff = stopsAt(into.stopped, .1), shortMm = (await offLine()).mm;
                   place.lines.push({at: line, stiff, card: into.card, insertedMm: into.movedMm, shortMm});
                   if (shortMm > 1.5) {
                     await delay_(700);
@@ -1276,12 +1255,12 @@ async function sandboxSession(ctx) {
                 // The wall is drawn away from the cavity's middle, as far as the way asks and then on a millimetre at a time, 3 mm at most, until the card reads a load.
                 const wall = right > 0 ? 'ArrowRight' : 'ArrowLeft';
                 place.aside = [await drawAside('left', wall, way.asideMm)];
-                while (place.aside.length < 4 && tissueN(place.aside.at(-1).card) < BLADE.loadN && stopN(place.aside.at(-1).stopped) < .1) place.aside.push(await drawAside('left', wall, 1));
+                while (place.aside.length < 4 && tissueN(place.aside.at(-1).card) < BLADE.loadN && !stopsAt(place.aside.at(-1).stopped, .1)) place.aside.push(await drawAside('left', wall, 1));
                 // The hold rests on soft tissue only: while the card gives a stop force in newtons the blade is let back by the shortest press, about 0.3 mm. The
                 // card may still name what the blade is in contact with after that, with no stop force; that name alone does not send the blade further back.
                 const ease = right > 0 ? 'ArrowLeft' : 'ArrowRight', pushed = async () => {
                   for (const began = Date.now();; await sleep(100)) {
-                    if (!/stopped on [^·]*· [\d.]+ N/.test(await card(cap('left'), 'depth') ?? '')) return false;
+                    if (cardStop(await card(cap('left'), 'depth')).kind === 'none') return false;
                     if (Date.now() - began > 600) return true;
                   }
                 };
@@ -1790,6 +1769,783 @@ async function sandboxSession(ctx) {
       return r;
     });
   };
+  // E1 DEVELOPMENT EVIDENCE ONLY. Point at the visible strip after the microscope turn. Only the drawn
+  // tip, camera, surface under the pointer, hand card and elapsed time guide the ordinary inputs.
+  const stepExtraction = async () => {
+    const [x, y, side = 0, depth = 1.8, jaws = 7] = process.argv[process.argv.indexOf('--extract-pixel') + 1].split(',').map(Number);
+    const report = out.extraction = {status: 'DEVELOPMENT EVIDENCE ONLY · unaudited', x, y, side, depth, jaws, marks: [], presses: []};
+    const continuous = process.argv.includes('--extraction-take');
+    const recover = process.argv.includes('--recover');
+    const basal = process.argv.includes('--free-first');
+    const supportCut = process.argv.includes('--under-load');
+    // --lump HX,HY,LAPS,DZ,OPEN,GRAB[,OX,OY]: cut first. A square trench HX x HY mm either side of the pointed place in the picture's axes,
+    // LAPS laps DZ mm apart, then forceps OPEN mm wide over the lump and G, whose own 4 mm stroke ends GRAB mm below the pointed surface.
+    const lump = process.argv.includes('--lump') ? process.argv[process.argv.indexOf('--lump') + 1].split(',').map(Number) : null;
+    // --cap LAYERS,HX,HY: first take the layers above the lump off in rows 1.6 mm apart; the trench and the grasp then start from that floor.
+    const cap_ = process.argv.includes('--cap') ? process.argv[process.argv.indexOf('--cap') + 1].split(',').map(Number) : null;
+    // --let-go RIGHT,UP[,PAN]: where the piece is let go, mm from the working place as the close view shows it, after the camera went PAN px across.
+    // The place is pointed at on uncovered bone once it is in the picture; the piece is carried 9 mm above it and lowered to 3 mm.
+    const letGo = process.argv.includes('--let-go') ? process.argv[process.argv.indexOf('--let-go') + 1].split(',').map(Number) : null;
+    if (lump && (basal || supportCut || !recover)) throw Error('--lump goes with --extraction-take --recover');
+    if (basal && supportCut) throw Error('The two cut orders need separate sessions');
+    let framing = 0, retries = 0, depthBelow = 0, plumb = null;   // plumb: one way down for two hands that lean differently
+    let working = 'right';
+    // --two-hands: the forceps wait in the left hand while the right hand cuts; the right hand then withdraws its cutter.
+    const twoHands = process.argv.includes('--two-hands');
+    // --both-hands (take 10): the left forceps hold attached tumour under traction while the right hand works at its base; both hands' keys are down at once.
+    const bothHands = process.argv.includes('--both-hands');
+    if (twoHands || bothHands) report.hand = 'left';
+    const words = (slot = working) => js(`[...document.querySelectorAll('[data-hand="${slot}"] small,[data-hand="${slot}"] [role="alert"]')].map(e=>e.innerText).join(' | ')`);
+    const mark = async (name, still = true) => {
+      await sleep(300);
+      const row = {name, at: await now(), words: await words('right'), leftWords: await words('left'), drawn: await pose('right'), leftDrawn: await pose('left')};
+      // Scoring only. No operator decision reads the marks or the native records.
+      const e = await episode();
+      Object.assign(row, {revision: e?.newest?.revision, simulatedS: e?.newest?.simulatedS, hand: e?.newest?.right});
+      row.drawnBodies = await js(`JSON.parse(document.querySelector('[data-source-surfaces]')?.dataset.sourceSurfaces??'null')?.freeBodies??[]`);
+      report.marks.push(row);
+      note('extraction', name, row.words);
+      if (bothHands) return;   // no extra still time: the take has four minutes
+      if (continuous || recover) await sleep(650); // take the still from the movie without stalling capture for PNGs
+      else if (still) await shot?.('ex-' + name);
+    };
+    const zoom = async n => {
+      await press('Navigate');
+      if (recover) {
+        const p = await field();
+        await mouse('mouseMoved', p.x, p.y);
+        for (let i = 0; i < Math.abs(n) * 10; i++) {
+          await send('dispatchMouseEvent', {type: 'mouseWheel', x: p.x, y: p.y, deltaX: 0, deltaY: Math.sign(n) * 11});
+          await sleep(65);
+        }
+        framing += n;
+      } else for (let i = 0; i < Math.abs(n); i++) await wheel(Math.sign(n) * 110);
+      await press('Operate'); await sleep(350);
+    };
+    // Operate, secondary drag: one slow camera move across, no change of scale.
+    let panned = 0;
+    const pan = async px => {
+      const p = await field(), n = 60;
+      for (let i = 0; i <= n + 1; i++) {
+        const f = Math.min(i, n) / n;
+        await send('dispatchMouseEvent', {type: !i ? 'mousePressed' : i > n ? 'mouseReleased' : 'mouseMoved',
+          x: p.x + px * (.5 - .5 * Math.cos(Math.PI * f)), y: p.y, button: !i || i > n ? 'right' : 'none', buttons: i > n ? 0 : 2, clickCount: !i || i > n ? 1 : 0});
+        await sleep(45);
+      }
+      panned += px; await sleep(300);
+    };
+    // Operate, Shift + secondary drag. This is the view used to choose the pointer pixel.
+    const p = await field();
+    for (let i = 0; i <= 11; i++) {
+      const f = Math.min(i, 10) / 10;
+      await send('dispatchMouseEvent', {type: !i ? 'mousePressed' : i === 11 ? 'mouseReleased' : 'mouseMoved',
+        x: p.x - 280 * f, y: p.y + 70 * f, button: !i || i === 11 ? 'right' : 'none', buttons: i === 11 ? 0 : 2, modifiers: 8, clickCount: !i || i === 11 ? 1 : 0});
+      await sleep(45);
+    }
+    let powered = false;
+    const refused = async () => /refused|stopped on|cannot advance|not admitted|blocked by/i.test(await words(working));
+    const power = async on => {
+      if (on && await refused()) throw Error('Card refused approach before power');
+      await key('Space', on); powered = on;
+    };
+    // The card says the simulation is behind: nothing more is sent, the power goes off, and the hand goes on when the cards are clear.
+    const behindNow = () => js(`!!document.querySelector('[aria-label$="simulation delay"]')`);
+    const waitClear = async () => {
+      const late = await behindNow(), unstarted = /Motion not started/i.test(await words());
+      if (!bothHands || !late && !unstarted) return;
+      const was = powered, row = {at: await now(), hand: working, words: await words(), powered: was};
+      if (was) await power(false);
+      if (unstarted) await sleep(1500);
+      await wait(async () => !await behindNow(), 'the card no longer says that the simulation is behind', 30000);
+      row.clearedAt = await now(); (report.behind ??= []).push(row);
+      if (was) await power(true);
+    };
+    const tip = () => pose(working), move = async (code, mm) => {
+      if (mm < .18) return;
+      await waitClear();
+      if (powered && await refused()) throw Error('Card refused powered advance before turn');
+      const before = await tip(), at = await now();
+      await holdKey(code, Math.min(mm, 12) * 200); // 5 mm/s nominal, always remeasure after a press
+      await sleep(225);
+      let after = await tip();
+      // The first key after a still can go unanswered (seen in every session so far): press once more, and say so.
+      const unanswered = Math.hypot(...sub3(after.position, before.position)) < .1 * Math.min(mm, 12) && !await refused();
+      if (unanswered) { await holdKey(code, Math.min(mm, 12) * 200); await sleep(225); after = await tip(); }
+      report.presses.push({at, code, mm, ...(unanswered ? {unanswered} : {}), hand: working, from: before.position, to: after.position, words: await words()});
+    };
+    await mark('start');
+    await move('KeyS', 9);
+    await move('ArrowRight', 5);   // the idle cutter's shaft lies over the entry pixel: aside before looking at the tissue
+    // Anatomy rays exclude instruments and text. Check the composited screen first, including at
+    // ordinary pointed Bring after the tray exchange. Never accept steel, dark occlusion or a tag.
+    const visiblePixel = async (point, name, entry = false, reach = 4) => {
+      const still = await shot('ex-pick-' + name);
+      const image = require('electron').nativeImage.createFromPath(require('node:path').join(ctx.traceDirectory, still.app));
+      const {width, height} = image.getSize(), bits = image.toBitmap(), k = width / size[0];
+      const rgb = (x, y) => {
+        const o = 4 * (Math.round(y * k) * width + Math.round(x * k));
+        return [bits[o + 2], bits[o + 1], bits[o]];
+      };
+      const tissue = ([r,g,b]) => g > 25 && g > .88*r && g < 1.35*r && b < .75*g ||
+        (entry === 'bone' ? r > 60 && r >= g && g > 1.1*b : entry && r > 48 && r > 1.08*g && r > 1.10*b);
+      const around = [[0,0],[-.5,0],[.5,0],[0,-.5],[0,.5]];
+      const candidates = [];
+      for (let j = -reach; j <= reach; j++) for (let i = -reach; i <= reach; i++) {
+        const x = Math.round(point.x) + i, y = Math.round(point.y) + j;
+        if (x < 2 || y < 2 || x >= size[0]-2 || y >= height/k-2) continue;
+        const pixels = around.map(([u,v]) => rgb(x+u,y+v));
+        if (pixels.every(tissue)) candidates.push({x,y,pixels,d:Math.hypot(i,j)});
+      }
+      const seen = candidates.sort((a,b) => a.d - b.d)[0];
+      (report.picks ??= []).push({name, image: still.app, requested: point, seen: seen ?? null});
+      if (!seen) throw Error('No uncovered tissue in the drawn frame for ' + name);
+      return {x:seen.x, y:seen.y};
+    };
+    let cam = await camera(), point = await visiblePixel({x,y}, 'entry', true);
+    let centre = await surfaceAt(point.x, point.y);
+    if (!centre) throw Error('No visible surface at the pointer');
+    const scale = (cam.rect[3] - cam.rect[1]) / 2 / Math.tan(cam.fov * Math.PI / 360) / dot3(sub3(centre, cam.position), cam.forward);
+    // The first surface pick stays fixed in the drawing. Recompute the remaining distance after each
+    // press, including the depth correction when the camera's arrow plane is oblique to the shaft.
+    const aim = async (right, up, inward) => {
+      const axis = shaft((await tip()).quaternion), deeper = plumb ?? axis;
+      const target = centre.map((v, i) => v + right * cam.right[i] + up * cam.up[i] + inward * deeper[i]);
+      const axes = [cam.right, cam.up, axis];
+      for (const [i, plus, minus] of [[0, 'ArrowRight', 'ArrowLeft'], [1, 'ArrowUp', 'ArrowDown'], [2, 'KeyW', 'KeyS']]) {
+        const d = solve3(axes, sub3(target, (await tip()).position))?.[i];
+        if (!Number.isFinite(d) || Math.abs(d) > (retries ? 24 : 14)) throw Error('Drawn tip beyond the working strip');
+        if (retries && Math.abs(d) > 12) await move(d > 0 ? plus : minus, Math.abs(d) - 12);
+        await move(d > 0 ? plus : minus, Math.abs(d));
+      }
+    };
+    const lip = centre, h = side / 2;
+    // After a miss, look for the largest visible olive patch close to where the tip lost purchase.
+    // A depth pick is made only on visible green pixels, never through the shaft or another layer.
+    const visiblePiece = async (near, name) => {
+      const still = await shot('ex-' + name);
+      const image = require('electron').nativeImage.createFromPath(require('node:path').join(ctx.traceDirectory, still.app));
+      const {width} = image.getSize(), bits = image.toBitmap(), k = width / size[0];
+      cam = await camera();
+      const mid = pixelOf(cam, near), [l, t, r, b] = cam.rect;
+      const px = (b - t) / (2 * Math.tan(cam.fov * Math.PI / 360) * dot3(sub3(near, cam.position), cam.forward));
+      const radius = Math.min(125, 10 * px);
+      const pixels = new Set();
+      for (let j = Math.ceil(Math.max(t + 18, mid.y - radius)); j < Math.min(b - 25, mid.y + radius); j++) {
+        for (let i = Math.ceil(Math.max(l + 8, mid.x - radius)); i < Math.min(r - 8, mid.x + radius); i++) {
+          const o = (Math.round(j * k) * width + Math.round(i * k)) * 4;
+          const blue = bits[o], green = bits[o + 1], red = bits[o + 2];
+          if (green > 33 && green > .9 * red && green < 1.35 * red && blue < .74 * green) pixels.add(j * width + i);
+        }
+      }
+      let best = [], score = 0;
+      while (pixels.size) {
+        const row = [pixels.values().next().value];
+        pixels.delete(row[0]);
+        for (const p of row) for (const n of [p - 1, p + 1, p - width, p + width]) if (pixels.delete(n)) row.push(n);
+        if (row.length < 8) continue;
+        const cx = row.reduce((s, p) => s + p % width, 0) / row.length;
+        const cy = row.reduce((s, p) => s + Math.floor(p / width), 0) / row.length;
+        const rank = row.length / (1 + Math.hypot(cx - mid.x, cy - mid.y) / px);
+        if (rank > score) {
+          score = rank;
+          const dist = p => Math.hypot(p % width - cx, Math.floor(p / width) - cy);
+          best = row.sort((a, b) => dist(a) - dist(b));
+        }
+      }
+      if (!best.length) throw Error('No distinct olive face visible by the empty jaws');
+      let pixel = best[0];
+      if (name === 'support-side') {
+        const side = best.slice().sort((a, b) => b % width - a % width);
+        const edge = side[Math.floor(side.length / 6)] % width;
+        pixel = best.find(v => v % width >= edge);
+      }
+      const p = await visiblePixel({x: pixel % width, y: Math.floor(pixel / width)}, name);
+      const hit = await surfaceAt(p.x, p.y);
+      if (!hit) throw Error('Visible fragment has no surface pick');
+      (report.sightings ??= []).push({name, p, pixels: best.length, hit, image: still.app});
+      return hit;
+    };
+    const regrasp = async () => {
+      while (!(await tip())?.held && retries < 2) {
+        const lost = (await tip()).position, n = ++retries;
+        await mark('empty-' + n);
+        await move('KeyS', 5);
+        await ctx.number('Jaw opening · mm', jaws);
+        await press(SESSION_TOOLS.tumor_forceps); await sleep(250);
+        // First roll across the piece, then try a different inclination with a shallower stroke.
+        if (n === 1) await holdKey('KeyQ', 1050);
+        else {
+          await key('ShiftLeft', true);
+          try { await holdKey('ArrowRight', 430); } finally { await key('ShiftLeft', false); }
+        }
+        await sleep(350);
+        centre = await visiblePiece(lost, 'sighting-' + n);
+        await aim(0, 0, n === 1 ? -2 : -2.8);
+        await mark('reapproach-' + n);
+        if ((await tip())?.held) return;
+        await holdKey('KeyG', 100); await sleep(2800);
+        await mark('regrasp-' + n);
+      }
+      if (!(await tip())?.held) throw Error('No grip after two different purchases');
+    };
+    // Observation only. Retain the displayed free-body set and pose revision of distinct submitted frames.
+    await js(`(()=>{const log=window.__e1Bodies={frames:[],sets:[]};let serial,previous;
+      function watch(){const d=window.__episodeHarness.lastDrawnFrame;
+        if(d&&serial!==d.serial){
+          const bodies=JSON.parse(document.querySelector('[data-source-surfaces]')?.dataset.sourceSurfaces??'null')?.freeBodies??[];
+          const key=JSON.stringify(bodies);
+          if(previous!==key){log.sets.push(bodies);previous=key}
+          serial=d.serial;log.frames.push([performance.now(),serial,d.poseRevision,log.sets.length-1]);
+        }
+        log.id=requestAnimationFrame(watch)
+      }watch()})()`);
+    /** Tab to the other hand and leave the keys that this hand holds down: they stay with it. */
+    const switchTo = async slot => {
+      if ((await selectedHand()) !== slot + ' hand') {
+        await key('Tab', true); await key('Tab', false);
+        await wait(async () => (await selectedHand()) === slot + ' hand', 'Tab selects the ' + slot + ' hand', 4000);
+      }
+      working = slot;
+    };
+    const workTogether = async (floor, open, grab) => {
+      plumb = shaft((await tip()).quaternion);
+      const sideways = (right, up) => centre.map((v, i) => v + right * cam.right[i] + up * cam.up[i]);
+      const leftAt = Number(process.argv[process.argv.indexOf('--both-hands') + 1]) || 0, deep = floor + grab - 4;
+      report.together = {sweeps: [], corrections: [], holds: []};
+      const beside = async (name, tries = [[4.2, -.5], [5, -2], [5, 1.5]]) => {
+        // The right tool comes to an uncovered place beside the held tissue; a place that its card refuses is changed for the next.
+        for (const [a, b] of tries) {
+          const seen = await visiblePixel(pixelOf(cam, sideways(a, b)), name, true, 14);
+          await waitClear();
+          const came = await bringAt('right', seen);
+          working = 'right'; await mark(name);
+          if (came.ok && !await refused()) return;
+          report.together.corrections.push({at: await now(), what: name, words: came.stopped ?? await words()});
+          await waitClear(); await clearHand('right');
+        }
+        throw Error('The right tool found no way beside the held tissue');
+      };
+      const takeHold = async (name, pull) => {
+        await takeHand('left'); working = 'left';
+        for (let attempt = 0; attempt < 2; attempt++) {
+          await ctx.number('Jaw opening · mm', open - .5); await press(SESSION_TOOLS.tumor_forceps); await sleep(250);
+          if (pull < 2) await aim(leftAt, 0, Math.max(-1, deep - 6));
+          await aim(leftAt, 0, deep - .3); await sleep(950);
+          await ctx.number('Jaw opening · mm', open); await press(SESSION_TOOLS.tumor_forceps); await sleep(250);
+          await move('KeyW', .3); await sleep(2200);
+          // For the record only, no decision reads it: the tip position that the panel, and so G, works from.
+          const panel = await js(`JSON.parse(document.querySelector('[data-accepted-tools]')?.dataset.acceptedTools??'null')?.left?.position??null`), drawn = (await tip()).position;
+          await waitClear(); await holdKey('KeyG', 100); await sleep(2900);
+          const {held, jaw} = await tip(); report.together.holds.push({name, attempt, at: await now(), held, drawnJawMm: jaw, panel, drawn, words: await words()});
+          await mark(name + (attempt ? '-second' : ''));
+          if (held) { await move('KeyS', pull); return jaw === null || jaw >= 1.5; }   // jaws drawn nearly shut have next to nothing between them
+        }
+        return false;
+      };
+      // 1. The left hand takes attached tumour and pulls; the right hand is out of its way.
+      await waitClear(); await clearHand('right');
+      await waitClear(); await trayExchange('left', 'tumor_forceps'); working = 'left';
+      await waitClear();
+      const first = await bringAt('left', await visiblePixel(pixelOf(cam, sideways(leftAt, 0)), 'left-bring', true, 10));
+      working = 'left'; await mark('left-bring');
+      if (!first.ok) throw Error(first.stopped ?? 'The left forceps did not arrive');
+      await move('KeyS', 3);
+      if (!await takeHold('left-hold', 1)) throw Error('The left hand has no hold');
+      // 2. The right hand cuts at the base. During each of its powered strokes the left hand pulls more, then less: the keys of both hands are down at once.
+      await beside('right-bring');
+      await ctx.number('CUSA amplitude fraction', .5); await ctx.number('CUSA vacuum fraction', .5); await press('right hand');
+      const cutAt = 2.8, together = async (code, leftKeys) => {
+        const from = await tip(), began = await now(), row = {code, leftKeys, at: began, right: [from.position], left: []};
+        await key(code, true);
+        const lifted = sleep(800).then(() => key(code, false));   // the stroke of 4 mm ends by the clock, whichever hand is chosen then
+        try {
+          await switchTo('left'); row.left.push((await tip()).position);
+          for (const leftKey of leftKeys) {
+            if (await behindNow()) { row.behind = await now(); break; }   // nothing more is sent; the next step waits for the card
+            await holdKey(leftKey, 340); row.left.push((await tip()).position);
+          }
+        } finally { await lifted; }
+        row.leftWords = await words(); await switchTo('right');
+        await sleep(150); row.right.push((await tip()).position); row.words = await words(); row.ms = (await now()) - began; report.together.sweeps.push(row);
+      };
+      const correct = async error => {
+        // Stopped by the left tool, the held tissue or anything else: power off, back off, a little aside.
+        const said = await words(); await power(false); working = 'right';
+        report.together.corrections.push({at: await now(), what: String(error?.message ?? 'stopped').split('\n')[0], words: said});
+        await mark('right-stopped'); await move('KeyS', 2.5); await move('ArrowRight', .8);
+        await wait(async () => !await refused(), 'the card no longer names a stop', 8000);
+      };
+      await aim(cutAt + .4, -2, floor - .5);
+      for (let k = 0; k < 3; k++) {
+        if (k === 2 && Date.now() - start.wall > (durationS - 85) * 1000) { report.together.lateBy = 'the third pass was left out: 85 s are needed for the rest'; break; }
+        for (let attempt = 0; attempt < 3; attempt++) try {
+          await waitClear();
+          if (!powered) await power(true);
+          for (const [b, code] of [[-2, 'ArrowUp'], [2, 'ArrowDown']]) {
+            await aim(cutAt + .8 * attempt, b, floor + 2 + k); await waitClear();
+            await together(code, ['KeyS', 'KeyW']);
+            if (await refused()) throw Error('Card names a stop');
+          }
+          break;
+        } catch (error) {
+          if (!/^(Card|Drawn tip)/.test(error.message)) throw error;
+          await correct(error);
+          if (attempt === 2) report.together.corrections.push({at: await now(), what: 'pass ' + (k + 1) + ' given up'});
+        }
+        await mark('base-' + (k + 1));
+      }
+      await power(false);
+      await waitClear();
+      const out_ = await clearHand('right');
+      if (!out_.ok) throw Error('The aspirator was not withdrawn: ' + (out_.reason ?? 'it holds something'));
+      await takeHand('left'); working = 'left';
+      if (!(await tip()).held) throw Error('The left hand lost its hold while the right hand cut');
+      // 3. The left hand lets go on purpose; the jaw opening is set on its card and no key moves it for more than a second; then the tissue is seen free for two.
+      await waitClear(); await holdKey('KeyG', 100);
+      await wait(async () => !(await tip()).held, 'the left card no longer says that it holds', 4000);
+      await sleep(1200); await mark('left-lets-go');
+      await ctx.number('Jaw opening · mm', open - .5); await press(SESSION_TOOLS.tumor_forceps); await sleep(300);
+      await move('KeyS', 3); await sleep(2000); await mark('released-seen');
+      if (!await takeHold('left-again', 2)) throw Error('The left hand did not take the tissue again');
+      // 4. Aspirator out, suction in, through the tray, while the left hand holds.
+      await waitClear(); await trayExchange('right', 'frazier_suction'); working = 'right'; await mark('right-suction');
+      await beside('suction-bring');
+      await aim(cutAt + .4, -2, floor + 1.5);
+      await power(true);
+      try { await aim(cutAt + .4, 2, floor + 1.5); }
+      catch (error) { if (!/^(Card|Drawn tip)/.test(error.message)) throw error; report.together.corrections.push({at: await now(), what: error.message, words: await words()}); }
+      finally { await power(false); }
+      await mark('suctioned');
+      await waitClear(); await clearHand('right');
+      // 5. The left hand parts it by pulling; the carry follows.
+      await takeHand('left'); working = 'left';
+      if (!(await tip()).held) throw Error('The left hand lost its hold during the exchange');
+      depthBelow = floor;
+    };
+    /** Cut a lump round, then take it. Every step is decided from the drawn tip, the pointed surface and the card's words. */
+    const cutFirst = async ([hx, hy, laps, dz, open, grab, ox = 0, oy = 0]) => {
+      if (twoHands) { await trayExchange('left', 'tumor_forceps'); await takeHand('right'); await mark('two-hands'); }
+      await ctx.number('CUSA amplitude fraction', .5); await ctx.number('CUSA vacuum fraction', .5);
+      await press('right hand');
+      const ring = [[-hx, hy], [hx, hy], [hx, -hy], [-hx, -hy], [-hx, hy]];
+      report.laps = [];
+      // One powered pass along `path` at one depth. Power goes off at its end or as soon as the card names a stop, and stays off until it no longer does.
+      const pass = async (name, path, depth) => {
+        const row = {name, depth, points: 0, stopped: null};
+        let came = path[0];
+        await power(true);
+        try {
+          await sleep(400);
+          for (const [a, b] of path) {
+            await aim(a, b, depth);
+            if (await refused()) { row.stopped = await words(); break; }
+            row.points++; came = [a, b];
+          }
+        } catch (error) {
+          if (!/^Card refused/.test(error.message)) throw error;
+          row.stopped = await words();
+        } finally { await power(false); }
+        report.laps.push(row);
+        await mark(name);
+        if (row.stopped) {
+          await aim(...came, depth);   // power off, back along the cut it came through, then out
+          await move('KeyS', 2);
+          if (await refused()) throw Error('The card still names the stop after backing off');
+        }
+      };
+      let [layers, cx, cy] = cap_ ?? [0, hx, hy], floor = layers * dz;
+      const rows = Array.from({length: Math.floor(2 * cy / 1.6 + 1.001)}, (_, i) => cy - 1.6 * i)
+        .flatMap((b, i) => i % 2 ? [[cx, b], [-cx, b]] : [[-cx, b], [cx, b]]);
+      if (process.argv.includes('--feel')) {
+        // Touch the place with the cutter switched off and keep what the card says of it.
+        await aim(0, 0, -1.5);
+        for (let i = 0; i < 9 && !/tissue [\d.]+ N/.test(await words()); i++) await move('KeyW', .5);
+        await mark('touch'); await move('KeyS', 2.5);
+      }
+      await aim(...(layers ? rows : ring)[0], -1);
+      await mark('approach');
+      for (let k = 1; k <= layers; k++) await pass('debulk-' + k, k % 2 ? rows : rows.slice().reverse(), k * dz);
+      // --to-tumour: look at the floor with the cutter aside. Another layer is taken, two at most, until the picture shows the olive tumour face
+      // over the middle half of the lump's place. The near lip of the hole hides the rest of the floor in this view.
+      if (process.argv.includes('--to-tumour')) for (let more = 0; ; more++) {
+        const cardSaid = await words();
+        await move('KeyS', floor + 4); await move('ArrowRight', 6);
+        if (layers % 2) await move('ArrowUp', 2 * cy);   // an odd layer ends at the near side, where the shaft would hide the floor
+        const axis = shaft((await tip()).quaternion), still = await shot('ex-floor-' + layers);
+        const image = require('electron').nativeImage.createFromPath(require('node:path').join(ctx.traceDirectory, still.app)), {width} = image.getSize(), bits = image.toBitmap(), k = width / size[0];
+        const seen = [];
+        for (let i = -4; i <= 4; i++) for (let j = -4; j <= 4; j++) {
+          const at = pixelOf(cam, centre.map((v, n) => v + i / 8 * (hx - 1.2) * cam.right[n] + j / 8 * (hy - 1.2) * cam.up[n] + floor * axis[n]));
+          const o = 4 * (Math.round(at.y * k) * width + Math.round(at.x * k)), [b, g, r] = [bits[o], bits[o + 1], bits[o + 2]];
+          seen.push(g > 25 && g > .88 * r && g < 1.35 * r && b < .75 * g);
+        }
+        const olive = seen.filter(Boolean).length / seen.length;
+        (report.floors ??= []).push({layers, olive, card: cardSaid, image: still.app});
+        await mark('floor-' + layers);
+        if (olive >= .7) break;
+        if (more === 2) throw Error('No tumour face in the picture under the covering layers');
+        await aim(...(layers % 2 ? rows.at(-1) : rows[0]), floor - .5);
+        layers++; floor = layers * dz;
+        await pass('debulk-' + layers, layers % 2 ? rows : rows.slice().reverse(), floor);
+      }
+      // --debulk N: that many further layers over the same field, now in the tumour face itself.
+      for (let more = process.argv.includes('--debulk') ? Number(process.argv[process.argv.indexOf('--debulk') + 1]) : 0; more > 0; more--) {
+        await aim(...(layers % 2 ? rows.at(-1) : rows[0]), floor - .5);
+        layers++; floor = layers * dz;
+        await pass('tumour-' + layers, layers % 2 ? rows : rows.slice().reverse(), floor);
+      }
+      depthBelow = floor;
+      for (let lap = 1; lap <= laps; lap++) await pass('trench-' + lap, ring, floor + lap * dz);
+      await move('KeyS', floor + laps * dz + 6);
+      await mark(laps ? 'trenched' : 'uncovered');
+      if (bothHands) { await workTogether(floor, open, grab); return; }
+      if (twoHands) { await clearHand('right'); working = 'left'; await takeHand('left'); }
+      else await trayExchange('right', 'tumor_forceps');
+      point = await visiblePixel(pixelOf(cam, centre), 'bring', true);
+      const brought = await bringAt(working, point);
+      await mark('bring');
+      if (!brought.ok) throw Error(brought.stopped ?? 'Bring failed');
+      await move('KeyS', 3);
+      const deep = floor + grab - 4;
+      await ctx.number('Jaw opening · mm', deep > -1 ? open - .5 : open);
+      await press(SESSION_TOOLS.tumor_forceps); await sleep(250);
+      await aim(ox, oy, Math.min(-1, deep));
+      await mark('open-jaws');
+      if (await refused()) throw Error('The card names a stop before the grasp');
+      if (deep > -1) {
+        // G reaches 4 mm on from the tip of the panel's last update, and a move alone does not update the panel (LiveManipulation.tsx, takeGoal; surgical-display-admission.ts).
+        // So the last bit of the way is made with a new jaw opening: set it on the card at depth, one short W, a wait, then G.
+        await aim(ox, oy, deep - .3); await mark('jaws');
+        await ctx.number('Jaw opening · mm', open); await press(SESSION_TOOLS.tumor_forceps); await sleep(250);
+        await move('KeyW', .3); await sleep(1200); await mark('jaws-set');
+      }
+      await holdKey('KeyG', 100); await sleep(2900);
+      await mark('grasp');
+      if (!(await tip())?.held) throw Error('Card shows no grip');
+      await move('KeyS', 2); await mark('loaded');
+    };
+    try {
+      if (lump) await cutFirst(lump);
+      else {
+      if (!process.argv.includes('--grip-only')) {
+        await ctx.number("CUSA amplitude fraction", .5); await ctx.number("CUSA vacuum fraction", .5);
+        await press("right hand");
+        await aim(-h, h, -1);
+        await mark('approach');
+        const laps = Math.ceil(depth / .6);
+        for (let lap = 1; lap <= laps; lap++) {
+          await power(true);
+          try {
+            await sleep(550);
+            for (const [a, b] of h ? [[-h, h], [h, h], [h, -h], [-h, -h], [-h, h]] : [[0, 0], [0, 0]]) {
+              await aim(a, b, lap * depth / laps);
+              if (stopsAt(await card('Right', 'depth'), .1)) break;
+            }
+          } finally { await power(false); }
+          await mark('cut-' + lap);
+          if (!/tumou?r/i.test(await effectText("right") ?? "")) break;
+        }
+        await move('KeyS', depth + 5);
+        await mark('debulk');
+        if (process.argv.includes('--cut-only')) return;
+        // Look for the displayed moss-green cut face within 1.5 mm of the pointer.
+        const frame = async name => require('electron').nativeImage.createFromPath(require('node:path').join(ctx.traceDirectory, (await shot(name)).app));
+        let image = await frame('ex-target');
+        const {width, height} = image.getSize(), k = width / size[0];
+        if (process.argv.includes('--debulk-minute')) {
+          // Read only the exposed green strip. Use straight rows where two ends are visible.
+          const bits = image.toBitmap(), unit = k * scale;
+          const rows = [];
+          for (const v of [0, -.75, .75]) {
+            const row = [0, 1.5].map(u => scenarioLib.nearestGreen(bits, width, height,
+              [Math.round(x * k + u * unit), Math.round(y * k - v * unit)], Math.round(2.4 * unit)).best);
+            if (row.every(Boolean) && row[1][0] - row[0][0] > .65 * unit) {
+              rows.push(row.map(([i, j]) => [(i - x * k) / unit, (y * k - j) / unit]));
+              if (rows.length === 2) break;
+            }
+          }
+          if (!rows.length) throw Error('No visible green row for further debulking');
+          report.sweepRows = rows;
+          await aim(...rows[0][0], depth - .6);
+          const began = await now();
+          for (let layer = 1; layer <= 22 && await now() - began < 60000; layer++) {
+            const path = rows.flatMap((row, i) => i % 2 ? row.slice().reverse() : row);
+            if (layer % 2 === 0) path.reverse();
+            await power(true);
+            try {
+              await sleep(350);
+              for (const [u, v] of path) {
+                await aim(u, v, depth + .6 * layer);
+                if (stopsAt(await card('Right', 'depth'), .1)) break;
+              }
+            } finally { await power(false); }
+            await mark('sweep-' + layer);
+            const cue = await effectText('right') ?? '';
+            if (!/tumou?r/i.test(cue) || /cortex|white matter|vein|dura/i.test(cue)) break;
+          }
+          report.sweepElapsedMs = await now() - began;
+          for (let i = 0; i < 2; i++) {
+            const pose = await tip(), remaining = dot3(sub3(pose.position, lip), shaft(pose.quaternion)) + 5;
+            if (remaining <= .3) break;
+            await move('KeyS', remaining);
+          }
+          await mark('swept'); image = await frame('ex-after-sweep');
+        }
+        const {best} = scenarioLib.nearestGreen(image.toBitmap(), width, height, [Math.round(x * k), Math.round(y * k)], Math.round(6 * scale * k));
+        if (!best) throw Error('No olive rim visible near the probe');
+        point = {x: Math.round(best[0] / k), y: Math.round(best[1] / k)};
+        report.visibleEdge = point;
+        if ((continuous && !supportCut) || basal) {
+          // Bound the trench by the two ends of the strip seen in the withdrawal still.
+          const edge = scenarioLib.nearestGreen(image.toBitmap(), width, height,
+            [Math.round((x + 2.5 * scale) * k), Math.round(y * k)], Math.round(6 * scale * k)).best;
+          if (!edge) throw Error('No second visible edge for a pre-cut');
+          const span = Math.min(2.5, (edge[0] / k - x) / scale);
+          if (span < 1) throw Error('Visible strip too short for the pre-cut');
+          report.spanMm = span;
+          const bits = image.toBitmap();
+          const rim = [[0, 0], [0, .8], [span, .8], [span, -.8], [0, -.8], [0, 0], [span, 0]].map(([u, v]) => {
+            const seen = scenarioLib.nearestGreen(bits, width, height,
+              [Math.round((x + u * scale) * k), Math.round((y - v * scale) * k)], Math.round(6 * scale * k)).best;
+            if (!seen) throw Error('No green margin for the next trench corner');
+            return [(seen[0] / k - x) / scale, (y - seen[1] / k) / scale];
+          });
+          report.rim = rim;
+          await aim(0, 0, -1);
+          const last = basal ? (recover ? 6 : 4) : 3;
+          for (let lap = 1; lap <= last; lap++) {
+            await power(true);
+            try {
+              await sleep(520);
+              // Round a ridge, then try to cross beneath it on the last pass.
+              for (const [u, v] of rim.slice(0, basal && lap === last ? 7 : 6)) {
+                await aim(u, v, lap * .6);
+                if (stopsAt(await card('Right', 'depth'), .1)) break;
+              }
+              // From the far end of the green edge, sweep back under the ridge at an angle.
+              if (basal && recover && lap === last && !await refused() && !stopsAt(await card('Right', 'depth'), .1)) {
+                await key('ShiftLeft', true);
+                try { await holdKey('ArrowRight', 475); } finally { await key('ShiftLeft', false); }
+                await sleep(220); await move('ArrowLeft', span);
+              }
+            } finally { await power(false); }
+            await mark('trench-' + lap);
+            const cardWords = await effectText('right') ?? '';
+            if (!/tumou?r/i.test(cardWords) || (!basal && /cortex|white matter|vein|dura/i.test(cardWords))) break;
+          }
+          await move('KeyS', 8); await mark('precut');
+          const after = await shot('ex-ridge'), field = require('electron').nativeImage.createFromPath(require('node:path').join(ctx.traceDirectory, after.app));
+          const ridge = scenarioLib.nearestGreen(field.toBitmap(), width, height,
+            [Math.round((x + span * scale / 2) * k), Math.round(y * k)], Math.round(6 * scale * k)).best;
+          if (!ridge) throw Error('No visible green face after attempted undercut');
+          point = {x: Math.round(ridge[0] / k), y: Math.round(ridge[1] / k)};
+          report.ridge = point;
+        }
+        point = await visiblePixel(point, 'ridge');
+        centre = await surfaceAt(point.x, point.y);
+        if (!centre) throw Error('No visible surface at the cut edge');
+      }
+      await trayExchange('right', 'tumor_forceps');
+      point = await visiblePixel(point, 'bring', process.argv.includes('--grip-only'));
+      const brought = await bringAt('right', point);
+      await mark('bring');
+      if (!brought.ok) throw Error(brought.stopped ?? 'Bring failed');
+      await move('KeyS', 4);
+      // Clicking the hand reselects it and restores its last parameters. The current tray tool just focuses the pad.
+      await ctx.number('Jaw opening · mm', jaws);
+      await press(SESSION_TOOLS.tumor_forceps); await sleep(250);
+      // Approach the height of the original lip, not a new pit floor visible through the jaws.
+      const inward = shaft((await tip()).quaternion);
+      const drop = dot3(sub3(centre, lip), inward);
+      centre = centre.map((v, i) => v - drop * inward[i]);
+      await aim(0, 0, -1);
+      await mark('spread');
+      await aim(0, 0, 1.8);
+      const saidDepth = /([\d.]+) mm past the drawn surface/.exec(await words());
+      if (saidDepth && Number(saidDepth[1]) > 2.2) await move('KeyS', Number(saidDepth[1]) - 1.8);
+      await mark('jaws');
+      if (/surface .*ahead/i.test((await card('Right', 'depth')) ?? '')) throw Error('Card still shows a gap ahead of open jaws');
+      // G may advance 4 mm at 2 mm/s with the jaws still open. Read the card after the stroke.
+      await holdKey('KeyG', 100); await sleep(2700);
+      await mark('grasp');
+      if (recover && !(await tip())?.held) await regrasp();
+      if (!(await tip())?.held) throw Error('Card shows no grip');
+      await move('KeyS', 2); await mark('loaded');
+      if (supportCut && (await tip())?.held) {
+        // Keep the right grip. Bring the second instrument to the lip seen before the jaws covered it.
+        working = 'left';
+        try {
+          await trayExchange('left', 'cusa', ms => Math.min(ms, 30000));
+          await ctx.number('CUSA amplitude fraction', .5); await ctx.number('CUSA vacuum fraction', .5);
+          await press(recover ? SESSION_TOOLS.cusa : 'left hand');
+          if (recover) {
+            // Pick the exposed base beside the lifted tissue, clear of the right jaw shafts.
+            centre = await visiblePiece((await pose('right')).position, 'support-side');
+            point = await visiblePixel(pixelOf(cam, centre), 'left-bring');
+          }
+          const reach = await bringAt('left', point, 30000);
+          await mark('support-approach');
+          if (!reach.ok) throw Error(reach.stopped ?? 'Left CUSA did not reach the edge');
+          await move('KeyS', 2);
+          await aim(0, 0, -1);
+          for (let i = 1; i <= 6 && (await pose('right'))?.held; i++) {
+            await power(true);
+            try {
+              await sleep(520); await aim(0, 0, .6 * i);
+              if (recover && (await pose('right'))?.held) await aim(i % 2 ? .9 : -.9, 0, .6 * i);
+            }
+            finally { await power(false); }
+            await mark('support-' + i);
+            if (!/tumou?r/i.test(await effectText('left') ?? '')) break;
+          }
+        } catch (error) {
+          report.supportStopped = String(error.message ?? error).split('\n')[0];
+          await mark('support-blocked');
+        } finally {
+          await releaseAll(); await clearHand('left'); await takeHand('right'); working = 'right';
+        }
+      }
+      }
+      if ((await tip())?.held) { await move('KeyS', 4); await mark('pull'); }
+      if (recover && !lump && !(await tip())?.held) await regrasp();
+      if (!(await tip())?.held) throw Error('Grip lost under load');
+      if (process.argv.includes('--grip-only') || (process.argv.includes('--test-pull') && !process.argv.includes('--under-load'))) {
+        await holdKey('KeyG', 100); await mark('release-test'); return;
+      }
+      if (recover) {
+        // Keep the microscope close until the tip has risen towards the rim. Measure each lift
+        // in the view. A failed lift never counts as progress on the next purchase.
+        for (;;) {
+          const initial = await tip(), up = shaft(initial.quaternion).map(v => -v);
+          const rise = s => dot3(sub3(s.position, initial.position), up);
+          for (const mm of [4, 4, 5, 6, 7, 7, 6]) {
+            if (!(await tip())?.held) break;
+            await move('KeyS', mm);
+            const current = await tip();
+            if (!current?.held) break;
+            if (!framing && rise(current) >= 7 + (letGo ? depthBelow : 0)) {
+              await mark('near-rim-' + retries);
+              if (letGo) { await pan(letGo[2]); await mark('framed'); break; }
+              await zoom(7); await press(SESSION_TOOLS.tumor_forceps);
+            }
+            if (rise(current) > 29) break;
+          }
+          if ((await tip())?.held) {
+            if (rise(await tip()) < (letGo ? 7 : 22)) throw Error('Gripping but unable to raise the tip clear');
+            break;
+          }
+          if (lump) throw Error('Grip lost in withdrawal');
+          await regrasp();
+        }
+      } else {
+        await zoom(12); await press(SESSION_TOOLS.tumor_forceps);
+        for (const mm of [9, 10, 10, 10]) {
+          await move('KeyS', mm);
+          if (!(await tip())?.held) throw Error('Grip lost in withdrawal');
+        }
+      }
+      await mark('lift');
+      const holds = async () => { if (!(await tip())?.held) throw Error('Grip lost on the way to the release place'); };
+      if (letGo) {
+        cam = await camera();
+        const seen = await visiblePixel(pixelOf(cam, centre.map((v, i) => v + letGo[0] * cam.right[i] + letGo[1] * cam.up[i])), 'let-go', 'bone');
+        const place = await surfaceAt(seen.x, seen.y);
+        if (!place) throw Error('No drawn surface at the release place');
+        // What is left to a point HEIGHT mm above the place, along the picture's right and up and the shaft.
+        const left = async height => {
+          const now_ = await tip(), axis = shaft(now_.quaternion);
+          return solve3([cam.right, cam.up, axis], place.map((v, i) => v - height * axis[i] - now_.position[i]));
+        };
+        const way = await left(9), steps = Math.ceil(Math.hypot(way[0], way[1]) / 8.25);
+        for (let k = 0; k < steps; k++) {
+          const d = await left(9), f = 1 / (steps - k);
+          for (const [mm, plus, minus] of [[f * d[0], 'ArrowRight', 'ArrowLeft'], [f * d[1], 'ArrowUp', 'ArrowDown']]) { await move(mm > 0 ? plus : minus, Math.abs(mm)); await holds(); }
+          const axis = shaft((await tip()).quaternion), height = -dot3(sub3((await tip()).position, place), axis);
+          await move(height > 9 ? 'KeyW' : 'KeyS', Math.abs(height - 9)); await holds();
+        }
+        await mark('across');
+        for (const height of [3, 3]) {
+          const d = await left(height);
+          for (const [mm, plus, minus] of [[d[0], 'ArrowRight', 'ArrowLeft'], [d[1], 'ArrowUp', 'ArrowDown'], [d[2], 'KeyW', 'KeyS']]) { await move(mm > 0 ? plus : minus, Math.abs(mm)); await holds(); }
+        }
+        await mark('lowered');
+        await waitClear(); await holdKey('KeyG', 100); await mark('release');
+        if (bothHands) {
+          // As after the first release: the card no longer says that it holds, a pause, the opening set on the card, and only then a key.
+          await wait(async () => !(await tip()).held, 'the left card no longer says that it holds', 4000);
+          await sleep(1200); await ctx.number('Jaw opening · mm', lump[4] - .5); await press(SESSION_TOOLS.tumor_forceps); await sleep(300);
+          await move('KeyS', 8); await mark('lifted-clear'); await sleep(2000);
+        } else await move('KeyS', 6);
+      } else {
+        for (let i = 0; i < 4; i++) { await move('ArrowRight', recover ? 8.25 : 10); await holds(); }
+        await mark('across');
+        await holdKey('KeyG', 100); await mark('release');
+      }
+      await sleep(process.argv.includes('--revisit') ? 5500 : 3500); await mark('rest');
+      if (bothHands) {
+        // Back to the cavity: the suction, already in the right hand, once across it at a place pointed at in the drawn view.
+        await waitClear(); await clearHand('left'); await pan(-panned); await mark('return');
+        cam = await camera(); await takeHand('right'); working = 'right';
+        point = await visiblePixel(pixelOf(cam, centre), 'revisit', true, 16);
+        centre = await surfaceAt(point.x, point.y);   // before any tool comes back
+        if (!centre) throw Error('No visible surface in the cavity');
+        await waitClear();
+        const back = await bringAt('right', point, 30000);
+        await mark('revisit-bring');
+        report.revisit = {brought: back.ok, stopped: back.stopped ?? null};
+        if (back.ok) try { await aim(-1.5, 0, -1); await power(true); await aim(1.5, 0, -1); }
+        catch (error) { if (!/^(Card|Drawn tip)/.test(error.message)) throw error; report.revisit.stopped = error.message + ' | ' + await words(); }
+        finally { await power(false); }
+        await mark('revisit-suction');
+        await waitClear(); await clearHand('right'); await sleep(3000); await mark('revisit-end');
+        record('x', false, 'Development attempt only. Check separation, transport and rest by replay and film.');
+        return;
+      }
+      await clearHand(working);
+      if (panned) { await sleep(1000); await pan(-panned); } else await zoom(recover ? -framing : -12);
+      await mark('return');
+      if (process.argv.includes('--revisit')) {
+        // The other hand's suction in the cavity that the piece left: pointed at in the drawn view, held a few seconds, withdrawn.
+        cam = await camera(); working = twoHands ? 'right' : 'left';
+        await takeHand(working);
+        point = await visiblePixel(pixelOf(cam, centre), 'revisit', true, 16);
+        centre = await surfaceAt(point.x, point.y);   // before any tool comes back
+        if (!centre) throw Error('No visible surface in the cavity');
+        const back = await bringAt(working, point, 30000);
+        await mark('revisit-bring');
+        report.revisit = {brought: back.ok, stopped: back.stopped ?? null};
+        if (back.ok) try {
+          // About ten seconds of suction round the cavity, a little off its floor. A stop on the card ends it with the power off.
+          await aim(0, 0, -1);
+          const round = [[1.2, 0], [1.2, 1], [-1.2, 1], [-1.2, -1], [1.2, -1], [0, 0]], begun = await now();
+          await power(true);
+          for (let k = 0; (await now()) - begun < 10000; k++) await aim(...round[k % round.length], -1);
+        } catch (error) {
+          if (!/^(Card refused|Drawn tip)/.test(error.message)) throw error;
+          report.revisit.stopped = error.message + ' | ' + await words();
+        } finally { await power(false); }
+        await mark('revisit-suction');
+        await clearHand(working); await sleep(3000); await mark('revisit-end');
+      }
+      record('x', false, 'Development attempt only. Check separation, transport and rest by replay and film.');
+    } catch (error) {
+      await releaseAll();
+      await mark('blocked');
+      if (!(await tip())?.held && (await tip())?.inserted) {
+        await move('KeyS', 9);
+        if (framing) await zoom(-framing);
+        if (panned) await pan(-panned);
+        await mark('revisit');
+      }
+      throw error;
+    } finally {
+      await releaseAll();
+      // The harness needs a footprint sample after the first 30 s even for a blocked pilot.
+      await sleep(Math.max(0, 37000 - (Date.now() - start.wall)));
+      report.bodyFrames = await js('(()=>{const log=window.__e1Bodies;cancelAnimationFrame(log.id);delete window.__e1Bodies;return log})()');
+    }
+  };
+
   // Grasp and extract (first cycle): the left hand releases its hold, takes the tumor forceps through the tray (the app brings them to the working
   // point), advances to touching, takes a grasp with G and, when it holds something, extracts with X. Nothing is faked: with nothing held X is not sent.
   const stepX = async () => {
@@ -2166,15 +2922,16 @@ async function sandboxSession(ctx) {
       note('bone exercise', attempt.error ?? 'unpowered contact and powered feed sent');
     }
   };
-  const stepI = async (spec, cycleIndex = 1) => {
+  const stepI = async spec => {
     const result = {};
     await phase('pause', 'i', async () => {
       await releaseAll();
       const t0 = await now();
       // Every cycle pauses with the K key (trusted) and resumes with it too, except after the visit to Anatomy (the one-time leave), which resumes by its button.
-      const viaKey = true;
       out.pauseKeys = (out.pauseKeys ?? 0) + 1;
-      if (viaKey) { await mouse('mouseMoved', 5, size[1] - 5); await holdKey('KeyK', 60); out.pauseKey = true; } else await press('Pause');
+      await mouse('mouseMoved', 5, size[1] - 5);
+      await holdKey('KeyK', 60);
+      out.pauseKey = true;
       await wait(async () => (await ui())?.run === 'paused' && (await episode())?.paused === true, 'engine paused event', 20000);
       result.pausedMs = (await now()) - t0;
       const p0 = await episode();
@@ -2188,11 +2945,11 @@ async function sandboxSession(ctx) {
         await wait(async () => (await ui())?.run === 'paused', 'back in the Sandbox, paused', 30000);
         result.returnedText = (await ui())?.text;
         result.leftAndReturned = result.leftTab;
-      } else await sleep_(spec.pauseS * 1000);
+      } else await delay_(spec.pauseS * 1000);
       const p1 = await episode();
       result.frozen = !!p0?.newest && !!p1?.newest && p0.newest.simulatedS === p1.newest.simulatedS;
       const t1 = await now();
-      if (viaKey && !result.leftAndReturned) await holdKey('KeyK', 60); else await press('Resume');
+      if (!result.leftAndReturned) await holdKey('KeyK', 60); else await press('Resume');
       await wait(async () => (await ui())?.run === 'running' && (await episode())?.paused === false, 'engine resumed', 30000);
       result.resumedMs = (await now()) - t1;
     }, {excluded: true});
@@ -2201,7 +2958,6 @@ async function sandboxSession(ctx) {
     out.pause = result;
     return result;
   };
-  const sleep_ = async ms => { await delay_(ms); };
   const stepJ = async name => {
     const result = {name};
     await phase('reset', 'j', async () => {
@@ -2236,16 +2992,11 @@ async function sandboxSession(ctx) {
     return result;
   };
 
-  // ---- warmed resets (--reset-cycles N, 20 for the memory gate): the same short scripted cut (step b) before each Reset, every process measured after each one ----
-  // Warm: the footprint has stopped rising, the median of the last five Resets no higher than that of the five before. 17 at most fit in a
-  // session with the twenty; a run still rising then says so. Fewer than ten Resets are a diagnostic and take one to warm up.
-  const MOST_WARM_UPS = 17;
+  // ---- warmed resets (--reset-cycles N, 10 for the memory gate): the same short scripted cut (step b) before each Reset, every process measured after each one ----
+  // The warm-up is a number of cycles declared before the run (--reset-warm-ups, one if not said). One that lasted until the footprint stopped rising would hide the
+  // growth the gate asks about. The gate reads the last resting total less the one of the last warm-up (live-render-metrics.cjs, `resetGrowth`).
   const median = v => { v.sort((a, b) => a - b); return (v[(v.length - 1) >> 1] + v[v.length >> 1]) / 2; };
-  const warmedUp = (rows, count) => {
-    const all = rows.slice(-10).map(r => r.lowest.all);
-    return count < 10 || (all.length === 10 && median(all.slice(5)) <= median(all.slice(0, 5)));
-  };
-  // Growth over ten Resets, from all the counted ones: least squares through each one's lowest at rest, and its standard error. Beside it the
+  // Beside the gate, as a diagnostic: growth over ten Resets, from all the counted ones: least squares through each one's lowest at rest, and its standard error. Beside it the
   // largest rise over ten consecutive ones, the last less the last warm-up, and the median of the second half less that of the first. On a level
   // footprint a line through only ten Resets reads -55 to +134.
   const growthOf = (warm, rows) => Object.fromEntries(Object.keys(warm).map(key => {
@@ -2256,47 +3007,22 @@ async function sandboxSession(ctx) {
       worstTen: n > 10 ? Math.max(...v.slice(10).map((y, i) => y - v[i])) : NaN, endLessStart: v.at(-1) - warm[key],
       halves: median(v.slice(n >> 1)) - median(v.slice(0, n >> 1))}).map(([name, value]) => [name, Math.round(value * 10) / 10]))];
   }));
-  // The gate: at most 100 MiB over ten warmed Resets. The counted ones show whether the footprint still rises; the warm-up's flag is printed beside it.
-  const resetVerdict = ({perTen, error, worstTen}) => perTen + 2 * error <= 100 && worstTen <= 100 ? 'PASS' : perTen - 2 * error > 100 ? 'FAIL' : 'NOT DECIDED';
-  // Sampling every process synchronously stopped the Electron relay
-  // (including install credits) for the full duration of each sample.
-  const footprint = require('node:util').promisify(require('node:child_process').execFile);
-  const footprintMiB = async pid => {
-    try {
-      const {stdout: text} = await footprint('/usr/bin/footprint', ['-p', String(pid)], {encoding: 'utf8', timeout: 30000});
-      const m = /Footprint:\s*([\d.]+)\s*(KB|MB|GB)/.exec(text);
-      return m ? Number(m[1]) * ({KB: 1 / 1024, MB: 1, GB: 1024}[m[2]]) : null;
-    } catch { return null; }
-  };
-  const processFootprints = async () => {
-    const p = ctx.processes?.() ?? {app: [], sidecar: []}, byType = {};
-    const add = async (type, pid) => { const v = await footprintMiB(pid); if (v !== null) byType[type] = (byType[type] ?? 0) + v; };
-    for (const proc of p.app) await add(proc.type === 'Tab' ? 'renderer' : proc.type === 'GPU' ? 'gpu' : proc.type === 'Browser' ? 'main' : proc.type.toLowerCase(), proc.pid);
-    for (const pid of p.sidecar) await add('sidecar', pid);
-    const rounded = Object.fromEntries(Object.entries(byType).map(([k, v]) => [k, Math.round(v * 10) / 10]));
-    return {...rounded, sumMiB: Math.round(Object.values(byType).reduce((a, v) => a + v, 0) * 10) / 10};
-  };
-  // Physical footprint (macOS `footprint`, the owner's gate: app plus engine) of every process, at the start, every 10 s and at the end.
-  out.footprints = [];
-  let sampling = Promise.resolve();
-  const sampleFootprint = () => {
-    const at = Date.now();
-    sampling = sampling.then(async () => {
-      try { out.footprints.push({at, ...await processFootprints()}); } catch { /* the measure is optional */ }
-    });
-    return sampling;
-  };
+  // Every process at the start, every 10 s and at the end, beside this process: a synchronous sample stopped the Electron relay (including install credits).
+  const ledger = processLedger(), processFootprints = async (at = Date.now()) => ledger.note(at, await footprintRow(ctx.processes?.() ?? {}));
+  Object.assign(out, {processesSeen: ledger.seen, warmUpMs: 1000 * (ctx.memoryWarmUpS ?? 60)});
+  const footprints = footprintRounds(processFootprints), sampleFootprint = footprints.sample;
+  out.footprints = footprints.rows;
   const resetCycles = async count => {
     const spec = programme[0];
     out.resetCycles = [];
+    const warmUps = out.resetWarmUps = ctx.resetWarmUps ?? 1;
     await takeHand('right');
     siteState.A0 = await pose('right');
     const still = async name => (await shot?.(name).catch(() => null))?.field ?? null;
     out.resetStills = {baseline: await still('reset-baseline')};
-    let warm = null;          // the last warm-up: growth counts from it
-    for (let i = 0; !warm || i <= warm.cycle + count; i++) {
+    for (let i = 0; i < warmUps + count; i++) {
       guard();
-      const row = {cycle: i, warmUp: !warm};
+      const row = {cycle: i, warmUp: i < warmUps, restSamples: []};
       try {
         await stepB(spec);
         row.holdN = (await stepC(spec))?.holdN ?? null;
@@ -2309,24 +3035,22 @@ async function sandboxSession(ctx) {
           baselineDigest: view?.native?.baselineDigest ?? null, digest: view?.native?.digest ?? null};
       } catch (error) { if (error instanceof SessionOver) throw error; row.error = String(error.message ?? error).split('\n')[0]; await recoverState(); }
       await delay_(2500);
-      await sampling;
+      await footprints.running;
       row.footprint = await processFootprints();
       // Each process at its lowest over 30 s at rest, so a heap that collects on its own is not read at the top of its climb.
       for (let k = 0; k < 6; k++) {
         await delay_(5000);
-        const rest = await processFootprints();
-        row.lowest = Object.fromEntries(Object.entries(rest).filter(([key]) => key !== 'sumMiB').map(([key, v]) => [key, Math.min(v ?? Infinity, row.lowest?.[key] ?? Infinity)]));
+        const at = Date.now(), rest = await processFootprints(at);
+        row.restSamples.push({at, processes: rest.processes});
+        // A kind that was missed once has no lowest.
+        row.lowest = Object.fromEntries(Object.entries(rest).filter(([key]) => !['sumMiB', 'processes'].includes(key)).map(([key, v]) => [key, Math.min(v ?? NaN, row.lowest?.[key] ?? Infinity)]));
       }
       row.lowest.all = Object.values(row.lowest).reduce((a, v) => a + v, 0);
       row.load = loadavg()[0];
       row.workingSet = appMetrics();
       row.retained = await retained();
       out.resetCycles.push(row);
-      let ends = !!warm && i === warm.cycle + count;          // of the warm-up, or of the count
-      if (!warm) {
-        const rising = !warmedUp(out.resetCycles, count);
-        if (!rising || i + 1 === MOST_WARM_UPS) { ends = true; warm = row; out.resetWarmUps = i + 1; out.resetStillRising = rising; }
-      }
+      const ends = i === warmUps - 1 || i === warmUps + count - 1;          // of the warm-up, or of the count
       // Snapshotting forces collection. Only a separate diagnostic run may do this.
       if (ctx.heapSnapshot && ends) {
         out.heapDiagnostics = true;
@@ -2337,10 +3061,12 @@ async function sandboxSession(ctx) {
       note('reset-cycle', i, row.error ?? `visible ${Math.round(row.resetToVisibleMs)} ms, footprint ${row.footprint.sumMiB} MiB`);
       persist(out);
     }
-    out.resetGrowthMiB = growthOf(warm.lowest, out.resetCycles.slice(-count));
+    out.resetGrowthMiB = growthOf(out.resetCycles[warmUps - 1].lowest, out.resetCycles.slice(-count));
+    // Also a diagnostic: whether the last five Resets rest higher than the five before them.
+    const last = out.resetCycles.slice(warmUps).slice(-10).map(r => r.lowest.all);
+    out.resetStillRising = last.length === 10 ? median(last.slice(5)) > median(last.slice(0, 5)) : null;
     const {perTen, error, worstTen, endLessStart, halves} = out.resetGrowthMiB.all;
-    out.resetVerdict = resetVerdict(out.resetGrowthMiB.all);
-    note(`${out.resetVerdict} reset memory: ${perTen} ± ${error} MiB over ten Resets, worst ten ${worstTen} (gate 100, the first at two errors), from ${count} after ${out.resetWarmUps} to warm up${out.resetStillRising ? ' (STILL RISING)' : ''}; last less warm-up ${endLessStart}, medians of the halves ${halves}`);
+    note(`reset memory, diagnostic: ${perTen} ± ${error} MiB over ten Resets, worst ten ${worstTen}, from ${count} after ${warmUps} declared to warm up${out.resetStillRising ? ' (STILL RISING)' : ''}; last less warm-up ${endLessStart}, medians of the halves ${halves}`);
     for (const [key, growth] of Object.entries(out.resetGrowthMiB)) note('reset memory', key, growth);
   };
 
@@ -2355,7 +3081,6 @@ async function sandboxSession(ctx) {
       const observe = ${observeBleeding};
       document.addEventListener('surgical-accepted-field', e => observe(records, e.detail.view, performance.now()));
     })()`);
-    await js('void(window.__episodeHarness.rightPoses=new Map())');
     const clock = await alignRendererClock(js);
     await js(`window.__episodeHarness.clock=${q(clock)}`);
     await wait(async () => (await ui())?.run === 'running' && !!(await episode())?.newest, 'Sandbox running with a pose', 300000);
@@ -2369,7 +3094,9 @@ async function sandboxSession(ctx) {
       const {SessionTrace} = require('./sandbox-session-trace.cjs');
       pages = new SessionTrace(ctx.traceDirectory, js, ctx.relay);
       // A failed background page rejects the ordered chain. Harvest awaits it.
-      pageTimer = setInterval(() => pages.write().catch(() => {}), 2000);
+      // While a page still waits for the drive no other is asked for: the next one takes all there is.
+      let paging = false;
+      pageTimer = setInterval(() => { if (!paging) { paging = true; pages.write().catch(() => {}).finally(() => { paging = false; }); } }, 2000);
     }
     await wait(() => js('document.querySelector(".rl-viewer")?.dataset.surfacesPending==="0"&&!document.querySelector(".viewer-loading")&&window.__episodeHarness.frames>3'), 'viewer settled', 180000);
     await delay_(1500);
@@ -2382,8 +3109,11 @@ async function sandboxSession(ctx) {
     await takeHand('right');
     cutterId.value = (await pose('right'))?.instrument;
     SESSION_TOOLS[cutterId.value] ??= await js(`document.querySelector('[aria-label="Right tools"] button[aria-pressed="true"]')?.getAttribute('aria-label')??null`);
+    // The film is of the session: it begins here, once the window's frames come steadily, and ends with it, before anything is taken down.
+    await film?.begin();
     start.wall = Date.now(); start.t = await now();
     out.startedAt = start.t;
+    out.startEpochMs = start.wall;   // the same moment on the wall clock, which the memory rows carry
     await sampleMemory();
     await handsNow('session start');
     sampleFootprint();
@@ -2423,13 +3153,26 @@ async function sandboxSession(ctx) {
             out.resetsTaken = out.resets.length;
           }
         };
+        // --steps p: a live operator, a separate agent, chooses every input from what the window shows (sandbox-operator.cjs).
+        if (stepFilter?.includes('p')) {
+          await run('p', () => phase('operate', 'p', async () => { out.operator = await require('./sandbox-operator.cjs').serve({js, send, mouse: ctx.mouse, capture: ctx.capture, size, over: () => Date.now() >= until_()}, ctx.operator); }));
+          if (out.operator) record('p', out.operator.finished);   // ended by the operator, not by silence or the clock
+          break;
+        }
+        if (ctx.handStream) {
+          await run('m', () => phase('move','m',async () => {
+            out.handStream = await require('./sandbox-hand-stream.cjs').runHands({js,bringAt,releaseAll,takeHand,holdKey,trayExchange,advanceToTouching,card},ctx.handStream);
+          }));
+          break;
+        }
         await resets();
         await run('a', () => stepA(spec));
+        if (extraction) { await run('x', () => phase('extraction', 'x', stepExtraction)); break; }
         // --steps m (development aid, never part of the programme): free moves of the right hand away from tissue, for the fixed path of a move.
         if (stepFilter?.includes('m')) await run('m', () => stepM());
         // --steps o (unit B1): the skull opening on the intact head with the ordinary controls (sandbox-opening.cjs), once.
         if (stepFilter?.includes('o') && c === 0) await run('o', () => require('./sandbox-opening.cjs').opening({js, q, key, holdKey, releaseAll, mouse, now, pose,
-          freshPose, camera, pixelOf, surfaceAt, clearHand, trayExchange, takeHand, bringAt, card, note, phase, sleep, out, shaft, shot}, ctx.opening));
+          freshPose, camera, pixelOf, surfaceAt, clearHand, trayExchange, takeHand, bringAt, card, note, phase, sleep, out, shaft, shot, aim: ctx.aim, reset: stepJ}, ctx.opening));
         if (stepFilter?.includes('o')) break;   // the opening is one programme: the session ends after it
         if (!siteState.A0) { siteState.A0 = await pose('right'); out.sites.push({cycle: c, A0: {position: siteState.A0?.position, quaternion: siteState.A0?.quaternion}}); }
         if (operation) {
@@ -2451,7 +3194,7 @@ async function sandboxSession(ctx) {
         if (ctx.mixed && native && c < 2 && !out.mixedBleeding?.some(t => t.after?.bledMm3 > t.before?.bledMm3))
           await stepBleeding();
         await run('h', () => stepH(spec));
-        await run('i', () => stepI(spec, c));
+        await run('i', () => stepI(spec));
         if (ctx.mixed && c < 2 && !out.mixedAttempt?.drill) {
           if (out.mixedAttempt) (out.failedApproaches ??= []).push(out.mixedAttempt);
           await stepBone();
@@ -2470,12 +3213,13 @@ async function sandboxSession(ctx) {
   try {
     await releaseAll();
     out.end = {at: await now(), wallS: (Date.now() - start.wall) / 1000};
-    await contactStill('end');
+    // The operator's end comes first: the episode is stopped, and its recording written, before anything optional is waited for. What belongs to this moment is
+    // asked for now (the last picture of the film, memory) and collected after the stop. Only the page is read before it, which has to answer for the stop as well.
+    const filmed = film?.end(), measured = Promise.all([sampleMemory().catch(() => {}), sampleFootprint()]);
+    filmed?.catch(() => {});
+    await Promise.race([contactStill('end').catch(error => { out.endStillError = String(error.message ?? error); }), delay_(5000)]);
     if (operation) out.strokes = await js('window.__episodeHarness.strokes');
     if (ctx.mixed) out.nativeBleeding = await js('window.__sandboxSession.blood');
-    await sampleMemory().catch(() => {});
-    out.environmentEnd = environment();
-    await sampleFootprint();
     // Key-up can post a final goal and cancellation. Keep the native meter alive until their
     // outcomes drain. Frame collection still stops when this run finishes.
     const drain = await js(`(()=>{const run=globalThis.__resectionlabEpisode;
@@ -2501,10 +3245,14 @@ async function sandboxSession(ctx) {
         out.stop.clean = await js(`(()=>{const e=window.__episodeHarness.ends.find(e=>e.episodeId===${q(lastRun.id)});return !!e&&!e.failure&&e.summary?.status==='stopped'})()`);
       } catch (error) { out.stop.error = String(error.message ?? error).split('\n')[0]; }
     }
+    await filmed;   // bounded by the film itself (compositor-film.cjs); an unfinished one says so in `recording.unfinished`
+    await Promise.race([measured, delay_(5000)]);
+    out.footprintsSkipped = footprints.skipped;
+    out.environmentEnd = environment();
     clearInterval(pageTimer);
     if (drain) await harvest('end');
     out.ends = await js('window.__episodeHarness.ends').catch(() => []);
-    const trace = await js(`(()=>{const s=window.__sandboxSession;return {fences:s.fences,stale:s.stale,reduced:s.reduced,held:s.held,drawn:s.drawn,poseHolds:s.poseHolds,poses:s.poses,loops:s.loops,longTasks:window.__episodeHarness.longTasks}})()`);
+    const trace = await js(`(()=>{const s=window.__sandboxSession;return {fences:s.fences,stale:s.stale,reduced:s.reduced,held:s.held,drawn:s.drawn,poseHolds:s.poseHolds,poses:s.poses,loops:s.loops,longTasks:window.__episodeHarness.longTasks,...(s.handPoses&&{handPoses:s.handPoses,handFrames:s.handFrames})}})()`);
     let archived;
     if (pages) {
       const {EpisodeResponseMeter} = await import('../src/surgical-episode.ts');
@@ -2518,6 +3266,8 @@ async function sandboxSession(ctx) {
     const rates = sessionEpisodes.flatMap(e => e.rates);
     const data = {poses, fences: trace.fences, longTasks: trace.longTasks, stale: trace.stale, reduced: trace.reduced, rates, inputs: rows};
     const t0 = out.startedAt ?? 0, t1 = out.end.at, excluded = out.excluded;
+    // A case is what lies between two Resets.
+    out.caseSpans = metricsLib.subtractRanges([[t0, t1]], out.phases.filter(p => p.phase === 'reset').map(p => [p.start, p.end])).map(([start, end]) => ({start, end}));
     const phaseOf = range => { const names = [...new Set(out.phases.map(p => p.phase))]; let best = null, bestMs = 0;
       for (const name of names) { const ms = out.phases.filter(p => p.phase === name).reduce((a, p) => a + Math.max(0, Math.min(p.end, range[1]) - Math.max(p.start, range[0])), 0); if (ms > bestMs) { best = name; bestMs = ms; } } return best; };
     out.windows = metricsLib.sessionWindows(data, t0, t1, excluded, phaseOf);
@@ -2583,10 +3333,18 @@ async function sandboxSession(ctx) {
     const resetRows = scenarioLib.evaluatePersistence({baseline: resetBaseline && toDigest(resetBaseline), resets: out.resets.map(r => ({name: r.name, replyStateId: r.replyStateId, baselineStateId: r.baselineStateId, clockS: r.clockS,
         view: toDigest(resetViews.find(x => x.name === r.name)?.view) ?? {removed: [], holds: {}}}))}).filter(r => r.id === 'persistence-reset');
     out.persistence = scenarioLib.combinePersistence(rowsPerCycle, resetRows);
-    out.steps = finalizeSteps(sessionEpisodes);
+    out.steps = stepRemovals(stepRuns, sessionEpisodes, REMOVAL_STEPS);
+    out.stepRuns = stepRuns;
+    out.removal = {total: archivedRemoval(sessionEpisodes), left: archivedRemoval(sessionEpisodes, {slot: 'left'}), right: archivedRemoval(sessionEpisodes, {slot: 'right'})};
+    if (out.operator?.inputs) {
+      const {rows, summary} = operatorInputClocks(out.operator.inputs, sessionEpisodes);
+      require('node:fs').writeFileSync(require('node:path').join(ctx.operator.record, 'input-clocks.json'), JSON.stringify(rows));
+      out.operator = {...out.operator, inputs: undefined, clocks: summary};
+    }
+    for (const row of out.opening?.steps ?? []) row.evidence = archivedRemoval(sessionEpisodes, {from: row.start, to: row.end});
     out.programme = {steps: out.steps, holdKind: out.holdKind ?? null, resets: out.resets.length, resetsRequired: wanted('j') ? scenarioLib.resetPlan(durationS).length : 0,
       leftAndReturned: !!out.leftAndReturned, revisit: !!out.steps.g?.okCount, requestedSteps: stepFilter, ...(operation ? {sequence: target ? OPERATION_STEPS.filter(step => cross || resting ? 'abcr'.includes(step.id) : step.id !== 'k') : OPERATION_STEPS} : {})};
-    out.completed = !out.error && (ctx.resetCycles > 0 ? out.resetCycles?.length > ctx.resetCycles : out.compared || out.end.wallS >= durationS - 2);
+    out.completed = !out.error && (ctx.resetCycles > 0 ? out.resetCycles?.length === out.resetWarmUps + ctx.resetCycles : out.operator ? out.operator.finished : out.compared || out.end.wallS >= durationS - 2);
     out.gates = scenarioLib.evaluateSessionGates({requestedS: durationS, runKind: out.runKind, completed: out.completed, error: out.error, programme: out.programme, total: out.total, windows: out.windows,
       backlog: out.backlog, memory: out.memory, accounting: out.accounting, firstVisibleAccounting: out.firstVisibleAccounting, fieldOrCardAccounting: out.fieldOrCardAccounting, responseAccounting: out.responseAccounting, persistence: out.persistence});
     const totalNoProbe = metricsLib.sessionRangeMetrics(data, [[t0, t1]], excluded.concat(probeRanges));

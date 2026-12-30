@@ -11,7 +11,10 @@
  * geometry is completely drawn (`settledStateId`, null while any deferred layer is pending). Nothing here
  * changes a picture. */
 export type EngineChangeKind = 'pose' | 'geometry' | 'tissue' | 'liquid';
-export interface DrawnSlot {position: number[]; quaternion: number[]; active: boolean; inserted: boolean; instrument?:string;visible?:boolean}
+export interface DrawnSlot {position: number[]; quaternion: number[]; active: boolean; inserted: boolean; instrument?:string;visible?:boolean;
+  /** Tissue reaction on the drawn stay currently in this hand. A parked instrument reports through POSE. */
+  stayForceN?:number;
+  /** The opening the jaws are drawn at, where the pose stream gives one. */ jawOpeningMm?:number}
 export interface EngineFrameRecord {
   changed: EngineChangeKind[];
   poseStateId: string | null;
@@ -27,7 +30,7 @@ export interface EngineFrameRecord {
 const poseKey = (slots: Record<string, DrawnSlot>) =>
   Object.keys(slots).sort().map(name => {
     const s = slots[name];
-    return name + ':' + (s.instrument??'') + ':' + s.position.join(',') + ':' + s.quaternion.join(',') + ':' + (s.active ? 1 : 0) + (s.inserted ? 1 : 0);
+    return name + ':' + (s.instrument??'') + ':' + s.position.join(',') + ':' + s.quaternion.join(',') + ':' + (s.active ? 1 : 0) + (s.inserted ? 1 : 0) + ':' + (s.jawOpeningMm ?? '');
   }).join('|');
 
 export class EngineFrameTrace {
@@ -42,11 +45,11 @@ export class EngineFrameTrace {
   mark(kind: EngineChangeKind) { this.marked.add(kind); }
 
   /** The accepted poses now drawn for `stateId`; marks `pose` only when a drawn pose or activation differs. */
-  setPoses(stateId: string, slots: Record<string, {position: number[]; quaternion: number[]; active?: boolean; inserted?: boolean; instrument?:string;visible?:boolean}>, revision: number | null = null) {
+  setPoses(stateId: string, slots: Record<string, {position: number[]; quaternion: number[]; active?: boolean; inserted?: boolean; instrument?:string;visible?:boolean;jawOpeningMm?:number}>, revision: number | null = null) {
     const drawn: Record<string, DrawnSlot> = {};
     for (const [name, s] of Object.entries(slots))
       drawn[name] = {position: [...s.position], quaternion: [...s.quaternion], active: !!s.active, inserted: !!s.inserted,
-        ...(s.instrument===undefined?{}:{instrument:s.instrument}),...(s.visible===undefined?{}:{visible:s.visible})};
+        ...(s.instrument===undefined?{}:{instrument:s.instrument}),...(s.visible===undefined?{}:{visible:s.visible}),...(s.jawOpeningMm===undefined?{}:{jawOpeningMm:s.jawOpeningMm})};
     const key = poseKey(drawn);
     if (key !== this.key && this.slots !== null) this.marked.add('pose');
     this.key = key;

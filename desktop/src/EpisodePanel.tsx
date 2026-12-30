@@ -37,7 +37,7 @@ export function EpisodePanel({view,step,selector,busy,unavailableReason,onSelect
         ? 'Imported history: learned authorship is unverified. Reopening checked native geometry without rerunning the actor. Saved model calls, search counts and timings remain unverified.'
         : 'This response came from a verified live backend checkpoint run. The actor selected only aspiration or STOP. This is a generated transfer, not a learned probe policy.'}</p>}
       <div className="episode-replay-buttons"><button className="outline-button" onClick={onShow} disabled={busy || visible}>Show this episode</button><button className="text-button" onClick={onSource} disabled={!visible}>Source view</button></div>
-      <ReplayStepControl id="episode-replay-step" requestedStep={step} appliedStep={step} stepCount={episode.replayFrames.length-1} disabled={busy} onRequest={onStep}/>
+      <ReplayStepControl id="episode-replay-step" step={step} stepCount={episode.replayFrames.length-1} disabled={busy} onRequest={onStep}/>
       <div className="episode-replay-buttons"><button className="outline-button" disabled={busy || step===0} onClick={()=>onStep(step-1)}>Previous frame</button><button className="outline-button" disabled={busy || step===episode.replayFrames.length-1} onClick={()=>onStep(step+1)}>Next frame</button></div>
       <p className="episode-pose"><strong>{frame.phase === "initial" ? "Initial tissue" : frame.phase === "stop" ? "STOP · committed terminal action" : `${frame.mode === "probe" ? "Probe · geometric contact" : "Aspiration · modeled removal"} / ${frame.phase}`}</strong>
         {frame.tipRasMm && <span>Tip RAS+ mm: {frame.tipRasMm.map(n=>n.toFixed(2)).join(", ")} · {frame.toolId}</span>}</p>

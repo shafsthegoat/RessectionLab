@@ -1,9 +1,7 @@
 """Generated-only bridge checks; evaluator owns private reference and replay."""
-from pathlib import Path
 import copy
 import hashlib
 import json
-import sys
 
 import pytest
 from resectionlab.desktop_bridge import BridgeRuntime

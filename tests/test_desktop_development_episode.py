@@ -1,5 +1,5 @@
 from pathlib import Path
-import hashlib,json,sys
+import hashlib,json
 root=Path(__file__).resolve().parent
 from resectionlab.desktop_bridge import BridgeSession,_Request,BridgeError,OPERATIONS
 from resectionlab.data_policy import DataPolicyError

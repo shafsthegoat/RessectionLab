@@ -6,9 +6,6 @@ outcome, vascular perfusion, or clinical risk estimates.
 """
 from __future__ import annotations
 
-from pathlib import Path
-from typing import Sequence
-import hashlib
 import copy
 import math
 
@@ -17,16 +14,9 @@ import numpy as np
 from .core import array_digest, semantic_digest
 from .surgical_engine import SurgicalEngine
 from .surgical_transition_meter import MeteredEngine
-from .surgical_environment import load_environment
-from .surgical_planning import validate_saved_comparison
-from .workspace_bundle import load_workspace
 
 SCHEMA = 'resectionlab.surgical-modeled-outcomes.v1'
 MAX_TARGET_CELLS = 2_000_000
-MAX_BRANCHES = 8
-MAX_TOTAL_ACTIONS = 1024
-
-
 def _measured(value, unit):
     number = float(value)
     if not math.isfinite(number):
@@ -353,49 +343,3 @@ def summarize_engine_outcomes(engine: SurgicalEngine, *, baseline: SurgicalEngin
             'Mechanical, thermal, fluid and vessel values are uncalibrated simulation outputs.',
             'Recorded material exposure omits comprehensive stationary-other-tool and swept-shaft contact.',
             'No patient risk, perfusion or neurological deficit probability is estimated.']}
-
-
-def compare_saved_access_outcomes(path: str | Path,
-    branch_ids: Sequence[str] | None = None, *, max_total_actions: int = MAX_TOTAL_ACTIONS) -> dict:
-    """Independently replay saved access branches and summarize their endpoints."""
-    path=Path(path).resolve()
-    if type(max_total_actions) is not int or not 1<=max_total_actions<=MAX_TOTAL_ACTIONS:
-        raise ValueError('Access outcome replay action bound is invalid')
-    case,artifacts,_=load_workspace(path)
-    scene=load_environment(path)
-    record=artifacts.get('surgical_toolbox')
-    if not record or record.get('planning',{}).get('task')!='anatomy-access':
-        raise ValueError('A saved native anatomy-access comparison is required')
-    comparison=record['planning']
-    validate_saved_comparison(scene,record,comparison)
-    plans={row['branchId']:row for row in comparison['alternatives']}
-    selected=list(plans) if branch_ids is None else list(branch_ids)
-    if (not selected or len(selected)>MAX_BRANCHES or len(set(selected))!=len(selected)
-            or any(branch not in plans or branch not in record['branches'] for branch in selected)):
-        raise ValueError('Select distinct saved access comparison branches')
-    total=sum(len(record['branches'][branch]['actions']) for branch in selected)
-    if total>max_total_actions:
-        raise ValueError('Access outcome replay exceeds action bound')
-    alternatives=[]
-    for branch in selected:
-        engine=SurgicalEngine.restore(scene,record['branches'][branch])
-        endpoint=summarize_engine_outcomes(engine)
-        plan=plans[branch]
-        if (endpoint['stateId']!=plan['finalStateId'] or
-                endpoint['baselineStateId']!=plan['startStateId']):
-            raise ValueError('Replayed access outcome differs from saved branch states')
-        alternatives.append({'branchId':branch,'method':plan['method'],
-            'nativeAxis':plan['route']['nativeAxis'],
-            'accessCompleteness':plan['route']['accessCompleteness'],
-            'stopReason':plan['stopReason'],'outcome':endpoint})
-    with path.open('rb') as stream:
-        archive_hash=hashlib.file_digest(stream,'sha256').hexdigest()
-    return {'schema':SCHEMA,'source':{'archivePath':str(path),
-        'archiveSha256':archive_hash,'caseHash':case.semantic_hash,
-        'sceneId':scene.identity,'comparisonSeal':comparison['comparisonSeal'],
-        'sourceLabelsHash':array_digest(scene.labels),
-        'frame':'RAS+','voxelVolumeMm3':float(scene.voxel_mm3),
-        'sourceRegions':_source_regions(scene)},
-        'replay':{'branchCount':len(alternatives),'totalActions':total,
-                  'maxTotalActions':max_total_actions,'independentNativeRestore':True},
-        'alternatives':alternatives}

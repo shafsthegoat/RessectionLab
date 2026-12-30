@@ -1,11 +1,11 @@
-// Sandbox batch of December 13 (m4h2): the approach that keeps the field visible (G1), the grip of an exposure body (G3), the compact hand card (G2). Pure geometry and sequences against a fake engine port (src/sandbox.ts).
+// Sandbox batch of December 13 (m4h2): the approach that keeps the field visible (G1), the compact hand card (G2). Pure geometry and sequences against a fake engine port (src/sandbox.ts).
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
 const require_=createRequire(import.meta.url);
 import test from 'node:test';
 import {Vector3} from 'three';
-import {gripGoals,bringLimits,bringWithApproaches,clearanceRule,extractGoal,gripLimits,gripNear,gripTargets,handCardModel,spaceOffered,restedMs,handKeys,handKeysText,
-  fillsView,orientAlong,planBring,plainReason,rankApproaches,shaftAxis,shaftClearance,takeGoal,takeStroke} from '../src/sandbox.ts';
+import {bringLimits,bringWithApproaches,clearanceRule,extractGoal,handCardModel,spaceOffered,restedMs,handKeys,handKeysText,
+  fillsView,orientAlong,planBring,plainReason,rankApproaches,shaftAxis,shaftClearance} from '../src/sandbox.ts';
 import {microscopeBasis,projectToPane} from '../src/live-manipulation.ts';
 
 const pane={width:800,height:600};
@@ -135,30 +135,10 @@ test('an instrument fills the view only while the camera passes its body',()=>{
   assert.equal(fillsView({camera:cameras.above,pane},{tip:[0,0,6],axis:[-1,0,-.05]}),false,'a shaft lying in the working view');
 });
 
-// --- the grip of an exposure body ------------------------------------------------------------------------------------------------------
-const exposure={exteriorNormalRas:[0,0,1],bodies:{dura:{heldBy:null,gripMm:[10,4,2],status:'supported'},bone:{heldBy:'left',gripMm:[40,0,5],status:'parked'},scalp:{heldBy:null,gripMm:[0,60,0]}},objects:[]};
-test('the grip of a flap is the working point of F over it: nearest grip within the pick distance, a grasping tool only, never a held body',()=>{
-  const view={operativeExposureV1:exposure};
-  assert.deepEqual(gripTargets(view).map(t=>t.name).sort(),['dura','scalp']);
-  assert.equal(gripNear(view,[12,5,3],'grasp')?.name,'dura');
-  assert.equal(gripNear(view,[12,5,3],'retract'),null,'a retractor does not take a grip');
-  assert.equal(gripNear(view,[10+gripLimits.pickMm+1,4,2],'grasp'),null,'a pointer far from the grip chooses nothing');
-  assert.equal(gripNear({operativeExposureV1:{...exposure,exteriorNormalRas:null}},[10,4,2],'grasp'),null);
-  const plan=planBring('right',{pointer:[12,5,3],grip:gripNear(view,[12,5,3],'grasp'),baseline,outward,view:{camera:cameras.above,pane}});
+test('a pointed approach ignores any supplied grip and uses the surface that was picked',()=>{
+  const plan=planBring('right',{pointer:[12,5,3],grip:{position:[10,4,2],outward},baseline,outward,view:{camera:cameras.above,pane}});
   assert.ok(plan.ok);
-  assert.equal(plan.plan.source,'grip');assert.deepEqual(plan.plan.point,[10,4,2],'exactly the grip, not the pointer');
-  assert.ok(angle(shaftAxis(plan.plan.standoff),[0,0,-1])<1e-6,'the first approach is along the inward axis, as the engine test comes in');
-  assert.ok(Math.abs(new Vector3(...plan.plan.standoff.position).distanceTo(new Vector3(10,4,2))-4)<1e-9);
-});
-test('G over a grip strokes to 1 mm past it along the inward axis (the engine test); elsewhere it advances the usual stroke',()=>{
-  const keys=handKeys({id:'membrane_forceps',effect:'grasp'},false);
-  const tip={position:[10,4,6],quaternion:orientAlong([0,0,-1])},grip={name:'dura',position:[10,4,2],outward:[0,0,1],noun:'the dural flap'};
-  const g=takeGoal(keys,'right',false,{},tip,grip);
-  assert.equal(g.kind,'grasp');assert.deepEqual(g.pose.position.map(v=>Math.round(v*1e6)/1e6),[10,4,1]);assert.equal(g.speedMmPerSecond,takeStroke.speedMmPerSecond);
-  assert.deepEqual(g.parameters,{jawOpeningMm:0},'jaws closed');
-  const far=takeGoal(keys,'right',false,{},{...tip,position:[10,4,2+gripLimits.reachMm+3]},grip);
-  assert.ok(Math.abs(far.pose.position[2]-(2+gripLimits.reachMm+3-takeStroke.advanceMm))<1e-6,'out of reach of the grip: the plain stroke');
-  assert.equal(takeGoal(keys,'right',true,{},tip,grip).kind,'release','G again releases it');
+  assert.equal(plan.plan.source,'pointer');assert.deepEqual(plan.plan.point,[12,5,3]);
 });
 test('X is offered only where the engine has an extraction: tissue held by a tumor forceps, never a flap or a retractor hold',()=>{
   const tumor=handKeys({id:'tumor_forceps',effect:'grasp'},false),membrane=handKeys({id:'membrane_forceps',effect:'grasp'},false),other=handKeys({id:'dressing_forceps',effect:'grasp'},false);
@@ -192,6 +172,11 @@ test('a hand card keeps its name, tool, state, cue, the working space at a resti
   const stopped=handCardModel({slot:'right',tool:'CUSA',inserted:true,active:true,holding:null,progress:null,stopped:'The right hand could not reach the working point.',depth:'2.0 mm above the surface',effect:{text:'x',tone:'none'},selected:false});
   assert.deepEqual(stopped.lines.map(l=>l.kind),['stopped'],'the other hand shows no depth cue');
   assert.equal(handCardModel({slot:'left',tool:'t',inserted:true,active:true,holding:null,progress:null,stopped:null,depth:null,effect:null,selected:true}).state,'Inserted · active');
+  // What the other hand's tool touches is said on its own card; the selected hand says it in its depth line.
+  const both={slot:'left',tool:'Brain retractor',inserted:true,active:false,holding:'Holding tissue · 0.80 N',touching:'Touching estimated vein against the shaft · force unknown',
+    progress:null,stopped:null,depth:'touching estimated vein against the shaft · force unknown',effect:null,selected:false};
+  assert.deepEqual(handCardModel(both).lines.map(l=>l.kind),['holding','touching']);
+  assert.deepEqual(handCardModel({...both,selected:true}).lines.map(l=>l.kind),['holding','depth']);
 });
 test('the working space is offered for any inserted tool at rest and switched off, whether or not it touches',()=>{
   const rest={native:true,inserted:true,active:false,stillMs:restedMs,busy:false,measuring:false};
@@ -206,7 +191,9 @@ test('the working space is offered for any inserted tool at rest and switched of
 });
 test('the compact stylesheet pins the hand names with the status band and keeps Withdraw and Bring on one row',()=>{
   const fs=require_('node:fs'),css=fs.readFileSync(new URL('../src/SurgicalPanel.css',import.meta.url),'utf8'),tsx=fs.readFileSync(new URL('../src/SandboxControls.tsx',import.meta.url),'utf8');
-  assert.match(tsx,/className="sandbox-top"[\s\S]*className="surgical-slots sandbox-hands"[\s\S]*<\/div>\s*<div role="group" aria-label="Input mode"/,'the hand cards live inside the pinned band, ahead of the mode toggle');
+  assert.match(tsx,/className="sandbox-top"[\s\S]*className="surgical-slots sandbox-hands"[\s\S]*<\/div>\s*<ToolTray/,'the hand cards live inside the pinned band, ahead of the tray');
+  assert.match(css,/\.sandbox-tray-scroll\{[^}]*grid-template-columns:repeat\(2/);
+  assert.doesNotMatch(css,/\.sandbox-tray-scroll\{[^}]*overflow/,'no second scroll layer over the tray');
   assert.match(css,/\.sandbox-top\{position:sticky/);assert.match(css,/\.sandbox-hand-actions\{display:flex/);
   assert.match(css,/\.sandbox-hands\{[^}]*flex-direction:column/,'cards stack in the narrow panel, so a name never wraps beside another card');
 });
@@ -262,18 +249,16 @@ test('a hand in the field keeps its own approach (no search), and one admitted a
   assert.ok(far.ok&&far.alternatives.length>0,'far from where it was admitted the search is open again');
 });
 
-test('the key hint says G takes the flap\'s grip while the tip is within reach of it',()=>{
-  const keys=handKeys({id:'membrane_forceps',effect:'grasp'},false);
-  assert.match(handKeysText(keys,false,false,null,'the dural flap'),/G takes the grip of the dural flap/);
-  assert.match(handKeysText(keys,false,false,null,null),/G grasps tissue at the tip/);
-  assert.match(handKeysText(keys,true,false,'the dural flap','the dural flap'),/G releases/);
-});
-
-test('a grasp at the grip is two goals in the engine test\'s order: the open jaws are carried onto the grip, then closed in the 1 mm stroke',()=>{
-  const grip={name:'dura',position:[10,4,2],outward:[0,0,1],noun:'the dural flap'},q=orientAlong([0,0,-1]);
-  const {carry,close}=gripGoals('right',grip,{quaternion:q},{jawOpeningMm:0});
-  assert.equal(carry.kind,'move');assert.deepEqual(carry.pose.position,[10,4,2]);assert.equal(carry.speedMmPerSecond,gripLimits.carryMmPerSecond);
-  assert.equal(carry.parameters,undefined,'the jaws are not closed while descending');
-  assert.equal(close.kind,'grasp');assert.deepEqual(close.parameters,{jawOpeningMm:0});
-  assert.deepEqual(close.pose.position.map(v=>Math.round(v*1e6)/1e6),[10,4,1]);assert.equal(close.speedMmPerSecond,takeStroke.speedMmPerSecond);
+test('two live hand cards grow inside the pinned band without hiding a reading or adding a scroll region',()=>{
+  const css=require_('node:fs').readFileSync(new URL('../src/SurgicalPanel.css',import.meta.url),'utf8');
+  const rules=selector=>css.split('}').filter(rule=>rule.split('{').at(-2)?.trim().endsWith(selector)).map(rule=>rule.split('{').at(-1));
+  for(const selector of ['.sandbox-top','.sandbox-hands','.sandbox-hands>.sandbox-hand','.sandbox-hand','.sandbox-tray-scroll']){
+    assert.ok(rules(selector).length,selector);
+    for(const body of rules(selector)){
+      assert.doesNotMatch(body,/(?:^|;)\s*(?:(?:max-)?height|overflow(?:-[xy])?)\s*:\s*(?!auto\b|visible\b)/,selector);
+      assert.doesNotMatch(body,/overflow(?:-[xy])?\s*:\s*auto/,selector);
+    }
+  }
+  assert.match(rules('.sandbox-hands').join(';'),/min-height:\s*clamp\(/,'reserve space at rest');
+  assert.match(rules('.sandbox-hands>.sandbox-hand').join(';'),/flex:\s*1 0 auto/,'reserve each card’s intrinsic content height even when the other hand is selected');
 });

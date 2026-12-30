@@ -40,6 +40,8 @@ _POSE = struct.Struct('<dddddIBBBB32sII')        # 88 bytes, then slots
 _SLOT = struct.Struct('<16s32sdddddddBB2xf')     # 112 bytes; the f32 is the slot's reaction (POSE_REACTION), else 0 (padding)
 _SLOT_SPLIT = struct.Struct('<16s32sdddddddBBeee')  # 112 bytes under POSE_SPLIT (revision 3): three f16 in bytes 106-111
 _SLOT_STOP = struct.Struct('<eBBBB2x')             # under POSE_STOP (revision 4): slot bytes 8-15, the unused end of the slot's name
+_SLOT_JAW = struct.Struct('<eBBBBe')               # under POSE_INSTRUMENT (revision 5): the same with the jaw opening in bytes 14-15
+_LEFT = struct.Struct('<IHe7f')                   # 36 bytes: one instrument left in the field, after the slots
 _FIELD = struct.Struct('<IIII32sHHId')            # 64 bytes, then tokens
 _SECTION = struct.Struct('<HHIQ')                 # 16 bytes
 STATUS = {'accepted': 0, 'partial': 1, 'rejected': 2}
@@ -68,6 +70,19 @@ POSE_STOP = 1024
 STOP_BODIES = (None, 'bone', 'dura', 'foldedDura', 'foldedScalp', 'vein', 'artery', 'otherInstrument', 'placedInstrument', 'contactLimit',
                'vessel', 'scalp', 'tissue', 'looseBody')    # runner.hpp StopBody
 _STOP_KEYS = ('stopTip', 'stopShaft', 'instrumentTip', 'instrumentShaft')
+# POSE layout revision 5 (December 26): under the flag, with POSE_STOP, a slot's bytes 14-15 are ``jawOpeningMm`` (half float, the opening the tick
+# ended with), its flag bit SLOT_DRIVEN says that the engine drove the tool this tick, and one _LEFT row per instrument left in the field follows
+# the slots: its id, its place in ``nativeWorld.assembliesV1``, its opening and its pose. No row, no byte: the record keeps its size.
+POSE_INSTRUMENT = 2048
+# POSE revision 6. Two bits per slot, in wire order. Only a known grip uses slot name bytes 6-7 for its reaction.
+_GRIP_SHIFT = 12
+_GRIP_CONTENTS = (None, 'attached', 'free', 'mixed')
+# POSE 7. A null-terminated short instrument ID leaves the tail for
+# measured quantities. Negative means absent. Zero degrees is a reading.
+_CONTACT_FIELDS = ('softContactN', 'footLoadN', 'underEdgeMm', 'tableAngleDeg')
+_CONTACT_TAIL = struct.Struct('<eeee')
+_CONTACT_SHIFT = 16
+SLOT_DRIVEN = 128
 SLOT_CONTACT, SLOT_CONTACT_STOP, SLOT_PLACED = 16, 32, 64   # SLOT_PLACED: native episode, an instrument of this hand is left in the field
 
 # Operator-observable outcome classes (never the material or structure the engine met).
@@ -135,7 +150,7 @@ def _pad(n):
     return (-n) % 8
 
 
-def frame(kind, loop_id, seq, quantum, input_seq, payload, *, published_epoch_ms=None, tail=b''):
+def frame(kind, loop_id, seq, quantum, input_seq, payload, *, published_epoch_ms=None, tail=b'', pose_generation=0):
     loop = str(loop_id).encode('utf-8')
     if len(loop) > 128:
         raise ValueError('STATE_STREAM_INVALID: loop id')
@@ -144,7 +159,7 @@ def frame(kind, loop_id, seq, quantum, input_seq, payload, *, published_epoch_ms
     size = len(payload) + len(tail)
     if size > MAX_PAYLOAD:
         raise ValueError('STATE_STREAM_LIMIT: frame payload exceeds 64 MiB')
-    head = _HEADER.pack(MAGIC, kind, header_bytes, size, seq & 0xffffffff, quantum & 0xffffffff, len(loop), 0,
+    head = _HEADER.pack(MAGIC, kind, header_bytes, size, seq & 0xffffffff, quantum & 0xffffffff, len(loop), pose_generation,
                         int(input_seq) & 0xffffffffffffffff)
     return b''.join((head, loop, b'\0' * _pad(_HEADER.size + len(loop)), timing, payload, tail))
 
@@ -178,12 +193,15 @@ def pose_payload(engine, meta, flags=0):
     stops = split and all('stopBodies' in slot and len(name.encode()) < 8 for name, slot in slots.items())
     if stops:
         flags |= POSE_STOP
+    opening = stops and all('jawOpeningMm' in slot for slot in slots.values())
+    if opening:
+        flags |= POSE_INSTRUMENT
     for name in sorted(slots):
         slot = slots[name]
         x, y, z = slot['position']
         qx, qy, qz, qw = slot['quaternion']
         bits = ((1 if slot.get('active') else 0) | (2 if slot.get('inserted') else 0) | (4 if slot.get('grip') else 0)
-                | (8 if name in holds else 0) | (SLOT_PLACED if slot.get('placed') else 0))
+                | (8 if name in holds else 0) | (SLOT_PLACED if slot.get('placed') else 0) | (SLOT_DRIVEN if slot.get('driven') else 0))
         # A gesture-loop POSE keeps its original zero-filled padding. Episode POSE always supplies controls.
         control = None if controls is None else controls.get(name)
         klass = ACCEPTED if controls is None else OTHER
@@ -197,11 +215,26 @@ def pose_payload(engine, meta, flags=0):
                 flags |= CONTACT
                 if code not in _DWELL and klass in (CONTACT_LIMIT, CONTACT_STOP):
                     bits |= SLOT_CONTACT_STOP
-        label = _text(name, 16) if not stops else _text(name, 8) + _SLOT_STOP.pack(min(slot['stiffForceN'], 65504.), *slot['stopBodies'])
-        head = (label, _text(slot.get('instrument') or '', 32), float(x), float(y), float(z),
+        stop = (min(slot['stiffForceN'], 65504.), *slot['stopBodies']) if stops else ()
+        label = (_text(name, 16) if not stops else _text(name, 8) + (_SLOT_JAW.pack(*stop, slot['jawOpeningMm']) if opening
+                                                                    else _SLOT_STOP.pack(*stop)))
+        contents = slot.get('gripContents')
+        if opening and slot.get('grip') and contents in (1, 2, 3) and len(parts) < 2 and len(name.encode()) < 6:
+            flags |= contents << (_GRIP_SHIFT + 2 * len(parts))
+            label = label[:6] + struct.pack('<e', min(slot['gripReactionN'], 65504.)) + label[8:]
+        instrument = slot.get('instrument') or ''
+        tool = _text(instrument, 32)
+        if opening and len(parts) < 2 and len(instrument.encode()) < 24 and (
+                slot.get('footAgainstBone') or any(key in slot for key in _CONTACT_FIELDS)):
+            flags |= (1 | (2 if slot.get('footAgainstBone') else 0)) << (_CONTACT_SHIFT + 2 * len(parts))
+            tool = tool[:24] + _CONTACT_TAIL.pack(*(min(65504., float(slot.get(key, -1.))) for key in _CONTACT_FIELDS))
+        head = (label, tool, float(x), float(y), float(z),
                 float(qx), float(qy), float(qz), float(qw), bits, klass)
         parts.append(_SLOT_SPLIT.pack(*head, *(min(65504., float(slot.get(key) or 0.)) for key in _SPLIT_KEYS)) if split
                      else _SLOT.pack(*head, float(slot.get('reactionN') or 0.)))
+    if opening:
+        parts.extend(_LEFT.pack(tool['id'], tool['index'], tool['jawOpeningMm'], *tool['position'], *tool['quaternion'])
+                     for tool in state.get('left') or ())
     head = _POSE.pack(float(meta.get('simulatedS', 0.)), float(state.get('elapsedSeconds') or 0.),
                       float(meta.get('lagS', 0.)), float(meta.get('committedEpochMs', 0.)),
                       float(meta.get('startEpochMs', 0.)), int(clock.get('ticks') or 0),
@@ -227,8 +260,21 @@ def decode_pose(payload):
             split = None
         stop = {}
         if flags & POSE_STOP:
-            force, *codes = _SLOT_STOP.unpack_from(name, 8)
+            force, *codes, jaw = _SLOT_JAW.unpack_from(name, 8)
             name, stop = name[:8], {'stiffForceN': None if math.isnan(force) else force, **{k: STOP_BODIES[c] for k, c in zip(_STOP_KEYS, codes)}}
+            if flags & POSE_INSTRUMENT:
+                stop.update(jawOpeningMm=jaw, driven=bool(bits & SLOT_DRIVEN))
+                contents = (flags >> (_GRIP_SHIFT + 2 * i)) & 3
+                if i < 2 and contents and bits & 4:
+                    stop.update(gripContents=_GRIP_CONTENTS[contents], gripReactionN=struct.unpack_from('<e', name, 6)[0])
+                    name = name[:6]
+                contact = (flags >> (_CONTACT_SHIFT + 2 * i)) & 3
+                if i < 2 and contact & 1:
+                    values = _CONTACT_TAIL.unpack_from(instrument, 24)
+                    instrument = instrument[:24]
+                    stop.update((key, value) for key, value in zip(_CONTACT_FIELDS, values) if value >= 0.)
+                    if contact & 2:
+                        stop['footAgainstBone'] = True
         slots[name.rstrip(b'\0').decode()] = {
             'instrument': instrument.rstrip(b'\0').decode(), 'position': [x, y, z], 'quaternion': [qx, qy, qz, qw],
             'active': bool(bits & 1), 'inserted': bool(bits & 2), 'grip': bool(bits & 4), 'held': bool(bits & 8),
@@ -241,7 +287,10 @@ def decode_pose(payload):
             'startEpochMs': started,
             'worldTicks': ticks, 'status': {v: k for k, v in STATUS.items()}.get(status),
             'operation': {v: k for k, v in OPERATION.items()}.get(operation, 'other'), 'outcomeClass': CLASS_NAMES[klass],
-            'stateId': 'sha256:' + state.hex(), 'flags': flags, 'geometryRevision': geometry, 'slots': slots}
+            'stateId': 'sha256:' + state.hex(), 'flags': flags, 'geometryRevision': geometry, 'slots': slots,
+            **({'left': [{'id': i, 'index': index, 'jawOpeningMm': jaw, 'position': pose[:3], 'quaternion': pose[3:]}
+                         for i, index, jaw, *pose in _LEFT.iter_unpack(payload[_POSE.size + count * _SLOT.size:])]}
+               if flags & POSE_INSTRUMENT else {})}
 
 
 # --- FIELD ----------------------------------------------------------------------------------------------------
@@ -292,12 +341,17 @@ TYPED[WALL] = ('materialBoundaryV1', 'keyed', U32, None)   # the declaration giv
 # Native-world families (physics_episode.py), each under its native publication name and row layout; no Python view
 # carries these names, so a Python episode never writes them.
 FLUID_SPECIES, WOUNDS, COAGULATION, RIGID_BODIES, DETACHED_CELLS, TEMPERATURE = 8, 9, 10, 11, 12, 13
-FLUID_LEDGER, INJURY, RELEASED_INSTRUMENTS = 14, 15, 16
+FLUID_LEDGER, INJURY, RELEASED_INSTRUMENTS, BODY_CELLS = 14, 15, 16, 17
+CRUMBS, LOOSE_LEDGER, START_ISLANDS = 18, 19, 20
+STAYS, SOFT_NODES, SOFT_PIECES = 21, 22, 23
 TYPED.update({FLUID_SPECIES: ('fluidSpeciesV1', 'keyed', F64, 3), WOUNDS: ('woundsV1', 'keyed', F64, 12),
               COAGULATION: ('coagulationV1', 'keyed', F64, 1), RIGID_BODIES: ('rigidBodies', 'keyed', F64, 13),
               DETACHED_CELLS: ('detachedCells', 'keyed', U32, 1), TEMPERATURE: ('temperatureV1', 'keyed', F64, 3),
               FLUID_LEDGER: ('fluidLedgerV1', 'keyed', F64, 12), INJURY: ('injuryV1', 'keyed', U32, 2),
-              RELEASED_INSTRUMENTS: ('releasedInstrumentsV1', 'keyed', F64, 5)})
+              RELEASED_INSTRUMENTS: ('releasedInstrumentsV1', 'keyed', F64, 5), BODY_CELLS: ('bodyCellsV1', 'keyed', U32, 3),
+              CRUMBS: ('crumbsV1', 'keyed', U32, 2), LOOSE_LEDGER: ('looseLedgerV1', 'keyed', U32, 2),
+              START_ISLANDS: ('startIslandsV1', 'keyed', U32, 3), STAYS: ('staysV1', 'keyed', F64, 9),
+              SOFT_NODES: ('softNodesV1', 'keyed', U32, 3), SOFT_PIECES: ('softPiecesV1', 'keyed', U32, 25)})
 BY_NAME = {spec[0]: field for field, spec in TYPED.items() if field != WALL}
 
 
@@ -634,7 +688,7 @@ def apply_record(held, rec):
         return rec['revision'], rec['buffer']
     if held is None or held[0] != rec['base']:
         raise ValueError('STATE_STREAM_INVALID: record base revision')
-    kind, width = TYPED[field][1], TYPED[field][3]
+    width = TYPED[field][3]
     if width is None:
         width = rec['width']
         if width != held[1][1].shape[1]:
@@ -869,6 +923,9 @@ class StreamWriter:
         pending = {}
         lock = threading.Lock()
         coalesced = {'pose': 0, 'field': 0}
+        # Ordered hands have their own bounded tickets, independent of
+        # field credits. Losing a ticket forces a paired UNIT to resync.
+        pose_slots = threading.BoundedSemaphore(64)
 
         def take():
             with lock:
@@ -877,6 +934,13 @@ class StreamWriter:
         def offer(kind, data):
             # Only a traced native episode exports pipe rows at END. Ordinary
             # live-loop writers still need their per-kind timing reports.
+            if (kind == POSE and len(data) >= _HEADER.size and data[:4] == MAGIC and
+                    struct.unpack_from('<H', data, 22)[0]):
+                if not pose_slots.acquire(blocking=False):
+                    return False
+                sample = (self.clock(), self._queue.qsize()) if self._trace else _NATIVE_UNTRACED
+                self._queue.put((kind, data, lambda _: pose_slots.release(), sample))
+                return True
             if kind not in (POSE, FIELD):
                 sample = (self.clock(), self._queue.qsize()) if self._trace else _NATIVE_UNTRACED
                 self._queue.put((kind, data, None, sample))

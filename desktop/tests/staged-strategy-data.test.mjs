@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {stagedGenerationEligibility,stagedStrategyDisplay} from '../src/staged-strategy-data.ts';
 
-import {fixture,zeroPreparationFixture,seal,scene,start,end,comparison} from './staged-strategy-fixture.mjs';
+import {fixture,zeroPreparationFixture,seal,scene,start,comparison} from './staged-strategy-fixture.mjs';
 
 test('staged evidence binds native endpoints and keeps larger and legacy gates separate',()=>{
   const {artifact,response}=fixture();

@@ -1,39 +1,23 @@
 'use strict';
 // The --usability and --bring-check drivers of the hidden Sandbox harness.
 
-const {touching} = require('./live-sandbox-access.cjs');
 const {shaft} = require('./live-scenario.cjs');
 const {summarizeEpisode, installSessionRecorder} = require('./live-session-page.cjs');
-const {delay, keyCodes, fieldCamera, centreClearance} = require('./live-session-tools.cjs');
+const {delay, probeControls, fieldCamera, pixelOf, dist, centreClearance} = require('./live-session-tools.cjs');
 
-async function sandboxUsability({js, q, press, until, wait, send, shot, ipcRows, log, size}) {
+/** Exercise F, contact, grip and release through the two hand cards and report what happened. */
+async function sandboxUsability({js, q, press, wait, send, shot, log, size}) {
   const out = {steps: [], stills: [], size, error: null};
-  const keyTo = (code, down) => send('dispatchKeyEvent', {type: down ? 'keyDown' : 'keyUp', code, key: keyCodes[code][0],
-    windowsVirtualKeyCode: keyCodes[code][1], nativeVirtualKeyCode: keyCodes[code][1], ...(down && keyCodes[code][0].length === 1 ? {text: keyCodes[code][0]} : {})});
-  const holdKey = async (code, ms) => { await keyTo(code, true); await delay(ms); await keyTo(code, false); };
-  const mouse = (type, x, y, buttons = 0) => send('dispatchMouseEvent', {type, x, y, button: type === 'mouseMoved' ? 'none' : 'left', buttons, clickCount: type === 'mouseMoved' ? 0 : 1});
-  const now = () => js('performance.now()');
-  const ui = () => js(`(()=>{const s=document.querySelector('[aria-label="Sandbox controls"]');return s?{run:s.dataset.sandboxRun,mode:s.dataset.sandboxMode,text:s.querySelector('.sandbox-status')?.textContent??''}:null})()`);
-  const episode = () => js(`(()=>{const r=globalThis.__resectionlabEpisode;if(!r||r.finished)return null;const n=r.poses.newest;return {id:r.id,paused:r.paused,newest:n?{revision:n.quantum,simulatedS:n.simulatedS,right:n.slots.right,left:n.slots.left}:null}})()`);
-  const pose = async slot => (await episode())?.newest?.[slot];
-  const text = (label) => js(`(()=>{const e=document.querySelector('[aria-label=${q(label)}]');return e?e.textContent.trim():null})()`);
+  const {holdKey, point, now, ui, episode, pose, text, selectHand} = probeControls({js, q, send, wait});
   const card = slot => js(`(()=>{const n=l=>{const e=document.querySelector('[aria-label="'+l+'"]');return e?e.textContent.trim():null};
     const cap=${q(slot[0].toUpperCase() + slot.slice(1))}+' hand';
     return {holding:n(cap+' holding'),depth:n(cap+' depth'),depthState:document.querySelector('[aria-label="'+cap+' depth"]')?.dataset.depthState??null,
       effect:n(cap+' last effect'),progress:n(cap+' progress'),stopped:n(cap+' tool change stopped'),keys:n('Keys of the selected tool'),
       chip:document.querySelector('.sandbox-depth-chip')?.textContent??null,chipState:document.querySelector('.sandbox-depth-chip')?.dataset.depthState??null,
       pad:document.querySelector('.practice-hold-status')?.textContent??null}})()`);
-  const selectedHand = () => js(`[...document.querySelectorAll('.surgical-slots button')].find(b=>b.getAttribute('aria-pressed')==='true')?.querySelector('strong')?.textContent.trim()??null`);
   const goalEnds = at => js(`window.__episodeHarness.goals.filter(g=>g.at>=${at}).map(g=>({slot:g.slot,goal:g.goal,status:g.status,outcomeClass:g.outcomeClass,reason:g.reason??null,at:g.at}))`);
-  const field = () => js(`(()=>{const r=document.querySelector('[data-accepted-tools][data-steer-projection]').getBoundingClientRect();return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2),w:r.width,h:r.height,left:r.left,top:r.top}})()`);
   const still = async name => { const row = await shot(name); out.stills.push(row); return row; };
-  const dist = (a, b) => Math.hypot(...a.map((v, i) => v - b[i]));
   const step = (name, row) => { out.steps.push({name, ...row}); log('usability', name, JSON.stringify(row).slice(0, 300)); return row; };
-  const selectHand = async slot => {
-    if ((await selectedHand()) === slot + ' hand') return;
-    await keyTo('Tab', true); await keyTo('Tab', false);
-    await wait(async () => (await selectedHand()) === slot + ' hand', 'Tab selects the ' + slot + ' hand', 10000);
-  };
   // The tool-change sequence of a hand ends when its progress line is gone and the new tool is in place.
   const changeDone = (slot, instrument) => wait(async () => {
     const c = await card(slot);
@@ -54,11 +38,9 @@ async function sandboxUsability({js, q, press, until, wait, send, shot, ipcRows,
   try {
     await js(`(${installSessionRecorder.toString()})(false, ${summarizeEpisode})`);
     await js(`document.addEventListener('surgical-episode-bodyhold',e=>(window.__bodyHoldLog??=[]).push(e.detail))`);
-    await js('void(window.__episodeHarness.rightPoses=new Map())');
     await wait(async () => (await ui())?.run === 'running' && !!(await episode())?.newest, 'Sandbox running with a pose', 300000);
     await wait(() => js('document.querySelector(".rl-viewer")?.dataset.surfacesPending==="0"&&!document.querySelector(".viewer-loading")&&window.__episodeHarness.frames>3'), 'viewer settled', 180000);
     await delay(1500);
-    const start = await episode();
     step('start', {left: await tipOver('left'), right: await tipOver('right'), cards: {left: await card('left'), right: await card('right')}});
     await still('u01-start');
 
@@ -76,7 +58,7 @@ async function sandboxUsability({js, q, press, until, wait, send, shot, ipcRows,
     await still('u02-retractor-brought');
     // F with the pointer outside the field: the hand's last tip / the other hand / the prepared site.
     const fAt = await now();
-    await mouse('mouseMoved', 5, size[1] - 5);
+    await point(5, size[1] - 5);
     await holdKey('KeyF', 80);
     await delay(700);
     await wait(async () => !(await card('left')).progress, 'bring finished', 60000);
@@ -149,7 +131,7 @@ async function sandboxUsability({js, q, press, until, wait, send, shot, ipcRows,
       const pick = onFlap[0];
       const x = pick ? pick.x : Math.round(Math.min(flap.rect[2] - 20, Math.max(flap.rect[0] + 20, flap.px[0]))), y = pick ? pick.y : Math.round(Math.min(flap.rect[3] - 20, Math.max(flap.rect[1] + 20, flap.px[1])));
       step('flap-pointer', {pointer: [x, y], from: pick ? 'a pixel whose picked surface point lies at a dural cell' : 'the projection of the flap centre (no pixel picked a dural cell)'});
-      await mouse('mouseMoved', x, y); await delay(300);
+      await point(x, y); await delay(300);
       const f2 = await now();
       await holdKey('KeyF', 80);
       await delay(700);
@@ -192,8 +174,6 @@ async function sandboxUsability({js, q, press, until, wait, send, shot, ipcRows,
         await still('u07-right-released');
       }
     }
-    // (3) A refusal in words: withdraw the right hand while the left one is inserted across its way, when the engine says so.
-    const w = await now();
     await selectHand('left');
     step('final', {left: await tipOver('left'), right: await tipOver('right'), cards: {left: await card('left'), right: await card('right')}, ui: await ui()});
     await still('u08-final');
@@ -213,46 +193,19 @@ async function sandboxUsability({js, q, press, until, wait, send, shot, ipcRows,
 // distance to the pointed surface point is read from the accepted poses, and a still is taken.
 async function sandboxBring({js, q, press, wait, send, shot, log, size, world}) {
   const out = {world, steps: [], stills: [], brings: [], size, error: null};
-  const keyTo = (code, down) => send('dispatchKeyEvent', {type: down ? 'keyDown' : 'keyUp', code, key: keyCodes[code][0],
-    windowsVirtualKeyCode: keyCodes[code][1], nativeVirtualKeyCode: keyCodes[code][1], ...(down && keyCodes[code][0].length === 1 ? {text: keyCodes[code][0]} : {})});
-  const holdKey = async (code, ms) => { await keyTo(code, true); await delay(ms); await keyTo(code, false); };
-  const mouse = (type, x, y) => send('dispatchMouseEvent', {type, x, y, button: type === 'mouseMoved' ? 'none' : 'left', buttons: 0, clickCount: 0});
-  const now = () => js('performance.now()');
-  const ui = () => js(`(()=>{const s=document.querySelector('[aria-label="Sandbox controls"]');return s?{run:s.dataset.sandboxRun,mode:s.dataset.sandboxMode,text:s.querySelector('.sandbox-status')?.textContent??''}:null})()`);
-  const episode = () => js(`(()=>{const r=globalThis.__resectionlabEpisode;if(!r||r.finished)return null;const n=r.poses.newest;return {id:r.id,paused:r.paused,newest:n?{right:n.slots.right,left:n.slots.left}:null}})()`);
-  const pose = async slot => (await episode())?.newest?.[slot];
-  const cap = slot => slot[0].toUpperCase() + slot.slice(1) + ' hand';
-  const text = label => js(`(()=>{const e=document.querySelector('[aria-label=${q(label)}]');return e?e.textContent.trim():null})()`);
+  const {keyTo, holdKey, point, now, ui, episode, pose, cap, text, selectHand, surfaceAt, field} = probeControls({js, q, send, wait});
   const progress = slot => text(cap(slot) + ' progress');
   const stopped = slot => text(cap(slot) + ' tool change stopped');
   const effect = slot => text(cap(slot) + ' last effect');
-  const selectedHand = () => js(`[...document.querySelectorAll('.surgical-slots button')].find(b=>b.getAttribute('aria-pressed')==='true')?.querySelector('strong')?.textContent.trim()??null`);
-  const selectHand = async slot => {
-    if ((await selectedHand()) === slot + ' hand') return;
-    await keyTo('Tab', true); await keyTo('Tab', false);
-    await wait(async () => (await selectedHand()) === slot + ' hand', 'Tab selects the ' + slot + ' hand', 10000);
-  };
   const goalEnds = at => js(`window.__episodeHarness.goals.filter(g=>g.at>=${at}).map(g=>({slot:g.slot,goal:g.goal,status:g.status,reason:g.reason??null,at:Math.round(g.at)}))`);
   const events = from => js(`(window.__episodeHarness.bring??[]).slice(${from}).map(e=>({...e,at:Math.round(e.at)}))`);
-  const surfaceAt = (x, y) => js(`(()=>{let out=null;document.dispatchEvent(new CustomEvent('operative-surface-probe',{detail:{kind:'under',x:${x},y:${y},reply:p=>{out=p}}}));return out})()`);
-  const field = () => js(`(()=>{const r=document.querySelector('[data-accepted-tools][data-steer-projection]').getBoundingClientRect();return {left:r.left,top:r.top,w:r.width,h:r.height}})()`);
-  const camera = () => js(`(()=>{const el=document.querySelector('[data-accepted-tools][data-steer-projection]'),pr=JSON.parse(el.dataset.steerProjection),rect=el.getBoundingClientRect();
-    const sub=(a,b)=>a.map((x,i)=>x-b[i]),dot=(a,b)=>a.reduce((s,x,i)=>s+x*b[i],0),norm=a=>{const l=Math.hypot(...a);return a.map(x=>x/l)};
-    const f=norm(sub(pr.target,pr.position)),u=norm(sub(pr.up,f.map(x=>x*dot(pr.up,f)))),r=[f[1]*u[2]-f[2]*u[1],f[2]*u[0]-f[0]*u[2],f[0]*u[1]-f[1]*u[0]];
-    return {position:pr.position,forward:f,up:u,right:r,fov:pr.verticalFovDeg,rect:[rect.left,rect.top,rect.right,rect.bottom]}})()`);
-  const dist = (a, b) => Math.hypot(...a.map((v, i) => v - b[i]));
   const still = async name => { const row = await shot(name); out.stills.push(row); return row; };
   const step = (name, row) => { out.steps.push({name, ...row}); log('bring-check', name, JSON.stringify(row).slice(0, 360)); return row; };
-  const pixelOf = (cam, point) => {
-    const rel = point.map((v, i) => v - cam.position[i]), dot = (a, b) => a.reduce((s, x, i) => s + x * b[i], 0), depth = dot(rel, cam.forward);
-    const scale = ((cam.rect[3] - cam.rect[1]) / 2) / Math.tan(cam.fov * Math.PI / 360) / depth;
-    return {x: (cam.rect[0] + cam.rect[2]) / 2 + dot(rel, cam.right) * scale, y: (cam.rect[1] + cam.rect[3]) / 2 - dot(rel, cam.up) * scale};
-  };
   /** F with the pointer on pixel `px`: from the key to the card's progress line going away (the hand brought), the plan the app made, the tip at the end. */
   const bring = async (slot, px, label) => {
     const from = (await js('(window.__episodeHarness.bring??[]).length')), t0 = await now(), goalFrom = t0;
     const under = await surfaceAt(Math.round(px.x), Math.round(px.y));
-    await mouse('mouseMoved', Math.round(px.x), Math.round(px.y)); await delay(200);
+    await point(Math.round(px.x), Math.round(px.y)); await delay(200);
     const keyAt = await now();
     await holdKey('KeyF', 60);
     await delay(500);
@@ -275,7 +228,6 @@ async function sandboxBring({js, q, press, wait, send, shot, log, size, world}) 
   };
   try {
     await js(`(${installSessionRecorder.toString()})(false, ${summarizeEpisode})`);
-    await js('void(window.__episodeHarness.rightPoses=new Map())');
     await wait(async () => (await ui())?.run === 'running' && !!(await episode())?.newest, 'Sandbox running with a pose', 300000);
     await wait(() => js('document.querySelector(".rl-viewer")?.dataset.surfacesPending==="0"&&!document.querySelector(".viewer-loading")&&window.__episodeHarness.frames>3'), 'viewer settled', 180000);
     await delay(1500);
@@ -312,7 +264,6 @@ async function sandboxBring({js, q, press, wait, send, shot, log, size, world}) 
       if (world === 'wide') {
         // ordinary CUSA strokes: 3 x 3 plunges 1.6 mm apart (the tube is about 2.4 mm across, so neighbours overlap): Space and W for 4 s, S back out (Space off), then an arrow key
         // until the tip has moved 1.6 mm across the corridor, serpentine, so the openings run together into one pocket.
-        const hold = async (code, ms) => { await keyTo(code, true); await delay(ms); await keyTo(code, false); };
         const stepAcross = async code => {
           const from = (await pose('right'))?.position;
           await keyTo(code, true);
@@ -324,7 +275,7 @@ async function sandboxBring({js, q, press, wait, send, shot, log, size, world}) 
             await keyTo('Space', true); await delay(250); await keyTo('KeyW', true); await delay(4000); await keyTo('KeyW', false); await keyTo('Space', false);
             await delay(300);
             const bottom = (await pose('right'))?.position; if (bottom) { plunges.push(bottom); trace.push(bottom); }
-            await hold('KeyS', 4400); await delay(200);
+            await holdKey('KeyS', 4400); await delay(200);
             if (col < 2) await stepAcross(row % 2 ? 'ArrowLeft' : 'ArrowRight');
           }
           if (row < 2) await stepAcross('ArrowUp');
@@ -358,7 +309,7 @@ async function sandboxBring({js, q, press, wait, send, shot, log, size, world}) 
         approximateOpeningMm: [span(e1) + 2.4, span(e2) + 2.4]});
       // The pocket's own floor and wall (wide): the app's pick nearest the middle plunge's bottom, and nearest a point beside the corner plunge's bottom 2 mm up the wall.
       const near = async target => {
-        const cam2 = await camera(), c0 = pixelOf(cam2, target);
+        const c0 = pixelOf(await fieldCamera(js), target);
         const got = await js(`(()=>{const c=${q(c0)},t=${q(target)};let best=null;
           for(let dx=-60;dx<=60;dx+=6)for(let dy=-60;dy<=60;dy+=6){const x=Math.round(c.x+dx),y=Math.round(c.y+dy);let p=null;
             document.dispatchEvent(new CustomEvent('operative-surface-probe',{detail:{kind:'under',x,y,reply:v=>{p=v}}}));

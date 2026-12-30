@@ -5,18 +5,17 @@ ROOT=next(p for p in Path(__file__).resolve().parents if (p/'src/resectionlab').
 sys.path.insert(0,str(ROOT/'src'))
 from dataclasses import replace
 from types import SimpleNamespace
-import copy, json, os, subprocess, tempfile
+import copy
 import numpy as np
 import pytest
 from resectionlab.geometry import AccessWindow, ToolGeometry, GeometryScene, ToolPose, tool_capsules, capsule_voxel_indices
-from resectionlab.post_exposure import prepare_post_exposure, preentry_tip, VERSION
+from resectionlab.post_exposure import prepare_post_exposure, preentry_tip
 from resectionlab.native_resection import NativeResectionConfig, NativeResectionEngine
 from resectionlab.native_proposals import _verify_cavity, SUPPLIED_GOAL_REGION, NominalCavityProposalConfig
 from resectionlab.native_spatial_task import NativeSpatialCase, NativeSpatialTask, DERIVED_OCCUPANCY_SOURCE_KIND
 from resectionlab.native_spatial_evaluation import evaluate_native_spatial_episode
 from resectionlab.evaluation import independent_check_native_history
 from resectionlab.public_target_context import VERSION as CONTEXT
-from resectionlab.core import array_digest
 
 TOOL=ToolGeometry('generated',1.3,.25,12.,45.,1.5)
 

@@ -90,9 +90,10 @@ def test_search_replays_exactly_and_has_an_independent_native_certificate():
     metrics = replay.metrics()
     assert metrics["total_reward"] == pytest.approx(result.nominal_score)
     assert metrics["simulated_removed_target_volume_mm3"] > 0
+    # A simulator with no obstacles has no source annotation to pass to the audit.
+    assert not sim.native_config.hard_exclusion.any()
     audit = independent_check_native_history(case, sim.native_config.tools, metrics["history"],
-        tissue_mask=sim.native_config.tissue_mask, access=sim.native_config.access,
-        hard_exclusion=sim.native_config.hard_exclusion)
+        tissue_mask=sim.native_config.tissue_mask, access=sim.native_config.access)
     assert audit.feasible and audit.complete_tool_checked and audit.frontier_checked
     assert not sim.removed_mask.any()
     replay.reset()

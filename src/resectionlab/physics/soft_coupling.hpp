@@ -465,8 +465,10 @@
         const auto sp = scene->spacing();
         const double s = std::min({sp.x, sp.y, sp.z}) / GRID_N;
         auto moving = moving_targets(R);
+        build_elsewhere(R);
         const double k = anatomy_stiffness(R);
-        const bool yielding = keeps_state(R, params);
+        const bool yielding = keeps_state(R, params), facing = faces(R);
+        if (!facing) R.pairs.clear();
         const auto other = [&](std::int64_t cell) {
             const auto label = labels[static_cast<std::size_t>(cell)];
             return label && R.slot[label] < 0 && R.sliding[label] != 2 && !grid.owner(cell) && grid.mask(cell) != 0;
@@ -482,7 +484,13 @@
         };
         // Every piece reads the entering state only. The tasks' rows are joined in piece order.
         using Found = std::pair<std::vector<ContactRow>, std::vector<std::pair<std::int64_t, Region::Face>>>;
-        const auto rows_of = [&](const Piece& piece, Found& out) {
+        // Revision 9 keeps both supporting walls of the scalp bed after the last tool or hold leaves.
+        // Returning to a single radial contact here can alternate the supporting face every tick.
+        const bool scalpBed = params.failureRevision >= 9 && R.in->name == "scalp";
+        const bool supportCorners = params.failureRevision >= 8 && !moving.partner && R.mobile.empty() &&
+                                    R.ratios.empty() && !R.in->ogden() && (scalpBed || held_layer(R) || !R.contacts.empty());
+        const bool fast = !directAnatomy && !fullAnatomySearch && !anatomyRings && !moving.partner;
+        const auto rows_of = [&](const Piece& piece, Found& out, std::vector<ContactRow>* extra, Neighbours* cache) {
             if (R.free_piece(piece)) return;
             const auto e = eijk(R, piece.gid);
             for (int ci = 0; ci < R.s; ++ci)
@@ -492,7 +500,10 @@
                         if (c[0] >= sh[0] || c[1] >= sh[1] || c[2] >= sh[2]) continue;
                         const auto cell = cell_of(c[0], c[1], c[2]);
                         bool near = false;
-                        around(c, 1, [&](std::int64_t n) { near = near || other(n); });
+                        if (cache && c[0] > 0 && c[0]+1 < sh[0] && c[1] > 0 && c[1]+1 < sh[1] &&
+                            c[2] > 0 && c[2]+1 < sh[2])
+                            near = cache->eligible(R,grid,*scene,cell) != 0;
+                        else around(c, 1, [&](std::int64_t n) { near = near || other(n); });
                         bool coupledCell = false;
                         if (!R.paired && !R.coupleLabel.empty())
                             for (int axis = 0; axis < 3 && !coupledCell; ++axis)
@@ -503,14 +514,34 @@
                                     coupledCell = coupledCell || couple_eligible(R, grid, cell, cell_of(q[0], q[1], q[2]));
                                 }
                         // A moved piece may have left its rest neighbourhood: test where it is now as well.
+                        const auto* section = scene->section(cell);
                         for (int corner = 0; corner < 8; ++corner) {
-                            const int a = (corner & 4) ? 3 : 0, b = (corner & 2) ? 3 : 0, cc = (corner & 1) ? 3 : 0;
+                            int r[] = {(corner & 4) ? 3 : 0, (corner & 2) ? 3 : 0, (corner & 1) ? 3 : 0};
+                            // A section bears with its own two faces, wherever they stand in the cell.
+                            if (section) {
+                                const int axis = section->axis, side = r[axis] ? 1 : 0;
+                                if (!section_face(section, axis, side, r)) continue;
+                                int back[] = {r[0], r[1], r[2]};
+                                if (side && section_face(section, axis, 0, back) && back[axis] == r[axis]) continue;   // one layer: one row
+                            }
+                            const int a = r[0], b = r[1], cc = r[2];
                             const int x = ci * 4 + a, y = cj * 4 + b, z = ck * 4 + cc;
                             if (!bit(piece.bits, local(R, x, y, z))) continue;
                             const int sub = (a * 4 + b) * 4 + cc;
                             AnatomySample sample;
                             sample.X = grid.sample_centre(cell, sub);
-                            sample.emb = embed(R, sample.X);
+                            // We just checked this sub-sample belongs to this piece.
+                            // Recompute the original voxel fractions, including any
+                            // affine round-trip error. Fall back if the transformed
+                            // point no longer lies inside the same sub-sample.
+                            if (cache && !searchSinglePiece) {
+                                const auto v = scene->to_voxel(sample.X);
+                                const double t[] = {(v.x+.5)/R.s-e[0], (v.y+.5)/R.s-e[1], (v.z+.5)/R.s-e[2]};
+                                if (std::floor(t[0]*R.m) == x && std::floor(t[1]*R.m) == y && std::floor(t[2]*R.m) == z) {
+                                    sample.emb.piece = static_cast<int>(&piece - R.pieces.data());
+                                    weigh(R, piece.gid, t, sample.emb.w);
+                                } else sample.emb = embed_voxel(R, v);
+                            } else sample.emb = embed(R, sample.X);
                             if (sample.emb.piece < 0) continue;
                             const Vec3 u = displacement(R, sample.emb);
                             if (!near && !moving.partner && norm(u) < s) continue;
@@ -520,9 +551,9 @@
                             ContactRow row;
                             const auto source = GRID_SAMPLES*cell+sub;
                             Region::Face face{};
-                            if (anatomy_row(R, grid, sample, travel, k, row, source, face, moving, coupledCell, yielding)) {
+                            if (anatomy_row(R, grid, sample, u, cache, travel, k, row, source, face, moving, coupledCell, yielding, extra)) {
                                 out.first.push_back(row);
-                                if (R.sheet) out.second.emplace_back(source,face);
+                                if (facing) out.second.emplace_back(source,face);
                             }
                         }
                     }
@@ -530,8 +561,11 @@
         // A paired region counts its searches in ``moving``: one task.
         const std::size_t P = R.pieces.size(), chunk = moving.partner || serialAnatomy ? std::max<std::size_t>(1, P) : ANATOMY_CHUNK;
         std::vector<Found> found((P + chunk - 1) / chunk);
+        std::vector<std::vector<ContactRow>> extra(supportCorners ? found.size() : 0);
         lane(R).run(found.size(), [&](std::size_t t) {
-            for (auto i = t * chunk; i < std::min(P, (t + 1) * chunk); ++i) rows_of(R.pieces[i], found[t]);
+            Neighbours cache;
+            for (auto i = t * chunk; i < std::min(P, (t + 1) * chunk); ++i)
+                rows_of(R.pieces[i], found[t], supportCorners ? &extra[t] : nullptr, fast ? &cache : nullptr);
         });
         std::vector<ContactRow> rows;
         R.trialPairs.clear();
@@ -539,6 +573,8 @@
             rows.insert(rows.end(), std::make_move_iterator(some.begin()), std::make_move_iterator(some.end()));
             R.trialPairs.insert(R.trialPairs.end(), pairs.begin(), pairs.end());
         }
+        // Extra faces are rebuilt from current geometry. Only the primary rows have archived pair keys.
+        for (auto& add : extra) rows.insert(rows.end(), std::make_move_iterator(add.begin()), std::make_move_iterator(add.end()));
         R.anatomyRows = static_cast<std::int32_t>(rows.size());
         R.firstAnatomyRow = R.contacts.size();
         R.contacts.insert(R.contacts.end(), rows.begin(), rows.end());
@@ -594,7 +630,7 @@
     // force) and drop them (they are rebuilt from the state every tick).
     void finish_anatomy(Region& R, std::size_t external) {
         auto& rep = R.report;
-        if (R.sheet && rep.converged) {
+        if (faces(R) && rep.converged) {
             R.pairs.clear();
             for (std::size_t i = 0; i < R.trialPairs.size(); ++i) {
                 auto& [key,face] = R.trialPairs[i];
@@ -636,7 +672,7 @@
                 bool moved = false;
                 for (double value : ul) moved |= value != 0.;
                 if (!moved) continue;
-                const auto e = hex8::strain(R.ref, materialFailure && R.report.converged ? R.solvedRot[p] : R.rot[p], ul);
+                const auto e = hex8::strain(R.pieces[p].reference(R.ref), materialFailure && R.report.converged ? R.solvedRot[p] : R.rot[p], ul);
                 double lam[3];
                 hex8::sym_eigen(e, lam);
                 peaks[p] = {lam[2], std::max(-lam[0], 0.), (lam[2] - lam[0]) / 2.};
@@ -645,7 +681,7 @@
         });
         for (std::size_t p = 0; p < P; ++p) {
             const auto& pk = peaks[p];
-            if (materialFailure && R.report.converged && R.in->tensileTearStrain > 0. && pk[0] > R.in->tensileTearStrain)
+            if (R.report.converged && R.in->tensileTearStrain > 0. && pk[0] > R.in->tensileTearStrain)
                 R.overstretched.push_back(p);
             R.exposure.peakTensile = std::max(R.exposure.peakTensile, pk[0]);
             R.exposure.peakCompressive = std::max(R.exposure.peakCompressive, pk[1]);

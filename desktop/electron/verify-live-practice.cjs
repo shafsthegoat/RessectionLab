@@ -40,10 +40,12 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const {createHash} = require('node:crypto');
-const {execFile, execFileSync, spawn} = require('node:child_process');
+const {execFileSync, spawn} = require('node:child_process');
 const {app, BrowserWindow, dialog, ipcMain, Menu} = require('electron');
 const {alignRendererClock, findCompletion, installPerformanceEvidence, observeSidecar} = require('./practice-performance-evidence.cjs');
 const liveRender = require('./live-render-metrics.cjs');
+const {startCompositorFilm} = require('./compositor-film.cjs');
+const {readFootprints} = require('./session-footprint.cjs');
 
 const wall = () => performance.timeOrigin + performance.now();
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -137,6 +139,26 @@ const bringCheck = option('--bring-check');
 // --sandbox --access-check STAGE: "see it, cannot reach it, change the exposure, reach it" through the production controls (live-sandbox-access.cjs sandboxAccess).
 const accessCheck = option('--access-check');
 const sessionRecord = argv.includes('--record');
+// The film's frames: every one the window's compositor presents (compositor-film.cjs), or a poll of capturePage each --record-ms.
+const recordSource = option('--record-source') ?? (option('--record-ms') ? 'capture-page' : 'compositor'), recordScale = Number(option('--record-scale') ?? 2);
+// --steps p --operator DIR [--operator-idle-s N]: a live operator drives the session through the spool directory DIR (sandbox-operator.cjs).
+const operatorDir = option('--operator');
+// --steps m --hand-stream FILE plays two timed device streams through Operate.
+const handStream = option('--hand-stream'), handTrial = option('--hand-trial');
+// --field-display unassisted|assisted: whether the Sandbox shows the reconstruction's tissue labels (desktop/src/field-display.ts). A live operator
+// works unassisted unless told otherwise; the scripted drivers look for label colours and the Layers control, so they keep the assisted display.
+// --lesion-mask emptied|shifted: the window gets another lesion mask than the engine works with (tests/lesion-relabel), so a difference against the
+// same run without it was drawn from the label. For `scripts/unassisted_label_check.py`.
+const lesionMask = option('--lesion-mask');
+if (lesionMask !== undefined) {
+  if (!['emptied', 'shifted'].includes(lesionMask)) throw Error('--lesion-mask emptied|shifted');
+  const engine = require('./python.cjs');
+  engine.sourcePath = [path.resolve(__dirname, '../tests/lesion-relabel'), engine.sourcePath].join(path.delimiter);
+  process.env.RESECTIONLAB_TEST_LESION_MASK = lesionMask;
+  process.env.RESECTIONLAB_TEST_LESION_MASK_RECEIPT = path.join(output, 'lesion-mask.json');
+}
+const fieldDisplay = option('--field-display') ?? (operatorDir ? 'unassisted' : 'assisted');
+if (!['unassisted', 'assisted'].includes(fieldDisplay)) throw Error('--field-display unassisted|assisted');
 const sessionSteps = option('--steps') === undefined ? null : option('--steps').split(',').map(x => x.trim()).filter(Boolean);
 const cutRevisit = argv.includes('--cut-revisit');
 const untimedRevisit = argv.includes('--untimed-cut-revisit');
@@ -169,11 +191,20 @@ assert(!episodeMode || (stepping === 'r3-40' && !scenario && !plan && !gripPlan 
 assert(!episodeMode || (Number.isFinite(scenarioSeconds) && scenarioSeconds >= 20 && scenarioSeconds <= 1800), 'Use --duration between 20 and 1800 seconds');
 assert(!saveReopen || episodeMode, '--save-reopen requires --episode');
 assert(!sessionMode || sandboxMode, '--session is a --sandbox option');
-const longestSession = Number(option('--reset-cycles') ?? 0) > 0 ? 2700 : 1800;
+// Declared before the run and written into the record: the Resets that only warm up (the gate counts the ten after them), and the seconds at the start of each case
+// that the fit of retained memory leaves out.
+const resetWarmUps = Number(option('--reset-warm-ups') ?? 1), memoryWarmUpS = Number(option('--memory-warm-up-s') ?? 60);
+assert(Number.isInteger(resetWarmUps) && resetWarmUps >= 1 && resetWarmUps <= 20 && (!option('--reset-warm-ups') || Number(option('--reset-cycles') ?? 0) > 0), 'Use --reset-warm-ups between 1 and 20, with --reset-cycles');
+assert(Number.isFinite(memoryWarmUpS) && memoryWarmUpS >= 0, 'Use --memory-warm-up-s with zero or more seconds');
+const longestSession = operatorDir ? require('./surgical-timeout.cjs').MAX_OPERATOR_SECONDS : Number(option('--reset-cycles') ?? 0) > 0 ? 2700 : 1800;
 assert(!sessionMode || (Number.isFinite(scenarioSeconds) && scenarioSeconds >= 30 && scenarioSeconds <= longestSession), `Use --duration between 30 and ${longestSession} seconds`);
 assert(!mixedSession || (sessionMode && !sessionSteps && !(Number(option('--reset-cycles') ?? 0) > 0)), '--mixed-session requires the full Sandbox session');
 assert(!sessionRecord || sessionMode, '--record is a --sandbox --session option');
-assert(!sessionSteps || sessionSteps.every(id => 'abcdefghijxmo'.includes(id)), 'Use --steps with letters a to j, x (grasp and extract), m (free moves, a development aid) or o (the skull opening on the intact head, --opening SPEC.json)');
+assert(['compositor', 'capture-page'].includes(recordSource) && [1, 2].includes(recordScale), 'Choose --record-source compositor or capture-page and --record-scale 1 or 2');
+assert(!handTrial || (!handStream && ['free','contact','loaded','stress','aperture'].includes(handTrial)), 'Choose one named hand trial or a file');
+assert(!(handStream || handTrial) || (sessionMode && sessionSteps?.join() === 'm'), '--hand-stream FILE requires --session --steps m');
+assert(!sessionSteps || sessionSteps.every(id => 'abcdefghijxmop'.includes(id)), 'Use --steps with letters a to j, x (grasp and extract), m (free moves, a development aid), o (the skull opening on the intact head, --opening SPEC.json) or p (a live operator, --operator DIR)');
+assert(!!operatorDir === (sessionSteps?.join() === 'p') && !(operatorDir && fs.existsSync(path.join(operatorDir, 'in'))), '--operator DIR (a fresh directory) goes with --steps p alone');
 assert(!sandboxMode || (stepping === 'r3-40' && !episodeMode && !scenario && !plan && !gripPlan && !trials && !loopMode), '--sandbox needs --stepping r3-40 and no other session');
 assert(!removalField || stepping !== 'legacy', 'The removal field needs stepping revision 2');
 assert(!fluidLaw || stepping !== 'legacy', 'Fluid law 2 needs stepping revision 2');
@@ -241,7 +272,20 @@ const report = {schema: 'resectionlab.live-practice-measurement.v1', plan, conti
   rendererAssets: Object.fromEntries(fs.readdirSync(path.join(root, 'desktop/dist/assets')).filter(n => n.endsWith('.js'))
     .map(n => [n, hashFile(path.join(root, 'desktop/dist/assets', n)).slice(0, 12)])),
   actions: [], holds: [], rendering: null, ipc: [], loops: [], liveInputs: [], manipulation: [], stills: [], errors: []};
-const persist = () => fs.writeFileSync(paper, JSON.stringify(report, null, 1) + '\n');
+let persisted = 0, partWriting = false, partAgain = false;
+const persist = () => { persisted++; fs.writeFileSync(paper, JSON.stringify(report, null, 1) + '\n'); };
+/** The report so far, while a session runs: written beside this process, which also carries every pose and command of the app. The newest wins, and never over a `persist`. */
+const persistSoon = async () => {
+  if (partWriting) { partAgain = true; return; }
+  partWriting = true;
+  const mark = persisted;
+  try {
+    await fs.promises.writeFile(paper + '.part', JSON.stringify(report, null, 1) + '\n');
+    if (mark === persisted) fs.renameSync(paper + '.part', paper); else await fs.promises.unlink(paper + '.part');
+  } catch (error) { report.errors.push('The report of a running session was not written: ' + error.message); }
+  partWriting = false;
+  if (partAgain) { partAgain = false; persistSoon(); }
+};
 const shutdownTrace = argv.includes('--shutdown-trace');
 const traceShutdown = stage => {
   if (shutdownTrace) fs.appendFileSync(path.join(output, 'shutdown.jsonl'), JSON.stringify({stage, at: wall()}) + '\n');
@@ -503,7 +547,7 @@ if (saveReopen) {
 }
 
 const relay = [];
-app.on('browser-window-created', (_, win) => {
+app.once('browser-window-created', (_, win) => {   // the app's own; the recorder opens another one
   if (sessionMode && process.env.RESSECTIONLAB_EPISODE_LATENCY === '1') {
     const wc = win.webContents, send = wc.send.bind(wc);
     wc.send = (channel, frame, ...args) => {
@@ -537,6 +581,16 @@ app.on('browser-window-created', (_, win) => {
       }
     };
     const until = (expr, limit) => wait(() => js(expr), expr, limit);
+    // The choice is made on the panel's own control. `history` is the page's own record of what was up, and from when: written again at the end of the run.
+    const readFieldDisplay = async () => { report.fieldDisplay = {asked: fieldDisplay, ...await js('window.__rlFieldDisplay ?? null')}; };
+    const chooseFieldDisplay = async () => {
+      await until(`!!document.querySelector('input[name="field-display"]')`);
+      await js(`(()=>{const r=document.querySelector('input[name="field-display"][value="${fieldDisplay}"]');if(!r.checked)r.click();})()`);
+      await until(`['${fieldDisplay}','withheld'].includes(document.querySelector('.rl-viewer')?.dataset.fieldDisplay)`);
+      // The window covers an unassisted field it cannot give (field-display.ts). A take is not begun on it.
+      if (operatorDir && await js(`document.querySelector('.rl-viewer').dataset.fieldDisplay==='withheld'`)) throw Error('This start has no prepared brain surface, so there is no unassisted field to operate on');
+      await readFieldDisplay();
+    };
     const byName = name => `[...document.querySelectorAll('button,summary,input,select')].find(e=>
       e.getAttribute('aria-label')===${q(name)}||(e.matches('button,summary')&&(e.textContent.trim()===${q(name)}
       ||e.querySelector('strong')?.textContent.trim()===${q(name)})))`;
@@ -1133,7 +1187,7 @@ app.on('browser-window-created', (_, win) => {
       return run;
     };
     // --scenario (live-scenario.cjs): one unrecorded free-manipulation session through the production controls.
-    const runScenario = async ({aim, tools, setv, paint}) => {
+    const runScenario = async ({aim, tools}) => {
       const sc = Object.assign(report.scenario, {segments: [], commits: [], gestures: [], stills: [], solver: [], captures: [], setup: null, completed: false});
       const stateSection = "document.querySelector('[aria-label=\"Current rehearsal state\"]')";
       const targetsNow = () => js(`JSON.parse((${stateSection})?.dataset.fieldTargets??'null')`);
@@ -1415,12 +1469,10 @@ app.on('browser-window-created', (_, win) => {
       };
       await sampleCounters();
       // Physical footprint of the sidecar (what macOS charges the process: dirty plus compressed pages), beside its RSS.
-      const sampleFootprint = () => Promise.all(sidecar.pids().map(pid => new Promise(resolve =>
-        execFile('/usr/bin/footprint', ['-p', String(pid), '-f', 'bytes'], {timeout: 5000}, (error, stdout) =>
-          resolve(error ? null : Number(/Footprint:\s*(\d+)\s*B/.exec(stdout)?.[1] ?? NaN)))))).then(rows => {
-        const valid = rows.filter(Number.isFinite);
-        if (valid.length) memory.push({at: wall(), sidecarFootprint: Math.round(valid.reduce((a, b) => a + b, 0) / 1048576 * 100) / 100});
-      });
+      const sampleFootprint = async () => {
+        const values = await readFootprints(sidecar.pids());
+        if (values.length && !values.includes(null)) memory.push({at: wall(), sidecarFootprint: Math.round(values.reduce((a, v) => a + v.mib, 0) * 100) / 100});
+      };
       let footprintBusy = false;
       const memoryTimer = setInterval(() => {
         memory.push(liveRender.sampleMemory(app, sidecar.pids())); void sampleCounters();
@@ -1860,8 +1912,11 @@ app.on('browser-window-created', (_, win) => {
           const fieldImage = await wc.capturePage({x: Math.ceil(pane.x), y: Math.ceil(pane.y), width: Math.floor(pane.width), height: Math.floor(pane.height)}, {stayHidden: true, stayAwake: true});
           fs.mkdirSync(path.join(output, 'stills'), {recursive: true});
           const app = `stills/${name}-app-${suffix}.png`, field = `stills/${name}-field-${suffix}.png`;
-          fs.writeFileSync(path.join(output, app), appImage.toPNG()); fs.writeFileSync(path.join(output, field), fieldImage.toPNG());
-          return {name, app, field, controls: await js(`(()=>{const s=document.querySelector('[aria-label="Sandbox controls"]');return s?{run:s.dataset.sandboxRun,mode:s.dataset.sandboxMode,
+          const fieldPng = fieldImage.toPNG(); fs.writeFileSync(path.join(output, app), appImage.toPNG()); fs.writeFileSync(path.join(output, field), fieldPng);
+          // Where the readout with the running clock stands, in pixels of the field image: a comparison of two runs leaves it out.
+          const scale = fieldPng.readUInt32BE(16) / Math.floor(pane.width);   // the picture's own width: a hidden window reports a pixel ratio of 1 and is captured at 2
+          const readout = await js(`(()=>{const r=document.querySelector('.practice-hud > summary')?.getBoundingClientRect();return r?[r.left,r.top,r.right,r.bottom]:null})()`);
+          return {name, app, field, readout: readout?.map((v, i) => Math.round((v - Math.ceil(i % 2 ? pane.y : pane.x)) * scale)) ?? null, controls: await js(`(()=>{const s=document.querySelector('[aria-label="Sandbox controls"]');return s?{run:s.dataset.sandboxRun,mode:s.dataset.sandboxMode,
             text:s.querySelector('.sandbox-status')?.textContent}:null})()`), removal: await js('window.__episodeHarness.lastDrawnFrame?.removal??null')};
         };
         const hand = async slot => {
@@ -1872,13 +1927,15 @@ app.on('browser-window-created', (_, win) => {
         if (sessionMode) {
           // One normal-speed MP4 of the whole window (never frame dumps). A recorded session is not a timed run.
           let video = null;
-          if (sessionRecord) {
+          const film = sessionRecord && recordSource === 'compositor' ? {begin: async () => { video = await startCompositorFilm(wc, path.join(output, 'session.mp4'), width * recordScale, height * recordScale); }, end: () => video?.finish()} : null;
+          if (sessionRecord && !film) {
             const intervalMs = Number(option('--record-ms') ?? 100);
             const ffmpeg = spawn('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-use_wallclock_as_timestamps', '1', '-f', 'image2pipe', '-framerate', '1000',
               '-vcodec', 'mjpeg', '-i', 'pipe:0', '-fps_mode', 'vfr', '-threads', '2', '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '21', '-pix_fmt', 'yuv420p',
               '-movflags', '+faststart', path.join(output, 'session.mp4')], {stdio: ['pipe', 'ignore', 'inherit']});
             const encoded = new Promise(resolve => { ffmpeg.once('close', resolve); ffmpeg.once('error', () => resolve(1)); });
-            video = {stop: false, frames: [], failures: 0, missed: 0, intervalMs};
+            video = {stop: false, frames: [], failures: 0, missed: 0, intervalMs,
+              abandon: reason => require('./compositor-film.cjs').endPartialFilm(ffmpeg, encoded, path.join(output, 'session.mp4'), reason, {frames: video.frames.length})};
             ffmpeg.stdin.on('error', () => { video.failures++; video.stop = true; });
             video.done = (async () => {
               try {
@@ -1980,22 +2037,38 @@ app.on('browser-window-created', (_, win) => {
               heapSettings)).then(async () => { report.heapSampling = {startedRenderer: await js('performance.now()')}; })
               .catch(error => { report.heapSampling = {error: String(error)}; });
           }, heapFrom * 1000);
-          report.sandboxSession = await require('./live-episode-session.cjs').sandboxSession({js, q, press, until, wait, send, byName, hand, shot,
+          await chooseFieldDisplay();
+          report.sandboxSession = await require('./live-episode-session.cjs').sandboxSession({js, q, press, number, until, wait, send, byName, hand, shot, aim,
             ipcRows: () => report.ipc, log: (...a) => console.log(...a), appMetrics: () => liveRender.sampleMemory(app, sidecar.pids()),
             durationS: scenarioSeconds, seed: trialSeed, size: [width, height], steps: sessionSteps, record: sessionRecord, mixed: mixedSession, traceDirectory: output, relay,
+            capture: () => wc.capturePage(undefined, {stayHidden: true, stayAwake: true}), mouse: event => wc.sendInputEvent(event),
+            handStream: (handStream || handTrial) && {file:handStream && path.resolve(handStream),output,kind:handTrial,seed:trialSeed},
+            operator: {dir: operatorDir && path.resolve(operatorDir), record: path.join(output, 'operator-record'), idleS: Number(option('--operator-idle-s') ?? 900), display: fieldDisplay},
             opening: option('--opening') ? JSON.parse(fs.readFileSync(option('--opening'), 'utf8')) : null,
             // The bleeding step's vessel candidates from the scene (read only, before the session clock starts).
             sceneVessels: mixedSession ? (() => { try { return JSON.parse(execFileSync(path.join(process.cwd(), '.venv/bin/python'),
               ['-m', 'resectionlab.physics_vessel_targets', source], {encoding: 'utf8', timeout: 120000})); } catch { return []; } })() : [],
             heapUsage: () => wc.debugger.sendCommand('Runtime.getHeapUsage').catch(() => null),
-            resetCycles: Number(option('--reset-cycles') ?? 0), processes: () => ({app: app.getAppMetrics().map(m => ({pid: m.pid, type: m.type})), sidecar: sidecar.pids()}),
+            resetCycles: Number(option('--reset-cycles') ?? 0), resetWarmUps, memoryWarmUpS, processes: () => ({app: app.getAppMetrics().map(m => ({pid: m.pid, type: m.type})), sidecar: sidecar.pids()}),
             heapSnapshot: argv.includes('--heap-snapshots') ? cycle => wc.takeHeapSnapshot(path.join(output, 'reset-' + cycle + '.heapsnapshot')) : undefined,
-            launch: {toRunningS: report.launchToRunningS}, persist: partial => { report.sandboxSession = slim(partial); persist(); }});
+            launch: {toRunningS: report.launchToRunningS}, film, persist: partial => { report.sandboxSession = slim(partial); persistSoon(); }});
+          await readFieldDisplay();
           if (video) {
-            video.stop = true; await video.done;
+            if (video.finish) await video.finish();
+            else {
+              video.stop = true;
+              await require('./compositor-film.cjs').within(video.done, 60000, 'The film was not closed').catch(async error => { video.failures++; video.unfinished = await video.abandon(error.message); });
+            }
             const f = video.frames;
-            report.sandboxSession.recording = {file: 'session.mp4', frames: f.length, seconds: f.length > 1 ? (f.at(-1) - f[0]) / 1000 : 0, intervalMs: video.intervalMs,
-              missed: video.missed, failures: video.failures, note: 'a recorded run: its timings are not qualifying'};
+            const rendererOrigin = await js('performance.timeOrigin');
+            report.sandboxSession.captureTimes = video.finish
+              ? {epochMs: f, rendererOrigin, pageOffsetMs: video.pageOffsetMs, clockErrorMs: video.clockErrorMs, deliveryLagMs: video.deliveriesMs, source: video.timestampBasis}
+              : {requests: f, rendererOrigin};
+            report.sandboxSession.recording = {file: video.unfinished ? video.unfinished.file : 'session.mp4', frames: f.length, seconds: f.length > 1 ? (f.at(-1) - f[0]) / 1000 : 0,
+              intervalMs: video.intervalMs, source: video.source ?? 'capturePage', missed: video.missed, failures: video.failures, unfinished: video.unfinished ?? null,
+              ...(video.finish ? {messages: video.messages, repeated: video.repeated, size: video.size, highWaterBytes: video.highWaterBytes, error: video.error, track: video.track, before: video.before, pacing: video.pacing ?? 'off',
+                stopRequestedAtMs: video.stopRequestedAtMs} : {}),
+              note: 'a recorded run: its timings are not qualifying'};
           }
           if (cpuProfile) Object.assign(report.profile, {stoppedRenderer: await js('performance.now()'), file: await saveCpuProfile('session')});
           if (censusAt.length) { censusTimers.forEach(clearTimeout); fs.writeFileSync(path.join(output, 'draw-census.json'), JSON.stringify(census)); }
@@ -2027,10 +2100,12 @@ app.on('browser-window-created', (_, win) => {
             s.referencePaths = process.env.RESECTIONLAB_REFERENCE_PATHS ?? '';
             // The kernel's per-process high-water marks include short spikes
             // between samples. Query once after active work, before shutdown.
-            const pids = Object.keys(s.footprints?.at(-1)?.processes ?? {}).map(key => key.split('/')[1]);
+            const living = Object.entries(s.processesSeen ?? {}).filter(([, p]) => p.goneAt === null), pids = living.map(([key]) => key.split('/')[1]);
             if (process.platform === 'darwin' && pids.length && !s.highWater) try {
               s.highWater = JSON.parse(execFileSync(path.join(process.cwd(), '.venv/bin/python'),
                 ['-S','scripts/native_session_budget.py', '--footprints', ...pids.map(String)], {encoding:'utf8',timeout:5000}));
+              // One that ended after the last row, as the filming window does.
+              for (const [key, p] of living) if (!s.highWater[key.split('/')[1]]) p.goneAt = Date.now();
             } catch { s.highWater = null; }
             s.activeWindows = liveRender.activeWindows({...s, windowShown: report.windowShown}, rawTrace);
             require('./sandbox-session-trace.cjs').writeSessionTrace(output, rawTrace);
@@ -2058,7 +2133,8 @@ app.on('browser-window-created', (_, win) => {
             return {engine:r.log.started?.engine,revision:r.consumer?.revision,gravity:f.nativeWorldV1?.gravityRasUnit??null,
               liquid:body?.bodies?.map(b=>({cells:b.cells.length,mm3:b.volumeMm3,level:b.levelMm,blood:b.bloodShare,settled:b.settled,inflow:b.bloodInflowCells?.length}))??null,
               wounds:w?Object.values(w.wounds).map(x=>({id:x.id,rate:x.rateMm3PerSecond,sealed:x.sealFraction>=1,at:x.positionRas})):null,
-              bodies:f.rigidBodies?Array.from(f.rigidBodies.keys).map((id,i)=>({id,at:Array.from(f.rigidBodies.rows.slice(13*i,13*i+3))})):null,
+              bodies:f.rigidBodies?Array.from(f.rigidBodies.keys).map((id,i)=>({id,at:Array.from(f.rigidBodies.rows.slice(13*i,13*i+3)),turn:Array.from(f.rigidBodies.rows.slice(13*i+3,13*i+7))})):null,
+              drawn:JSON.parse(document.querySelector('[data-source-surfaces]')?.dataset.sourceSurfaces??'null')?.freeBodies??[],
               detached:f.detachedCells?.keys.length??0,deformed:f.deformation?Object.keys(f.deformation).length:0,
               coagulated:f.coagulationV1?Array.from(f.coagulationV1.rows).filter(o=>o>=1).length:0,
               hotCells:f.temperatureV1?f.temperatureV1.keys.length:0,
@@ -2076,15 +2152,19 @@ app.on('browser-window-created', (_, win) => {
           }
           report.sandboxStillsEpisode = await js(`(()=>{const r=globalThis.__resectionlabEpisode;return r?{engine:r.log.started?.engine,meter:r.meter?.summary?.()??null}:null})()`);
         } else if (accessCheck) {
+          await chooseFieldDisplay();
           report.sandboxAccess = await require('./live-episode-session.cjs').sandboxAccess({js, q, press, wait, send, shot, log: (...a) => console.log(...a), size: [width, height], stage: accessCheck,
             options: option('--access-options') ? JSON.parse(option('--access-options').startsWith('@') ? fs.readFileSync(option('--access-options').slice(1), 'utf8') : option('--access-options')) : {}});
         } else if (bringCheck) {
+          await chooseFieldDisplay();
           report.sandboxBring = await require('./live-episode-session.cjs').sandboxBring({js, q, press, wait, send, shot, log: (...a) => console.log(...a), size: [width, height], world: bringCheck});
         } else if (usabilityMode) {
-          report.sandboxUsability = await require('./live-episode-session.cjs').sandboxUsability({js, q, press, until, wait, send, shot,
-            ipcRows: () => report.ipc, log: (...a) => console.log(...a), size: [width, height]});
+          await chooseFieldDisplay();
+          report.sandboxUsability = await require('./live-episode-session.cjs').sandboxUsability({js, q, press, wait, send, shot,
+            log: (...a) => console.log(...a), size: [width, height]});
         } else {
-          report.sandbox = await require('./live-episode-session.cjs').sandbox({js, q, press, until, wait, send, byName, choose, hand, shot,
+          await chooseFieldDisplay();
+          report.sandbox = await require('./live-episode-session.cjs').sandbox({js, q, press, wait, send, byName, hand, shot,
             ipcRows: () => report.ipc, log: (...a) => console.log(...a)});
         }
         persist();
@@ -2323,7 +2403,7 @@ app.on('browser-window-created', (_, win) => {
           } catch (error) { outcome.error = String(error.stack ?? error); }
         }
         persist();
-      } else if (scenario) await runScenario({aim, tools, setv, paint});
+      } else if (scenario) await runScenario({aim, tools});
       else if (gripPlan) {
         await press(plan.slot + ' hand');
         const tool = (await tools())[plan.slot];

@@ -462,6 +462,14 @@ traverse the entire retained material. New worlds still default to 2 and restore
 Run `python -m pytest tests/test_physics_bone.py -k stopped_flood`. Two bridges join unequal parts of a plate.
 The smaller part must remain attached after the first cut and come free with all 288 cells after the second.
 
+**Loose tissue (opt-in, X4).** `RESECTIONLAB_NATIVE_SEPARATION=4`, `RESECTIONLAB_NATIVE_SUPPORT=4` and
+`RESECTIONLAB_NATIVE_GRIP=3` answer the defects a review of the earlier revisions found. The
+[checks](../../tests/test_physics_loose_material.py) read published poses and masks and do their own geometry:
+a piece pulled or thrown at bone plates 1 to 7 mm thick stops with bone no deeper in it than a sixth of its
+thickness, a gap that it fits lets it pass, it rests on flat and curved bone, support agrees with an independent
+flood for stems of one and two samples, and attached and loose layers between jaws open them by their summed thickness.
+The allowance of one sixth is ASSUMED. The [stream contract](../episode-stream-contract.md) describes each declaration.
+
 The bending check in [bridge.cpp](../../src/resectionlab/physics/bridge.cpp) can reject a candidate neck
 as soon as it finds another path between its sides. Only a separated island needs the full load calculation.
 `RESECTIONLAB_REFERENCE_PATHS=bridge-full-flood` keeps the complete search. The `bridge_search` test in
@@ -497,6 +505,13 @@ loads the hand. Both cups still need opposed contact to retain the piece. There 
 and no purchase by vertical pressure on a flat top. The drive speed bound uses the hand's maximum
 steering speed as an assumption. The tip model, clamp load and contact tolerance need independent
 validation. A blocked purchase can still move the piece without capturing it.
+
+**Cup release (opt-in).** With `RESECTIONLAB_NATIVE_CUP_RELEASE=2`, tools with two gripping cups
+record `cupReleaseRevision=2`. Releasing a rigid grip with G removes the clamp and leaves at least
+the seated aperture. Previously the implicit release could close a wide grip to the tool's 2 mm
+default, starting the next collision sweep inside the piece. Explicit opening commands still set
+their own target. Scenes without this declaration retain the previous release. The `opposed_cups`
+test checks both defaults and an explicit opening after restoring the loaded grip.
 
 The `lower_cup` and `dissector_levers` tests in [test_physics_bone.py](../../tests/test_physics_bone.py)
 use an exposed edge on a 4 mm plate. The dissector raises one side through contact below the lip.

@@ -10,7 +10,6 @@ import nibabel as nib
 import pytest
 from resectionlab.desktop_bridge import BridgeRuntime
 from resectionlab.imaging import MAX_MANIFEST_BYTES,load_case,load_nifti_case,save_case
-from resectionlab.core import semantic_digest
 from resectionlab.workspace_bundle import canonical_episode,load_workspace,validate_episode,session_digest,save_workspace,view_state
 
 class Client:

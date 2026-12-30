@@ -87,7 +87,7 @@ public:
 
 private:
     struct Cell {
-        bool row = false, sampled = false, hasPia = false, hasFront = false, projected = false;
+        bool row = false, sampled = false, hasPia = false, hasFront = false, projected = false, limited = false;
         Bytes pia, front, drawn;    // the row's two distances, and the front as projected
     };
     // Everything a tile's mesh was made from; an equal stencil keeps the mesh.
@@ -95,7 +95,7 @@ private:
         std::vector<std::int32_t> cubes;
         std::vector<float> uncut, pia;
         std::array<std::uint16_t, 256> needed{}, owned{};
-        void take(Field& field, std::vector<std::int32_t>& cubes);
+        void take(Field& field, std::vector<std::int32_t>& cubes, bool reference);
         bool matches(const Field& field, const std::vector<std::int32_t>& cubes) const;
     };
     // A step off the grid's x faces gives a cell outside it: the page's arithmetic, and no brain.
@@ -119,7 +119,10 @@ private:
     void sample(const std::array<int, 3>& low, const std::array<int, 3>& high, Field& field);
     void tile_surface(const Field& field, const std::vector<std::int32_t>& cubes, WallBuild::Tile& tile);
     void attributes(TissueTable& table, WallBuild::Vertices& out, std::size_t from);
+    void mixed_cubes(const std::array<int, 3>& low);
     void build_tile(int key);
+    void touch_rim(int cell, bool neighbours = false);
+    void patch_rim(RimState& state, std::vector<int>& changed);
     void build_rims();
     void join();
 
@@ -131,9 +134,10 @@ private:
     std::array<float, 256> distance_;    // a stored byte in mm
     PialDepth depth_;
     Pia pia_;
+    const bool reference_;
     TissueField tissue_;
     RimBuilder rimBuilder_;
-    std::optional<RimWriter> writer_{std::in_place};
+    std::optional<RimWriter> writer_{std::in_place, reference_};
 
     Table<std::int32_t> cellAt_{10}, gapAt_, exteriorAt_{10}, boundaryAt_, liveAt_, cornerAt_{10};
     std::deque<Cell> cells_;
@@ -157,6 +161,10 @@ private:
     std::unordered_map<int, Bytes> fronts_;                             // united gap fronts of one projection
     bool reset_ = true;
     Field tileField_, rimField_;
+    // Only the last opening owns the scratch owner and sampling columns.
+    // Its signed fields live in RimState between builds.
+    std::vector<std::int32_t> sampledRim_;
+    OrderedSet rimEdits_;
     WallBuild out_;
 
     // Scratch of one tile.

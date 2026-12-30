@@ -70,26 +70,46 @@ bool Thermal::packed_step(const Scene& scene, const MaterialGrid& grid, const do
         return value == 2;
     };
     const std::int64_t global[] = {shape[1]*shape[2], shape[2], 1};
+    const bool compact = !fullBox && !mapRows;
     auto& out = box.energy;
     std::fill(out.begin(), out.end(), 0.);
     const auto scatter = [&](std::int64_t cell, HeatCell& c, const auto& q, std::int64_t i) {
+        // advance() invalidates a changed centre and both sides of every
+        // changed face. The indexed and box paths use the same six bits.
+        if (compact && c.stencil == 127) {
+            double remainder = c.joules;
+            for (int a = 0; a < 3; ++a) {
+                const double transfer = ALPHA * step * inv[a] * c.joules;
+                remainder -= transfer;
+                out[i-stride[a]] += transfer;
+                remainder -= transfer;
+                out[i+stride[a]] += transfer;
+            }
+            out[i] += remainder;
+            if (!remainder) c.joules = 0.;
+            return;
+        }
         if (!conducts(i, cell)) {
             chips += c.joules;
             c.joules = 0.;
             return;
         }
+        std::uint8_t stencil = 64;
         double remainder = c.joules;
         for (int a = 0; a < 3; ++a) {
             const double transfer = ALPHA * step * inv[a] * c.joules;
             if (q[a] > 0 && conducts(i-stride[a], cell-global[a])) {
+                stencil |= 1u << (2*a);
                 remainder -= transfer;
                 out[i-stride[a]] += transfer;
             }
             if (q[a]+1 < shape[a] && conducts(i+stride[a], cell+global[a])) {
+                stencil |= 2u << (2*a);
                 remainder -= transfer;
                 out[i+stride[a]] += transfer;
             }
         }
+        if (compact) c.stencil = stencil;
         out[i] += remainder;
         // Even subnormal input whose central term rounded away must be
         // cleared if its entire incoming sum is zero (skipped below).
@@ -106,25 +126,53 @@ bool Thermal::packed_step(const Scene& scene, const MaterialGrid& grid, const do
     } else {
         if (refit) {
             box.rows.assign(out.size(), nullptr);
-            for (auto& [cell, c] : cells) box.rows[address(grid.index(cell))] = &c;
+            if (compact) box.spans.assign(out.size() / dz, {});
+            for (auto& [cell, c] : cells) box.insert(address(grid.index(cell)), &c);
         }
-        std::size_t i = 0;
+        std::size_t line = 0;
         for (auto x = lo[0]; x <= hi[0]; ++x)
-            for (auto y = lo[1]; y <= hi[1]; ++y) {
+            for (auto y = lo[1]; y <= hi[1]; ++y, ++line) {
                 const auto base = grid.cell_of(x,y,0);
-                for (auto z = lo[2]; z <= hi[2]; ++z, ++i)
+                const auto span = compact ? box.spans[line] : HeatBox::Span{0, static_cast<int>(dz)};
+                for (int k = span.first; k < span.end; ++k) {
+                    const auto i = line * dz + k;
                     if (auto* c = box.rows[i]; c && c->joules)
-                        scatter(base + z, *c, std::array<std::int64_t,3>{x,y,z}, i);
+                        scatter(base + lo[2] + k, *c, std::array<std::int64_t,3>{x,y,lo[2]+k}, i);
+                }
             }
     }
     auto at = cells.begin();
     const bool dry = !refitDeposits && wet.empty() && irrigation.empty();
-    const double decay = dry ? std::exp(-step * COOL) : 0.;
-    std::size_t i = 0;
+    // Mark a wet cell and its six face neighbours once, rather than
+    // probing the wet set for every warm row. Clip each marked point
+    // separately: a liquid cell just outside the box can cool a halo cell.
+    const bool markWet = compact && !wet.empty() && wet.size() <= cells.size();
+    if (markWet) {
+        box.touchesLiquid.assign(out.size(), 0);
+        const auto mark = [&](const auto& q) {
+            for (int a = 0; a < 3; ++a) if (q[a] < lo[a] || q[a] > hi[a]) return;
+            box.touchesLiquid[address(q)] = 1;
+        };
+        for (auto cell : wet) {
+            auto q = grid.index(cell);
+            mark(q);
+            for (int a = 0; a < 3; ++a) {
+                --q[a]; mark(q);
+                q[a] += 2; mark(q);
+                --q[a];
+            }
+        }
+    }
+    const bool reuseDecay = dry || (compact && irrigation.empty());
+    const double decay = reuseDecay ? std::exp(-step * COOL) : 0.;
+    std::size_t line = 0;
     for (auto x = lo[0]; x <= hi[0]; ++x)
-        for (auto y = lo[1]; y <= hi[1]; ++y) {
+        for (auto y = lo[1]; y <= hi[1]; ++y, ++line) {
             const auto base = grid.cell_of(x,y,0);
-            for (auto z = lo[2]; z <= hi[2]; ++z, ++i) {
+            const auto span = compact ? box.spans[line] : HeatBox::Span{0, static_cast<int>(dz)};
+            for (int k = span.first; k < span.end; ++k) {
+                const auto z = lo[2] + k;
+                const auto i = line * dz + k;
                 const double energy = out[i];
                 if (!energy) continue;
                 const auto cell = base + z;
@@ -138,7 +186,13 @@ bool Thermal::packed_step(const Scene& scene, const MaterialGrid& grid, const do
                     if (row) row->joules = 0.;
                     continue;
                 }
-                double rate = dry ? COOL : COOL + liquid_rate(scene, grid, cell);
+                double rate = COOL;
+                if (markWet) {
+                    if (box.touchesLiquid[i]) {
+                        const auto label = grid.label(cell);
+                        if (label < wetRate.size()) rate += wetRate[label];
+                    }
+                } else if (!dry) rate += liquid_rate(scene, grid, cell);
                 if (!irrigation.empty()) {
                     const Vec3 p = scene.to_ras({double(x), double(y), double(z)});
                     for (const auto& [tip, flow] : irrigation)
@@ -147,12 +201,12 @@ bool Thermal::packed_step(const Scene& scene, const MaterialGrid& grid, const do
                 if (!row) {
                     at = cells.emplace_hint(at, cell, HeatCell{});
                     row = &at->second;
-                    if (!mapRows) box.rows[i] = row;
+                    if (!mapRows) box.insert(i, row);
                     if (x == lo[0] || x == hi[0] || y == lo[1] || y == hi[1] || z == lo[2] || z == hi[2])
                         box.covered = 0;
                 }
                 auto& c = *row;
-                c.joules = energy * (dry ? decay : std::exp(-step * rate));
+                c.joules = energy * (reuseDecay && rate == COOL ? decay : std::exp(-step * rate));
                 cooled += energy - c.joules;
                 const double temp = AMBIENT + c.joules / cap;
                 c.degreeSeconds += step * (temp - AMBIENT);

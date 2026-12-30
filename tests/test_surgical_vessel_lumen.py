@@ -14,6 +14,23 @@ from resectionlab.surgical_scene import SurgicalScene
 from scripts.prepare_host_vessel_lumens import EQUAL_PRESSURE, RESEARCH_GRADIENT, assumed_hydraulics
 
 
+@pytest.mark.parametrize(('option', 'message'), [
+    ('require_instrument_purchase', 'revision 3 operative assembly'),
+    ('track_field_composition', 'declared bleeding model'),
+])
+def test_binding_reports_missing_declarations_before_loading_assets(monkeypatch, option, message):
+    from scripts import prepare_host_vessel_lumens as prepare
+
+    case = SimpleNamespace(metadata={'surgical_properties': {'hostRehearsalV1': {}, 'operativeExposureV1': {}}})
+    monkeypatch.setattr(prepare, 'load_case', lambda _: case)
+    monkeypatch.setattr(prepare, 'read_case_artifacts', lambda _: {
+        'surgical_toolbox': {'position': 0, 'branches': {}, 'mapping': {}},
+    })
+    monkeypatch.setattr(prepare, 'from_case', lambda *_: None)
+    with pytest.raises(ValueError, match=message):
+        prepare.bind_vessel_lumens(None, None, None, None, **{option: True})
+
+
 def fixture(*, hydraulic=True, scenario=RESEARCH_GRADIENT, protection_mode=None, local_support=False, local_ends=False):
     labels = np.zeros((15, 11, 11), dtype=np.uint16)
     labels[2:13, 5, 5] = 1  # The coarse host labels a share of these voxels as cortex.

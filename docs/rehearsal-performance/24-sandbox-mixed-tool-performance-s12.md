@@ -43,6 +43,26 @@ and GPU fence contracts intact.
 Compare to the original kernels by setting
 `RESECTIONLAB_REFERENCE_PATHS` to
 `soft-scalar-kernels,soft-search-single-piece,pool-per-task-completion,pool-yield,contact-copy-samples,cutting-per-row-puncture,cutting-scan-heat,fluid-damage-lookup`.
+To isolate dense constraint assembly, use `soft-serial-ranks` alone.
+At 96 or more ranks with multiple workers, each fine block row and
+each coarse matrix has a single writer, with terms in original order.
+Free directional ranks share one projection across the three axes.
+The serial path also restores the original per-axis projection.
+Run `pytest tests/test_physics_soft.py -k dense_contact_rank` for
+snapshot, displacement and solver comparisons across a slit.
+For smooth bone, `bone-clear-placements` drops all cached sample
+placements after any edit of bone or its cover. A cut confined to
+the cover otherwise drops only cells that used a valid cover height.
+Bone edits, restores and journal overflow still invalidate every cell.
+Among those it drops only the ones near the cut; `bone-cover-placements`
+drops them all. A blunt tool pressed on bone is probed at tens of places
+a tick: only the samples that can reach it are asked, and a clearance
+that a lower bound settles is not worked out (`contact-full-admissible`
+restores both). A blunt edge asks only the cells beside a layer that
+parts (`cutting-whole-gather`). Run `pytest
+tests/test_physics_bone_surface.py -k probed_only` to compare them.
+Run `pytest tests/test_physics_bone_surface.py -k cover_cut_only` to
+compare each snapshot through cutting and restore, with and without cover.
 The Python controls are `episode-copy-fields,episode-retain-mail`.
 Use `scripts/native_tick_trace.py RECORDING --replay --workers 4 --out REPORT.json`
 on each of the six S11 inputs, and `--native` on the prepared package
@@ -71,8 +91,8 @@ next cycle if the first did not reach the drive step. Check the evidence
 for a force stop, rotary removal and both liquid operations. A ray
 through a bone surface identifies the approach. The removal counts
 do not label the removed material. Irrigation alone cannot establish
-bleeding. Use `--reset-cycles 20 --duration 2700` in place of `--mixed-session` for the
-warm-up and twenty counted cycles of cut, hold and Reset ([how the gate is read](33-contact-round-trip-on-the-default-renderer-r2.md)). Record motion separately
+bleeding. Use `--reset-cycles 10 --duration 2700` in place of `--mixed-session` for the
+warm-up and ten counted cycles of cut, hold and Reset ([how the gate is read](15-native-real-time-defects-s4.md)). Record motion separately
 with `--record` and exclude those runs from timing.
 
 Add `--contact-steps` to the mixed run for the contact clocks (R2,
@@ -108,6 +128,34 @@ A cutting step that removed nothing, or any step that was blocked, fails the
 run (`passed` in `live.json`), also when the same step worked in another cycle.
 The bleeding step takes its vessel from the scene's table, which no user can
 see: its row is marked as a privileged check and is not an operator's action.
+
+**Prepared extraction attempt (E1, unaudited development evidence only).** In a hidden
+1050 × 720 prepared Sandbox session with a CUSA at standoff, add
+`--session --steps x --extract-pixel X,Y --duration 240 --record` to
+`verify-live-practice.cjs START OUT --sandbox --stepping r3-40 --size 1050x720`.
+Choose a visible point after the microscope turn. Set `RESECTIONLAB_NATIVE_GRIP=2`,
+`RESECTIONLAB_NATIVE_SEPARATION=2` and `RESECTIONLAB_NATIVE_RECORD_DIR` before launch.
+`stepExtraction` in `live-sandbox-session.cjs` uses the drawn field and hand cards.
+During the initial cut, debulking rows and trench passes, a right-hand stop at or above 0.1 N or a stop with
+unresolved force ends that pass. The same reading blocks the recovery sweep under the ridge.
+Check the [card reader](../../desktop/electron/live-card-stop.cjs) with
+`node --test desktop/electron/live-card-stop.test.cjs` from the repository root.
+`--cut-only` ends after aspiration and `--grip-only` tries a short pull on the uncut field.
+`--test-pull` includes the CUSA pass and ends with an in-place release after the short pull.
+The `--extraction-take` take leaves the base for the loaded pull, stopping the trench on a normal-tissue word or after three layers. Its additional stills come from decoding the movie to avoid stalls from PNG capture.
+After G, allow the 4 mm stroke at 2 mm/s to finish before checking for a hold.
+With `--debulk-minute` the operator attempts a minute of straight CUSA rows between visible olive endpoints before changing tools, at the 5 mm/s key speed, both powers 0.5 and 0.6 mm per layer. Stop early on a missing tumour response or a normal layer. The recorded elapsed time includes the card readings.
+Add `--recover` to keep the close view during the initial lift, zoom out progressively near the rim, and look for a new purchase on an empty hand card during pickup or lift. The operator rolls the tool and points at the middle of the largest nearby olive patch. A second attempt changes inclination and aims shallower. The card cannot distinguish a new bite of attached tissue from a regrasp of the same piece. Verify identity in the native recording.
+Each extraction probe and pointed F first requires a tissue-coloured centre and four neighbouring pixels in the composited app capture. Check the actual pixels and `extraction.picks` alongside each recorded pointer. No opaque shaft or label is a permitted target. Before a powered advance or turn, an explicit refusal on the working hand card aborts the cut. The wheel changes the view in equal steps over at least 4.5 s. The four lateral moves total 33 mm at nominal speed.
+With `--lump HX,HY,LAPS,DZ,OPEN,GRAB[,OX,OY]` (and `--extraction-take --recover`) the operator cuts first: a square trench round the pointed place, power off as soon as the card names a stop, then forceps OPEN mm wide over the lump and G. It stops when the card no longer says that the jaws grip. `--cap LAYERS,HX,HY` first aspirates the layers above the lump in rows, `--to-tumour` goes on until the picture shows the olive tumour face there, `--feel` touches the place unpowered first, `--revisit` ends with the other hand's suction in the cavity. `--let-go RIGHT,UP,PAN` moves the camera PAN px across, points at uncovered bone there and lets the piece go 3 mm above it. `--two-hands` keeps the cutter in the right hand and takes the lump with forceps in the left.
+For the other order, `--free-first` tries a short trench and a basal crossing between
+the visible ends of the cut strip before the exchange. Verify actual detachment in replay.
+With `--under-load` the second hand tries to cut at the exposed lip during the hold and the operator continues through withdrawal if the card still says it holds.
+In recovery mode, the first order aims the left CUSA at the visible side of the patch under traction. The free-first order makes up to six trench passes and a tilted basal return on the last one. A slip can trigger regrasp in either order. These controls do not certify that the supporting connection was cut or a free piece was picked up.
+The optional pixel suffix `X,Y,side,depth,jaws` sets the path width, depth and jaw opening
+in mm (defaults 0, 1.8, 7). The point probe advances in steps of at most 0.6 mm while
+the card still names tumour. Aim the jaws at the nearby green edge with the cutter withdrawn.
+Score from the recorded commands, state and film. The harness cannot certify extraction.
 
 **One continuous operation (`--operation`, December 23).** Replace
 `--mixed-session` with `--operation` and use `--duration 180`. The run has no

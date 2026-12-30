@@ -80,15 +80,58 @@ assembly's aperture. The body pose is at the centre of mass, so subtract the
 rotated local offset before posing the mesh. A tray exchange has no bearing
 on the released tool. [Motion and Reset tests](../releasedInstruments.test.mjs)
 bound per-tick travel by the incoming speed and the gravity contribution.
+An instrument left on its arm, after G and a change of tool, is no free body: it holds tissue at its place.
+POSE carries its pose, and the same module draws it.
 
-**Bodies.** A rigid body made from cells starts at identity orientation with its centre at the centroid of its
-retained sub-samples, so a rest point x sits at p + R(q)(x − c0). The renderer takes c0 as the equal-weight
-centroid of the body's retained sub-samples (wall row masks; full cells elsewhere): exact when the body's labels
-share one density (a bone island, a scalp flap), otherwise off by the density contrast. A vertex belongs to the cell
-0.25 voxel behind it along its rest normal (`bindingCell`); the scalp, skull and dura sheets, their clipped edges
-and the cut walls whose vertices belong to a body's cells move rigidly with its pose, normals rotated with them. The
-hole it leaves is the band's, as for any removal. The test poses an island under a tilted affine and a 23° roll: its
-vertices land on p + R(q)(x − c0) within float32 (1e-4 mm), the rest stay, and a vanished body restores every vertex.
+**Bodies.** Every piece that came away (bone, scalp, dura, brain, tumour) is drawn by [freeBodies.ts](../freeBodies.ts)
+from the cells the engine says it holds (`bodyCellsV1`), at the engine's pose (`rigidBodies`): a rest point x sits at
+p + R(q)(x − c0), c0 the centre of mass of the retained sub-samples with the engine's densities
+(`nativeWorld.labelDensitiesV1`). The stream refuses a unit whose body came without its pose: cells, hole and pose are
+one state. The surface ([freeBodySurface.ts](../freeBodySurface.ts)) is built once, in rest voxel coordinates, and
+again only when the body's rows change (a cut into it, or new geometry); a frame writes one matrix per mesh. A
+[worker](../freeBodies.worker.ts) builds it, and `prepareCorticalBand` holds the view that brings the body until it is
+there: body, pose, hole and wall are admitted together, a little later, and the page draws and takes input meanwhile.
+Without a worker (or after it failed) the page builds it on admission. The surface ends at
+the 0.25 mm sub-samples where the piece was cut, and at the smoothed 1 mm labels where the tissue ends or where the
+piece parted along whole cells. It encloses the engine's number of sub-samples (an even offset of the surface makes up
+what the smoothing took) about the engine's centre, so no body is too small to be drawn or drawn beside its place. Bone and scalp use the material of their sheet on their own surface and the layered cut face on
+the rest; brain, tumour and vessel pieces use the cavity wall's finish with the tissues of the piece's own samples alone,
+whatever surrounded them. Such a piece belongs to the layers of the labels it holds: its compartment is the largest, and it is shown while any of them is.
+The place it left is the engine's too: the same tick publishes its cells as empty, and opens the
+[gap rows](../../../../docs/episode-stream-contract.md) between them and the registered sheets or pia, so the wall, the head's
+cuts and the liquid see a hole with no sheet left over it, and `absentCells` adds them to the resected cells wherever the page asks what is still there at rest.
+Meshes are named `free-body:<id>` (and `:surface`), carry `userData.nativeBody`, and leave with the engine's row or a
+Reset. `data-source-surfaces` lists each one's kind, sub-samples, drawn volume and the centre of mass of that volume in RAS mm
+beside the engine's row it is drawn from (`pose`), unrounded, so that a check compares one state with itself. The [tests](../freeBodies.test.mjs) check volume, tissue, layer, mixed densities, closed surface, cut and table
+positions, the pose under an oblique affine, one build per body, the held admission, and the clean-up.
+
+**The scalp follows the solver's own pieces** when the world publishes them (`softPiecesV1`, `softNodesV1`;
+[contract](../../../../docs/episode-stream-contract.md)). [`softField.ts`](../softField.ts) binds each vertex once to the
+piece that holds the nearest retained sample and moves it by that piece's eight nodes; its normal turns by the cofactor of the
+gradient averaged at the nodes. Two lips of a cut are different pieces, so they part on the screen as in the world, and the
+false creases of a displacement averaged over whole cells are gone. In a cut wall, in a clipped edge and in the
+underside a triangle whose corners have come apart is left out. [`scalpBed.ts`](../scalpBed.ts) adds, once the
+scalp is cut, what a raised flap shows: its underside, and the pericranium that stays on the bone until its cells are gone.
+A blade's slit is narrower than a cell: where it went through the pericranium the sheet ends at the edge of the recorded cut (`CutSamples`, the
+rows the walls are drawn from), so that the bone shows in an opened cut that is through, and only there. The underside is cut along the same edge
+a little higher, and each part of it goes whole with its own lip.
+Both are the drawn skull carried out to the border between the labels, so they need a skull registered to the world's bone.
+Their shape is worked out once, for the whole head, before the first cut; the tissue that comes under the solver and the membrane that is lost change
+only which triangles are drawn. A piece is known by its place and its samples, not by the world's number for it, so vertices are bound anew only where
+pieces changed. `native-soft-bind` restores the search that asked every piece for every sample.
+The piece is looked for half a millimetre behind the drawn point, along its normal: across a slit narrower than that the nearest samples can be
+the other lip's, and its wall then went with the flap as loose crumbs (`native-soft-nearest` restores the search from the point itself). The drawn
+skin is smooth and stands up to two millimetres off its samples: its points go with the first tissue under them. The
+lowest edge of a scalp cut lies in the bone's own cells and stays with the membrane.
+After a pose no surface of the scalp is gone through where it did not move: its bounding sphere holds every rest point and the moved ones, and the
+depth ray boxes again only the triangles of the skin that moved or were hidden, with the same hits (`native-soft-bounds` goes through the whole
+surface each time).
+The registered skin sheet leaves out a triangle whose corners are on pieces that have parted (an edge longer than 1.6 times its rest length plus
+0.4 mm), as the cut's own pieces do, and draws it again when they meet; the triangles that a cut hides stay hidden. Without this a skin triangle
+that no cut had hidden was drawn as a strap from the turned flap to the head. What is left out between two lips is not missing tissue:
+[`softBreaks.ts`](../softBreaks.ts) draws it broken half-way, each corner's part with its own piece; left out, it was a row of notches of up to
+half a millimetre along both lips.
+`native-cell-pose` restores the drawing from `deformation`. Tests: [`softField`](../softField.test.mjs), [`scalpBed`](../scalpBed.test.mjs).
 
 The head sheets are posed on the CPU for every unit that changes `deformation`, including units where only displacement
 changed (R1). The sheet stencil reads present rows through a persistent [cell-to-row page index](../nativeWorld.ts)
@@ -97,9 +140,13 @@ memoised per cell until the labels, the removal ledger or the regions change. Sh
 support bins, and the prior and current supports are visited without mutating either. The arithmetic, its order and
 the Float32 writes are unchanged. `native-head-pose-maps` selects the map lookups and per-sheet bins; the
 [R1 test](../nativeWorld.test.mjs) compares both bit for bit through changing rows, support and a cloned patch.
-A moved vertex's six gradient samples (x ± ½ cell) read only the 3 × 3 × 3 cells from floor(x − ½). They are
-gathered once (`gatherNear`) and each sample runs the same corner loop on that block (`atNear`), falling back to
-`at` if rounding takes a corner outside it. The unit normal's length uses `hypot3`, V8's own `Math.hypot`
+A moved vertex's six gradient samples (x ± ½ cell) read only the 3 × 3 × 3 cells from floor(x − ½). The centre
+and six samples share those 27 row lookups across vertices in the same half-cell stencil. The cache belongs to
+one deformation publication and clears when the tissue predicate changes. A missing row of the same tissue counts
+toward the weight at rest. A corner of another tissue contributes nothing. The four contiguous pairs keep the
+original corner order. `native-sheet-stencil` restores `gatherNear` and `atNear` per vertex, also used when rounding
+would take a corner outside the block. The [stencil test](../nativeWorld.test.mjs) checks full precision positions
+and normals against the scalar path across tissue and publication changes. The unit normal's length uses `hypot3`, V8's own `Math.hypot`
 algorithm written out, so the loop no longer boxes three doubles into the builtin for each vertex. It matched
 `Math.hypot` exactly on 20 million random and edge triples under Node 22's and Electron 44's V8, and a test keeps
 comparing them. `native-math-hypot` calls the builtin. On a 19,881-vertex sheet with every vertex moving, the
@@ -145,7 +192,10 @@ returns. For native probes intersect each run with a triangle-aligned
 draw range. The source BVH binding uses the same check in its ordinary
 fallback, including inside the native clip wrapper. The wrapper still
 filters all returned hits. Other custom raycasts, unaligned ranges,
-morphs, multi-material meshes and cursor picks keep their original paths. See [picking tests](../sourcePickingBvh.test.mjs).
+morphs, multi-material meshes and cursor picks keep their original paths. The depth ray wants only the
+first hit that no clip plane hides, so it takes the nearest surfaces first and searches nothing beyond the nearest
+such hit. Before, each ray also went through both skull tables, the pial surface and the white matter under intact skin,
+about 3.5 ms a ray in the app (`native-ray-through` restores that). See [picking tests](../sourcePickingBvh.test.mjs).
 
 **Native visibility evidence (A2).** An episode frame reports the instrument of the actual mounted
 mesh even during a descriptor change. It distinguishes a hidden mesh, a tip outside the projected
@@ -193,9 +243,15 @@ The model is unvalidated for injury. Colours have no clinical interpretation and
 - Its dose from 20 to 180 degree-seconds above 37 °C gives 0 to 1 only if the cell has spent time at or above 47 °C.
 - `coagulationV1` gives 0 below Ω = 1 and 0.5 to 1 from Ω = 1 to 3.
 
-A cropped two-channel texture interpolates bone and soft tissue separately at rest cell centres, with additional
-bone samples 0.65 cell along either face normal to reach the retained material. Bone browns up to
-half strength and blackens above it. Soft tissue darkens and loses saturation over its existing finish,
+A cropped two-channel texture interpolates bone and soft tissue separately at rest cell centres.
+Bone uses the local interpolated strength squared for a brown tint on the lit material. This preserves the
+visible grain and layer transitions without extending the dose along both triangle normals.
+The native bone wall casts the lamp's shadow on the bed. The intact skull
+stays out of the shadow pass. Oblique light falls off with the fraction of
+the measured wall depth, more steeply on the face turned away from the
+light. The depth shading and diffuse fill are illustrative.
+The thermal ledger retains the full dose. No bone dust is rendered.
+Soft tissue darkens and loses saturation over its existing finish,
 including the coagulated bed. Cells lose the tint when their published rows disappear.
 No field means no finish. Python episodes keep the teaching markers only.
 [Tests](../nativeWorld.test.mjs) check the ramps, placement, separate channels and removal on Reset.
@@ -489,7 +545,8 @@ of the bone and dural flap footprints, interior holes closed, outer face
 split by the dura body's footprint outline and folds with the engine's per-cell
 transforms like the scalp flap. It is drawn 0.2 mm outward to clear the
 cortical vessels on the pia; any gap under 40 mm in perimeter (older assets)
-is closed for display. The skin covers the whole head the T1 shows, so the
+is closed for display, unless the asset holds its dura to the engine's cells
+(surface revision 2, `heldByCellsMm`): those holes are true and stay open. The skin covers the whole head the T1 shows, so the
 external overview is a complete head; only vertices inside the working grid
 are bound to engine cells. Tract streamlines show only with source-label colours or
 inspection transparency; the large static sheets (skin, skull, white matter)

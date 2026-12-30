@@ -499,50 +499,6 @@ def test_matching_strict_protection_replaces_only_an_intact_relaxed_engine(tmp_p
         director.bind_case_protection(relaxed, manifest)
 
 
-
-
-def _saved_workspace(path, *, case_id, branch_history=False, v2=False):
-    from resectionlab.core import CaseData, SourceRef
-    from resectionlab.surgical_scene import from_case
-    from resectionlab.workspace_bundle import save_workspace
-    mask = np.zeros((12, 12, 12), bool)
-    mask[4:8, 4:8, 4:8] = True
-    metadata = {'generated': True, 'is_synthetic': True, 'anatomy_layers': {'target': {'kind': 'tumor'}}}
-    if v2:
-        from resectionlab.surgical_physics_v2 import default_profile
-        metadata['surgical_properties'] = {'tissuePhysicsV2': default_profile()}
-    case = CaseData(case_id=case_id, mri=np.zeros(mask.shape, np.float32),
-                    compartments={'target': mask}, affine=np.eye(4),
-                    source_refs=(SourceRef('fixture', 'synthetic://full-case-tests', provenance='simulated'),),
-                    metadata=metadata)
-    from resectionlab.surgical_rl_protection import ProtectionAnnotation, ProtectionSet, grid_binding
-    scene = from_case(case)
-    protection = ProtectionSet(scene, [ProtectionAnnotation(
-        'brainstem', (0,), grid_binding(scene),
-        'GENERATED numerical CLI archive control; not acquired anatomy')], strict=True)
-    engine = SurgicalEngine(scene, protection=protection)
-    meta = director.new_director(engine, 'vascular' if branch_history else 'primary')
-    record = {'mapping': engine.scene.regions, 'branches': {'main': engine.snapshot()},
-              'branchId': 'main', 'position': 0, 'parents': {'main': None},
-              'fullCase': {'main': meta}}
-    if branch_history:
-        archive = engine.clone()
-        assert archive.step({'slot': 'right', 'operation': 'inspect', 'duration': .1})['status'] == 'accepted'
-        record['branches']['full-primary'] = archive.snapshot()
-        record['parents']['full-primary'] = {'branchId': 'main', 'position': 0}
-    save_workspace(case, path, sources=[], imaging=None, episode=None, selection=None,
-                   artifacts={'surgical_toolbox': record})
-    return record
-
-
-
-
-
-
-
-
-
-
 def _opened_assistant_field():
     from resectionlab.surgical_physics_v2 import default_profile
     from resectionlab.full_case_assist import assistant_field_candidate

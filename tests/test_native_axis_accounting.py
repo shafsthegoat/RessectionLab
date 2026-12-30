@@ -4,14 +4,14 @@ import json
 import numpy as np
 import pytest
 
+from resectionlab.data_policy import DataPolicyError
 from resectionlab.geometry import AccessWindow
-from resectionlab.learning import TrainingConfig, train_patient_policy
+from resectionlab.learning import TrainingConfig
 from resectionlab.native_axis_accounting import (AccountingReceiptError, AxisTrainingAccounting,
                                                 train_axis_policy)
 from resectionlab.native_axis_simulation import AxisColumnNativeSimulator, CommittedTransitionInterrupted
 from resectionlab.native_proposals import AxisColumnProposalConfig
 from resectionlab.native_resection import NATIVE_GENERIC_TOOLS, NativeResectionConfig
-from resectionlab.procedural_learning import native_observation_schema
 from resectionlab.worlds import generate_partitions
 
 
@@ -151,58 +151,16 @@ def test_export_failure_preserves_original_committed_exception(tmp_path, monkeyp
     assert "export failed" in error.value.__notes__[-1]
 
 
-def test_actual_tiny_raw_training_keeps_generic_counts_and_gates(tmp_path):
+def test_axis_training_refusal_precedes_factory_and_checkpoint(tmp_path):
     template = fixture()
-    accounting, panels = manager(tmp_path, template, factory=template.fresh)
-    result = train_axis_policy(accounting, config=settings(), output_dir=tmp_path / "learner")
-    receipt = json.loads(accounting.receipt_path.read_text())
-    generic = json.loads((tmp_path / "learner/result.json").read_text())
-    assert result.gradient_steps == 1 and generic["actor_parameters_changed"]
-    assert receipt["status"] == "learner_returned"
-    assert receipt["totals"]["optimization"]["returned_transitions"] == result.optimization_environment_steps
-    assert receipt["totals"]["selection"]["returned_transitions"] == result.selection_environment_steps
-    assert receipt["learner_result"]["optimization_environment_steps"] == generic["optimization_environment_steps"]
-    assert receipt["candidate_eligible"] is False
-    other, _ = manager(tmp_path / "gate", template, factory=template.fresh)
-    with pytest.raises(ValueError):
-        native_observation_schema(other.recorded_factory())
-    with pytest.raises(ValueError, match="native|Native|FEATURE_UNITS"):
-        train_patient_policy(other.recorded_factory, panels.optimization, panels.selection,
-            config=settings(), output_dir=tmp_path / "feature-units", input_profile="FEATURE_UNITS")
-    assert not (tmp_path / "feature-units/checkpoint.pt").exists()
 
+    def forbidden():
+        pytest.fail("No simulator should be constructed for a closed training path")
 
-def test_initial_selection_failure_retains_real_commit_without_checkpoint(tmp_path, monkeypatch):
-    from resectionlab.learning import MaskedPatientPolicy
-    forward = MaskedPatientPolicy.forward
-    def first_cut(policy, observation):
-        logits, value = forward(policy, observation)
-        # Deterministic initial selection cut while preserving the real policy interface.
-        logits = logits * 0
-        logits[1 if len(logits) > 1 else 0] = 10
-        return logits, value
-    monkeypatch.setattr(MaskedPatientPolicy, "forward", first_cut)
-    template = fixture()
-    instances = []
-    def factory():
-        raw = template.fresh()
-        instances.append(raw)
-        original = raw.engine.commit_preview
-        def commit(preview):
-            result = original(preview)
-            raw._cancelled = lambda: True
-            return result
-        raw.engine.commit_preview = commit
-        return raw
-    accounting, _ = manager(tmp_path, template, factory=factory)
-    with pytest.raises(CommittedTransitionInterrupted):
+    accounting, _ = manager(tmp_path, template, factory=forbidden)
+    with pytest.raises(DataPolicyError, match="RECORDED_EXPERIENCE_REQUIRED"):
         train_axis_policy(accounting, config=settings(), output_dir=tmp_path / "learner")
-    receipt = accounting.snapshot()
-    assert receipt["status"] == "failed" and receipt["learner_result"] is None
-    assert receipt["totals"]["selection"]["committed_but_unreturned"] == 1
-    assert instances[-1].engine.revision == 1
-    assert not (tmp_path / "learner/checkpoint.pt").exists()
-    assert not (tmp_path / "learner/result.json").exists()
-    generic_failure = json.loads((tmp_path / "learner/failures.jsonl").read_text())
-    assert generic_failure["exception"] == "CommittedTransitionInterrupted"
-    assert "history" not in generic_failure  # Shared learner remains unchanged.
+    receipt = json.loads(accounting.receipt_path.read_text())
+    assert receipt["status"] == "failed" and not receipt["candidate_eligible"]
+    assert receipt["episodes"] == []
+    assert not (tmp_path / "learner").exists()

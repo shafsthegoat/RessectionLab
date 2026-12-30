@@ -1,5 +1,5 @@
 """Analytical source fixtures and metadata; no patient decoding or experiments."""
-from dataclasses import asdict, replace
+from dataclasses import asdict
 from pathlib import Path
 import sys
 

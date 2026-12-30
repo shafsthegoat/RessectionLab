@@ -14,7 +14,7 @@ const descriptor = JSON.parse(fs.readFileSync(meta.asset));
 const api = {operativeSourceSurfaces: async () => ({status: 'available', caseHash: 'a', assetName: 'x', header: descriptor.header, arrays: descriptor.arrays}),
   readAsset: async id => new Uint8Array(fs.readFileSync(id))};
 const loaded = await loadOperativeSourceSurfaces(api, 'a');
-const {regions, affine} = view.scene;
+const {regions} = view.scene;
 const scene = new OperativeSourceScene(loaded.asset, regions.map(r => ({name: r.name, kind: r.material})), view.operativeExposureV1.exteriorNormalRas,
   () => new THREE.MeshStandardMaterial({side: THREE.DoubleSide}));
 scene.setOwner(labels, regions);

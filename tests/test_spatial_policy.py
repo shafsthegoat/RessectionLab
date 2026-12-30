@@ -14,7 +14,7 @@ from resectionlab.spatial_policy import (SpatialPolicy, SpatialPolicyConfig, Spa
     world_to_sample_grid)
 
 
-def observation(*, transform=None, order=(0, 1, 2), exhausted=False, concealed=0.):
+def observation(*, transform=None, order=(0, 1, 2), steps_taken=0, concealed=0.):
     shape = (5, 6, 7)
     x, y, z = np.indices(shape)
     scan = (x + 2*y + 3*z).astype(np.float32)/40.
@@ -37,7 +37,7 @@ def observation(*, transform=None, order=(0, 1, 2), exhausted=False, concealed=0
         frame @ affine, "synthetic_scan", semantic_digest({
             "fixture": "spatial-policy-analytic-ramp-v1", "scan": array_digest(scan),
             "coverage": array_digest(coverage), "affine": array_digest(frame @ affine)}))
-    state = ObservedProcedureState(access, 2 if exhausted else 0, 2)
+    state = ObservedProcedureState(access, steps_taken, 2)
     return build_spatial_observation(inputs, tuple(actions[i] for i in order), state)
 
 
@@ -115,11 +115,11 @@ def test_row_permutation_and_physical_frame_reexpression():
 
 
 def test_masked_budget_and_concealed_samples_cannot_influence_policy():
-    model = policy(); obs = observation(exhausted=True)
+    model = policy(); obs = observation(steps_taken=2)
     logits, value = model(obs)
     assert torch.isfinite(logits[0]) and torch.isneginf(logits[1:]).all()
     assert model.act(obs, stochastic=True, generator=torch.Generator().manual_seed(4)) == "STOP"
-    other, v_other = model(observation(exhausted=True, concealed=900.))
+    other, v_other = model(observation(steps_taken=2, concealed=900.))
     torch.testing.assert_close(other, logits, atol=0, rtol=0)
     torch.testing.assert_close(v_other, value, atol=0, rtol=0)
 
@@ -135,7 +135,7 @@ def test_grid_coordinate_order_and_strict_outside_unknown():
 
 @pytest.mark.parametrize("bad", ["stale_action", "partial_episode", "masked_action", "nonfinite_reward"])
 def test_invalid_training_evidence_rejected_before_backward(bad):
-    model = policy(); obs = observation(exhausted=bad == "masked_action")
+    model = policy(); obs = observation(steps_taken=2 if bad == "masked_action" else 0)
     action = "obsolete" if bad == "stale_action" else "left"
     reward = float("nan") if bad == "nonfinite_reward" else 1.
     episode = [SpatialTransition(obs, action, reward, bad != "partial_episode")]

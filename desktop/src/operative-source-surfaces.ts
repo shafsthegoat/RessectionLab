@@ -10,7 +10,6 @@ import type {Affine, Bounds3, Shape3} from './viewer/coordinates';
 export const SOURCE_SURFACE_NAMES = ['skin', 'skullOuter', 'skullInner', 'dura', 'pial', 'white', 'tumourRim', 'tumourCore', 'arachnoid'] as const;
 export type SourceSurfaceName = (typeof SOURCE_SURFACE_NAMES)[number];
 export type SourceBodyName = 'scalp' | 'bone' | 'dura';
-export const SOURCE_BODY_CODES: Record<SourceBodyName, number> = {scalp: 1, bone: 2, dura: 3};
 
 export interface SourceSurface {
   name: SourceSurfaceName;
@@ -25,6 +24,8 @@ export interface SourceSurface {
   sourceDigests?: {positions: string; triangles: string; ownerCells: string};
   bodyCode?: Uint8Array;
   bodyEdgeMm?: Float32Array;
+  /** The dura of surface revision 2 is drawn only where the engine holds dura cells: its holes are true, and stay open. */
+  heldByCells?: boolean;
 }
 
 export type SourcePialBoundaryView = {
@@ -183,6 +184,7 @@ export async function loadOperativeSourceSurfaces(api: Api, caseHash: string, re
     const provenance = record(entry.provenance, 'provenance');
     const surface = {name, layers: (entry.layers as string[]) ?? [], body, origin: String(provenance.origin ?? 'unknown')} as SourceSurface;
     if (name === 'dura' && typeof provenance.thicknessMm === 'number' && provenance.thicknessMm > 0 && provenance.thicknessMm < 3) duraThicknessMm = provenance.thicknessMm;
+    if (name === 'dura' && typeof (provenance.sheet as Record<string, unknown> | undefined)?.heldByCellsMm === 'number') surface.heldByCells = true;
     const positions = read(keys.positions, 'float32', 3, (v) => (surface.positions = v));
     read(keys.normals, 'float32', 3, (v) => (surface.normals = v));
     const triangles = read(keys.triangles, 'uint32', 3, (v) => (surface.triangles = v));

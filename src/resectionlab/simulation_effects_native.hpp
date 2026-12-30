@@ -907,17 +907,6 @@ inline Value legacy_physics_metrics(const State& engine) {
         {"modeledVesselReservoirMm3", sum(reservoir)}, {"globalPerfusion", "unknown"}});
 }
 
-inline Value legacy_physics_descriptor(const State& engine) {
-    const auto* profile = engine.scene->properties.find("tissuePhysics");
-    return Value::object({{"enabled", profile && !profile->is_null()}, {"profile", profile ? *profile : Value()},
-        {"capabilities", Value::object({{"rigidBoneRemoval", true}, {"damageTriggeredVesselWounds", legacy_effects::vessel_profile(engine) != nullptr},
-            {"patientCalibratedPhysiology", false}, {"globalPerfusion", false}})},
-        {"limits", Value::array({"local voxel adjacency, not anatomical vessel centerlines",
-            "assumed equivalent outlet flow, not patient blood loss prediction",
-            "one modeled outlet per cut adjacency; total flow depends on grid resolution",
-            "no pressure network, pulsatility, collateral territories, or tissue perfusion"})}});
-}
-
 inline Value legacy_metrics(const State& engine, const StopToken& stop) {
     using namespace legacy_effects;
     Value result = legacy_physics_metrics(engine), by_label = Value::object();

@@ -20,8 +20,9 @@ test('runtime staging retains exact dependency closure and all repository develo
     assert.equal(receipt.fileCount, 39);
     assert.deepEqual((await fs.readdir(staged)).sort(), [...runtimeFiles].sort());
     for (const name of runtimeFiles) assert.equal(sha(await fs.readFile(path.join(staged, name))), hashes['electron/' + name]);
-    for (const name of ['main.cjs', 'preload.cjs', 'sidecar.cjs', 'prefix-engine.cjs', 'frozen-cusa.cjs', 'study-engine-recording.cjs', 'surgical-episode-ipc.cjs']) assert(receipt.files[name]);
-    for (const name of ['package-macos.cjs', 'runtime-files.test.cjs', 'benchmark-surgical-playback.cjs', 'vascular_playback_monitor.py']) {
+    for (const name of ['main.cjs', 'preload.cjs', 'sidecar.cjs', 'prefix-engine.cjs', 'frozen-cusa.cjs', 'study-engine-recording.cjs', 'surgical-episode-ipc.cjs', 'sandbox-hand-sources.cjs']) assert(receipt.files[name]);
+    for (const name of ['package-macos.cjs', 'runtime-files.test.cjs', 'benchmark-surgical-playback.cjs', 'vascular_playback_monitor.py',
+      'sandbox-hand-stream.cjs', 'hand-trials.cjs', 'sandbox-opening.cjs', 'live-session-tools.cjs']) {
       assert(receipt.excludedSourcePaths.includes('electron/' + name));
       assert((await fs.stat(path.join(source, name))).isFile());
       await assert.rejects(fs.stat(path.join(staged, name)), { code: 'ENOENT' });

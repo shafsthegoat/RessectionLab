@@ -87,7 +87,6 @@ inline Value values(const Cells& source) {
 }
 inline Value point_value(const Point& point) { return Value::array({point[0], point[1], point[2]}); }
 inline Value quat_value(const Quat& value) { return Value::array({value[0], value[1], value[2], value[3]}); }
-inline Value index_value(const Index& value) { return Value::array({value[0], value[1], value[2]}); }
 inline bool intersects(const Value& value, const Cells& selected) {
     for (const auto& item : value.as_array()) if (selected.count(item.as_int())) return true;
     return false;

@@ -2,7 +2,6 @@
 // The --sandbox check: pause, resume, leave, return and Reset through the production controls.
 
 const assert = require('node:assert/strict');
-const {install} = require('./live-session-page.cjs');
 const {delay, keyCodes} = require('./live-session-tools.cjs');
 
 /** --sandbox of verify-live-practice.cjs: the Sandbox mode of Rehearse driven through its production controls with trusted
@@ -12,7 +11,7 @@ const {delay, keyCodes} = require('./live-session-tools.cjs');
  * trusted click, a retained retractor hold while the right hand cuts, a tray change that withdraws first, the card's reason
  * for a tool that did nothing, the fade); leaving the tab and returning (the clock continues, the state is kept); Reset (the
  * starting state id, clock zero, holds gone, the cut gone from the view); a second cut and Reset; Reset while paused. Every result is a named check; nothing is inferred from a state the user could not see. */
-async function sandbox({js, q, press, until, wait, send, byName, choose, hand, shot, ipcRows, log, idleSeconds = 5}) {
+async function sandbox({js, q, press, wait, send, byName, hand, shot, ipcRows, log, idleSeconds = 5}) {
   const out = {steps: [], checks: {}, stills: [], error: null, idleSeconds};
   const keyTo = (code, down) => send('dispatchKeyEvent', {type: down ? 'keyDown' : 'keyUp', code, key: keyCodes[code][0],
     windowsVirtualKeyCode: keyCodes[code][1], nativeVirtualKeyCode: keyCodes[code][1]});
@@ -35,7 +34,6 @@ async function sandbox({js, q, press, until, wait, send, byName, choose, hand, s
   const now = () => js('performance.now()');
   const still = async name => { const row = await shot(name); out.stills.push(row); return row; };
   try {
-    await js('void(window.__episodeHarness.rightPoses=new Map())');   // the harness draws-frame record needs it
     await wait(async () => (await running()) && !!(await episode())?.newest, 'Sandbox running with a pose', 300000);
     await wait(() => js('document.querySelector(".rl-viewer")?.dataset.surfacesPending==="0"&&!document.querySelector(".viewer-loading")&&window.__episodeHarness.frames>3'), 'viewer settled', 180000);
     await delay(1500);

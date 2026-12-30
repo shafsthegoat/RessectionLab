@@ -4,7 +4,6 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
-from types import MethodType, SimpleNamespace
 
 import numpy as np
 import pytest
@@ -13,6 +12,7 @@ from resectionlab import native_backend as backend
 from resectionlab.geometry import GeometryScene, _capsule_voxel_indices_reference
 from resectionlab.surgical_effects import _current_points
 from resectionlab.surgical_engine import SurgicalEngine
+from resectionlab.surgical_physics_v2 import default_profile
 from resectionlab.surgical_native_engine import create
 from resectionlab.surgical_scene import SurgicalScene
 
@@ -118,9 +118,8 @@ def query_fixture(mode):
     if mode == 8:
         labels.ravel()[12] = 1
     regions = [dict(id=2,material='tumor'),dict(id=1,material='soft_tissue'),dict(id=3,material='bone')]
-    scene = SimpleNamespace(labels=labels,shape=labels.shape,regions=regions,
-        affine=np.eye(4),inverse=np.eye(4),properties={} if mode==5 else {'tissuePhysicsV2':{'enabled':True}})
-    scene.points = MethodType(SurgicalScene.points, scene)
+    properties = {} if mode == 5 else {'tissuePhysicsV2': default_profile()}
+    engine = SurgicalEngine(SurgicalScene(labels, np.eye(4), regions, {}, properties))
     state = dict(removed=[49],holds={},deformation={'11':[0.,0.,1.],
         '10':[0.,0.,2.],'49':[0.,0.,999.]})
     if mode == 3:
@@ -134,19 +133,19 @@ def query_fixture(mode):
         state['holds']['right'] = dict(cells=[4],offset=[0,0,0])
     if mode == 7:
         state['removed'].append(4)
-    return SimpleNamespace(scene=scene,state=state,by_label={r['id']:r for r in regions},
-        _removed_ids_proof=None,_occupancy_cache=None)
+    engine.state.update(state)
+    return engine
 
 
 @pytest.mark.parametrize('mode',range(9))
 def test_native_deformation_queries_match_original_functions(native_query_check,mode,monkeypatch):
-    monkeypatch.setenv('RESECTIONLAB_NUMERICAL_BACKEND','reference')
+    monkeypatch.setattr(backend, '_module', None)
     actual = json.loads(subprocess.run([str(native_query_check),str(mode)],check=True,
         capture_output=True,text=True).stdout)
     engine = query_fixture(mode)
     before = copy.deepcopy(engine.state)
     try:
-        owner = SurgicalEngine.occupancy(engine)
+        owner = engine.occupancy()
     except ValueError as error:
         assert actual == {'error':str(error)}
         assert engine.state == before

@@ -6,6 +6,9 @@
 // the dura incised. Nothing is authored in the engine: the arc, the holes and the kerf are places this driver chooses on the
 // displayed surface (the app's own pick) and steers the hands to through the keys. Each step records what the cards said,
 // how long it took, the engine's effect rows in its window and a still; a step that fails is recorded and the next one runs.
+// SPEC.only names the steps to run (all but `reset` without it); SPEC.look[step] is a microscope view set before that step's still.
+// Each still's row has the engine's newest bodies (`native.bodies`) and the bodies the page drew, each with the engine's row
+// it was drawn from (`native.drawn[].pose`): RAS mm, unrounded. Only the second pair is of one state.
 const sub3 = (a, b) => a.map((v, i) => v - b[i]);
 const add3 = (a, b) => a.map((v, i) => v + b[i]);
 const mul3 = (a, s) => a.map(v => v * s);
@@ -38,25 +41,30 @@ function drawnHand(js, slot) {
       ...(p.inserted?{position:p.position,quaternion:p.quaternion}:{}),held:!!said&&!/nothing gripped/i.test(said)}})()`);
 }
 
+/** Why a Reset is not the start again: another episode, on the start's state and drawn as it, with none of the bodies of the last one. */
+const resetFaults = ({before, reset, after}) => [
+  [!after?.episode || after.episode === before?.episode, 'no new episode'],
+  [!reset?.replyStateId || reset.replyStateId !== reset.baselineStateId, 'not the start state'],
+  [!reset?.visible?.baseline, 'the first complete frame does not show the start'],
+  [!after || after.bodies.length + after.owned > 0, 'the engine still holds bodies'],
+  [!after || after.drawn.length > 0, 'the page still draws bodies'],
+].filter(([fault]) => fault).map(([, why]) => why);
+
 async function opening(h, spec) {
-  const {js, q, key, holdKey, releaseAll, mouse, now, pose, freshPose, camera, pixelOf, surfaceAt, trayExchange, takeHand, bringAt,
+  const {js, key, holdKey, releaseAll, mouse, now, pose, freshPose, camera, pixelOf, surfaceAt, trayExchange, takeHand, bringAt,
     card, note, phase, sleep, out, shaft} = h;
   const report = out.opening = {spec, steps: [], stills: []};
   const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
-  const evidence = (from, to) => js(`(()=>{const r=globalThis.__resectionlabEpisode;if(!r)return null;const rows=(r.meter?.summary?.().commandEvidence??[]).filter(c=>c.inputAt>=${from}&&c.inputAt<=${to});
-    const fx=rows.flatMap(c=>(c.engineEffects??[]).map(e=>({...e,slot:c.slot})));const sum=f=>fx.reduce((a,e)=>a+(e[f]??0),0);
-    const laws={};for(const e of fx)if(e.removalLaw)laws[e.removalLaw]=(laws[e.removalLaw]??0)+(e.removedSubSamples??0);
-    const reasons={};for(const e of fx){const k=e.noRemovalReason??e.noEffectReason??e.contactStop;if(k)reasons[k]=(reasons[k]??0)+1;}
-    const removedByLabel={};for(const e of fx)for(const [label,n] of Object.entries(e.removedByLabel??{}))removedByLabel[label]=(removedByLabel[label]??0)+n;
-    return {scope:'published effects only',inputs:rows.length,effects:fx.length,
-      ...(fx.length?{removedByLabel,removedSubSamples:sum('removedSubSamples'),removedCells:sum('removedCells'),laws,reasons}:{})}})()`);
   const native = () => js(`(()=>{const v=window.__episodeHarness.lastView;if(!v)return null;const b=v.rigidBodies,d=v.detachedCells;
-    return {bodies:b?Array.from(b.keys).map((id,i)=>({id,at:Array.from(b.rows.slice(13*i,13*i+3)).map(x=>Math.round(x*100)/100)})):[],detachedCells:d?d.keys.length:0,
+    return {episode:v.episodeDisplay?.episodeId??null,owned:v.bodyCellsV1?.keys.length??0,bodies:b?Array.from(b.keys).map((id,i)=>({id,at:Array.from(b.rows.slice(13*i,13*i+3)),turn:Array.from(b.rows.slice(13*i+3,13*i+7))})):[],detachedCells:d?d.keys.length:0,
+      drawn:JSON.parse(document.querySelector('[data-source-surfaces]')?.dataset.sourceSurfaces??'null')?.freeBodies??[],
       hot:v.temperatureV1?v.temperatureV1.keys.length:0,maxC:v.temperatureV1?Math.max(0,...Array.from(v.temperatureV1.rows).filter((_,i)=>i%(v.temperatureV1.width??1)===0)):null}})()`);
   const cardsOf = async slot => { const s = slot[0].toUpperCase() + slot.slice(1); return {effect: await card(s, 'last effect'), stopped: await card(s, 'tool change stopped'),
     holding: await card(s, 'holding'), progress: await card(s, 'progress'), depth: await card(s, 'depth')}; };
   const still = async name => { if (!h.shot) return null; const row = await h.shot(name); report.stills.push(row); return row; };
+  // The removal of a step (`evidence`) is added after the session from the archived command effects (archivedRemoval).
   const step = async (name, fn) => {
+    if (spec.only ? !spec.only.includes(name) : name === 'reset') return null;
     const t0 = await now(), row = {name, start: t0, ok: false};
     report.steps.push(row);
     try {
@@ -68,13 +76,13 @@ async function opening(h, spec) {
     } finally {
       await releaseAll();
       row.end = await now(); row.seconds = (row.end - t0) / 1000;
-      row.evidence = await evidence(t0, row.end).catch(() => null);
       row.cards = {right: await cardsOf('right').catch(() => null), left: await cardsOf('left').catch(() => null)};
-      row.native = await native().catch(() => null);
       row.pose = {right: await pose('right'), left: await pose('left')};
+      if (spec.look?.[name]) await h.aim(spec.look[name]).catch(error => { row.look = String(error); });
       await delay(600);
+      row.native = await native().catch(() => null);
       row.still = (await still('o-' + name).catch(() => null))?.field ?? null;
-      note('opening', name, row.ok ? 'ok' : 'FAILED', row.error ?? '', JSON.stringify(row.evidence ?? {}).slice(0, 300));
+      note('opening', name, row.ok ? 'ok' : 'FAILED', row.error ?? '');
     }
     return row;
   };
@@ -485,9 +493,9 @@ async function opening(h, spec) {
     row.through = 'NOT MEASURED';
   });
   if (spec.stopAfter === 'incision') return report;
-  await holdKey('KeyS', 2500);
-  // 2. The scalp flap: forceps at the flap's free edge inside the arc, G, pull back toward the open side.
+  // 2. The scalp flap: the scalpel withdrawn, forceps at the flap's free edge inside the arc, G, pull back toward the open side.
   await step('scalp-flap', async row => {
+    await holdKey('KeyS', 2500);
     const edge = spec.gripPixel ? await onScreen(spec.gripPixel) : await onSurface(spec.incisionRadiusMm - 3, (spec.arcFromDeg + spec.arcToDeg) / 2 * deg);
     if (!arc[0]?.p || !arc.at(-1)?.p) throw Error('no visible incision endpoints');
     await lift(row, 'tumor_forceps', edge, mul3(add3(arc[0].p, arc.at(-1).p), .5), !!spec.gripPixel);
@@ -584,6 +592,14 @@ async function opening(h, spec) {
     row.exchange = await exchangeAt('cusa', mid);
     row.bring = await bringTo('right', mid);
     row.ok = !!row.bring?.ok;
+  });
+  // 10. Reset: the start again, with none of the bodies this session freed.
+  await step('reset', async row => {
+    row.before = await native();
+    row.reset = await h.reset('reset 1');
+    row.after = await native();
+    row.faults = resetFaults(row);
+    row.ok = !row.faults.length;
   });
   return report;
 }

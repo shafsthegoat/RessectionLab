@@ -4,7 +4,6 @@ import weakref
 
 import numpy as np
 import pytest
-from scipy import sparse
 
 from resectionlab.surgical_continuum_exterior import ExteriorOperator,ExteriorCoreFactor,ExteriorHistorySolve
 

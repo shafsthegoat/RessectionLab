@@ -20,8 +20,7 @@ from resectionlab.geometry import (
 )
 from resectionlab.worlds import (
     FrozenDecisionModel, WorldGenerator, WorldGeneratorConfig,
-    WorldPartitionManifest, WorldPartitions, WorldRole,
-    anatomical_ensemble_support, generate_partitions, physical_proximity_halo,
+    WorldPartitions, anatomical_ensemble_support, generate_partitions, physical_proximity_halo,
     validate_training_partitions,
 )
 

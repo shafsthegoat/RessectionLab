@@ -70,10 +70,14 @@
         std::vector<double> rhs(3 * N, 0.);
         std::vector<double> softer, spring;   // failure 7: the elements that left the cover
         if (!R.leaving.empty()) lead_back(R, softer, spring);
-        // Failure 7: tissue with creep also resists the rate of its shear, so that it slides back over several ticks.
-        const double viscous = !ogden && !statics && B && keeps_state(R, params) ? VISCOUS_S / dt : 0.;
+        // Failure 7: tissue with creep also resists the rate of its shear, so that it slides back over several ticks. An elastic
+        // region does where it declares a viscosity.
+        const double viscous = ogden || statics ? 0. : B ? (keeps_state(R, params) ? VISCOUS_S / dt : 0.) : R.in->viscositySeconds / dt;
         // Rotations and element forces in parallel (each piece writes its own outputs), scattered in piece order.
         std::vector<double> force(24 * P);
+        std::vector<softsolve::Mat24> sectionK;
+        if (!scene->sections().empty() && std::any_of(R.pieces.begin(), R.pieces.end(),
+                [](const auto& p) { return bool(p.section); })) sectionK.resize(P);
         const auto linearize = [&](const std::vector<double>& at) {
             lane(R).run((P + PIECE_CHUNK - 1) / PIECE_CHUNK, [&](std::size_t t) {
                 double local[24];
@@ -81,9 +85,9 @@
                 for (std::size_t p = t * PIECE_CHUNK; p < std::min(P, (t + 1) * PIECE_CHUNK); ++p) {
                     const auto& piece = R.pieces[p];
                     gather(R, piece, at, local);
-                    R.rot[p] = hex8::rotation(R.ref, local);
+                    R.rot[p] = hex8::rotation(piece.reference(R.ref), local);
                     S.pmu[p] = piece.mu + gsum * piece.mu;
-                    S.pkappa[p] = piece.kappa;
+                    S.pkappa[p] = piece.section ? 0. : piece.kappa;
                     for (std::size_t b = 0; b < B; ++b) mu_b[b] = R.ratios[b] * piece.mu;
                     if (!softer.empty()) {
                         S.pmu[p] *= softer[p];
@@ -93,7 +97,9 @@
                     // b_e = -(internal force at u = 0): R K (X - R^T X) + sum_b gamma_b mu_b R Kdev z_b.
                     const double zero[24] = {};
                     double* f = &force[24 * p];
-                    hex8::internal_force(R.ref, R.rot[p], S.pmu[p], S.pkappa[p], zero, static_cast<int>(B), gamma.data(),
+                    const auto& ref = piece.reference(R.ref);
+                    if (!sectionK.empty()) hex8::rotated_stiffness(ref, R.rot[p], S.pmu[p], S.pkappa[p], sectionK[p]);
+                    hex8::internal_force(ref, R.rot[p], S.pmu[p], S.pkappa[p], zero, static_cast<int>(B), gamma.data(),
                                          mu_b.data(), piece.z.data(), f);
                     for (int k = 0; k < 24; ++k) f[k] = -f[k];
                     if (viscous > 0.) {   // its force at rest is zero: v K (x - R.u)
@@ -106,7 +112,7 @@
                         S.pmu[p] += v;
                     }
                     if (!S.spin.empty()) {
-                        S.spin[p].build(R.ref, R.rot[p], local, S.pmu[p], S.pkappa[p]);
+                        S.spin[p].build(ref, R.rot[p], local, S.pmu[p], S.pkappa[p]);
                         S.spin[p].add(local, f);   // G (x - at), so the fixed point has exactly the original force
                     }
                 }
@@ -185,9 +191,13 @@
                 rhs[3 * n + 2] += hold.stiffness * e.w[c] * pull.z;
             }
         }
+        auto jaws = statics ? std::vector<Slider>() : sliders(R, S, holds);
+        bool slid = false;   // the solves after the first start from its answer, not from the last ticks'
+        PieceRange lastContactElement;
+        if (!repeatRanges) S.contactEmb.reserve(R.contacts.size());
         S.contactActive.assign(R.contacts.size(), 0);
         for (std::size_t r = 0; r < R.contacts.size(); ++r) {
-            S.contactEmb.push_back(witness(R, R.contacts[r].rest, R.contacts[r].source));
+            S.contactEmb.push_back(witness(R, R.contacts[r].rest, R.contacts[r].source, &lastContactElement));
             S.contactActive[r] = R.contacts[r].active && S.contactEmb.back().piece >= 0;
         }
         // Fixed dofs: Dirichlet rows, then components without any support (held where they are).
@@ -308,21 +318,33 @@
         bool frictionApplied = false;
         const bool impact = std::any_of(R.contacts.begin(),R.contacts.end(),[](const auto& c){return bool(c.impact);});
         std::vector<double> bodyShift;
-        const int maxCorrections = ogden ? std::max(12, params.contactRounds) : 12;
+        int maxCorrections = ogden ? std::max(12, params.contactRounds) : 12;
+        // A slider can change the local RHS after an apparent convergence.
+        // Save it only for a predicted solve with sliding jaws. The retry
+        // must start with the entering spring targets and loads.
+        bool canRetry = false;
+        std::vector<double> enteringRhs;
+        const auto slides = [&] {
+            if (canRetry && rep.converged && !jaws.empty() && enteringRhs.empty()) enteringRhs = rhs;
+            if (!rep.converged || !slide(jaws, R, S, holds, x, rhs)) return false;
+            maxCorrections += 12;
+            return slid = true;
+        };
         std::vector<hex8::StressField> memory, stress;
         std::vector<double> residual, delta;
         double scale = 0.;
         // -dPi/du on free DOFs. Project the contact set directly from the
         // candidate configuration, including when a paired face is newly added.
-        const auto evaluate = [&](bool assemble = true) {
+        const auto evaluate = [&](bool assemble = true, bool restart = false, bool projectHessian = false) {
             const auto start = now_ms();
+            const auto kernel = projectHessian ? hex8::ogden<true> : hex8::ogden<false>;
             std::vector<std::uint8_t> bad(P);
             lane(R).run((P + PIECE_CHUNK - 1) / PIECE_CHUNK, [&](std::size_t t) {
                 for (auto p = t*PIECE_CHUNK; p < std::min(P, (t+1)*PIECE_CHUNK); ++p) {
                     double u[24];
                     gather(R, R.pieces[p], x, u);
-                    bad[p] = !hex8::ogden(R.ref, u, S.pmu[p], R.pieces[p].alpha, S.pkappa[p],
-                                          memory[p], stress[p], &force[24*p], assemble ? &S.tangent[p] : nullptr);
+                    bad[p] = !kernel(R.ref, u, S.pmu[p], R.pieces[p].alpha, S.pkappa[p],
+                                     memory[p], stress[p], &force[24*p], assemble ? &S.tangent[p] : nullptr);
                 }
             });
             rep.setupMs += now_ms() - start;
@@ -361,7 +383,7 @@
                 if (S.fixed[i]) reactions2 += r*r;
                 else norm2 += r*r;
             }
-            if (rep.newtonResiduals.empty()) {
+            if (restart || rep.newtonResiduals.empty()) {
                 // Scale by the initial imbalance or the actual forces being
                 // balanced (including prescribed reactions on a loaded hold).
                 double normF = std::inner_product(force.begin(), force.end(), force.begin(), 0.);
@@ -373,7 +395,14 @@
         const auto accept = [&](double norm) {
             rep.newtonResiduals.push_back(norm);
             rep.residual = scale > 0. ? norm / scale : norm;
-            rep.converged = std::isfinite(norm) && rep.residual <= params.tolerance;
+            // Solvers 5 and 6. At full unloading the force used for normalization
+            // can itself be roundoff. Keep reporting the true relative residual.
+            // 1 fN on the entire free vector is 1e-12 of a millinewton.
+            rep.converged = std::isfinite(norm) && (rep.residual <= params.tolerance ||
+                                                    (params.solverRevision >= 5 && norm <= 1.e-15));
+        };
+        const auto last = [&] {
+            for (std::size_t i = 0; i < x.size(); ++i) if (!S.fixed[i]) x[i] = R.u[i];
         };
         if (ogden) {
             S.tangent.resize(P);
@@ -391,12 +420,12 @@
             // At contact use the last accepted field, since a row may have
             // switched sides or a cut changed its embedding.
             const bool predict = !statics && R.contacts.empty() && !R.dirichlet.empty();
-            const auto last = [&] {
-                for (std::size_t i = 0; i < x.size(); ++i) if (!S.fixed[i]) x[i] = R.u[i];
-            };
+            canRetry = params.solverRevision >= 5 && predict;
             if (!predict) last();
             double norm = evaluate();
             if (predict && !std::isfinite(norm)) {
+                if (canRetry) ++R.tickColdRestarts;
+                canRetry = false;
                 last();
                 norm = evaluate();
             }
@@ -404,13 +433,47 @@
             accept(norm);
         }
 
+        // Solver 5. Recoil can make a finite velocity predictor a poor
+        // start. Retry once before committing motion, memory or fallback.
+        // Keep the failed iterates and counts, but normalize against the
+        // new starting field and give it the original correction budget.
+        const auto retry = [&] {
+            if (!canRetry) return false;
+            canRetry = false;
+            ++R.tickColdRestarts;
+            if (slid) {
+                holds.clear();
+                for (const auto& [id, hold] : R.holds) holds.push_back(hold);
+                jaws = sliders(R, S, holds);
+                rhs.swap(enteringRhs);
+                slid = false;
+            }
+            maxCorrections = rep.rotationIterations + std::max(12, params.contactRounds);
+            safeguard = false;
+            last();
+            const double norm = evaluate(true, true);
+            valid = std::isfinite(norm);
+            accept(norm);
+            return true;
+        };
         for (;;) {
             if (block && block->finish) {
                 x=block->x;
                 rep.converged=true;
                 break;
             }
-            if (ogden && (!valid || rep.converged || rep.rotationIterations >= maxCorrections)) break;
+            if (ogden && valid && slides()) accept(evaluate());
+            if (ogden && (!valid || rep.converged || rep.rotationIterations >= maxCorrections)) {
+                if (!rep.converged && retry()) continue;
+                break;
+            }
+            // A stalled elastic solve needs a positive descent metric that
+            // retains the large-strain stiffness at a separating edge.
+            const bool projected = safeguard && params.solverRevision == 6 && !B;
+            if (projected && !std::isfinite(evaluate(true, false, true))) {
+                if (retry()) continue;
+                break;
+            }
             // The Ogden residual already includes the unilateral forces. Its active
             // set is refreshed at each accepted iterate, never in a nested solve.
             // The original linear path retains its pressure predictors.
@@ -423,6 +486,7 @@
             constexpr int CHEAP_ROUNDS = 24;
             constexpr double FALLING = .03;
             const int rounds = std::max(1, params.contactRounds) + (sheet ? CHEAP_ROUNDS : 0);
+            std::vector<double> motion;
             for (int round = 0; round < rounds; ++round) {
                 ContactRound* trace = nullptr;
                 if (traceContacts) {
@@ -458,6 +522,15 @@
                     rk.piece = S.holdEmb[h].piece;
                     for (int c = 0; c < 8; ++c) rk.w[c] = S.holdEmb[h].w[c];
                     rk.k = holds[h].stiffness;
+                    if (holds[h].slides || holds[h].opens) {
+                        const Vec3 axis = holds[h].axis, u = unit(cross(axis, std::fabs(axis.x) < .8 ? Vec3{1., 0., 0.} : Vec3{0., 1., 0.}));
+                        rk.directional = true;
+                        for (const auto& [n, acts] : {std::pair{axis, !holds[h].opens}, {u, !holds[h].slides}, {cross(axis, u), !holds[h].slides}}) if (acts) {
+                            rk.n[0] = n.x; rk.n[1] = n.y; rk.n[2] = n.z;
+                            ranks.push_back(rk);
+                        }
+                        continue;
+                    }
                     ranks.push_back(rk);
                 }
                 if (!R.seam.empty()) seam_ranks(R,ranks);
@@ -499,7 +572,7 @@
                 if (!project && !useDual) assemblePressure();
                 const double tSetup = now_ms();
                 if (ogden) {
-                    if (!safeguard) values.tangent = &S.tangent;
+                    if (!safeguard || projected) values.tangent = &S.tangent;
                     else {
                         // The Hessian of a compressed trial can be indefinite.
                         // Use the undeformed tangent as a positive metric for
@@ -508,6 +581,7 @@
                         std::fill(R.rot.begin(), R.rot.end(), M3{1.,0.,0.,0.,1.,0.,0.,0.,1.});
                     }
                 }
+                if (!sectionK.empty()) values.tangent = &sectionK;
                 values.spin = S.spin.empty() ? nullptr : &S.spin;
                 values.rot = &R.rot;
                 values.mu = &S.pmu;
@@ -519,15 +593,22 @@
                 values.reference = fullRebuild;
                 if (auditResidual) values.stats=&rep.factor;
                 values.serialCoarseProducts = serialCoarseProducts;
+                values.denseProjection = denseProjection;
                 values.scalarKernels = scalarKernels;
+                values.serialRanks = serialRanks;
+                values.fullContactAssembly = fullContactAssembly;
+                values.columnSolve = columnSolve;
+                values.singleBlocks = singleBlocks;
+                values.allComponents = allComponents;
                 values.separatePasses = separatePasses;
+                values.separateHistory = separateHistory;
                 values.powerBounds = powerBounds;
                 values.singleGramSchmidt = singleGramSchmidt;
                 values.singleCycle = params.solverRevision == 2 && !ogden && !doubleCycle2;
                 if (params.solverRevision == 3 && !fullRounds && !statics && !trial) {
                     values.schedule = &R.schedule;
                     values.stats = &rep.factor;
-                    values.advance = !round && !rep.rotationIterations;
+                    values.advance = !round && !rep.rotationIterations && !slid;
                 }
                 values.previous = &R.u;
                 BodyProjection projection;
@@ -555,7 +636,7 @@
                         useDual=R.solver->factored() && values.floating.empty();
                         if (useDual) {
                             std::vector<const std::vector<double>*> history;
-                            if (!rep.rotationIterations)
+                            if (!rep.rotationIterations && !slid)
                                 for (const auto& h : R.history) history.push_back(&h);
                             const auto free=R.solver->solve(rhs,x,history,params.tolerance,params.maxIterations,lane(R),{},true);
                             rep.historyUsed=free.history;
@@ -597,7 +678,7 @@
                     }
                     softsolve::PatchInput input{points, rhs, x, S.contactActive, rep.pressureNodes, assemblePressure};
                     R.solver->setup(values, lane(R), false, &input);
-                } else R.solver->setup(values, lane(R), round > 0 && !values.schedule && !fullRounds && !fullRebuild);
+                } else R.solver->setup(values, lane(R), (round > 0 || (slid && params.lawRevision == 1)) && !values.schedule && !fullRounds && !fullRebuild);
                 rep.setupMs += now_ms() - tSetup;
                 if (block) {
                     // Keep the assembled blocks and hierarchy. PCG only needs
@@ -610,7 +691,7 @@
                 }
                 // The warm start's subspace: the last solutions (first round only; later rounds start from the last).
                 std::vector<const std::vector<double>*> history;
-                if (!useDual && !ogden && !round && !rep.rotationIterations)
+                if (!useDual && !ogden && !round && !rep.rotationIterations && !slid)
                     for (const auto& h : R.history) history.push_back(&h);
                 // Contact active set: activate penetrating rows, release rows that pull.
                 // Failure revision 6: an anatomy row whose sign is wrong by at most FLICKER_MM calls for no further solve.
@@ -621,20 +702,16 @@
                     if (!commit && impact) projection.recover(x,bodyShift);
                     bool changed = false;
                     std::vector<std::size_t> flips;
-                    if (commit) rep.factor.violation=0.;
+                    if (commit) {
+                        rep.factor.violation = 0.;
+                        contact_motion(R, S, x, motion);
+                    }
                     for (std::size_t c = 0; c < R.contacts.size(); ++c) {
                         const auto& e = S.contactEmb[c];
                         if (e.piece < 0) continue;
                         const auto& row = R.contacts[c];
                         const auto& piece = R.pieces[static_cast<std::size_t>(e.piece)];
-                        double un = 0.;
-                        for (int k = 0; k < 8; ++k) {
-                            const auto n = static_cast<std::size_t>(piece.nodes[static_cast<std::size_t>(k)]);
-                            un += e.w[k] * (row.normal.x * x[3 * n] + row.normal.y * x[3 * n + 1] + row.normal.z * x[3 * n + 2]);
-                        }
-                        // A floating fragment can satisfy a row at exactly zero force by translation.
-                        // Keep its current side of the kink within the roundoff of the eight 3D products,
-                        // or releasing it restores the old translation and toggles the row forever.
+                        const double un = commit && !motion.empty() ? motion[c] : normal_motion(R, row, e, x);
                         const double gap = un + row.gap - opposite(R,row,x) - (bodyShift.empty() ? 0. : bodyShift[c]);
                         if (!supported[R.component[piece.nodes[0]]] &&
                             std::fabs(gap) <= 32 * std::numeric_limits<double>::epsilon() * (std::fabs(un) + std::fabs(row.gap)))
@@ -699,7 +776,7 @@
                 // end the step here. Never retry an intentional pressure
                 // predictor (update would change the set), or change a
                 // successful step. Keep the same operator and tolerance.
-                if (!result.converged && params.failureRevision >= 3 && params.solverRevision == 1 &&
+                if (!result.converged && params.failureRevision >= 3 && (params.solverRevision == 1 || params.solverRevision >= 5) &&
                     !ogden && !statics && (!trial || !R.seam.empty()) && !guarded && !sweep && !impact && !reactions && !update(false)) {
                     const auto failed = result;
                     ++R.tickColdRestarts;
@@ -723,7 +800,7 @@
                 rep.residual = result.residual;
                 rep.converged = result.converged;
                 rep.levels = result.levels;
-                if (!round && !rep.rotationIterations) {
+                if (!round && !rep.rotationIterations && !slid) {
                     if (!useDual) rep.historyUsed = result.history;
                     rep.initialResidual = result.initialResidual;
                 }
@@ -835,12 +912,19 @@
             }
             if (ogden) {
                 ++rep.rotationIterations;
+                // A failed PCG block can leave a small descending increment in
+                // another component. Its positive slope says nothing about
+                // the stalled component. Request a safeguarded direction.
+                const bool failedDirection = params.solverRevision == 6 && !rep.converged && !safeguard;
                 const auto from = x;
                 const double slope = std::inner_product(delta.begin(), delta.end(), residual.begin(), 0.);
                 rep.converged = false;
                 rep.residual = scale > 0. ? rep.newtonResiduals.back() / scale : rep.newtonResiduals.back();
-                if (!(slope > 0.) || !std::isfinite(slope)) {
-                    if (safeguard) break;
+                if (failedDirection || !(slope > 0.) || !std::isfinite(slope)) {
+                    if (safeguard) {
+                        if (retry()) continue;
+                        break;
+                    }
                     safeguard = true;
                     continue;
                 }
@@ -866,19 +950,25 @@
                 if (!improved) {
                     x = from;
                     evaluate(false);
-                    if (safeguard) break;
+                    if (safeguard) {
+                        if (retry()) continue;
+                        break;
+                    }
                 }
                 safeguard = !improved;
                 continue;
             }
-            if (params.lawRevision == 1 || statics || !rep.converged) break;
+            if (params.lawRevision == 1 || statics || !rep.converged) {
+                if (slides()) continue;
+                break;
+            }
             if (params.lawRevision >= 3) R.solvedRot.resize(P);
             std::vector<double> increments((P + PIECE_CHUNK - 1) / PIECE_CHUNK);
             lane(R).run(increments.size(), [&](std::size_t t) {
                 double u[24], largest = 0.;
                 for (auto p = t * PIECE_CHUNK; p < std::min(P, (t + 1) * PIECE_CHUNK); ++p) {
                     gather(R, R.pieces[p], x, u);
-                    const auto next = hex8::rotation(R.ref, u);
+                    const auto next = hex8::rotation(R.pieces[p].reference(R.ref), u);
                     if (params.lawRevision >= 3) R.solvedRot[p] = next;
                     double d = 0.;
                     for (int k = 0; k < 9; ++k) {
@@ -890,7 +980,10 @@
                 increments[t] = largest;
             });
             rep.rotationIncrement = std::sqrt(.5 * *std::max_element(increments.begin(), increments.end()));
-            if (rep.rotationIncrement <= rotationTolerance) break;
+            if (rep.rotationIncrement <= rotationTolerance) {
+                if (slides()) continue;
+                break;
+            }
             if (rep.rotationIterations == maxCorrections) {
                 rep.converged = false;
                 break;
@@ -969,10 +1062,12 @@
                     const auto n = static_cast<std::size_t>(piece.nodes[static_cast<std::size_t>(c)]);
                     d.x += e.w[c] * x[3 * n]; d.y += e.w[c] * x[3 * n + 1]; d.z += e.w[c] * x[3 * n + 2];
                 }
-                reaction.force = (holds[h].target - (holds[h].rest + d)) * holds[h].stiffness;
+                reaction.force = passed(holds[h], d);
             }
             rep.holds.push_back(reaction);
         }
+        slid_to(jaws, R, S, holds, x);
+        for (const auto& g : jaws) rep.slides.push_back(g.out);
         for (std::size_t l = 0; l < loads.size(); ++l)
             rep.loads.push_back({loads[l].id, S.loadEmb[l].piece >= 0 ? loads[l].force : Vec3{}});
         rep.contactForces.assign(R.contacts.size(), 0.);
@@ -982,12 +1077,7 @@
             ++rep.activeContacts;
             const auto& e = S.contactEmb[c];
             const auto& row = R.contacts[c];
-            const auto& piece = R.pieces[static_cast<std::size_t>(e.piece)];
-            double un = 0.;
-            for (int k = 0; k < 8; ++k) {
-                const auto n = static_cast<std::size_t>(piece.nodes[static_cast<std::size_t>(k)]);
-                un += e.w[k] * (row.normal.x * x[3 * n] + row.normal.y * x[3 * n + 1] + row.normal.z * x[3 * n + 2]);
-            }
+            const double un = normal_motion(R, row, e, x);
             rep.contactForces[c] = row.stiffness * std::max(0., -(un + row.gap) + opposite(R,row,x) + (bodyShift.empty() ? 0. : bodyShift[c]));
         }
         if (trial) {
@@ -1028,6 +1118,8 @@
                 return;
             }
         }
+        for (const auto& g : jaws) if (g.out.solves)
+            for (auto h : g.holds) R.holds.at(holds[h].id).target = holds[h].target;
         // Commit: velocity, memories (with the final linearization), displacement.
         for (std::size_t i = 0; i < 3 * N; ++i) {
             if (!keepVelocity[i / 3]) R.v[i] = statics ? 0. : (x[i] - R.u[i]) / dt;

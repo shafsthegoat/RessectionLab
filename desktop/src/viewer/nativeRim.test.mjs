@@ -1109,7 +1109,8 @@ for(const nativeGapRows of [true,false])test('direct first frame equals every re
   t.diagnostic(JSON.stringify({vertices,updates}));
 });
 
-test('persistent native rims retire the prepared box and alternate distances only after comparing both fields',()=>{
+for(const evict of [false,true])test('persistent native rims retire the prepared box and '+
+  (evict?'alternate distances after grid eviction':'keep both distances in a stable grid'),()=>{
   const core=new MaterialBandCore(init,false,true,false,true);
   core.build({...request([]),nativeFront:false});
   assert.ok(core.builder);
@@ -1117,8 +1118,12 @@ test('persistent native rims retire the prepared box and alternate distances onl
   assert.equal(core.builder,undefined);
   const scratch=core.native.rimScratch;
   assert.ok(scratch);
+  const grid=core.native.grid;
+  assert.ok(grid);
   const retired=new Set();
   for(const radius of [1.401,1.41,1.42,1.41,1.42,1.41]){
+    // A different opening can take the shared scratch between visits.
+    if(evict){core.native.grid.retire();core.native.grid=undefined;}
     const rows=removal(0,radius);
     const delta=core.apply({...request([]),set:rows,drop:[]});
     if(delta.nativeUpdate.rim)held=delta;
@@ -1127,6 +1132,16 @@ test('persistent native rims retire the prepared box and alternate distances onl
       assert.deepEqual(held[key],full[key],key);
     assert.equal(core.native.rimScratch,scratch);
     const spare=core.native.spare;
+    if(!evict){
+      assert.equal(core.native.grid,grid);
+      assert.equal(spare,undefined);
+      for(const part of core.native.rims.values()){
+        const live=core.native.clips.get(part);
+        assert.equal(live.uncut,grid.field.uncut);
+        assert.equal(live.pia,grid.field.pia);
+      }
+      continue;
+    }
     if(!spare)continue;
     for(const part of core.native.rims.values()){
       const live=core.native.clips.get(part);
@@ -1135,7 +1150,7 @@ test('persistent native rims retire the prepared box and alternate distances onl
     }
     retired.add(spare.uncut);
   }
-  assert.equal(retired.size,2);
+  if(evict)assert.equal(retired.size,2);
 });
 
 test('a retained tent checks cell identity through page holes, permutations, removal and Reset',async()=>{
@@ -1179,4 +1194,29 @@ test('what a cut leaves of the layer over the cortex goes when the last tissue t
   assert.equal(over(after),0,'nothing holds it');
   const whole=new MaterialBandCore({...init,labels}).build({...request(rows.map(r=>r[0]===id(8,8,7)?row(8,8,7,[]):r)),nativeGapRows:true});
   for(const key of ['wall','positions','patch','hidden'])assert.deepEqual(after[key],whole[key],key);
+});
+
+test('the walk along a rim finds what going through every pair of the two loops finds',()=>{
+  // Every pair in turn, as the walk was written first.
+  const whole=(m,k,distance2,limit2)=>{
+    const cost=Array.from({length:m+1},()=>Array(k+1).fill(Infinity)),up=Array.from({length:m+1},()=>Array(k+1).fill(0));
+    for(let i=0;i<=m;i++)for(let j=0;j<=k;j++){
+      const above=i?cost[i-1][j]:Infinity,left=j?cost[i][j-1]:Infinity,best=i||j?Math.min(above,left):0,d=distance2(i%m,j%k);
+      if(best<Infinity&&d<=limit2){cost[i][j]=best+d;up[i][j]=above<left?1:0;}
+    }
+    if(cost[m][k]===Infinity)return null;
+    const path=[];
+    for(let i=m,j=k;i||j;){path.unshift(up[i][j]);if(up[i][j])i--;else j--;}
+    return Uint8Array.from(path);
+  };
+  let seed=5,found=0,none=0;
+  const random=()=>(seed=(Math.imul(seed,1103515245)+12345)>>>0)/2**32;
+  for(let trial=0;trial<300;trial++){
+    const ring=n=>Array.from({length:n},(_,i)=>[Math.cos(2*Math.PI*i/n)+.3*(random()-.5),Math.sin(2*Math.PI*i/n)+.3*(random()-.5)]);
+    const a=ring(3+Math.floor(30*random())),b=ring(3+Math.floor(30*random())),d2=(i,j)=>(a[i][0]-b[j][0])**2+(a[i][1]-b[j][1])**2,limit=(.3+random())**2;
+    const expected=whole(a.length,b.length,d2,limit);
+    assert.deepEqual(boundedRimWalk(a.length,b.length,d2,limit),expected);
+    if(expected)found++;else none++;
+  }
+  assert.ok(found>50&&none>50,`${found} with and ${none} without a walk`);
 });

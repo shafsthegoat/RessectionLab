@@ -310,8 +310,10 @@ struct TissueField::Blocks {
     std::vector<std::int8_t> tissue;                 // by label, -1 where a label carries none
     std::vector<std::unique_ptr<float[]>> smoothed;  // K values per cell, cell-major
     std::vector<float> work, next;
+    const bool reference;
 
-    Blocks(const std::uint16_t* l, std::array<int, 3> s, const std::vector<TissueRegion>& regions) : labels(l), shape(s), tissue(65536, -1) {
+    Blocks(const std::uint16_t* l, std::array<int, 3> s, const std::vector<TissueRegion>& regions, bool original)
+        : labels(l), shape(s), tissue(65536, -1), reference(original) {
         for (const TissueRegion& r : regions) if (r.tissue >= 0 && r.id >= 0 && r.id < 65536) tissue[std::size_t(r.id)] = std::int8_t(r.tissue);
         for (int a = 0; a < 3; a++) blocks[a] = (s[a] + BLOCK - 1) / BLOCK;
         smoothed.resize(std::size_t(blocks[0]) * std::size_t(blocks[1]) * std::size_t(blocks[2]));
@@ -360,6 +362,21 @@ struct TissueField::Blocks {
     void sample(double px, double py, double pz, float out[K]) {
         const double x = std::floor(px), y = std::floor(py), z = std::floor(pz), fx = px - x, fy = py - y, fz = pz - z;
         std::fill_n(out, K, 0.f);
+        // Inside one block all eight corners have fixed strides. On a
+        // seam or a grid edge keep the per-corner bounds and block checks.
+        if (!reference && x >= 0. && y >= 0. && z >= 0. && x + 1 < shape[0] && y + 1 < shape[1] && z + 1 < shape[2]) {
+            const int a = int(x), b = int(y), c = int(z);
+            if (a % BLOCK != BLOCK - 1 && b % BLOCK != BLOCK - 1 && c % BLOCK != BLOCK - 1) {
+                const float* first = block(a / BLOCK, b / BLOCK, c / BLOCK) + (((a % BLOCK) * BLOCK + b % BLOCK) * BLOCK + c % BLOCK) * K;
+                for (int dx = 0; dx < 2; ++dx) for (int dy = 0; dy < 2; ++dy) for (int dz = 0; dz < 2; ++dz) {
+                    const double w = (dx ? fx : 1 - fx) * (dy ? fy : 1 - fy) * (dz ? fz : 1 - fz);
+                    if (w == 0.) continue;
+                    const float* row = first + ((dx * BLOCK + dy) * BLOCK + dz) * K;
+                    for (int m = 0; m < K; ++m) out[m] = float(double(out[m]) + w * double(row[m]));
+                }
+                return;
+            }
+        }
         for (int dx = 0; dx < 2; dx++) for (int dy = 0; dy < 2; dy++) for (int dz = 0; dz < 2; dz++) {
             const double w = (dx ? fx : 1 - fx) * (dy ? fy : 1 - fy) * (dz ? fz : 1 - fz);
             if (w == 0) continue;
@@ -393,8 +410,8 @@ struct TissueField::Blocks {
     }
 };
 
-TissueField::TissueField(const std::uint16_t* labels, std::array<int, 3> shape, const std::vector<TissueRegion>& regions)
-    : blocks(new Blocks(labels, shape, regions)) {}
+TissueField::TissueField(const std::uint16_t* labels, std::array<int, 3> shape, const std::vector<TissueRegion>& regions, bool reference)
+    : blocks(new Blocks(labels, shape, regions, reference)) {}
 TissueField::~TissueField() = default;
 
 // A row is reused when its position and normal have the same six words as a row of the last call. The hash only selects a starting slot, so it can
@@ -465,17 +482,24 @@ void TissueTable::update(TissueField& field, const float* positions, const float
 struct RimWriter::Slots {
     using Map = std::unordered_map<std::int32_t, std::int32_t>;
     std::size_t width;
+    const bool reference;
     Map old, next;
-    std::vector<std::int32_t> order;   // the keys of `next` as inserted: a JavaScript Map is walked in that order
-    std::vector<std::int32_t> before;  // those of `old`
+    // Each entry in the flat table indexes a slot in insertion order.
+    // The reference maps store the slot directly and order holds the keys.
+    Table<std::int32_t> oldIndex, nextIndex;
+    std::vector<std::int32_t> order, before;
     std::vector<std::int32_t> free, words;
     std::int32_t limit = 0;
 
-    explicit Slots(std::size_t w) : width(w) {}
+    Slots(std::size_t w, bool original) : width(w), reference(original) {}
 
     void begin(bool reset) {
         if (!reset) return;
         old.clear();
+        if (!reference) {
+            oldIndex = Table<std::int32_t>();
+            nextIndex = Table<std::int32_t>();
+        }
         before.clear();
         free.clear();
         words.clear();
@@ -486,15 +510,29 @@ struct RimWriter::Slots {
     std::int32_t bind(const std::int32_t* row) {
         std::uint32_t hash = 0;
         for (std::size_t j = 0; j < width; j++) hash = (hash ^ std::uint32_t(row[j])) * 0x9e3779b1u;
-        while (next.count(std::int32_t(hash))) hash++;
-        const std::int32_t key = std::int32_t(hash);
-        order.push_back(key);
-        const auto prior = old.find(key);
-        if (prior != old.end() && !std::memcmp(row, &words[std::size_t(prior->second) * width], width * sizeof *row)) {
-            const std::int32_t slot = prior->second;
-            old.erase(prior);
-            next.emplace(key, slot);
-            return slot;
+        if (reference) {
+            while (next.count(std::int32_t(hash))) hash++;
+            const std::int32_t key = std::int32_t(hash);
+            order.push_back(key);
+            const auto prior = old.find(key);
+            if (prior != old.end() && !std::memcmp(row, &words[std::size_t(prior->second) * width], width * sizeof *row)) {
+                const std::int32_t slot = prior->second;
+                old.erase(prior);
+                next.emplace(key, slot);
+                return slot;
+            }
+        } else {
+            while (nextIndex.get(std::int32_t(hash)) >= 0) ++hash;
+            const auto key = std::int32_t(hash);
+            nextIndex.set(key, static_cast<int>(order.size()));
+            const int prior = oldIndex.get(key);
+            if (prior >= 0 && !std::memcmp(row, &words[std::size_t(before[prior]) * width], width * sizeof *row)) {
+                // This key cannot be requested again: it is now in nextIndex.
+                const auto slot = before[prior];
+                before[prior] = -1;
+                order.push_back(slot);
+                return slot;
+            }
         }
         std::int32_t slot = limit;
         if (free.empty()) limit++;
@@ -502,20 +540,27 @@ struct RimWriter::Slots {
         const std::size_t at = std::size_t(slot) * width;
         if (at + width > words.size()) words.resize(std::max(16 * width, 2 * words.size()), 0);
         std::copy_n(row, width, words.begin() + std::ptrdiff_t(at));
-        next.emplace(key, slot);
+        if (reference) next.emplace(std::int32_t(hash), slot);
+        else order.push_back(slot);
         return ~slot;
     }
 
     void end() {
-        for (const std::int32_t key : before) { const auto lost = old.find(key); if (lost != old.end()) free.push_back(lost->second); }
-        old.clear();
-        old.swap(next);
+        if (reference) {
+            for (const std::int32_t key : before) { const auto lost = old.find(key); if (lost != old.end()) free.push_back(lost->second); }
+            old.clear();
+            old.swap(next);
+        } else {
+            for (const auto slot : before) if (slot >= 0) free.push_back(slot);
+            oldIndex.clear();
+            std::swap(oldIndex, nextIndex);
+        }
         before.swap(order);
         order.clear();
     }
 };
 
-RimWriter::RimWriter() : vertices_(new Slots(15)), faces_(new Slots(3)) {}
+RimWriter::RimWriter(bool reference) : vertices_(new Slots(15, reference)), faces_(new Slots(3, reference)) {}
 RimWriter::~RimWriter() = default;
 
 RimOrder RimWriter::order(const std::vector<RimPart>& parts) {

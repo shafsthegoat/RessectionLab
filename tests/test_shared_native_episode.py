@@ -1,11 +1,9 @@
 """Generated controls for one native state/action/search/display pathway."""
-from dataclasses import replace
-import copy
 
 import numpy as np
 import pytest
 
-from resectionlab.core import array_digest, semantic_digest, thaw_json
+from resectionlab.core import array_digest, semantic_digest
 from resectionlab.development_episode import (make_development_task, public_display_case,
     execute_development_episode, plan_development_episode, _select, TOOLS)
 from resectionlab.evaluation import independent_check_native_history

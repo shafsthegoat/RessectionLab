@@ -44,4 +44,4 @@ function checkedPublicContactAuthority(e                     ){
  return {objective:metadataJson(objective),declaration:metadataJson(declaration)};
 }
 
-module.exports={checkedPublicContactAuthority,checkedPublicContactAssets};
+module.exports={checkedPublicContactAuthority,checkedPublicContactAssets,contactNeed,contactSame,metadataJson,CONTACT_COSTS};

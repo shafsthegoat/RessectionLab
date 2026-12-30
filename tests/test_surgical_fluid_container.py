@@ -23,7 +23,6 @@ from resectionlab.surgical_engine import SurgicalEngine
 from resectionlab.surgical_physics_v2 import default_profile
 from resectionlab.surgical_scene import SurgicalScene
 
-Q = [0., 0., 0., 1.]
 SCALE = hydrostatic.SCALE
 SHAPE = (16, 16, 16)
 N = 4

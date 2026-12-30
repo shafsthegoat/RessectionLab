@@ -14,6 +14,8 @@
  *   dark-brown patch (`clotFilm`). Nothing is drawn where the engine reports no site. */
 import * as THREE from 'three';
 import {previousWallVertex} from './fieldWallVertexLookup.ts';
+import {SCAN_TISSUE_GLSL,UNSCANNED,VESSEL_CUT_GLSL} from './scanTissue.ts';
+import {unassistedUniform} from '../field-display.ts';
 
 /** An engine ooze site: where, whether still bleeding, its current rate (mm³/s), how it was stopped
  * (`vesselBleedingV1` stop code: 1 bipolar, 2 haemostatic lining, 3 tamponade; 0 or absent: not stopped) and,
@@ -36,9 +38,6 @@ export const OOZE_SHEEN_DENSITY = 0.25;
 /** Radius (mm, Gaussian σ) over which site density is measured. */
 export const OOZE_DENSITY_SIGMA_MM = 1.2;
 
-/** Darkening at depth: fraction of the rim brightness kept at and beyond `CAVITY_DEPTH_FALLOFF_MM`. The
- * coaxial lamp reaches the floor of a corridor, dimmer: the deep wall stays readable, never black. */
-export const CAVITY_FLOOR_BRIGHTNESS = .7;
 /** Working distance (mm) of the microscope lamp (assumed research optical parameter). Depth below the cavity
  * mouth changes the lamp's irradiance only by inverse square, (D / (D + depth))², about 15 % at 25 mm: a floor
  * that faces the scope is among the brightest things in the field. What darkens a cavity is grazing incidence
@@ -47,12 +46,6 @@ export const LAMP_WORKING_DISTANCE_MM = 300;
 /** GLSL: the lamp's inverse-square gain at `depth` mm below the mouth. */
 export const LAMP_DEPTH_GAIN = (depth: string) => `(${LAMP_WORKING_DISTANCE_MM.toFixed(1)}*${LAMP_WORKING_DISTANCE_MM.toFixed(1)}/((${LAMP_WORKING_DISTANCE_MM.toFixed(1)}+max(${depth},0.))*(${LAMP_WORKING_DISTANCE_MM.toFixed(1)}+max(${depth},0.))))`;
 export const CAVITY_DEPTH_FALLOFF_MM = 7;
-/** Fraction of the lamp's specular reflection kept at and beyond the falloff depth, and the wall's
- * roughness floor (wet tissue: small soft highlights, never a mirror). */
-export const CAVITY_FLOOR_SPECULAR = .15, CAVITY_WET_ROUGHNESS = .42;
-/** Colour of the light left at the floor (linear, relative to the rim): slightly warm from interreflection
- * off tissue and blood, close to neutral. A strong red-brown tint here turned the ivory white matter khaki. */
-export const CAVITY_FLOOR_TINT = [.98, .9, .9] as const;
 /** The wall is lit by the microscope lamp alone: the scene's hemisphere and key lights are cyan (they shape
  * the anatomical workspace) and turned cream white matter olive in shadow. The wall takes their luminance in
  * the lamp's white (`CAVITY_LAMP_WHITE`, a xenon/LED microscope source, near neutral). */
@@ -70,9 +63,8 @@ const WALL_RELIEF_ALBEDO = [[.12, .24, .33, .28, .14], [.15, .12, .16, .14, .07]
 /** The tissue's moist sheen and the recorded blood film share a bounded narrow GGX lobe. */
 const WALL_WET_ROUGHNESS = [.30, .27, .28, .29, .23] as const;
 export const WET_LOBE_ROUGHNESS = .21, WET_LOBE_PEAK = .4;
-/** Light from the cavity mouth (the ambient term): a face turned toward the opening sees more of it than a
- * steep wall (`CAVITY_STEEP_AMBIENT` of it edge-on to the opening), and the floor less (`CAVITY_FLOOR_AMBIENT`). */
-export const CAVITY_STEEP_AMBIENT = .7, CAVITY_FLOOR_AMBIENT = .72;
+/** Fraction of ambient light on a steep wall seen edge-on to the opening. */
+export const CAVITY_STEEP_AMBIENT = .7;
 /** Obscurance from the cavity field: radius (voxels) of the two sample shells; strength on ambient and
  * lamp light. A crease where wall meets wall, and the wall under the cortical overhang at the mouth, are darker. */
 export const WALL_AO_RADII = [.7, 1.5] as const, WALL_AO_AMBIENT = .55, WALL_AO_DIRECT = .25;
@@ -322,6 +314,8 @@ const v4 = (a: readonly number[]) => `vec4(${a.slice(0, 4).map(f).join(',')})`;
 /** The engine's recorded injury on the source grid (`TissueMarks`: R contused, G lacerated cells). */
 export type WallMarkUniforms = {uMarksOn: {value: boolean}; uMarks: {value: THREE.Data3DTexture | null}; uMarksOrigin: {value: THREE.Vector3}; sourceRest?: boolean};
 export const CUT_TISSUE_APPEARANCE_NOTE = 'Cut tissue colours and fine relief are illustrative. Tissue classes come from modeled source labels and injury marks come from the accepted injury record. Unclassified tissue has unknown identity.';
+/** The same note where no label colours the tissue. */
+export const UNASSISTED_TISSUE_NOTE = 'Cut tissue is coloured from the brightness of the registered scan at that place. The colours and fine relief are illustrative. No tissue label is shown. Injury marks come from the accepted injury record.';
 
 /** Retained dressings on the wall (`wallLining.ts`: R haemostatic lining, G cottonoid patty, over their recorded footprint). */
 export type WallLiningFinishUniforms = {uLiningOn: {value: boolean}; uLining: {value: THREE.Data3DTexture | null}; uLiningOrigin: {value: THREE.Vector3}};
@@ -340,11 +334,12 @@ export function cavityWallFinish(material: THREE.MeshStandardMaterial, field?: C
   const binaryBand = materialBoundary === 'field' && ao;
   const fall = `smoothstep(.3,${CAVITY_DEPTH_FALLOFF_MM.toFixed(1)},vCavityDepth)`;
   // Per-tissue parameter: weights (white, grey, rim, core) and the vessel remainder.
-  const mixP = (p: readonly number[]) => `(dot(vWallTissue,${v4(p)})+vVessel*${f(p[4])})`;
-  const mixV = (p: readonly (readonly number[])[]) => `(vWallTissue.x*${v3(p[0])}+vWallTissue.y*${v3(p[1])}+vWallTissue.z*${v3(p[2])}+vWallTissue.w*${v3(p[3])}+vVessel*${v3(p[4])})`;
+  const mixP = (p: readonly number[]) => `(dot(wallClass,${v4(p)})+vVessel*${f(p[4])})`;
+  const mixV = (p: readonly (readonly number[])[]) => `(wallClass.x*${v3(p[0])}+wallClass.y*${v3(p[1])}+wallClass.z*${v3(p[2])}+wallClass.w*${v3(p[3])}+vVessel*${v3(p[4])})`;
   material.onBeforeCompile = (shader, renderer) => {
     previous.call(material, shader, renderer);
     if (field) Object.assign(shader.uniforms, field);
+    shader.uniforms.uUnassisted = unassistedUniform;
     if (front) shader.uniforms.uMouthAxis={value:new THREE.Vector3().fromArray(mouthAxis??[0,0,1])};
     // The generated-tissue finish multiplies the colour per channel (blue 1.55, red 0.70 times its grain): over
     // the cut wall that shifted whole regions toward grey-green. The wall has its own tissue variation.
@@ -354,7 +349,7 @@ export function cavityWallFinish(material: THREE.MeshStandardMaterial, field?: C
     shader.vertexShader = 'attribute float cavityDepth;attribute float bloodFilm;attribute float clotFilm;attribute float cavityKeep;attribute vec3 wallTint;attribute vec4 wallTissue;attribute float cavityOpen;' +
       'varying float vCavityDepth;varying float vBlood;varying float vClot;varying float vCavityKeep;varying vec3 vWallTint;varying vec4 vWallTissue;varying vec3 vWallRest;varying vec3 vWallRestMm;varying vec3 vWallRestNormal;varying float vCavityOpen;varying mat3 vWallToView;\n' +
       shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvWallToView=mat3(viewMatrix)*mat3(modelMatrix);vCavityDepth=cavityDepth;vBlood=bloodFilm;vClot=clotFilm;vCavityKeep=cavityKeep;vWallTint=wallTint;vWallTissue=wallTissue;vWallRest=position;vWallRestMm=mat3(modelMatrix)*position;vWallRestNormal=normal;vCavityOpen=cavityOpen;');
-    shader.fragmentShader = (front?'uniform vec3 uMouthAxis;':'')+'varying mat3 vWallToView;varying float vCavityDepth;varying float vBlood;varying float vClot;varying float vCavityKeep;varying vec3 vWallTint;varying vec4 vWallTissue;varying vec3 vWallRest;varying vec3 vWallRestMm;varying vec3 vWallRestNormal;varying float vCavityOpen;\n' +
+    shader.fragmentShader = SCAN_TISSUE_GLSL+(front?'uniform vec3 uMouthAxis;':'')+'varying mat3 vWallToView;varying float vCavityDepth;varying float vBlood;varying float vClot;varying float vCavityKeep;varying vec3 vWallTint;varying vec4 vWallTissue;varying vec3 vWallRest;varying vec3 vWallRestMm;varying vec3 vWallRestNormal;varying float vCavityOpen;\n' +
       (ao ? 'uniform bool uCavityOn;uniform highp sampler3D uCavity;uniform vec3 uCavityOrigin;uniform float uCavityStep;uniform float uCavityLevel;\n' +
         'float wallCarvedAt(vec3 p){vec3 uvw=((p-uCavityOrigin)/uCavityStep+.5).zyx/vec3(textureSize(uCavity,0));' +
         'if(any(lessThan(uvw,vec3(0.)))||any(greaterThan(uvw,vec3(1.))))return -1.;return texture(uCavity,uvw).r;}\n' +
@@ -386,7 +381,7 @@ export function cavityWallFinish(material: THREE.MeshStandardMaterial, field?: C
       }\n` +
       shader.fragmentShader
         // Above the pia (the cavity's open mouth) the wall is not drawn: the pial edge is the wall's top.
-        .replace('#include <clipping_planes_fragment>', '#include <clipping_planes_fragment>\nif(vCavityKeep<0.)discard;\nfloat vVessel=clamp(1.-dot(vWallTissue,vec4(1.)),0.,1.);float liningCover=0.;')
+        .replace('#include <clipping_planes_fragment>', '#include <clipping_planes_fragment>\nif(vCavityKeep<0.)discard;\nfloat vVessel=clamp(1.-dot(vWallTissue,vec4(1.)),0.,1.);vec4 wallClass=vWallTissue;float liningCover=0.;')
         .replace('#include <color_fragment>', `#include <color_fragment>
         #ifdef OPERATIVE_WALL_SIGNAL
         vec3 lastSample=vec3(textureSize(uCorticalScan,0).zyx-1);
@@ -398,9 +393,20 @@ export function cavityWallFinish(material: THREE.MeshStandardMaterial, field?: C
         {
           // The tissue at the cut (engine label, smoothed and sharpened per vertex: cavityTissue.ts).
           diffuseColor.rgb=vWallTint;
+          if(uUnassisted){
+            // No parenchymal label: the scan's brightness at this place of the tissue alone (scanTissue.ts). A drawn vessel keeps its cut colour.
+            float level=${UNSCANNED.toFixed(3)},contrast=1.;
+            #ifdef OPERATIVE_WALL_SIGNAL
+            level=scanLevel;contrast=uCorticalContrast;
+            #elif defined(OPERATIVE_SCAN_SIGNAL)
+            level=corticalScanLevel();contrast=uCorticalContrast;
+            #endif
+            diffuseColor.rgb=mix(scanTissue(level,contrast,wallClass),${VESSEL_CUT_GLSL},vVessel);
+            wallClass*=1.-vVessel;
+          }
           #ifdef OPERATIVE_WALL_SIGNAL
           // Neutral modulation only. Signal cannot change the tissue class.
-          diffuseColor.rgb*=exp2(1.65*(scanLevel-.45)*uCorticalContrast);
+          else diffuseColor.rgb*=exp2(1.65*(scanLevel-.45)*uCorticalContrast);
           #endif
           float fall=${fall};
           float shade=${LAMP_DEPTH_GAIN('vCavityDepth')};
@@ -632,7 +638,7 @@ export function cavityWallFinish(material: THREE.MeshStandardMaterial, field?: C
         #include <opaque_fragment>`);
     }
   };
-  material.customProgramCacheKey = () => key + (front ? (mouthAxis?'/cavity-wall-finish-v19-registered':'/cavity-wall-finish-v19') : '/cavity-wall-finish-v12') + (ao ? '-ao' : '') + (marks ? (marks.sourceRest ? '-rest-marks' : '-marks') : '') + (lining ? '-lining' : '') + (materialBoundary ? '-'+materialBoundary : '');
+  material.customProgramCacheKey = () => key + (front ? (mouthAxis?'/cavity-wall-finish-v20-registered':'/cavity-wall-finish-v20') : '/cavity-wall-finish-v13') + (ao ? '-ao' : '') + (marks ? (marks.sourceRest ? '-rest-marks' : '-marks') : '') + (lining ? '-lining' : '') + (materialBoundary ? '-'+materialBoundary : '');
   material.needsUpdate = true;
 }
 

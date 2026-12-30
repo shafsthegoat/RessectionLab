@@ -350,6 +350,102 @@ def test_a_held_goal_runs_for_its_own_ticks_when_the_world_is_behind(monkeypatch
     assert _replay(log, runner.revision).snapshot() == runner.snapshot()
 
 
+@pytest.mark.parametrize('pending', [False, True])
+@pytest.mark.parametrize('slot', ['left', 'right'])
+def test_overdue_release_stops_before_catchup_without_dropping_the_other_hand(monkeypatch, pending, slot):
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_INPUT_ADMISSION', '4')
+    runner = native.Runner(_scene(), _hands(), RATE, real_time=False)
+    other = 'left' if slot == 'right' else 'right'
+    def steer(hand, speed):
+        return dict(command='setGoal', goal=dict(kind='steer', slot=hand, velocityMmPerSecond=[0., speed, 0.]))
+    runner.post(steer(other, 2.))
+    runner.post(steer(slot, 5.))
+    runner.step(8)
+    if pending:
+        # The modifier came up first. Its faster velocity must never get a tick.
+        runner.post(steer(slot, 10.), input_wall=31.5 / RATE)
+    runner.post(dict(command='cancelGoal', slot=slot), input_wall=32.5 / RATE)
+    runner.step(26)
+    hands = {h['slot']: h for h in runner.frame()['hands']}
+    assert hands[slot]['position'][1] == pytest.approx(8 * 5. / RATE)
+    assert hands[other]['position'][1] == pytest.approx(34 * 2. / RATE)
+    assert runner.command_log()[-1][0] == 8
+    assert runner.input_admission_revision == 4
+    monkeypatch.delenv('RESECTIONLAB_NATIVE_INPUT_ADMISSION')
+    assert _replay(runner.command_log(), runner.revision).snapshot() == runner.snapshot()
+
+
+@pytest.mark.parametrize('ticks,reference,expected', [(1, '', 1), (3, '', 3), (4, '', 0), (20, 'native-timed-release', 20)])
+def test_overdue_powered_steering_releases_on_the_warning_boundary(monkeypatch, ticks, reference, expected):
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_INPUT_ADMISSION', '4')
+    monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', reference)
+    runner = native.Runner(_scene(), _hands(), RATE, real_time=False)
+    runner.post(dict(command='setGoal', goal=dict(kind='steer', slot='left', apply=True,
+                                                 velocityMmPerSecond=[0., 4., 0.])), input_wall=.0)
+    runner.post(dict(command='cancelGoal', slot='left'), input_wall=ticks / RATE)
+    runner.step(ticks + 1)
+    assert [t for t, *_ in runner.command_log()] == [0, expected]
+    assert runner.frame()['hands'][0]['position'][1] == pytest.approx(expected * 4 / RATE)
+    assert _replay(runner.command_log(), runner.revision).snapshot() == runner.snapshot()
+
+
+@pytest.mark.parametrize('revision,debt,wait', [(4, 2400, 2400), (5, 3, 3), (5, 4, 0), (5, 2400, 0)])
+def test_overdue_withdrawal_starts_at_the_next_boundary_without_skipping_the_shaft_path(monkeypatch, revision, debt, wait):
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_INPUT_ADMISSION', str(revision))
+    runner = native.Runner(_scene(), _hands(), RATE, real_time=False)
+    runner.post(dict(command='setGoal', goal=dict(kind='place', slot='right',
+                                                 pose=dict(position=[6., 0., -5.], quaternion=list(IDENTITY)))))
+    runner.step(1)
+    assert runner.frame()['hands'][1]['inserted']
+    runner.post(dict(command='setGoal', goal=dict(kind='withdraw', slot='right', distanceMm=3.,
+                                                 speedMmPerSecond=5.)), input_wall=(debt+1) / RATE)
+    runner.step(wait + 1)
+    assert runner.input_admission_revision == revision
+    assert runner.command_log()[-1][0] == wait+1
+    hand = runner.frame()['hands'][1]
+    assert hand['inserted']
+    assert np.linalg.norm(np.subtract(hand['position'], _hands()['right']['position'])) == pytest.approx(5. / RATE)
+    assert _replay(runner.command_log(), runner.revision).snapshot() == runner.snapshot()
+
+
+@pytest.mark.parametrize('debt,expected', [(0.75, 1), (1., 0), (2.75, 0), (4., 0)])
+def test_overdue_key_up_does_not_add_a_full_tick_of_live_motion(monkeypatch, debt, expected):
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_INPUT_ADMISSION', '5')
+    runner = native.Runner(_scene(), _hands(), RATE, real_time=False)
+    runner.post(dict(command='setGoal', goal=dict(kind='steer', slot='left', apply=True,
+                                                 velocityMmPerSecond=[0., 4., 0.])))
+    runner.step(2)
+    runner.post(dict(command='cancelGoal', slot='left'), input_wall=(2 + debt) / RATE)
+    runner.step(5)
+    assert runner.command_log()[-1][0] == 2 + expected
+    assert runner.frame()['hands'][0]['position'][1] == pytest.approx((2 + expected) * 4 / RATE)
+    assert _replay(runner.command_log(), runner.revision).snapshot() == runner.snapshot()
+
+
+@pytest.mark.parametrize('debt', [1., 3., 8.07 * RATE])
+def test_overdue_key_up_does_not_cancel_the_explicit_one_tick_release(monkeypatch, debt):
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_INPUT_ADMISSION', '5')
+    runner = native.Runner(_scene(), _hands(), RATE, real_time=False)
+    runner.post(dict(command='setGoal', goal=dict(kind='release', slot='right')), input_wall=8.)
+    runner.post(dict(command='cancelGoal', slot='right'), input_wall=debt / RATE)
+    runner.step(2)
+    assert [at for at, *_ in runner.command_log()] == [0, 1]
+    assert _replay(runner.command_log(), runner.revision).snapshot() == runner.snapshot()
+
+
+@pytest.mark.parametrize('revision', ['4', '5'])
+def test_overdue_stop_never_advances_the_opposite_hand(monkeypatch, revision):
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_INPUT_ADMISSION', revision)
+    runner = native.Runner(_scene(), _hands(), RATE, real_time=False)
+    runner.post(dict(command='setGoal', goal=dict(kind='steer', slot='left',
+                                                  velocityMmPerSecond=[0., 4., 0.])), input_wall=5 / RATE)
+    runner.post(dict(command='cancelGoal', slot='right'), input_wall=11 / RATE)
+    runner.step(6)
+    assert [t for t, *_ in runner.command_log()] == [5, 5]
+    assert runner.frame()['hands'][0]['position'][1] == pytest.approx(4 / RATE)
+    assert _replay(runner.command_log(), runner.revision).snapshot() == runner.snapshot()
+
+
 def test_both_edges_already_in_the_mailbox_use_separate_tick_boundaries():
     runner = native.Runner(_scene(), _hands(), RATE, real_time=False)
     for bad in (-.1, float('inf'), float('nan')):
@@ -520,6 +616,9 @@ def test_paced_idle_run_keeps_real_time():
     """Tolerant of a loaded machine: simulated over wall within 5 % and no tick skipped."""
     with native.Runner(_scene(), _hands(), RATE, real_time=True) as runner:
         time.sleep(3.)
+        # A tick can finish between these two reads. Compare the final
+        # publication with the counters after the worker has joined.
+        runner.stop()
         frame = runner.frame()
         stats = runner.stats()
     ratio = stats['simSeconds'] / stats['wallSeconds']
@@ -609,6 +708,30 @@ def test_publication_coalesces_rows_per_key_and_keeps_a_pending_full():
     held.upsert('wall', 'u32', [1], [[0, 0]])
     with pytest.raises(ValueError):
         held.upsert('wall', 'f64', [1], [[0., 0.]])
+
+
+@pytest.mark.parametrize('full', [False, True])
+def test_publication_repeated_keys_and_erases_match_the_row_merge(monkeypatch, full):
+    def run(flags):
+        monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', flags)
+        held, tick = native.Publication(), native.Publication()
+        writer = tick.replace if full else tick.upsert
+        writer('surface', 'f64', [1, 4, 7], [[1.], [2.], [3.]], 1)
+        tick.erase('surface', 'f64', 1, [0, 3, 9], 2)
+        held.merge(tick)
+        assert tick.take() == []
+        tick.upsert('surface', 'f64', [1, 4, 7], [[-0.], [6.], [7.]], 3)
+        held.merge(tick)
+        tick.erase('surface', 'f64', 1, [4, 8], 4)
+        tick.upsert('surface', 'f64', [3], [[5.]], 5)
+        held.merge(tick)
+        (row,) = held.take()
+        assert row['full'] == full and row['revision'] == 5
+        assert row['keys'].tolist() == [1, 3, 7]
+        assert row['deleted'].tolist() == ([] if full else [0, 4, 8, 9])
+        return tuple(row[key].tobytes() for key in ('keys', 'rows', 'deleted'))
+
+    assert run('') == run('publication-copy-rows')
 
 
 def test_a_runner_without_families_publishes_no_fields():

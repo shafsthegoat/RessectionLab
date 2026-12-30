@@ -5,7 +5,6 @@ resolved result. Geometry, planners, bridge requests, stale-binding checks and
 real-source admission remain unchanged. No human review is invented. These
 controls cannot establish source authenticity or a compliant learned result.
 """
-from pathlib import Path
 from types import MappingProxyType
 import json
 import numpy as np
@@ -34,6 +33,12 @@ def generated_constraints(case):
     mask=np.zeros(case.mri.shape,bool)
     if case.metadata['generated_critical_blocked']:
         mask|=case.brain_mask
+    return generated_vessel_constraints(case, mask)
+
+
+def generated_vessel_constraints(case, mask):
+    assert case.source_refs and all(source.provenance == "simulated" for source in case.source_refs)
+    assert mask.dtype == np.bool_ and mask.shape == case.mri.shape
     mask=immutable_array(mask)
     coverage=immutable_array(case.brain_mask)
     receipt={'schema':'critical-constraints-v1','records':{'generated-resolver-control':{
@@ -47,6 +52,15 @@ def generated_constraints(case):
     return critical.CriticalConstraints(
         MappingProxyType({'motor':None,'language':None,'vessels':mask}),
         MappingProxyType({'motor':None,'language':None,'vessels':coverage}),freeze_json(receipt),case.mri.shape)
+
+
+def install_generated_vessel_mask(monkeypatch, case, mask):
+    """Bind a fictional obstacle only to this simulated case and return its provenance."""
+    constraints = generated_vessel_constraints(case, mask)
+    resolve = critical.resolve_critical_evidence
+    monkeypatch.setattr(critical, "resolve_critical_evidence",
+                        lambda other: constraints if other is case else resolve(other))
+    return constraints.fingerprint
 
 
 class Client:

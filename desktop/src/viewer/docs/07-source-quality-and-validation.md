@@ -26,6 +26,23 @@ replies report transferred correction bytes and compute time.
 unchanged band, a tile edit and a rim replacement, with the prior tile
 count, changed keys including erasures, rim position bytes and patch size.
 
+### First removal credit
+
+For a live diagnostic set `RESECTIONLAB_NATIVE_REMOVAL_CREDIT=1` with the
+usual single install credit. The publisher advertises a maximum of two
+ordered units. Only the first observed material loss from a command may
+borrow a slot. Both units must be acknowledged before the next exception.
+The native world, input and tick rules stay the same. The latency log
+marks `firstRemoval` and `extraRemovalCredit` on sampled frames. Keep every
+slow or superseded input in the timing report. The default and
+`RESECTIONLAB_REFERENCE_PATHS=episode-single-credit` retain the ordinary
+policy. An explicit two or three unit window remains a separate test.
+Run the credit and retry tests in `tests/test_physics_episode.py` with
+`-k credit`. Compare linked motion and material times using
+`scripts/native_session_budget.py --clocks`.
+
+### Replaying captured units
+
 To compare renderers on the same units, [replay-unit-stream.cjs](../../../electron/replay-unit-stream.cjs)
 (harness only) records the first native episode of any hidden Sandbox run
 (`record STREAM SECONDS -- PACKAGE OUT --sandbox ...`, every event and frame

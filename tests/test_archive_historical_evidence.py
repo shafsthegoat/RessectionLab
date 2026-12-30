@@ -1,6 +1,5 @@
 """Archive completeness, exact metadata, sparse restore and refusal boundaries."""
 import gzip
-import hashlib
 import importlib.util
 import json
 import os

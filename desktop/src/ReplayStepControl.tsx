@@ -1,26 +1,22 @@
-/** Requested thumb position is separate from the last independently checked display. */
 export function ReplayStepControl({
-  id = "replay-step",
-  requestedStep,
-  appliedStep,
+  id,
+  step,
   stepCount,
   disabled,
   onRequest,
 }: {
-  id?: string;
-  requestedStep: number;
-  appliedStep: number;
+  id: string;
+  step: number;
   stepCount: number;
   disabled: boolean;
   onRequest: (step: number) => void;
 }) {
-  const pending = requestedStep !== appliedStep;
   return (
     <div className="replay-step-control">
       <label htmlFor={id}>
         Showing modeled step{" "}
         <span>
-          {appliedStep} / {stepCount}
+          {step} / {stepCount}
         </span>
       </label>
       <input
@@ -28,26 +24,11 @@ export function ReplayStepControl({
         type="range"
         min={0}
         max={stepCount}
-        value={requestedStep}
-        aria-valuetext={
-          pending
-            ? `Requested step ${requestedStep}; showing checked step ${appliedStep} of ${stepCount}`
-            : `Showing checked step ${appliedStep} of ${stepCount}`
-        }
-        aria-describedby={pending ? `${id}-pending` : undefined}
+        value={step}
+        aria-valuetext={`Showing checked step ${step} of ${stepCount}`}
         onChange={(event) => onRequest(Number(event.target.value))}
         disabled={disabled || stepCount === 0}
       />
-      {pending && (
-        <p
-          className="replay-step-pending"
-          id={`${id}-pending`}
-          role="status"
-        >
-          Updating to step {requestedStep}… Quantities and overlay still show
-          step {appliedStep}.
-        </p>
-      )}
     </div>
   );
 }

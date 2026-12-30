@@ -10,9 +10,9 @@ from types import ModuleType, SimpleNamespace
 import numpy as np
 import pytest
 
-from resectionlab.core import semantic_digest, thaw_json
+from resectionlab.core import thaw_json
 from resectionlab.native_cut_union import CutUnionSpec, EvacuatedVolumeSpec
-from resectionlab.native_spatial_task import NativeSpatialCase, NativeSpatialTask, make_native_opening_task
+from resectionlab.native_spatial_task import NativeSpatialTask, make_native_opening_task
 from resectionlab import observed_search as search
 
 MODE = 'return_plus_certified_evacuation_v1'

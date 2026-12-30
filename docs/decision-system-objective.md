@@ -2,9 +2,9 @@
 
 This is the implemented research contract, not a completed clinical objective.
 The [November 13 engineering closeout](../artifacts/decision-system-closeout-20261113.json)
-records the current source/build checks; historical milestones and remaining
-patient dependencies are in [the progress record](decision-system-progress.md).
-Zero acquired cases have completed the qualified supratentorial tumor task.
+records the checks for that build. At the time, no acquired case had completed
+the qualified supratentorial tumor task. See [the progress record](decision-system-progress.md)
+for that study and [current status](current-status.md) for the active branch.
 
 Validate four properties separately. **Visual quality** is measured at fixed
 source, camera, state and hardware, including the time to settle after a change.

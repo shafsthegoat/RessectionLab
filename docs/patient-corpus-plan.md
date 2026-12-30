@@ -1,11 +1,10 @@
 # Patient corpus construction after the working rehearsal gate
 
-Audit date: 2026-10-16. This plan follows the latest user-supplied
-`RessectionLab_POC_First_Codex_Supergoal.md`: finish Gates 1–2 first. It does not
-start acquisition, cohort expansion, PDE generation, PPO or a new training run.
-Earlier real-only/synthetic-disabled and learning-first steering does not cancel
-that newer authorization or reorder these gates. Patient identity, existing
-roles, provenance and unsupported-anatomy guards remain mandatory.
+This October 16, 2026 audit records the inventory, patient roles and proposed
+expansion after Gates 1–2 of the original rehearsal plan. The counts describe
+the sources available at that time. For work on this branch, check the
+[current Sandbox goal](current-status.md), [storage ledger](local-storage-ledger.md)
+and [source policy](artifact-reproducibility.md#retired-training-entry-points).
 
 ## What is actually available
 

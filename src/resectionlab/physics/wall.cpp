@@ -1,18 +1,43 @@
 // The native cavity wall (see wall.hpp). Orders of visit follow the reference: they number vertices, tiles and slots.
 #include "wall.hpp"
 
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <map>
 #include <stdexcept>
+#include <string>
 
 namespace resectionlab::physics::wall {
 namespace {
+
+// Read the switch once per wall. A Reset replaces the slot writer,
+// but keeps the same comparison path for that wall.
+bool reference_wall() {
+    const char* paths = std::getenv("RESECTIONLAB_REFERENCE_PATHS");
+    std::string names = "," + std::string(paths ? paths : "") + ",";
+    names.erase(std::remove(names.begin(), names.end(), ' '), names.end());
+    return names.find(",native-wall-rebuild,") != std::string::npos;
+}
 
 constexpr int TILE = 2;                                   // cells along a tile
 constexpr int SIDE = (TILE + 2) * SAMPLES;                // samples along a tile with a cell of padding on each side
 constexpr int POINTS = SIDE * SIDE * SIDE;
 constexpr int CORNERS[8] = {0, 1, SIDE, SIDE + 1, SIDE * SIDE, SIDE * SIDE + 1, SIDE * SIDE + SIDE, SIDE * SIDE + SIDE + 1};
+
+// Only the 9 x 9 x 9 corners of the owned cubes can start an edge.
+// Keep the seven monotone directions and the exact-zero slot together.
+constexpr int WIDTH = TILE * SAMPLES + 1;
+static_assert(SIDE == 16 && WIDTH == 9);
+constexpr auto corner_keys() {
+    std::array<std::uint16_t, POINTS> keys{};
+    for (int x = 0; x < WIDTH; ++x)
+        for (int y = 0; y < WIDTH; ++y)
+            for (int z = 0; z < WIDTH; ++z)
+                keys[((x + SAMPLES) * SIDE + y + SAMPLES) * SIDE + z + SAMPLES] = 8 * ((x * WIDTH + y) * WIDTH + z);
+    return keys;
+}
+constexpr auto EDGES = corner_keys();
 
 template <class T> void append(std::vector<T>& to, const std::vector<T>& from) { to.insert(to.end(), from.begin(), from.end()); }
 
@@ -47,6 +72,45 @@ bool clamped_front(const Bytes& front, const std::array<std::int8_t, 512>& s, By
                     sum += w[x] * w[y] * w[z] * ((v > 0) - (v < 0));
                 }
         const int d = static_cast<int>(js_round(sum * scale));
+        out[k] = static_cast<std::int8_t>(front[k] > 0 ? std::max(1, d) : std::min(-1, d));
+    }
+    return true;
+}
+
+// Same plateau and sign kernel as clamped_front. A byte holds one row
+// along z. The integer passes peak at 16, 256 and 4096, with no rounding
+// before the final conversion back into distance bytes.
+bool filtered_front(const Bytes& front, const std::array<std::int8_t, 512>& s, Bytes& out) {
+    std::uint8_t limited[64]{}, near[64]{};
+    for (int i = 0; i < 64; ++i)
+        for (int z = 0; z < 8; ++z)
+            if (s[8 * i + z] == 1) limited[i] |= std::uint8_t(1 << z);
+    bool plateau = false;
+    for (int x = 1; x <= 6; ++x)
+        for (int y = 1; y <= 6; ++y) {
+            const int i = 8 * x + y, m = limited[i];
+            const int centres = m & ((m >> 1) | (m << 1)) & (limited[i - 1] | limited[i + 1]) & (limited[i - 8] | limited[i + 8]) & 0x7e;
+            if (!centres) continue;
+            plateau = true;
+            const auto mask = std::uint8_t(centres | (centres << 1) | (centres >> 1));
+            for (int j = i - 8; j <= i + 8; j += 8)
+                for (int k = j - 1; k <= j + 1; ++k) near[k] |= mask;
+        }
+    if (!plateau) return false;
+    std::int16_t sign[512], z[256], y[128];
+    for (int i = 0; i < 512; ++i) sign[i] = (s[i] > 0) - (s[i] < 0);
+    const auto kernel = [](const std::int16_t* p, int step) {
+        return p[0] + 4 * p[step] + 6 * p[2 * step] + 4 * p[3 * step] + p[4 * step];
+    };
+    for (int i = 0; i < 64; ++i)
+        for (int k = 0; k < 4; ++k) z[4 * i + k] = static_cast<std::int16_t>(kernel(sign + 8 * i + k, 1));
+    for (int i = 0; i < 8; ++i)
+        for (int k = 0; k < 16; ++k) y[16 * i + k] = static_cast<std::int16_t>(kernel(z + 32 * i + k, 4));
+    out = front;
+    static const double scale = 127. / 2. * std::sqrt(3.141592653589793 / 2.) / 4096.;
+    for (int k = 0; k < CELL_SAMPLES; ++k) {
+        if (!(near[(2 + (k >> 4)) * 8 + 2 + (k >> 2 & 3)] & (4 << (k & 3))) || !front[k]) continue;
+        const int d = static_cast<int>(js_round(kernel(y + k, 16) * scale));
         out[k] = static_cast<std::int8_t>(front[k] > 0 ? std::max(1, d) : std::min(-1, d));
     }
     return true;
@@ -145,8 +209,9 @@ Wall::Wall(const WallScene& scene)
     : shape_(scene.shape), plane_(scene.shape[1] * scene.shape[2]), spacing_(scene.spacing), quantum_(scene.quantum),
       half_(scene.quantum * 127.), labels_(scene.labels), pial_(65536), brain_(65536),
       depth_(scene.positions, scene.normals, scene.triangles, scene.faces),
-      tissue_(scene.labels, scene.shape, scene.tissues), rimBuilder_(pia_, depth_, scene.shape, scene.spacing),
-      edge_(8 * POINTS), node_(POINTS), slopes_(3 * POINTS), sloped_(POINTS) {
+      reference_(reference_wall()), tissue_(scene.labels, scene.shape, scene.tissues, reference_),
+      rimBuilder_(pia_, depth_, scene.shape, scene.spacing),
+      edge_(8 * (reference_ ? POINTS : WIDTH * WIDTH * WIDTH)), node_(POINTS), slopes_(3 * POINTS), sloped_(POINTS) {
     if (!fits(shape_)) throw std::invalid_argument("PHYSICS_SCENE_INVALID: grid too large for the cavity wall");
     for (const int label : scene.pialLabels) pial_[label] = 1;
     for (const int label : scene.brainLabels) brain_[label] = 1;
@@ -165,8 +230,10 @@ void Wall::restart() {
     boundary_.clear();
     live_.clear();
     rims_.clear();
+    sampledRim_.clear();
+    rimEdits_.clear();
     rimTissue_.reset();
-    writer_.emplace();
+    writer_.emplace(reference_);
     liveCount_ = boundaryCount_ = 0;
     reset_ = true;
 }
@@ -225,9 +292,11 @@ void Wall::update(int key, const std::uint32_t* row) {
             if (held == gaps_[at].end()) return;
             gaps_[at].erase(held);
         }
+        touch_rim(target);
         affected_.add(target);
         return;
     }
+    touch_rim(key);
     const Cell* held = find(key);
     const bool hadFront = held && held->row && held->hasFront, projected = held && held->projected;
     bool hasFront = false;
@@ -248,6 +317,7 @@ void Wall::update(int key, const std::uint32_t* row) {
                 }
         }
         c.hasFront = hasFront = hasFront || front;
+        if (!reference_) c.limited = c.hasFront && std::memchr(c.front.data(), 1, CELL_SAMPLES);
     } else if (held) cell(key).row = false;
     if (hasFront || hadFront || projected) affected_.add(key);
 }
@@ -364,10 +434,23 @@ bool Wall::interior_front(int id_, const Bytes& front, Bytes& out) const {
                 const bool inside = a >= 0 && b >= 0 && c >= 0 && a < shape_[0] && b < shape_[1] && c < shape_[2];
                 const Cell* row = inside ? find(id(a, b, c)) : nullptr;
                 around[n] = row && row->row && row->hasFront ? row->front.data() : nullptr;
-                limited = limited || (around[n] && std::memchr(around[n], 1, CELL_SAMPLES));
+                limited = limited || (around[n] && (reference_ ? std::memchr(around[n], 1, CELL_SAMPLES) != nullptr : row->limited));
             }
     if (!limited) return false;
     std::array<std::int8_t, 512> stencil;
+    if (!reference_) {
+        // Two halo samples, one complete row and two more halo samples.
+        for (int a = 0; a < 8; ++a)
+            for (int b = 0; b < 8; ++b) {
+                const int n = ((a + 2) >> 2) * 9 + ((b + 2) >> 2) * 3;
+                const int k = ((a + 2) & 3) * 16 + ((b + 2) & 3) * 4;
+                auto* row = stencil.data() + 64 * a + 8 * b;
+                if (around[n]) std::memcpy(row, around[n] + k + 2, 2); else std::memset(row, 127, 2);
+                if (around[n + 1]) std::memcpy(row + 2, around[n + 1] + k, 4); else std::memset(row + 2, 127, 4);
+                if (around[n + 2]) std::memcpy(row + 6, around[n + 2] + k, 2); else std::memset(row + 6, 127, 2);
+            }
+        return filtered_front(front, stencil, out);
+    }
     for (int a = 0; a < 8; ++a)
         for (int b = 0; b < 8; ++b)
             for (int c = 0; c < 8; ++c) {
@@ -394,6 +477,10 @@ void Wall::mark(int id_, const std::int8_t* front) {
         c.projected = true;
         std::memcpy(c.drawn.data(), front, CELL_SAMPLES);
     } else if (before) cell(id_).projected = false;
+    // A new or retired projection can enable the registered pia in an
+    // adjacent gap even if its entire distance row is +127.
+    if ((before != nullptr) != (front != nullptr)) touch_rim(id_, true);
+    else if (high[0] >= 0) touch_rim(id_);
     if (high[0] < 0) return;
     out_.clipCells.push_back(id_);
     out_.clipHeld.push_back(front != nullptr);
@@ -505,7 +592,7 @@ void Wall::sample(const std::array<int, 3>& low, const std::array<int, 3>& high,
 }
 
 // ---- Interior tiles.
-void Wall::Stencil::take(Field& field, std::vector<std::int32_t>& from) {
+void Wall::Stencil::take(Field& field, std::vector<std::int32_t>& from, bool reference) {
     cubes.swap(from);
     needed.fill(0);
     owned.fill(0);
@@ -514,9 +601,13 @@ void Wall::Stencil::take(Field& field, std::vector<std::int32_t>& from) {
         for (int x = start - 2 * SIDE; x <= start + 3 * SIDE; x += SIDE)
             for (int row = x - 2; row <= x + 3; ++row) needed[row] = static_cast<std::uint16_t>(needed[row] | mask);
     }
-    for (int row = 0; row < SIDE * SIDE; ++row)
-        for (int bit = 0; bit < SIDE; ++bit)
-            if (needed[row] >> bit & 1 && field.owner[row * SIDE + bit] != -1) owned[row] = static_cast<std::uint16_t>(owned[row] | 1 << bit);
+    // Each cell supplies all four samples of its row or none.
+    const int step = reference ? 1 : SAMPLES, mask = (1 << step) - 1;
+    for (int row = 0; row < SIDE * SIDE; ++row) {
+        if (!needed[row]) continue;
+        for (int bit = 0; bit < SIDE; bit += step)
+            if (field.owner[row * SIDE + bit] != -1) owned[row] |= std::uint16_t(needed[row] & (mask << bit));
+    }
     uncut.swap(field.uncut);
     pia.swap(field.pia);
 }
@@ -561,10 +652,19 @@ void Wall::tile_surface(const Field& field, const std::vector<std::int32_t>& cub
         if (a > b) std::swap(a, b);
         if (u[a] == 0.f) b = a;
         else if (u[b] == 0.f) a = b;
-        int slot = 7;
-        if (a != b)
-            for (slot = 0; CORNERS[slot + 1] != b - a;) ++slot;
-        std::int32_t& v = edge_[8 * a + slot];
+        int key;
+        if (reference_) {
+            int slot = 7;
+            if (a != b)
+                for (slot = 0; CORNERS[slot + 1] != b - a;) ++slot;
+            key = 8 * a + slot;
+        } else {
+            const int d = b - a;
+            // A corner offset is 256*x + 16*y + z. Pack its three bits.
+            const int bits = (d & 1) | ((d >> 3) & 2) | ((d >> 6) & 4);
+            key = EDGES[a] + (d ? bits - 1 : 7);
+        }
+        std::int32_t& v = edge_[key];
         if (v >= 0) return v;
         v = static_cast<std::int32_t>(xyz_.size() / 3);
         const double t = a == b ? 0. : crossing_fraction(u, a, b, field.half), s = 1. - t;
@@ -619,25 +719,62 @@ void Wall::attributes(TissueTable& table, WallBuild::Vertices& out, std::size_t 
     append(out.tint, tint);
     append(out.tissue, tissue);
     const double reach = 8. / spacing_;
+    std::array<int, 3> last{};
+    double heights[8]{};
     for (std::size_t v = 0; v < count; ++v) {
         const double x = p[3 * v], y = p[3 * v + 1], z = p[3 * v + 2];
         const int i = static_cast<int>(std::floor(x)), j = static_cast<int>(std::floor(y)), k = static_cast<int>(std::floor(z));
+        // Repeated cells are common in canonical vertex order. Keep all
+        // eight signed depths and interpolate with each point's own weights.
+        const bool read = reference_ || !v || i != last[0] || j != last[1] || k != last[2];
+        if (read) last = {i, j, k};
+        int corner = 0;
         double d = 0.;
         for (int a = i; a <= i + 1; ++a)
             for (int b = j; b <= j + 1; ++b)
                 for (int c = k; c <= k + 1; ++c) {
-                    const int key = (a * (shape_[1] + 2) + b) * (shape_[2] + 2) + c;
-                    int at = cornerAt_.get(key);
-                    if (at < 0) {
-                        const double h = depth_.depth(a, b, c, reach);
-                        at = static_cast<int>(corners_.size());
-                        corners_.push_back(std::isnan(h) ? reach : h);
-                        cornerAt_.set(key, at);
+                    if (read) {
+                        const int key = (a * (shape_[1] + 2) + b) * (shape_[2] + 2) + c;
+                        int at = cornerAt_.get(key);
+                        if (at < 0) {
+                            const double h = depth_.depth(a, b, c, reach);
+                            at = static_cast<int>(corners_.size());
+                            corners_.push_back(std::isnan(h) ? reach : h);
+                            cornerAt_.set(key, at);
+                        }
+                        heights[corner] = corners_[at];
                     }
-                    d += corners_[at] * (1. - std::fabs(x - a)) * (1. - std::fabs(y - b)) * (1. - std::fabs(z - c));
+                    d += heights[corner++] * (1. - std::fabs(x - a)) * (1. - std::fabs(y - b)) * (1. - std::fabs(z - c));
                 }
         out.depth.push_back(static_cast<float>(std::max(0., d * spacing_)));
     }
+}
+
+// Find all mixed cubes in one tile before touching its 16³ padded
+// distance fields. Mark nonpositive samples, including exact zeros.
+// The 9th sample along each axis belongs to the next cell.
+void Wall::mixed_cubes(const std::array<int, 3>& low) {
+    std::uint16_t rows[9 * 9]{};
+    for (int x = 0; x <= TILE && low[0] + x < shape_[0]; ++x)
+        for (int y = 0; y <= TILE && low[1] + y < shape_[1]; ++y)
+            for (int z = 0; z <= TILE && low[2] + z < shape_[2]; ++z) {
+                const Cell* c = find(id(low[0] + x, low[1] + y, low[2] + z));
+                if (!c || !c->projected) continue;
+                for (int a = 0; a < (x == TILE ? 1 : SAMPLES); ++a)
+                    for (int b = 0; b < (y == TILE ? 1 : SAMPLES); ++b) {
+                        const auto* d = c->drawn.data() + 16 * a + 4 * b;
+                        const int mask = (d[0] <= 0) | ((d[1] <= 0) << 1) | ((d[2] <= 0) << 2) | ((d[3] <= 0) << 3);
+                        rows[(4 * x + a) * 9 + 4 * y + b] |= std::uint16_t(mask << (4 * z));
+                    }
+            }
+    for (int a = 0; a < 8; ++a)
+        for (int b = 0; b < 8; ++b) {
+            const auto* d = rows + a * 9 + b;
+            const int cut = d[0] | d[1] | d[9] | d[10], kept = 511 ^ (d[0] & d[1] & d[9] & d[10]);
+            int mixed = (cut | (cut >> 1)) & (kept | (kept >> 1)) & 255;
+            for (int k = 0; mixed; ++k, mixed >>= 1)
+                if (mixed & 1) tileCubes_.push_back(((a + SAMPLES) * SIDE + b + SAMPLES) * SIDE + k + SAMPLES);
+        }
 }
 
 void Wall::build_tile(int key) {
@@ -646,24 +783,37 @@ void Wall::build_tile(int key) {
         low[a] *= TILE;
         high[a] = low[a] + TILE;
     }
-    sample(low, high, tileField_);
     const Field& field = tileField_;
     out_.counts.latticePoints += POINTS;
     tileCubes_.clear();
     std::vector<std::int32_t> rim;
-    for (int x = SAMPLES; x < SIDE - SAMPLES; ++x)
-        for (int y = SAMPLES; y < SIDE - SAMPLES; ++y)
-            for (int z = SAMPLES; z < SIDE - SAMPLES; ++z) {
-                const int i = field.index(x, y, z);
-                int material = 0, inside = 0;
-                for (const int c : CORNERS) {
-                    material += field.uncut[i + c] > 0.f;
-                    inside += field.pia[i + c] > 0.f;
+    if (!reference_ && static_cast<float>(quantum_) > 0.f) {
+        mixed_cubes(low);
+        if (!tileCubes_.empty()) sample(low, high, tileField_);
+        std::size_t n = 0;
+        for (const int i : tileCubes_) {
+            int inside = 0;
+            for (const int c : CORNERS) inside += field.pia[i + c] > 0.f;
+            if (inside == 8) tileCubes_[n++] = i;
+            else if (inside) rim.insert(rim.end(), {field.g0[0] + i / (SIDE * SIDE), field.g0[1] + i / SIDE % SIDE, field.g0[2] + i % SIDE});
+        }
+        tileCubes_.resize(n);
+    } else {
+        sample(low, high, tileField_);
+        for (int x = SAMPLES; x < SIDE - SAMPLES; ++x)
+            for (int y = SAMPLES; y < SIDE - SAMPLES; ++y)
+                for (int z = SAMPLES; z < SIDE - SAMPLES; ++z) {
+                    const int i = field.index(x, y, z);
+                    int material = 0, inside = 0;
+                    for (const int c : CORNERS) {
+                        material += field.uncut[i + c] > 0.f;
+                        inside += field.pia[i + c] > 0.f;
+                    }
+                    if (material == 0 || material == 8 || inside == 0) continue;
+                    if (inside == 8) tileCubes_.push_back(i);
+                    else rim.insert(rim.end(), {field.g0[0] + x, field.g0[1] + y, field.g0[2] + z});
                 }
-                if (material == 0 || material == 8 || inside == 0) continue;
-                if (inside == 8) tileCubes_.push_back(i);
-                else rim.insert(rim.end(), {field.g0[0] + x, field.g0[1] + y, field.g0[2] + z});
-            }
+    }
     int at = boundaryAt_.get(key);
     if (!rim.empty() || (at >= 0 && !boundary_[at].cubes.empty())) {
         out_.rim = true;
@@ -700,11 +850,64 @@ void Wall::build_tile(int key) {
     const std::size_t from = out_.tile.owners.size();
     tile_surface(field, tileCubes_, tile);
     attributes(live->tissue, out_.tile, from);
-    live->stencil->take(tileField_, tileCubes_);
+    live->stencil->take(tileField_, tileCubes_, reference_);
     out_.tiles.push_back(tile);
 }
 
 // ---- Rims. Openings whose clip boxes meet are one surface: a closed edge is welded as a whole.
+// Changes accumulate through tile-only builds. Clip the set to the box
+// that is actually resident, including its one-cell padding.
+void Wall::touch_rim(int cell, bool neighbours) {
+    if (sampledRim_.empty()) return;
+    const auto p = point(cell);
+    const int r = neighbours ? 1 : 0;
+    int lo[3], hi[3];
+    for (int a = 0; a < 3; ++a) {
+        lo[a] = std::max({0, p[a] - r, rimField_.g0[a] / SAMPLES});
+        hi[a] = std::min({shape_[a], p[a] + r + 1, (rimField_.g0[a] + rimField_.size[a]) / SAMPLES});
+    }
+    for (int x = lo[0]; x < hi[0]; ++x)
+        for (int y = lo[1]; y < hi[1]; ++y)
+            for (int z = lo[2]; z < hi[2]; ++z) rimEdits_.add(id(x, y, z));
+}
+
+void Wall::patch_rim(RimState& state, std::vector<int>& changed) {
+    auto& f = rimField_;
+    f.uncut.swap(state.uncut);
+    f.pia.swap(state.pia);
+    for (const int cell : rimEdits_.keys()) {
+        const auto [x, y, z] = point(cell);
+        const Cell* c = find(cell);
+        const bool row = c && c->row;
+        const auto* d = c && c->projected ? c->drawn.data() : nullptr;
+        bool present = row || d != nullptr || brain(cell);
+        if (!present) {
+            for (int i = std::max(0, x - 1); !present && i < shape_[0] && i <= x + 1; ++i)
+                for (int j = std::max(0, y - 1); !present && j < shape_[1] && j <= y + 1; ++j)
+                    for (int k = std::max(0, z - 1); !present && k < shape_[2] && k <= z + 1; ++k) {
+                        const Cell* other = find(id(i, j, k));
+                        present = other && other->projected;
+                    }
+        }
+        const auto* p = present ? rest_pia(cell) : nullptr;
+        const bool measured = present && ((row && c->sampled) || gap(cell));
+        for (int i = 0, k = 0; i < SAMPLES; ++i)
+            for (int j = 0; j < SAMPLES; ++j) {
+                int at = f.index(x * SAMPLES - f.g0[0] + i, y * SAMPLES - f.g0[1] + j, z * SAMPLES - f.g0[2]);
+                for (int l = 0; l < SAMPLES; ++l, ++k, ++at) {
+                    const float cut = d ? distance_[d[k] + 128] : static_cast<float>(half_);
+                    const float pia = p ? distance_[p[k] + 128] : static_cast<float>(present ? half_ : -half_);
+                    f.owner[at] = present ? cell : -1;
+                    f.sampled[at] = measured;
+                    if (f.uncut[at] != cut) changed.push_back(at);
+                    else if (f.pia[at] != pia) changed.push_back(~at);
+                    f.uncut[at] = cut;
+                    f.pia[at] = pia;
+                }
+            }
+    }
+}
+
 void Wall::build_rims() {
     std::vector<Region> regions;
     std::vector<std::int32_t> tiles;
@@ -760,7 +963,19 @@ void Wall::build_rims() {
                     high[a] = first ? c + 3 : std::max(high[a], c + 3);
                 }
         }
-        sample(low, high, rimField_);
+        // A dense replacement costs less as a sequential fill. Also
+        // bound the temporary list to at most a quarter of the grid.
+        bool patch = known && sampledRim_ == region.tiles && rimEdits_.keys().size() * CELL_SAMPLES <= state->uncut.size() / 4;
+        for (int a = 0; patch && a < 3; ++a)
+            patch = state->g0[a] == (low[a] - 1) * SAMPLES && state->size[a] == (high[a] - low[a] + 2) * SAMPLES;
+        std::vector<int> changed;
+        if (patch) patch_rim(*state, changed);
+        else {
+            sample(low, high, rimField_);
+            if (!reference_ && rimField_.uncut.size() <= (1u << 20)) sampledRim_ = region.tiles;
+            else sampledRim_.clear();
+        }
+        rimEdits_.clear();
         out_.counts.latticePoints += static_cast<std::int32_t>(rimField_.uncut.size());
         std::vector<std::int32_t> cubes;
         for (const int tile : region.tiles) {
@@ -775,7 +990,7 @@ void Wall::build_rims() {
         }
         RimSurface surface;
         Walks walks;
-        rimBuilder_.build(rimField_, cubes, known ? state->walks : all, *state, surface, walks);
+        rimBuilder_.build(rimField_, cubes, known ? state->walks : all, *state, surface, walks, patch ? &changed : nullptr);
         out_.counts.reusedWalks += rimBuilder_.walkHits;
         out_.counts.reusedSteps += rimBuilder_.walkSteps;
         if (!known || !same_rim(state->surface, surface)) {
@@ -788,6 +1003,10 @@ void Wall::build_rims() {
     // A changed interior sample can touch an opening without changing a drawn row of it.
     out_.rim = reset_ || out_.counts.rebuiltRims > 0 || next.size() != before;
     rims_ = std::move(next);
+    if (!sampledRim_.empty() && std::none_of(rims_.begin(), rims_.end(), [&](const auto& s) { return s->tiles == sampledRim_; })) {
+        sampledRim_.clear();
+        rimEdits_.clear();
+    }
 }
 
 // The rims as one surface, with the vertices and triangles that have no slot yet.

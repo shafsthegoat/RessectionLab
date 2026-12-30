@@ -5,7 +5,6 @@
 .poc-workbench.anatomy-only {grid-template-columns:66px 280px minmax(390px,1fr)}
 .poc-workbench.anatomy-only.case-panel-collapsed {grid-template-columns:66px 0 minmax(390px,1fr)}
 .poc-workbench.anatomy-only .planning-panel {display:none}
-.poc-workbench .poc-hidden {display:none}
 .poc-workbench .rail-button {width:54px}
 .poc-workbench .rail-button.selected {background:#0c3044;color:#65cfff}
 .poc-workbench .save-button {background:#10394e;border-color:#29617e;color:#a4e5ff}
@@ -35,5 +34,4 @@
 .poc-caution {color:#d8b986;font-size:11px;line-height:1.6;margin:12px 0}
 .poc-research-note {margin-top:22px;padding-top:18px;border-top:1px solid var(--line)}
 .poc-workbench .workspace-heading h2 {font-size:24px;letter-spacing:-.5px}
-.poc-workbench .research-tag {color:#8498aa}
-@media(max-width:1200px){.poc-workbench.anatomy-only{grid-template-columns:60px 248px minmax(390px,1fr)}.poc-workbench .header-purpose{display:none}}
+@media(max-width:1200px){.poc-workbench.anatomy-only{grid-template-columns:60px 248px minmax(390px,1fr)}}

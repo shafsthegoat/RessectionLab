@@ -5,10 +5,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {tmpdir} from 'node:os';
+import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
 import {SessionTrace} from '../electron/sandbox-session-trace.cjs';
 import {sessionAccounting,sessionInputRows,summarizeEpisode} from '../electron/live-episode-session.cjs';
-import {decodeEpisodeField,decodeEpisodeInputEffects,episodeInstruments,episodeOutcomeText,episodeView,episodeViewFields,episodeWall,EpisodeFieldConsumer,EpisodeGoalSender,EpisodeMaterialWall,EpisodePoseTrack,EpisodeResponseMeter,EpisodeViewFields,goalOfAction,goalOfIntent,pendingGoal} from '../src/surgical-episode.ts';
+import {archivedRemoval,operatorInputClocks,stepRemovals} from '../electron/live-session-accounting.cjs';
+import {decodeEpisodeField,decodeEpisodeInputEffects,episodeInstruments,episodeOutcomeText,episodeView,episodeViewFields,episodeWall,EpisodeFieldConsumer,EpisodeGoalSender,EpisodeMaterialWall,EpisodePoseTrack,EpisodeResponseMeter,EpisodeViewFields,goalOfAction,goalOfIntent} from '../src/surgical-episode.ts';
 import {EpisodeRun} from '../src/surgical-episode-run.ts';
 import {engineWalls} from '../src/viewer/nativeWallRecord.ts';
 
@@ -101,13 +103,11 @@ test('goals go out once per display frame per changed hand', () => {
   assert.equal(cancel.command,'cancelGoal');
   assert.deepEqual(sender.sent.map(s=>[s.seq,s.command]),[[1,'setGoal'],[2,'setGoal'],[3,'episodeAck'],[4,'cancelGoal']]);
   assert.equal(sender.ack(8).seq,5);
-  // A refused command is not numbered.
   assert.equal(sender.frame({}).length,0);
-  assert.equal(pendingGoal(sender,'right',5,new Set()),null);           // cancelled
-  sender.frame({right:move(3)});
-  assert.deepEqual(pendingGoal(sender,'right',5,new Set()),{goal:move(3),seq:6,consumed:false});
-  assert.equal(pendingGoal(sender,'right',6,new Set()).consumed,true);
-  assert.equal(pendingGoal(sender,'right',6,new Set([6])),null);       // the engine ended it
+  assert.equal(sender.lastGoal('right'),null); // cancelled
+  const [next]=sender.frame({right:move(3)});
+  assert.equal(sender.lastGoal('right'),next);
+  assert.equal(next.seq,6);
 });
 
 test('the tool is drawn at the engine pose; interpolation is labelled and never passes the newest pose', () => {
@@ -122,6 +122,22 @@ test('the tool is drawn at the engine pose; interpolation is labelled and never 
   assert.deepEqual(half.position,[0,0,2]);
   assert.deepEqual(half.interpolated,{from:1,to:2,t:.5});
   assert.deepEqual(track.drawn('right',5000,true).position,[0,0,4]);  // clamped at the newest engine pose
+});
+
+test('a slow drive does not hold the process that writes a session record, and the pages stay in order',async t=>{
+  const fs=(await import('node:fs')).default,h={longTasks:[],fieldStages:[],renderTasks:[],bandTasks:[]},s={poses:[],fences:[],stale:[],reduced:[],held:[],drawn:[],poseHolds:[]};
+  const pages=new SessionTrace(tmpdir(),code=>runInNewContext(code,{performance,setTimeout,window:{__episodeHarness:h,__sandboxSession:s}}),[]);
+  t.after(()=>pages.close());
+  const write=fs.promises.writeFile;let writing=0;
+  t.mock.method(fs.promises,'writeFile',async(...a)=>{writing++;await new Promise(done=>setTimeout(done,writing===1?120:5));return write(...a);});
+  t.mock.method(fs,'writeFileSync',()=>{throw Error('a synchronous write');});
+  s.fences.push(1);const first=pages.write();s.fences.push(2);
+  let turns=0;const beat=setInterval(()=>turns++,5);t.after(()=>clearInterval(beat));
+  await new Promise(done=>setTimeout(done,20));s.fences.push(3);const second=pages.write();
+  await Promise.all([first,second]);clearInterval(beat);
+  assert.ok(turns>5,'other work went on while the first page was being written');
+  t.mock.restoreAll();
+  assert.deepEqual((await pages.read(EpisodeResponseMeter,()=>({}),false)).trace.fences,[1,2,3]);
 });
 
 test('a session record waits for the drawn answer of an input given just before it is read',async t=>{
@@ -503,7 +519,7 @@ test('a run: goals and acknowledgements to the mailbox, views from applied field
   listeners.event({id:'episode-t',event:'live',live:{kind:'goal',revision:2,slot:'right',goal:'hold',status:'done',outcomeClass:'refused-other',setSeq:1,inputSeq:1}});
   assert.equal(command.seq,1);
   assert.equal(episodeOutcomeText(goals[0]),'No purchase. Refused.');
-  assert.equal(run.ended.has(1),true);
+  assert.equal(goals[0].setSeq,command.seq);
   run.stop('Leave.');
   const summary=await done;
   assert.equal(summary.stateId,'s1');
@@ -932,6 +948,22 @@ test('R2: a bipolar apply that moved only passively answers the engine-response 
   quiet.effect({electricalJ:0,movedMm:.017,acceptedHand});
   quiet.draw(1,1,{position:[0,0,.017],active:true,inserted:true},{visible:true,inView:true});
   assert.deepEqual(quiet.meter.summary().engineResponse,[]);
+});
+
+test('jaws that open or close at a standing tip are timed to the first frame that draws them so',()=>{
+  const answer=({drawn=1.5,changed=true}={})=>{
+    const pose={position:[0,0,0],quaternion:[0,0,0,1]},{meter,effect,draw}=nativeMeter('move',{pose,parameters:{jawOpeningMm:1.5}});
+    const hand={instrument:'cusa',position:[0,0,0],quaternion:[0,0,0,1],active:false,inserted:true};
+    meter.startSlots.right={...hand,jawOpeningMm:2};
+    effect({movedMm:0,acceptedHand:{...hand,jawOpeningMm:1.5},...(changed?{toolStateChanged:true}:{noEffectReason:'NO_POSE_CHANGE'})});
+    draw(1,1,{inserted:true,jawOpeningMm:1.5},{visible:true,inView:true,jawOpeningMm:2});      // the pose is there, the drawn jaws are not yet
+    draw(2,1,{inserted:true,jawOpeningMm:1.5},{visible:true,inView:true,jawOpeningMm:drawn});
+    return meter.summary();
+  };
+  const seen=answer();
+  assert.deepEqual(seen.commandEvidence.map(e=>e.classificationEvidence.classification),['applied']);
+  assert.deepEqual(seen.firstVisible.map(m=>[m.seq,m.ms,m.frameSerial]),[[1,60,2]],'not the frame before, which has the pose and the old opening');
+  assert.equal(answer({drawn:2}).commandEvidence[0].classificationEvidence.classification,'unexplained','jaws never drawn at the new opening are a display miss');
 });
 
 test('a move of a tool already at its target answers with that reason, and one that did approach stays a display miss',()=>{
@@ -1608,24 +1640,27 @@ test('ordered native heat and dose adopt detached columns and never mutate earli
 });
 
 test('only ordered native views share immutable FULL and KEYED columns through release',()=>{
-  for(const ordered of [false,true])for(const [field,name,Type] of [
-    [10,'coagulationV1',Float64Array],[12,'detachedCells',Uint32Array],
+  for(const ordered of [false,true])for(const [field,name,Type,width] of [
+    [10,'coagulationV1',Float64Array,1],[12,'detachedCells',Uint32Array,1],[17,'bodyCellsV1',Uint32Array,3],
   ]){
+    const wide=(...rows)=>Type.from(rows.flatMap(v=>[v,1,2].slice(0,width)));
     const consumer=new EpisodeFieldConsumer();
+    // The bodies of the rows (7, 8, 9) stand somewhere throughout.
+    consumer.take({revision:1,base:0,records:[{field:11,width:13,revision:1,base:0,op:0,rows:3,keys:Int32Array.of(7,8,9),data:new Float64Array(39)}]},ordered);
     const take=rec=>{
-      consumer.take({revision:rec.revision,base:rec.base,records:[{field,width:1,...rec}]},ordered);
+      consumer.take({revision:rec.revision,base:rec.base,records:[{field,width,...rec}]},ordered);
       const b=consumer.buffers.get(field),view=episodeViewFields(consumer.buffers,[field])[name];
       assert.equal(view.keys.buffer===b.keys.buffer,ordered);
       assert.equal(view.rows.buffer===b.data.buffer,ordered);
       return view;
     };
-    const first=take({revision:1,base:0,op:0,rows:2,keys:Int32Array.of(1,2),data:Type.of(7,8)});
-    const next=take({revision:2,base:1,op:2,rows:2,keys:Int32Array.of(3),deleted:Int32Array.of(1),data:Type.of(9)});
-    consumer.take({revision:3,base:2,records:[{field,width:1,revision:3,base:2,op:3,rows:0}]},ordered);
+    const first=take({revision:2,base:1,op:0,rows:2,keys:Int32Array.of(1,2),data:wide(7,8)});
+    const next=take({revision:3,base:2,op:2,rows:2,keys:Int32Array.of(3),deleted:Int32Array.of(1),data:wide(9)});
+    consumer.take({revision:4,base:3,records:[{field,width,revision:4,base:3,op:3,rows:0}]},ordered);
     assert.equal(episodeViewFields(consumer.buffers,[field])[name],undefined);
     consumer.release();
-    assert.deepEqual(first,{keys:Int32Array.of(1,2),rows:Type.of(7,8),width:1});
-    assert.deepEqual(next,{keys:Int32Array.of(2,3),rows:Type.of(8,9),width:1});
+    assert.deepEqual(first,{keys:Int32Array.of(1,2),rows:wide(7,8),width});
+    assert.deepEqual(next,{keys:Int32Array.of(2,3),rows:wide(8,9),width});
   }
 });
 
@@ -1855,6 +1890,20 @@ test('ordered vectors and fluid keep immutable keyed columns through a later mer
   assert.equal(vectorRows(b.deformation).changed(old),1);
 });
 
+test('a free body that lost its pose on the way leaves the drawn state alone, and the complete unit is still taken',()=>{
+  const consumer=new EpisodeFieldConsumer(),id=2**20;
+  const record=(field,width,revision,keys,data)=>({field,op:0,width,revision,base:0,rows:keys.length,keys:Int32Array.from(keys),data});
+  consumer.take({revision:1,base:0,records:[record(11,13,1,[7],new Float64Array(13))]},true);
+  const before=[...consumer.buffers];
+  const cells=record(17,3,2,[40,41],Uint32Array.of(id,1,0,id,1,0)),poses=record(11,13,2,[7,id],new Float64Array(26));
+  assert.throws(()=>consumer.take({revision:2,base:1,records:[cells]},true),/free body 1048576 without a pose/);
+  assert.deepEqual([consumer.revision,[...consumer.buffers]],[1,before]);
+  assert.deepEqual(consumer.take({revision:2,base:1,records:[cells,poses]},true).changed.sort(),[11,17]);
+  // A pose that goes while its body stays is as incomplete as one that never came.
+  assert.throws(()=>consumer.take({revision:3,base:2,records:[record(11,13,3,[7],new Float64Array(13))]},true),/without a pose/);
+  assert.equal(consumer.revision,2);
+});
+
 test('the serialized meter says of each hand\'s command whether an input event timed it, and when its tool was drawn',()=>{
   for(const slot of ['left','right']){
     const sender=new EpisodeGoalSender((_,entry)=>{entry.seq=sender.sent.length+1;return true;},()=>9);
@@ -1927,4 +1976,150 @@ test('a command refused behind a failed safety step swallows nothing after it: e
     assert.deepEqual([sent.length,sent[0]?.transport,sent[0]?.refused],[1,undefined,undefined],blocked.kind);
     assert.deepEqual(run.goals({left:move},320),[],'an unrefused goal is held as before');
   }
+});
+
+test('the removal of a step and of a take comes from the archived command effects, after the page meter was emptied', () => {
+  const goal = (seq, slot, at) => ({at, inputAt: at, seq, slot, command: 'episodeGoal', goal: {kind: 'apply', slot}, eventTimed: true});
+  const sent = [goal(1, 'right', 100), goal(2, 'left', 200), goal(3, 'right', 900)];
+  const effect = (inputSeq, revision, removedSubSamples, removedByLabel) => ({inputSeq, slot: inputSeq === 2 ? 'left' : 'right', revision, status: 'accepted', operation: 'apply', movedMm: 0,
+    removedSubSamples, ...(removedByLabel ? {removedByLabel, removalLaw: 'sharpEdge'} : {noRemovalReason: 'NO_MATERIAL_IN_REACH'})});
+  const page = new EpisodeResponseMeter({sent}, {}, 'e1'); page.native = page.hasInputEffects = true;
+  page.effect(effect(1, 5, 40, {skin: 30, fat: 10}));
+  const history = [page.takeHistory()];
+  page.effect(effect(1, 6, 69, {fat: 69})); page.effect(effect(2, 7, 3, {vessels: 3})); page.effect(effect(3, 9, 0));
+  history.push(page.takeHistory());
+  assert.equal(page.summary().commandEvidence.reduce((a, c) => a + (c.engineEffects ?? []).length, 0), 0, 'the page meter keeps nothing of them');
+  const meter = EpisodeResponseMeter.fromMeasurement(page.measurementState(), sent);
+  for (const h of history) meter.appendHistory(h);
+  const episodes = [JSON.parse(JSON.stringify(summarizeEpisode({id: 'e1', meter, log: {sent, rates: [], poses: [], fields: []}}, false)))];
+  const take = archivedRemoval(episodes);
+  assert.deepEqual([take.removedSubSamples, take.commands, take.commandsThatRemoved, take.unlabelledSubSamples], [112, 3, 2, 0]);
+  assert.deepEqual(take.removedByLabel, {skin: 30, fat: 79, vessels: 3});
+  assert.deepEqual([take.laws, take.reasons], [{sharpEdge: 112}, {NO_MATERIAL_IN_REACH: 1}]);
+  assert.equal(archivedRemoval(episodes, {slot: 'left'}).removedSubSamples, 3);
+  assert.equal(archivedRemoval(episodes, {from: 300, to: 400}), null, 'no archived command is not zero');
+  const run = (id, start, end) => ({id, ok: true, reason: null, start, end});
+  const steps = stepRemovals([run('p', 50, 1000), run('b', 50, 150), run('d', 150, 250), run('a', 300, 400)], episodes, new Set(['b', 'd']));
+  assert.deepEqual([steps.p.removed, steps.p.ok], [112, true], "the operator's step reports what was taken out");
+  assert.deepEqual([steps.b.removed, steps.b.ok], [109, true]);
+  assert.deepEqual([steps.d.removed, steps.d.ok], [3, false], 'a cutting step is judged on the right hand');
+  assert.deepEqual([steps.a.removed, steps.a.ok], [null, true]);
+});
+
+test('every input of a live operator is timed to its first drawn tool and its first drawn effect, or says why not', () => {
+  const heard = [{command: 1, at: 100, type: 'keydown', code: 'KeyW'}, {command: 2, at: 200, type: 'keydown', code: 'ShiftLeft'}, {command: 3, at: 300, type: 'keydown', code: 'Space'}];
+  const command = (seq, inputAt, reason, eventTimed = true) => ({seq, slot: 'right', inputAt, eventTimed, responseEvidence: {classification: 'applied', reason}});
+  const episode = {latency: {commands: [command(5, 100, 'ok'), command(6, 100, 'ok'), command(7, 300, 'NO_MATERIAL_IN_REACH'), command(8, 999, 'ok')],
+    drawnTool: [{seq: 6, inputAt: 100, ms: 90, frameSerial: 12, effect: 'move'}, {seq: 5, inputAt: 100, ms: 48, frameSerial: 11, effect: 'move'}],
+    firstVisible: [{seq: 6, inputAt: 100, ms: 130, frameSerial: 14, effect: 'removal'}]}};
+  const {rows, summary} = operatorInputClocks(heard, [episode]);
+  assert.deepEqual([rows[0].engineCommands, rows[0].tool.ms, rows[0].tool.frame, rows[0].physical.ms, rows[0].physical.effect, rows[0].reason], [2, 48, 11, 130, 'removal', undefined]);
+  assert.equal(rows[1].reason, 'no engine command came of it');
+  assert.deepEqual([rows[2].tool, rows[2].reason], [null, 'NO_MATERIAL_IN_REACH']);
+  assert.deepEqual(summary, {inputs: 3, withEngineCommand: 2, drawnToolMs: {timed: 1, p50: 48, p95: 48, max: 48}, physicalEffectMs: {timed: 1, p50: 130, p95: 130, max: 130},
+    notTimed: {NO_MATERIAL_IN_REACH: 1}, commandsOfNoHeardInput: 1});
+  assert.equal(operatorInputClocks(heard, [{latency: {...episode.latency, commands: [command(5, 100, 'ok', false)], drawnTool: [], firstVisible: []}}]).rows[0].reason, 'its command has no event time');
+});
+
+test('only an opted-in real-time Sandbox requests independent poses and the ordered reference wins',async()=>{
+  const preload=readFileSync(new URL('../electron/preload.cjs',import.meta.url),'utf8');
+  const before=globalThis.window;
+  try{
+    for(const [flag,sandbox,realTime,reference,expected] of [
+      [undefined,true,true,'',undefined],['0',true,true,'',undefined],['1',true,true,'',1],
+      ['1',false,true,'',undefined],['1',true,false,'',undefined],['1',true,true,'episode-ordered-unit',undefined],
+    ]){
+      globalThis.window={};
+      let request;
+      runInNewContext(preload,{
+        process:{argv:['--rl-episode-stream'],env:{RESECTIONLAB_SANDBOX_POSE_LANE:flag,RESECTIONLAB_REFERENCE_PATHS:reference}},
+        require:()=>({contextBridge:{exposeInMainWorld:(name,value)=>{window[name]=value;}},
+          ipcRenderer:{invoke:async(channel,args)=>{assert.equal(channel,'research:surgicalEpisode');request=args;return null;}}}),
+      });
+      const api={surgicalEpisode:window.resectionApi.surgicalEpisode,onEvent:()=>()=>{},onStream:()=>()=>{}};
+      const run=new EpisodeRun({api,sandbox,id:'episode-t',base:{slots:{},removed:[]},onView(){},onGoal(){},onPose(){}});
+      await run.run('case','s0','branch',realTime);
+      assert.equal(request.poseLaneVersion,expected);
+    }
+  }finally{
+    if(before===undefined)delete globalThis.window;
+    else globalThis.window=before;
+  }
+});
+
+function orderedPose(tick,dependency,generation=1){
+  const p=poseFrame(tick,0,[tick,0,0]);
+  const v=new DataView(p.bytes.buffer,p.bytes.byteOffset,p.bytes.byteLength);
+  v.setUint16(22,generation,true);
+  v.setUint32(v.getUint16(6,true)+84,dependency,true);
+  return p;
+}
+
+function poseUnit(pose,base,records=[]){
+  const field=fieldFrame(pose.seq,base,records);
+  return {...frame(4,pose.seq,pose.inputSeq,Buffer.concat([pose.bytes,field.bytes])),kind:'unit'};
+}
+
+test('ordered pose delivery advances both before started and while a unit awaits its first draw',async()=>{
+  const f=episodeFixture(),observed=[];
+  f.run.onPose=pose=>observed.push([pose.quantum,pose.geometryRevision,pose.poseGeneration]);
+  try{
+    const p=orderedPose(1,1);
+    f.field(p);f.field(poseUnit(p,0,[removedRecord(1,{full:[1]})]));
+    f.event({kind:'started',engine:'native',unitWindow:1,poseLaneVersion:1});
+    for(let tick=2;tick<=5;tick++)f.field(orderedPose(tick,tick<4?1:4));
+    assert.deepEqual(observed,[[1,1,1],[2,1,1],[3,1,1],[4,4,1],[5,4,1]]);
+    assert.equal(f.views.length,1);
+    const ack=()=>f.posted.filter(p=>p.command==='episodeAck').map(p=>p.revision);
+    assert.deepEqual(ack(),[]);
+    assert.equal(f.run.unitInstalled(f.views[0]),true);
+    f.field(poseUnit(orderedPose(5,4),1,[removedRecord(4,{keys:[8],rows:2,base:1})]));
+    assert.equal(observed.length,5);
+    assert.deepEqual(f.views[1].removed,[1,8]);
+    assert.equal(f.run.unitInstalled(f.views[1]),true);
+    assert.deepEqual(ack(),[1,5]);
+    // A full pair can bridge an overflow gap. An unpaired pose cannot.
+    f.field(poseUnit(orderedPose(10,10,2),5));
+    assert.deepEqual(observed.at(-1),[10,10,2]);
+    assert.equal(f.run.unitInstalled(f.views[2]),true);
+    f.field(orderedPose(11,10,2));
+    assert.deepEqual(observed.at(-1),[11,10,2]);
+    assert.equal(f.run.log.failure,undefined);
+  }finally{await f.stop();}
+});
+
+test('a pose cannot cross a gap alone, discard a cut dependency, or reuse geometry from a previous generation',async()=>{
+  for(const [body,reason] of [
+    [[orderedPose(1,1),orderedPose(3,1)],'order'],
+    [[orderedPose(1,1),orderedPose(2,2),orderedPose(3,1)],'geometry'],
+    [[orderedPose(1,1),orderedPose(2,1,2)],'geometry'],
+    [[orderedPose(1,1,2),orderedPose(2,2,1)],'order'],
+    [[orderedPose(1,2)],'geometry'],
+  ]){
+    const f=episodeFixture();
+    try{
+      f.event({kind:'started',engine:'native',unitWindow:1,poseLaneVersion:1});
+      for(const frame of body)f.field(frame);
+      assert.match(f.run.log.failure,new RegExp(reason));
+    }finally{await f.stop();}
+  }
+});
+
+test('simultaneous hand samples keep separate commands, drawn times and silent hands', () => {
+  const event = (slot, at=10) => ({type:'hand sample',slot,at});
+  const command = (slot,seq,inputAt=10) => ({slot,seq,inputAt,eventTimed:true});
+  const episode = {latency:{
+    commands:[command('left',1),command('right',2),command('left',3,30),command('right',4,60)],
+    drawnTool:[{slot:'left',seq:1,inputAt:10,ms:190},{slot:'right',seq:2,inputAt:10,ms:27}],
+    firstVisible:[{seq:1,inputAt:10,ms:208},{seq:3,inputAt:30,ms:34}],
+  }};
+  const {rows,summary} = operatorInputClocks([event('left'),event('right'),event('left',30),event('right',30)], [episode]);
+  assert.deepEqual(rows.map(r=>[r.engineCommands,r.tool?.ms,r.physical?.ms]),
+    [[1,190,208],[1,27,undefined],[1,undefined,34],[0,undefined,undefined]]);
+  assert.equal(summary.drawnToolMs.p95,190);
+  assert.equal(summary.commandsOfNoHeardInput,1);
+  const other = {latency:{commands:[command('right',5,30)],drawnTool:[{seq:5,inputAt:30,ms:16}]}};
+  const single = operatorInputClocks([event('left',30)],[other]);
+  assert.equal(single.rows[0].engineCommands,0);
+  assert.equal(single.summary.commandsOfNoHeardInput,1);
 });

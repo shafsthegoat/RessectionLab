@@ -5,6 +5,8 @@
 #include "grid.hpp"
 #include "rigid.hpp"
 #include "soft.hpp"
+#include "stay.hpp"
+#include "tools.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -96,6 +98,163 @@ static StopBody stop_body(const Scene& scene, const Met& met) {
          : layer == 3. ? moved ? StopBody::FoldedDura : StopBody::Dura : StopBody::Tissue;
 }
 
+namespace {
+// Tick observations only. No edit, collision decision, route or remembered surface.
+struct LocalTable {
+    const Scene& scene;
+    const MaterialGrid& grid;
+
+    // 0 air, 1 stationary bone, -1 any other or unknown material.
+    int sample(Vec3 p, bool pristine = false) const {
+        const auto v = scene.to_voxel(p);
+        const auto& shape = scene.shape();
+        const double a[] = {v.x, v.y, v.z};
+        int q[3], bit = 0;
+        for (int i = 0; i < 3; ++i) {
+            if (!(a[i] >= -.5 && a[i] < shape[i] - .5)) return 0;
+            const auto k = int(std::floor((a[i] + .5) * GRID_N));
+            q[i] = k / GRID_N;
+            bit = bit * GRID_N + k % GRID_N;
+        }
+        const auto cell = grid.cell_of(q[0], q[1], q[2]);
+        const auto mask = grid.mask(cell);
+        // A cut through the table must never substitute its floor for the
+        // original surface. Missing overlying soft tissue is air, however.
+        if (pristine && mask != grid.rest_mask(cell) &&
+            stop_body(scene, {grid.label(cell), Met::Still}) == StopBody::Bone) return -1;
+        if (!(mask >> bit & 1u)) return 0;
+        if (grid.owner(cell)) return -1;
+        return stop_body(scene, {grid.label(cell), Met::Still}) == StopBody::Bone ? 1 : -1;
+    }
+
+    // Fit height above the shaft-normal plane at uncut first hits surrounding
+    // this contact. Reject a one-sided or ill-conditioned patch and high relief.
+    double angle(const Pose& p, double step) const {
+        const auto x = rotate(p.quaternion, {1.,0.,0.}), y = rotate(p.quaternion, {0.,1.,0.});
+        const auto z = rotate(p.quaternion, {0.,0.,1.});
+        double n=0., sx=0., sy=0., sz=0., xx=0., yy=0., xy=0., xz=0., yz=0., zz=0.;
+        for (int i=-4; i<=4; ++i) for (int j=-4; j<=4; ++j) {
+            if (i*i+j*j > 16) continue;
+            const double u=.9*i, v=.9*j;
+            const auto ray = p.position + x*u + y*v;
+            for (double h=-6.; h<=6.; h+=step) {
+                const int hit = sample(ray+z*h,true);
+                if (!hit) continue;
+                // A ray starting in bone has not observed a surface.
+                if (hit > 0 && h > -6.) {
+                    ++n; sx+=u; sy+=v; sz+=h;
+                    xx+=u*u; yy+=v*v; zz+=h*h; xy+=u*v; xz+=u*h; yz+=v*h;
+                }
+                break;
+            }
+        }
+        if (n < 12 || std::hypot(sx,sy) > n) return -1.;
+        xx-=sx*sx/n; yy-=sy*sy/n; zz-=sz*sz/n;
+        xy-=sx*sy/n; xz-=sx*sz/n; yz-=sy*sz/n;
+        const double det=xx*yy-xy*xy;
+        if (det < n*n) return -1.;
+        const double a=(xz*yy-yz*xy)/det, b=(yz*xx-xz*xy)/det;
+        if (zz-a*xz-b*yz > n*.6*.6) return -1.;
+        return std::atan(std::hypot(a,b))*180./M_PI;
+    }
+
+    // Only count material actually crossing above the nose, beyond the post or
+    // cutter. Require room for the round bottom and an unobstructed throat.
+    double overlap(const Capsule& foot, const Capsule& stop, Vec3 axis, double height, double step) const {
+        const Vec3 forward = unit(foot.b-foot.a);
+        const double reach = dot(foot.b-stop.b,forward)+foot.radius-stop.radius;
+        if (reach < step || height < step || reach > 256.*step || height > 4096.*step) return 0.;
+        const int count = int(std::ceil(reach/step));
+        const double width = reach/count;
+        double longest=0., run=0.;
+        for (int i=0;i<count;++i) {
+            const double u=foot.radius-width*(i+.5);
+            const double thick=std::sqrt(std::max(0.,foot.radius*foot.radius-std::max(0.,u)*std::max(0.,u)));
+            const auto centre=foot.b+forward*u;
+            const auto roof=centre-axis*thick;
+            bool covered=false;
+            if (sample(centre+axis*thick)!=1 && sample(centre)!=1) {
+                // Only the first sub-sample of clearance can establish contact.
+                for (double d=0.; d<height; d+=step) {
+                    const int hit=sample(roof-axis*d);
+                    if (hit<0) { covered=false; break; }
+                    if (hit>0) covered=true;
+                    if (d>=2.*step && !covered) break;
+                }
+            }
+            run = covered ? run+width : 0.;
+            longest = std::max(longest,run);
+        }
+        return longest;
+    }
+};
+
+void margin_reading(const World& world, int slot, const Pose& pose, const HandContact& hand, HandView& v) {
+    const auto& shape = world.tool_shape(slot);
+    const auto& scene = world.scene();
+    const auto* grid = world.find<MaterialGrid>();
+    if (!grid || !hand.contact || shape.parts.empty()) return;
+    const auto sp = scene.spacing();
+    const double step = .5*std::min({sp.x,sp.y,sp.z})/GRID_N;
+    // Keep observations bounded for arbitrarily fine input spacing.
+    if (!(step >= .01)) return;
+    const auto table = LocalTable{scene,*grid};
+    int index=0, shoe=-1, foot=-1, post=-1, cutter=-1;
+    bool burr=false;
+    for (int i=0; i<int(shape.parts.size()); ++i) {
+        const auto& part=shape.parts[i];
+        if (part.form==Form::GuardFoot) { foot=i; shoe=index; }
+        if (part.form==Form::GuardPost) post=i;
+        if (part.form==Form::SideCutter) cutter=i;
+        if (part.form==Form::FlutedBurr) burr=true;
+        if (!((shape.flatTube || shape.suctionMouth) && part.role==Role::Working)) ++index;
+    }
+    if (foot<0 && !burr) return;
+    v.softLoad = norm(hand.softForce);
+    bool bone=false;
+    for (const auto& m : hand.stop.tissue) if (m.kind==Met::Still && stop_body(scene,m)==StopBody::Bone) {
+        bone=true;
+        if (shoe>=0 && m.solid==shoe) v.footAgainst=true;
+    }
+    if (burr && bone) v.tableAngle=table.angle(pose,step);
+    if (foot<0 || post<0) return;
+    const auto caps=posed(shape,pose,v.aperture);
+    const auto& f=caps[foot];
+    // A force on the shaft is not a force under the foot. Attribute only
+    // positive current rows whose closest posed solid is the guard foot.
+    if (v.softLoad>0.) {
+        const auto* contact=world.find<Contact>();
+        const auto* soft=world.find<Soft>();
+        const auto solids=tool_solids(shape,pose,v.aperture);
+        Vec3 load{};
+        if (soft && contact) for (int r=0; r<int(soft->region_count()); ++r) {
+            const auto& report=soft->report(r);
+            const auto& rows=contact->row_sources(r);
+            if (!report.solved || rows.size()!=report.contactForces.size()) continue;
+            for (std::size_t k=0; k<rows.size(); ++k) {
+                const auto& row=rows[k];
+                const double force=report.contactForces[k];
+                if (row.slot!=slot || row.placedId || !(force>0.)) continue;
+                int nearest=-1;
+                double best=std::numeric_limits<double>::infinity();
+                for (int i=0;i<int(solids.size());++i) {
+                    const double gap=clearance(solids[i],row.world,nullptr);
+                    if (gap<best) { best=gap; nearest=i; }
+                }
+                if (nearest==shoe) load=load-row.normal*force;
+            }
+        }
+        v.footLoad=norm(load);
+    }
+    if (!bone || hand.tool) return;
+    const auto axis=rotate(pose.quaternion,{0.,0.,1.});
+    const auto& stop=caps[cutter<0 ? post : cutter];
+    const double height=cutter<0 ? v.aperture : norm(stop.b-stop.a);
+    const double overlap=table.overlap(f,stop,axis,height,step);
+    if (overlap>=step) v.underMm=overlap;
+}
+}  // namespace
+
 HandView view_of(const World& world, int slot) {
     const auto& hand = world.hands().hand.at(slot);
     const auto& shape = world.tool_shape(slot);
@@ -110,6 +269,11 @@ HandView view_of(const World& world, int slot) {
         if (g.holding()) {
             v.heldMaterial = g.material;
             v.heldBody = g.body;
+            if (g.kind == "jaw") {
+                // g.body alone identifies only the largest contributor to a layered grip.
+                if (g.layers.empty()) v.gripContents = g.body ? 2 : 1;
+                for (const auto& layer : g.layers) v.gripContents |= layer.body ? 2 : 1;
+            }
             v.reaction = g.reaction;
         }
         if (const auto* p = grasp->attached(slot)) {
@@ -117,6 +281,10 @@ HandView view_of(const World& world, int slot) {
             v.placedId = p->id;
             v.reaction = p->reaction;
         }
+    }
+    if (const auto* stay = world.find<Stay>()) for (const auto& line : stay->lines()) if (!line.arm && line.hand == slot) {
+        v.holding = "stay";
+        v.reaction = -1. * line.force;   // the line pulls the hand towards the tissue it holds
     }
     v.slot = slot_name(slot);
     v.instrument = hand.instrument;
@@ -134,6 +302,7 @@ HandView view_of(const World& world, int slot) {
             v.tissueReaction = !c.contact ? 0. : (c.stiff || c.tool) ? norm(c.force) : norm(c.softForce + c.rigidReaction);
             v.softReaction = c.contact ? norm(c.softForce + c.rigidReaction) : 0.;
             v.stopForce = c.contact && (c.stiff || c.tool) ? norm(c.force) : 0.;
+            margin_reading(world, slot, tool, c, v);
             v.stiffForce = c.stop.forceN;
             for (std::size_t end = 0; end < 2; ++end) {
                 v.stop[end] = stop_body(world.scene(), c.stop.tissue[end]);
@@ -144,10 +313,29 @@ HandView view_of(const World& world, int slot) {
     if (const auto* cutting = world.find<Cutting>()) {
         const auto& c = cutting->hand(slot);
         v.removedSubSamples = c.removedSubSamples;
+        // Cutting::book has already intersected this hand's edits (including
+        // driven contact punctures) with retained material. A stop, a force
+        // or the global tear ledger alone cannot establish removal by a hand.
+        for (const auto& [label, count] : c.removedByLabel) {
+            if (!count || stop_body(world.scene(), {label, Met::Still}) == StopBody::Bone) continue;
+            for (const auto& part : shape.parts) {
+                if (part.form == Form::FlutedBurr) v.rotaryLoss = HandView::RotaryLoss::Burr;
+                if (part.form == Form::SideCutter) v.rotaryLoss = HandView::RotaryLoss::Flute;
+            }
+            break;
+        }
+        const auto& event = cutting->overload(slot);
+        if (event.count) {
+            v.overloadCount = event.count;
+            v.overloadBody = stop_body(world.scene(), {event.label, Met::Still});
+            v.overloadTool = event.instrument;
+        }
         v.removedCells = c.emptiedCells;
         v.cutLaw = c.law;
         v.cutReason = c.reason;
         v.cutEdgeMm = c.edgeLengthMm;
+        v.thrustN = c.rotary.thrust;
+        v.feedMmPerSecond = c.rotary.feed;
     }
     v.inserted = hand.inserted;
     v.active = hand.active;
@@ -171,8 +359,8 @@ static void tools_of(const World& world, Frame& frame) {
     }
 }
 
-Runner::Runner(std::unique_ptr<World> world, bool real_time, bool measure_latency, bool prime)
-    : world_(std::move(world)), real_time_(real_time), measure_latency_(measure_latency) {
+Runner::Runner(std::unique_ptr<World> world, bool real_time, bool measure_latency, bool prime, bool pose_lane)
+    : world_(std::move(world)), real_time_(real_time), pose_lane_(pose_lane), measure_latency_(measure_latency) {
     if (!world_) throw std::invalid_argument("PHYSICS_RUNNER_INVALID: no world");
 #if defined(__APPLE__) && defined(__aarch64__)
     // The calling thread is one of the solve workers. Short, repeated
@@ -196,6 +384,10 @@ Runner::Runner(std::unique_ptr<World> world, bool real_time, bool measure_latenc
     dwell_waits_ = reference_path("native-dwell-waits");
     on_schedule_ = reference_path("native-tick-on-schedule");
     timed_inputs_ = !reference_path("native-input-immediate");
+    const auto* admission = std::getenv("RESECTIONLAB_NATIVE_INPUT_ADMISSION");
+    stop_on_debt_ = timed_inputs_ && admission && (std::string(admission) == "4" || std::string(admission) == "5") &&
+        !reference_path("native-input-block-all") && !reference_path("native-timed-release");
+    unload_on_debt_ = stop_on_debt_ && std::string(admission) == "5";
     rate_ = world_->clock().rateHz;
     if (prime) {
         const auto t0 = std::chrono::steady_clock::now();
@@ -279,9 +471,47 @@ void Runner::take_ready(std::vector<Item>& items) {
     // Keep the rest in sequence, including a release already waiting behind a press. While
     // paying old debt the next tick is due even if the first input is not eligible yet.
     const double boundary = since_start(due());
-    while (!mail_.empty() && (paused_ || mail_.front().input_wall <= boundary)) {
+    // A complete overdue tick would advance a live cutter after key-up. Keep
+    // sub-tick input timing and the original four-tick threshold on revision 4.
+    const auto stop_debt = unload_on_debt_ ? 1 : InputAdmission::warnTicks;
+    while (!mail_.empty()) {
+        if (!paused_ && mail_.front().input_wall > boundary) {
+            if (!stop_on_debt_) break;
+            // A key-up can be seconds in the future on the debt clock. Consume it and any
+            // pending motion of that hand together, without sampling an obsolete velocity
+            // (e.g. lifting a fine-control modifier just before the direction key).
+            // Never advance an exchange, grasp, read or the other hand to make a stop eligible.
+            const auto& first = mail_.front().command;
+            if (unload_on_debt_ && first.kind == Command::Kind::SetGoal && first.goal.kind == GoalKind::Withdraw &&
+                (mail_.front().input_wall - boundary) * rate_ + 1e-8 >= InputAdmission::warnTicks) {
+                // A withdrawal is already allowed through the admission gate. Start its
+                // ordinary shaft motion now, not after a long timeout on the debt clock.
+                items.push_back(std::move(mail_.front()));
+                mail_.pop_front();
+                continue;
+            }
+            const int slot = first.kind == Command::Kind::CancelGoal ? first.slot : first.goal.slot;
+            auto stop = mail_.begin();
+            while (stop != mail_.end() && stop->command.kind == Command::Kind::SetGoal &&
+                   stop->command.goal.slot == slot &&
+                   (stop->command.goal.kind == GoalKind::Steer || stop->command.goal.kind == GoalKind::Move ||
+                    stop->command.goal.kind == GoalKind::Apply)) ++stop;
+            if (stop == mail_.end() || stop->command.kind != Command::Kind::CancelGoal ||
+                stop->command.slot != slot ||
+                (stop->input_wall - boundary) * rate_ + 1e-8 < stop_debt) break;
+            // Keep the real input sequence and record the actual applied revision for replay.
+            for (auto it = mail_.begin(); it != stop; ++it) items.push_back(std::move(*it));
+            mail_.erase(mail_.begin(), stop);
+        }
         items.push_back(std::move(mail_.front()));
         mail_.pop_front();
+        // A queued key-up must not erase a deliberate one-tick release before it
+        // runs. Only split an overdue release and its own trailing cancellation.
+        const auto& last = items.back().command;
+        if (unload_on_debt_ && !paused_ && last.kind == Command::Kind::SetGoal && last.goal.kind == GoalKind::Release &&
+            !mail_.empty() && mail_.front().command.kind == Command::Kind::CancelGoal &&
+            mail_.front().command.slot == last.goal.slot &&
+            (mail_.front().input_wall - boundary) * rate_ + 1e-8 >= stop_debt) break;
         // Commands behind a resume use the shifted clock, even in the same batch.
         if (real_time_ && timed_inputs_ && items.back().command.kind == Command::Kind::Resume) break;
     }
@@ -507,6 +737,10 @@ void Runner::run_tick() {
     frame->worldTicks = result.ticks;
     frame->simSeconds = result.simSeconds;
     tools_of(*world_, *frame);
+    // A control frame can carry the last hand view. Only a new tick emits an injury.
+    for (const auto& h : frame->hands)
+        if (h.rotaryLoss != HandView::RotaryLoss::None)
+            frame->rotaryInjuries.push_back({revision, h.slot, h.instrument, h.rotaryLoss});
     frame->outcomes = std::move(result.outcomes);
     frame->events = std::move(result.events);
     frame->holdEnds = std::move(result.holdEnds);
@@ -612,10 +846,21 @@ void Runner::publish_control() {
 void Runner::publish(std::shared_ptr<Frame> frame) {
     {
         std::lock_guard<std::mutex> lock(frame_mu_);
+        if (pose_lane_) {
+            frame->poseGeometry = pose_geometry_;
+            frame->poseGeneration = pose_generation_;
+            if (!frame->control) {
+                // Keep each tick's own hands and contact before appending
+                // unconsumed event history to the ordinary latest sample.
+                if (poses_.size() == 64) poses_.pop_front();
+                poses_.push_back(std::make_shared<Frame>(*frame));
+            }
+        }
         // A reader that was slower than a tick never saw the frame this one replaces. Its outcomes and goal events (a
         // goal's end, an input's effect) are facts a reader must not lose: they join the new frame, in order, so the
         // stream a slow reader gets still holds every event once (a frame itself is only ever the newest state).
         if (frame_ && frame_->serial > delivered_) {
+            frame->rotaryInjuries.insert(frame->rotaryInjuries.begin(), frame_->rotaryInjuries.begin(), frame_->rotaryInjuries.end());
             frame->outcomes.insert(frame->outcomes.begin(), frame_->outcomes.begin(), frame_->outcomes.end());
             frame->holdEnds.insert(frame->holdEnds.begin(), frame_->holdEnds.begin(), frame_->holdEnds.end());
             frame->events.insert(frame->events.begin(), frame_->events.begin(), frame_->events.end());
@@ -627,6 +872,16 @@ void Runner::publish(std::shared_ptr<Frame> frame) {
 
 void Runner::publish_fields(std::uint64_t revision, bool full) {
     world_->publish(staging_, revision, full);
+    if (pose_lane_) {
+        // After a reset the last tick number still names a pre-reset
+        // frame. Require the first unit of the new generation.
+        if (full) {
+            ++pose_generation_;
+            pose_geometry_ = revision + 1;
+        } else if (staging_.affects_geometry()) {
+            pose_geometry_ = revision;
+        }
+    }
     if (staging_.empty()) return;
     std::lock_guard<std::mutex> lock(frame_mu_);
     fields_.merge(staging_);
@@ -642,6 +897,17 @@ std::shared_ptr<const Frame> Runner::wait_sample(std::uint64_t after, double tim
     delivered_ = frame_->serial;
     std::swap(rows, fields_);  // flatten after dropping the lock
     return frame_;
+}
+
+std::vector<std::shared_ptr<const Frame>> Runner::take_poses(std::uint64_t through_serial) {
+    std::vector<std::shared_ptr<const Frame>> result;
+    std::lock_guard<std::mutex> lock(frame_mu_);
+    result.reserve(poses_.size());
+    while (!poses_.empty() && poses_.front()->serial <= through_serial) {
+        result.push_back(std::move(poses_.front()));
+        poses_.pop_front();
+    }
+    return result;
 }
 
 std::vector<FieldDelta> Runner::take_fields() {

@@ -4,7 +4,8 @@
 // Pacing follows the declared catch-up policy of surgical_episode_loop (CATCH_UP_POLICY, run-owed-ticks): tick n is
 // due at anchor + n / rateHz on std::chrono::steady_clock; a tick is never shortened, skipped or rescaled; owed ticks
 // run back to back without sleeping; a pause freezes simulated time and its resume re-anchors pacing so nothing is
-// owed for the pause. A goal change first affects the tick due at or after its input, never older debt.
+// owed for the pause. Timed input waits for its scheduled boundary. Revision 4 permits an overdue stop
+// to end a motion before the next unrun tick.
 // An idle runner starts the next tick at once for a fresh input, at most one period before it is due; the ticks
 // after it keep the schedule, so simulated time leads the wall by one tick at most. Commands are applied only at tick
 // boundaries, and each applied command is logged with the runner revision (ticks run so far) at which it was applied:
@@ -70,6 +71,7 @@ struct HandView {
     std::uint64_t queued = 0;
     std::string holding, heldMaterial, gripReason;
     std::uint32_t heldBody = 0;
+    std::uint8_t gripContents = 0;  // jaws: bit 0 attached material, bit 1 free body, both for a layered pinch
     std::uint64_t placedId = 0;
     Vec3 reaction;
     double aperture = 0.;
@@ -91,12 +93,22 @@ struct HandView {
     // POSE revision 4 (contact.hpp Stops): what the stiff contacts push with together (N; NaN: UNKNOWN), and the anatomy met at the tip
     // and along the shaft, then the other instrument met there.
     double stiffForce = 0.;
+    // Observations at the accepted pose. Negative means no measurement.
+    double underMm = -1., tableAngle = -1., footLoad = -1., softLoad = -1.;
+    bool footAgainst = false;
+    // Current tick only. The surface belongs to the instrument that removed material.
+    enum class RotaryLoss { None, Burr, Flute } rotaryLoss = RotaryLoss::None;
+    std::uint64_t overloadCount = 0;
+    StopBody overloadBody = StopBody::None;
+    std::string overloadTool;
     std::array<StopBody, 4> stop{};
     // Cutting (unit P2b): what the tool removed this tick, the law that acted (or why a driven law removed nothing) and
     // the engaged edge length of a sharp part.
     std::int64_t removedSubSamples = 0, removedCells = 0;
     std::string cutLaw, cutReason;
     double cutEdgeMm = 0.;
+    // Current rotary solve, before publication. These values are transient, like cutEdgeMm.
+    double thrustN = 0., feedMmPerSecond = 0.;
 };
 
 HandView view_of(const World& world, int slot);
@@ -109,12 +121,21 @@ struct PlacedView {
 
 struct Frame {
     std::uint64_t revision = 0;   // runner ticks so far (monotonic across resets)
+    // Display-only clocks. Neither is part of a world snapshot or command log.
+    std::uint64_t poseGeometry = 0;
+    std::uint32_t poseGeneration = 0;
     std::uint64_t serial = 0;     // publication count: also advances for a control frame (no tick ran)
     bool control = false;         // published by the command batch of a paused runner or a reset, not by a tick
     std::uint64_t worldTicks = 0; // the world clock (returns to the baseline's on reset)
     double simSeconds = 0.;
     std::array<HandView, 2> hands;
     std::vector<PlacedView> placed;
+    struct RotaryInjury {
+        std::uint64_t revision;
+        std::string slot, instrument;
+        HandView::RotaryLoss surface;
+    };
+    std::vector<RotaryInjury> rotaryInjuries;
     std::vector<Outcome> outcomes;
     std::vector<GoalEvent> events;
     std::vector<HoldEnd> holdEnds;
@@ -154,7 +175,8 @@ class Runner {
 public:
     // ``prime`` (S4 START-UP): the world's first activation and settle run here, before the baseline is taken and
     // before the first paced tick (``prime_ms`` reports their wall time), so tick 1 is an ordinary tick.
-    Runner(std::unique_ptr<World> world, bool real_time, bool measure_latency = false, bool prime = true);
+    Runner(std::unique_ptr<World> world, bool real_time, bool measure_latency = false, bool prime = true,
+           bool pose_lane = false);
     std::uint32_t projection_revision() const { return projectionRevision_; }
     std::uint32_t moved_body_revision() const { return movedBodyRevision_; }
     double recovery_speed() const { return recoverySpeed_; }
@@ -170,7 +192,7 @@ public:
     // input_wall: event seconds from this runner's start. Paced goals default to the native receipt time.
     // An unpaced recording uses its logged revisions directly and supplies no wall times.
     std::int64_t post(Command command, std::optional<double> input_wall = std::nullopt);
-    int input_admission_revision() const { return timed_inputs_ ? 2 : 1; }
+    int input_admission_revision() const { return unload_on_debt_ ? 5 : stop_on_debt_ ? 4 : timed_inputs_ ? 2 : 1; }
     InputAdmission input_status(std::optional<double> wall = std::nullopt);
     // Unpaced only: drain + tick, n times (stops early while paused or after stop); returns ticks run.
     std::uint64_t step(std::uint64_t n);
@@ -188,6 +210,9 @@ public:
     // Every field change published since the last call, coalesced per field (the newest row of each key); the first
     // call returns each field in full. Thread safe; holds the tick for the time of a pointer swap at most.
     std::vector<FieldDelta> take_fields();
+    // The single episode reader drains through its sample, never into
+    // a later unit. A sequence gap requires a joint snapshot to resume.
+    std::vector<std::shared_ptr<const Frame>> take_poses(std::uint64_t through_serial);
 
     // State of the world at a tick boundary (paced: taken by the tick thread between ticks).
     std::string snapshot();
@@ -243,6 +268,10 @@ private:
 
     std::unique_ptr<World> world_;
     const bool real_time_;
+    const bool pose_lane_;
+    std::uint32_t pose_generation_ = 0;
+    std::uint64_t pose_geometry_ = 0;
+    std::deque<std::shared_ptr<const Frame>> poses_;    // under frame_mu_
     double rate_ = DEFAULT_RATE_HZ;   // constant: a restore refuses another rate
     bool dwell_waits_ = false;        // RESECTIONLAB_REFERENCE_PATHS=native-dwell-waits: a move or steer waits behind an unsampled dwell
     std::uint64_t baselineRejectedSettles_ = 0;
@@ -282,6 +311,8 @@ private:
     std::uint64_t anchor_revision_ = 0;
     bool on_schedule_ = false;  // RESECTIONLAB_REFERENCE_PATHS=native-tick-on-schedule: no tick starts before it is due
     bool timed_inputs_ = true;  // native-input-immediate restores application at the next mailbox drain
+    bool stop_on_debt_ = false;
+    bool unload_on_debt_ = false;
     bool fresh_ = false;        // a goal no tick has answered; a dwell alone asks for nothing new and may be about to be replaced
     double pendingReadMs_ = 0., pendingReadLateMs_ = 0.;
     std::mutex offline_mu_;   // unpaced reads and stepping, and reads after a stop, share the caller-owned world

@@ -14,19 +14,49 @@ export interface RimOrder {
 
 export const rimSlot=(v:number)=>v<0?~v:v;
 
+/** Rebuild the lookup in alternating buffers. Locations point into
+ * slots in insertion order. That order determines which retired rows
+ * are available first at the next frame. */
+class RimIndex {
+  private keys=new Int32Array(0);
+  entries=new Int32Array(0);
+  slots=new Int32Array(0);
+  count=0;
+  begin(n:number){
+    const size=2**Math.ceil(Math.log2(Math.max(16,2*n)));
+    if(this.entries.length<size||this.entries.length>4*size){
+      this.keys=new Int32Array(size);
+      this.entries=new Int32Array(size);
+      this.slots=new Int32Array(size/2);
+    }
+    this.entries.fill(-1);
+    this.count=0;
+  }
+  find(key:number){
+    const mask=this.entries.length-1;
+    let i=Math.imul(key^(key>>>16),0x45d9f3b)&mask;
+    while(this.entries[i]>=0&&this.keys[i]!==key)i=(i+1)&mask;
+    return i;
+  }
+  put(i:number,key:number,slot:number){
+    this.keys[i]=key;this.entries[i]=this.count;this.slots[this.count++]=slot;
+  }
+}
+
 /** A hash only selects a candidate. Check every word, including the
  * sign of zero. Do not recycle lost slots until after matching faces. */
 class Slots {
-  private old=new Map<number,number>();
-  private next=new Map<number,number>();
+  private old=new RimIndex();
+  private next=new RimIndex();
   private free:number[]=[];
   private words=new Int32Array(0);
   limit=0;
   readonly row:Int32Array;
   constructor(width:number){this.row=new Int32Array(width);}
-  begin(reset:boolean){
+  begin(reset:boolean,count:number){
+    this.next.begin(count);
     if(!reset)return;
-    this.old.clear();
+    this.old=new RimIndex();
     this.free=[];
     this.limit=0;
     this.words=new Int32Array(0);
@@ -36,14 +66,20 @@ class Slots {
     let key=0;
     for(let j=0;j<n;j++)key=Math.imul(key^row[j],0x9e3779b1);
     // Coincident copies have distinct owners in canonical order.
-    while(this.next.has(key))key=(key+1)|0;
-    const prior=this.old.get(key);
-    if(prior!==undefined){
+    let at=this.next.find(key);
+    while(this.next.entries[at]>=0){
+      key=(key+1)|0;
+      at=this.next.find(key);
+    }
+    const index=this.old.count?this.old.entries[this.old.find(key)]:-1;
+    if(index>=0){
+      const prior=this.old.slots[index];
       let j=0;
       while(j<n&&row[j]===this.words[prior*n+j])j++;
       if(j===n){
-        this.old.delete(key);
-        this.next.set(key,prior);
+        // next already owns this key, so it cannot be looked up again.
+        this.old.slots[index]=-1;
+        this.next.put(at,key,prior);
         return prior;
       }
     }
@@ -54,12 +90,14 @@ class Slots {
       this.words=grown;
     }
     this.words.set(row,slot*n);
-    this.next.set(key,slot);
+    this.next.put(at,key,slot);
     return ~slot;
   }
   end(){
-    for(const slot of this.old.values())this.free.push(slot);
-    this.old.clear();
+    for(let i=0;i<this.old.count;i++){
+      const slot=this.old.slots[i];
+      if(slot>=0)this.free.push(slot);
+    }
     const previous=this.old;
     this.old=this.next;
     this.next=previous;
@@ -75,8 +113,8 @@ export class RimWriter {
     const faceCount=parts.reduce((n,p)=>n+p.wall.length/3,0);
     const vertices=new Int32Array(vertexCount),faces=new Int32Array(faceCount);
     const reset=this.vertices.limit>4*vertexCount||this.faces.limit>4*faceCount;
-    this.vertices.begin(reset);
-    this.faces.begin(reset);
+    this.vertices.begin(reset,vertexCount);
+    this.faces.begin(reset,faceCount);
     const row=this.vertices.row,values=new Float32Array(row.buffer);
     let v=0,f=0,vertexWrites=0,faceWrites=0;
     for(const p of parts){
@@ -105,7 +143,7 @@ export class RimWriter {
   }
 }
 
-function storage<T extends Int32Array|Uint32Array|Float32Array>(a:T,n:number):T{
+function storage<T extends Int32Array|Uint32Array>(a:T,n:number):T{
   if(n<=a.length&&4*n>=a.length)return a;
   const C=a.constructor as {new(length:number):T};
   const next=new C(n>a.length?Math.max(n,2*a.length):n);
@@ -118,7 +156,7 @@ function storage<T extends Int32Array|Uint32Array|Float32Array>(a:T,n:number):T{
  * Expand in canonical order for picking, clipping and the GPU. */
 export class RimReader {
   private sequence=0;
-  private columns=new Map<string,Int32Array|Float32Array>();
+  private columns=new Map<string,Int32Array>();
   private faces=new Uint32Array(0);
   install(result:MaterialBandResult){
     const u=result.nativeUpdate,order=u?.rimOrder;
@@ -129,16 +167,29 @@ export class RimReader {
     this.sequence=order.sequence;
     const inverse=new Int32Array(vertexLimit);
     for(let i=0;i<vertices.length;i++)inverse[rimSlot(vertices[i])]=i;
-    const restore=<T extends Float32Array|Int32Array>(name:string,updates:T,width:number):T=>{
+    const restore=<T extends Float32Array|Int32Array>(name:string,updates:T,width:1|3|4):T=>{
       if(updates.length!==vertexWrites*width)throw Error('Incomplete native rim column '+name);
       const C=updates.constructor as {new(length:number):T};
-      const cache=storage(this.columns.get(name)??new C(0),vertexLimit*width);
+      // All columns carry 32-bit words. Copy them as such so every
+      // pass uses a single representation, including signed zero.
+      const cache=storage(this.columns.get(name)??new Int32Array(0),vertexLimit*width);
       this.columns.set(name,cache);
-      const out=new C(width*vertices.length);
-      for(let i=0,j=0;i<vertices.length;i++){
+      const input=new Int32Array(updates.buffer,updates.byteOffset,updates.length);
+      const out=new C(width*vertices.length),words=new Int32Array(out.buffer);
+      for(let i=0,j=0,k=0;i<vertices.length;i++){
         const slot=vertices[i],at=width*rimSlot(slot);
-        if(slot<0)for(let k=0;k<width;k++)cache[at+k]=updates[j++];
-        for(let k=0;k<width;k++)out[width*i+k]=cache[at+k];
+        if(slot<0){
+          cache[at]=input[j++];
+          if(width>1){
+            cache[at+1]=input[j++];cache[at+2]=input[j++];
+            if(width===4)cache[at+3]=input[j++];
+          }
+        }
+        words[k++]=cache[at];
+        if(width>1){
+          words[k++]=cache[at+1];words[k++]=cache[at+2];
+          if(width===4)words[k++]=cache[at+3];
+        }
       }
       return out;
     };
@@ -155,8 +206,12 @@ export class RimReader {
     const wall=new Uint32Array(3*faces.length);
     for(let i=0,j=0;i<faces.length;i++){
       const slot=faces[i],at=3*rimSlot(slot);
-      if(slot<0)for(let k=0;k<3;k++)this.faces[at+k]=result.wall[j++];
-      for(let k=0;k<3;k++)wall[3*i+k]=inverse[this.faces[at+k]];
+      if(slot<0){
+        this.faces[at]=result.wall[j++];this.faces[at+1]=result.wall[j++];this.faces[at+2]=result.wall[j++];
+      }
+      wall[3*i]=inverse[this.faces[at]];
+      wall[3*i+1]=inverse[this.faces[at+1]];
+      wall[3*i+2]=inverse[this.faces[at+2]];
     }
     result.wall=wall;
     delete u!.rimOrder;

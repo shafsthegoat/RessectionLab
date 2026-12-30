@@ -352,10 +352,6 @@ def _search_window(low, high, pad, centre, stats_pad, shape):
     return tuple(slice(int(max(0, a)), int(min(n, b))) for a, b, n in zip(first, last, shape))
 
 
-def _window(slices, pad, shape):
-    return tuple(slice(max(0, s.start - p), min(n, s.stop + p)) for s, p, n in zip(slices, pad, shape))
-
-
 def _robust(values):
     median = float(np.median(values))
     return median, 1.4826 * float(np.median(np.abs(values - median)))

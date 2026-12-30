@@ -1,9 +1,9 @@
 # RessectionLab environment and model card
 
-Recorded October 4, 2026. **Local research prototype.** This card describes
-implemented behavior and retained evidence, not a surgical recommendation or a
-claim of clinical readiness. Requirements remain in the three specification
-documents; ongoing work is tracked in [PROJECT_STATUS](retired-docs-20261126.md).
+This card records the October 4, 2026 research build. Its capabilities and
+test counts apply to the identified package. For the working branch see
+[current status](current-status.md) and the
+[retired training entry points](artifact-reproducibility.md#retired-training-entry-points).
 
 Historical capture receipts remain at their original repository paths. Most
 screenshots and recordings are in the [verified visual evidence archive](visual-evidence-archive-20261116.md);
@@ -43,7 +43,7 @@ retain their own package identities; they were not repeated in full on
 adapter, preflight and one-update pilot are not bundled. Their results or
 validation must not be attributed to this app.
 
-Supported uses are local inspection of MRI and source annotations, comparison
+The captured build supported local inspection of MRI and source annotations, comparison
 of declared complete-tool routes, inspection of unreviewed evidence proposals,
 bounded patient-simulation refinement, and source-bound replay/export. The
 desktop's selected-route learner chooses between STOP and its declared native
@@ -188,7 +188,7 @@ unchanged engine. [Frozen validation](../artifacts/validation/native-axis-pilot-
   [audit scope and verification](../artifacts/native-axis-pilot-result-audit/verification.json).
 
 Cancellation is cooperative. Invalid stroke previews do not alter cavity state.
-The local bridge preserves resumable checkpoints under the original budget and
+That build preserved resumable checkpoints under the original budget and
 source/runtime/configuration contract; unsigned crash recovery is refused.
 Replay requires a completed selection result, source/model consistency and an
 independent history check. Case or model changes invalidate dependent results;

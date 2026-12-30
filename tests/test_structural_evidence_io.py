@@ -1,4 +1,4 @@
-"""Import and persistence never promote estimated structure into working anatomy."""
+"""Saved structural evidence stays reviewable when the old model import is closed."""
 from dataclasses import replace
 from datetime import datetime, timezone
 import json
@@ -11,12 +11,13 @@ import nibabel as nib
 import numpy as np
 import pytest
 
-from resectionlab.brain_extraction import ASSETS
+from resectionlab.core import array_digest
+from resectionlab.data_policy import DataPolicyError
 from resectionlab.imaging import (
     ImagingError, file_sha256, import_brain_extraction_evidence, load_case,
     load_nifti_case, save_case,
 )
-from resectionlab.structural_evidence import BrainEnvelopeReview
+from resectionlab.structural_evidence import BrainEnvelopeReview, StructuralEvidence, structural_frame_hash
 
 
 def write(path, values, affine=None):
@@ -37,87 +38,56 @@ def inputs(tmp_path):
     mask[2, 3, 4] = 0
     mask_path = write(tmp_path / "main_mask.nii.gz", mask)
     report_path = tmp_path / "brain_extraction_report.json"
-    report = {
-        "source_t1_sha256": file_sha256(source),
-        "variants": {"main": {"inference": {
-            "input_sha256": file_sha256(source), "failure": None, "exit_code": 0,
-            "brain_reviewed": False, "cortical_access_permitted": False,
-            "model": {"name": "SynthStrip", "variant": "main",
-                      "files": {"synthstrip.1.pt": {"sha256": ASSETS["synthstrip.1.pt"][1]}}},
-            "artifact_hashes": {"main_mask.nii.gz": file_sha256(mask_path)},
-            "configuration": {"border_mm": 1, "device": "synthetic_test_fixture"},
-        }, "qc": {"flags": []}}},
-    }
-    report_path.write_text(json.dumps(report))
+    report_path.write_text(json.dumps({"fixture": "simulated structural envelope"}))
     case = load_nifti_case(source, target_path, metadata={"structural_coverage": "full_head",
                                                         "allow_nonzero_mri_access_support": False})
+    evidence = StructuralEvidence(
+        "generated-envelope", mask, array_digest(case.mri), structural_frame_hash(case),
+        file_sha256(source), None, file_sha256(report_path), "generated test envelope",
+        provenance="simulated",
+    )
     return case, {"source_image_path": source, "mask_path": mask_path,
-                  "report_path": report_path, "variant": "main"}, report
+                  "report_path": report_path, "variant": "main"}, evidence
 
 
-def test_extraction_import_is_display_only_and_source_bound(inputs):
-    case, kwargs, _ = inputs
-    updated = import_brain_extraction_evidence(case, **kwargs)
+def test_saved_envelope_is_display_only_and_source_bound(inputs):
+    case, _, evidence = inputs
+    updated = case.revised(structural_evidence={evidence.evidence_id: evidence})
     assert updated.brain_mask is None
     assert updated.planning_hash == case.planning_hash
     assert updated.semantic_hash != case.semantic_hash
     assert updated.revision == case.revision + 1
     assert not case.structural_evidence
-    evidence = next(iter(updated.structural_evidence.values()))
     assert evidence.review_status == "review_required"
     assert evidence.cortical_access_permitted is False
-    assert evidence.metadata["current_target_annotation_outside_voxels"] == 1
-    assert "CURRENT_TARGET_ANNOTATION_OUTSIDE_ESTIMATED_ENVELOPE" in evidence.metadata["qc_flags"]
     assert updated.metadata["allow_nonzero_mri_access_support"] is False
-    assert import_brain_extraction_evidence(updated, **kwargs) is updated
     with pytest.raises(ValueError):
         evidence.mask.setflags(write=True)
 
 
 def test_current_case_image_or_frame_change_rejects_stale_extraction(inputs):
-    case, kwargs, _ = inputs
+    case, _, evidence = inputs
     changed_mri = case.mri.copy()
     changed_mri[1, 1, 1] += 1
-    with pytest.raises(ImagingError, match="EXTRACTION_CASE_IMAGE_CHANGED"):
-        import_brain_extraction_evidence(case.revised(mri=changed_mri), **kwargs)
     changed_affine = case.affine.copy()
     changed_affine[0, 3] = 1
-    with pytest.raises(ImagingError, match="EXTRACTION_CASE_IMAGE_CHANGED"):
-        import_brain_extraction_evidence(case.revised(affine=changed_affine), **kwargs)
+    for changed in (case.revised(mri=changed_mri), case.revised(affine=changed_affine)):
+        with pytest.raises(ValueError, match="another source image or physical frame"):
+            evidence.assert_matches(changed)
+    with pytest.raises(ValueError, match="source file is absent"):
+        replace(evidence, source_file_sha256="e" * 64).assert_matches(case)
 
 
-@pytest.mark.parametrize("defect", ["source", "model", "mask_bytes", "review", "top_review", "qc_cortex", "failed", "wrong_grid"])
-def test_unverified_report_or_mask_cannot_be_attached(inputs, defect):
-    case, kwargs, report = inputs
-    inference = report["variants"]["main"]["inference"]
-    if defect == "source":
-        report["source_t1_sha256"] = "0" * 64
-    elif defect == "model":
-        inference["model"]["files"]["synthstrip.1.pt"]["sha256"] = "0" * 64
-    elif defect == "mask_bytes":
-        inference["artifact_hashes"]["main_mask.nii.gz"] = "0" * 64
-    elif defect == "review":
-        inference["brain_reviewed"] = True
-    elif defect == "top_review":
-        report["brain_reviewed"] = True
-    elif defect == "qc_cortex":
-        report["variants"]["main"]["qc"]["cortex_localized"] = True
-    elif defect == "failed":
-        inference["failure"] = "EXTRACTION_PROCESS_FAILED"
-    else:
-        affine = np.eye(4)
-        affine[0, 0] = -1
-        write(kwargs["mask_path"], np.ones(case.mri.shape), affine)
-        inference["artifact_hashes"]["main_mask.nii.gz"] = file_sha256(kwargs["mask_path"])
-    kwargs["report_path"].write_text(json.dumps(report))
-    with pytest.raises(ImagingError):
-        import_brain_extraction_evidence(case, **kwargs)
-    assert case.brain_mask is None and not case.structural_evidence
+def test_legacy_import_refuses_before_reading_artifacts(tmp_path):
+    with pytest.raises(DataPolicyError, match="SYNTHETIC_MODEL_INELIGIBLE"):
+        import_brain_extraction_evidence(None, source_image_path=tmp_path / "absent.nii.gz",
+            mask_path=tmp_path / "mask.nii.gz", report_path=tmp_path / "report.json", variant="main")
+    assert not list(tmp_path.iterdir())
 
 
 def test_bundle_preserves_unreviewed_evidence_and_hash_bound_review(inputs, tmp_path):
-    case, kwargs, _ = inputs
-    proposed = import_brain_extraction_evidence(case, **kwargs)
+    case, _, evidence = inputs
+    proposed = case.revised(structural_evidence={evidence.evidence_id: evidence})
     path = save_case(proposed, tmp_path / "evidence.rslcase")
     reopened = load_case(path)
     assert reopened.semantic_hash == proposed.semantic_hash
@@ -137,8 +107,8 @@ def test_bundle_preserves_unreviewed_evidence_and_hash_bound_review(inputs, tmp_
 
 
 def test_bundle_rejects_forged_review_status(inputs, tmp_path):
-    case, kwargs, _ = inputs
-    path = save_case(import_brain_extraction_evidence(case, **kwargs), tmp_path / "forged.rslcase")
+    case, _, evidence = inputs
+    path = save_case(case.revised(structural_evidence={evidence.evidence_id: evidence}), tmp_path / "forged.rslcase")
     with ZipFile(path) as archive:
         manifest = json.loads(archive.read("manifest.json"))
         arrays = archive.read("arrays.npz")
@@ -150,20 +120,15 @@ def test_bundle_rejects_forged_review_status(inputs, tmp_path):
         load_case(path)
 
 
-def test_attach_cli_saves_separate_reopenable_proposals(inputs, tmp_path):
-    case, kwargs, _ = inputs
-    original = save_case(case, tmp_path / "original.rslcase", artifacts={"settings": {"opacity": 0.4}})
-    source_hash = file_sha256(kwargs["source_image_path"])
+def test_attach_cli_refuses_before_reading_source_or_creating_output(tmp_path):
     script = Path(__file__).resolve().parents[1] / "scripts/attach_brain_evidence.py"
     output = tmp_path / "exports" / "with_evidence.rslcase"
-    result = subprocess.run([sys.executable, str(script), "--case", str(original),
-                             "--source-image", str(kwargs["source_image_path"]),
-                             "--report", str(kwargs["report_path"]), "--variant", "main",
-                             "--output", str(output)], text=True, capture_output=True, check=True)
-    assert json.loads(result.stdout)["working_anatomy_unchanged"]
-    assert load_case(output).brain_mask is None
-    assert load_case(original).structural_evidence == {}
-    assert file_sha256(kwargs["source_image_path"]) == source_hash
+    result = subprocess.run([sys.executable, str(script), "--case", str(tmp_path / "missing.rslcase"),
+                             "--source-image", str(tmp_path / "missing.nii.gz"),
+                             "--report", str(tmp_path / "missing.json"), "--output", str(output)],
+                            text=True, capture_output=True)
+    assert result.returncode == 2 and "SYNTHETIC_MODEL_INELIGIBLE" in result.stderr
+    assert not output.parent.exists()
 
 
 @pytest.mark.parametrize("alias", ["case", "source", "report", "mask"])

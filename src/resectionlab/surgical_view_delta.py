@@ -397,9 +397,6 @@ def _patch_for(name, before, after):
     if not ops or size(ops) * 2 > size(after):
         return None
     return ops
-    if sent * 2 > size(after):
-        return None
-    return ops
 
 
 def apply_patch(value, ops):

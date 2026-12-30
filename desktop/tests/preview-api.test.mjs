@@ -31,7 +31,13 @@ test("read-only preview checks exact downloaded source digest", async () => {
     const preview = await readOnlyPreview();
     assert.equal(preview.api.readOnly, true);
     assert.deepEqual(await preview.api.readAsset(digest), bytes);
-    await assert.rejects(preview.api.trainPatient({}), /read-only/);
+    for (const operation of [
+      "createSyntheticCase", "importStructuralEvidence", "trainPatient", "nativeTraining",
+      "replayTraining", "evaluateCandidate", "exportCandidate",
+    ]) {
+      assert.equal(operation in preview.api, false, operation);
+    }
+    await assert.rejects(preview.api.generateRoutes({}), /read-only/);
     await assert.rejects(preview.api.saveCase({}), /read-only/);
   });
 });

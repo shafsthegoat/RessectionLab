@@ -39,7 +39,11 @@ Otherwise the POSE is held, with every later POSE of the loop behind it. At the 
 draws both. Until then the tools stay at the older tick with the older geometry. The frame reports
 `episodePoseHold` (the held and drawn revisions, and the wait of each released POSE). The session
 counts those frames and the waits, and the input meter counts the hold in the latency of the held
-tick's inputs. A Python-engine episode sends `geometryRevision` 0 and is never held.
+tick's inputs. Start with `RESECTIONLAB_SANDBOX_POSE_LANE=1` to receive native poses between units.
+Temperature and coagulation alone
+leave the dependency at the preceding geometry change. A pending cut therefore holds a later heat-only
+pose too. Receiving the pose cannot acknowledge a field or prove that a dose is visible.
+A Python-engine episode sends `geometryRevision` 0 and is never held.
 
 ### Ordered native presentation (A6, December 15)
 
@@ -72,6 +76,90 @@ moved, removed, partial progress, cuts, vessels and exposure), so a
 pose or deformation alone can reuse the same volume. Keep that dependency
 list aligned with the volume key.
 
+During a native episode, [modeled volume](../../modeled-volume.ts) groups
+both ends of a move into seven-cell bins. A cavity sample checks at most
+two bins per axis and still rejects any moved cell within three cells on
+all axes. A replacement mask can read its complete overlay directly.
+For consecutive frames, compare the changed indices. Sort the full set
+only when a later read or seek needs it. See the
+[volume comparisons](../../../tests/modeled-volume.test.mjs).
+
+#### Rebuilding the native cavity wall
+
+The [section 33 reader](../nativeWallRecord.ts) copies each changed tile
+into its own buffer. Retaining a tile cannot keep the rest of its record
+alive. [Rim slots](../nativeRimSlots.ts) match every word, including the
+sign of zero. The writer recycles retired slots in insertion order. The
+reader restores canonical vertex and face order in fresh output arrays.
+A subsequent update cannot overwrite a published mesh.
+
+When [the worker builds the wall](../nativeFrontTiles.ts), each interior
+tile owns eight cubes per axis. [Row masks](../nativeSampleSurface.ts)
+use nine samples so the eighth cube sees its neighbour across the tile
+boundary. A zero is on the cut side. Mixed cubes visit each edge once
+in the original tetrahedron order. At a plateau of retained samples,
+three integer passes reproduce the full 5 × 5 × 5 sign filter before
+the single rounding step.
+
+The worker retains one [padded rim grid](../nativeRimGrid.ts) of at
+most 1,048,576 samples. Edits accumulate across tile-only updates.
+The next rebuild of the same opening at the same bounds rewrites
+affected cells and invalidates the two-sample gradient halo. Moving
+the box, changing its set of tiles or switching openings requires a
+full grid. Only equal-sized grids alternate spare distance columns.
+Closing the last opening releases the scratch space and the spare.
+A split or merge can still reuse a matching weld walk.
+[Clipping](../materialBoundarySurface.ts) uses the same subdivision
+and bisection order for all changed source triangles. The [rim tests](../nativeRim.test.mjs)
+compare both a warm grid and a freshly filled grid to a full build.
+
+The [display code](../materialBoundaryDisplay.ts) uses each referenced
+vertex once to find the height of the opening. Bounds still include
+every vertex. The patch interpolates vector components in source order.
+Consecutive sorted lists of hidden faces can be merged directly.
+The [display tests](../materialBoundaryDisplay.test.mjs) check unused
+vertices, signed zero, overlapping uploads and reordered openings.
+
+The [native clip](../cavityClip.ts) keeps full cells for future edits.
+It uses the 256 signed byte values to look up the same CPU distances
+and half floats as the original conversion. For a resident texture, the
+upload spans the changed samples in z, y, x order. Unchanged cells and
+deleted rows already at zero leave the box alone. A pending full upload
+still uses the complete texture. The [clip test](../materialBoundaryDisplay.test.mjs)
+checks all 256 inputs and a one-texel update.
+
+[Tissue shading](../cavityTissue.ts) drops the padding from each axis
+after its blur pass. Within a single block, the eight corner samples
+share a lookup. The [shading tests](../cavityTissue.test.mjs) compare
+grid edges and block seams with an independent convolution.
+The [wall tests](../nativeWorld.test.mjs) cover exact zeros, staged
+edits, separated openings, Reset and packet lifetime.
+
+The [wall comparison](../../../../artifacts/sandbox-wall-rebuild-v1/RESULT.md)
+records the original measurements. The [native wall test](../../../../tests/test_physics_grid.py)
+compares wire bytes with `native-wall-rebuild`. The [head wall test](../cutGap.test.mjs)
+compares facing vertices with `head-wall-search`. Set either in `RESECTIONLAB_REFERENCE_PATHS`.
+
+#### Motion and frame accounting
+
+[Motion](../nativeCorticalMotion.ts) can reuse offsets when the ordered
+cell ids repeat. Values come from the current field. A cut invalidates
+the affected stencils. Sheet packets merge with the vertices around the
+opening in vertex order. The [pose worker](../nativeBandPose.ts) caches
+the links between vertices and ray blocks after a sheet binding repeats.
+It recomputes every margin from the current positions and transfers a
+separate copy of the vertex ids.
+
+[Vertex normals](../incrementalVertexUpdate.ts) still sum faces in order,
+rounding to float32 after each addition. The [atlas](../nativeDisplacement.ts)
+can combine adjacent dirty texels within one texture row. A moved cell
+can skip follower binding only while the same surface set retains its
+bindings. Adding a surface or clearing the field starts a fresh pass.
+For differential checks, set `RESECTIONLAB_REFERENCE_PATHS=native-full-reductions,native-temporary-buffers`
+before launch. The [field](../nativeWorld.test.mjs),
+[normal](../incrementalVertexUpdate.test.mjs) and [wall](../nativeRim.test.mjs)
+tests cover cuts, reordered columns, worker transfers and pending uploads.
+
 Frame evidence visits all current geometries on every frame. The
 resource counter tags each WebGL upload by read generation in a weak
 map. Views of different attributes still count separately, shared
@@ -95,6 +183,20 @@ the detached scene at episode end or viewer disposal.
 
 For an active native episode the viewer posts a snapshot of the displayed
 wall tiles, patch and pia to [the inspection worker](../cutInspection.worker.ts).
+For a drill or craniotome, or while the cortex has no cut wall, the
+viewer can inspect the bone walls directly. The search tests sight lines
+against both clipped skull tables, the scalp, their patches and any loose
+pieces in view. The deepest visible wall samples can be the lower lip
+of a through-hole. The inspection is a camera view and cannot certify a
+complete kerf. The selected hand card reports what first intercepted the
+centre ray or the surrounding 0.9 mm ring at arrival. A patch of assumed dura
+can be visible through a partial opening. A covered or unrecognised floor
+stays unclear. The report is a snapshot of that inspection and disappears
+on return to work. See the [native head tests](../nativeHeadBand.test.mjs).
+The bone search skips runs of triangles whose bounds miss the ray and stops
+when even an unobstructed view at the remaining angles cannot improve the
+current score. Set `RESECTIONLAB_REFERENCE_PATHS=bone-inspection-rays`
+to test every triangle and angle in the original order.
 Never transfer a live geometry buffer. The worker reconstructs world
 positions and normals and runs the same floor-visibility search as the
 synchronous viewer. A new gesture, episode or viewer cancels a pending
@@ -181,8 +283,10 @@ During a native episode camera gestures retain the settled resolution and micros
 Use `RESECTIONLAB_REFERENCE_PATHS=native-motion-resolution` to compare the older reduced-resolution path.
 The pass also requests the cut scalp, bone, dura and fragment mark programs on the first
 native draw. Set `RESECTIONLAB_REFERENCE_PATHS=native-lazy-wall` for the original on-demand compilation. It compiles detached copies of the heat
-variants for those walls, the original sheets, pia and any existing cavity. None of
-these samples is drawn. The source scene releases them on disposal.
+variants for those walls, the original sheets, pia and any existing cavity. Linking is not
+enough: the graphics driver builds a pipeline at a program's first draw, and the first bone cut
+froze the picture for up to 0.9 s. So the pass then draws each sample once, one a frame, as a
+triangle without area in the real scene. The source scene releases them on disposal.
 Other targets and lighting variants can still incur first-use work.
 
 ## Estimated envelope inspection

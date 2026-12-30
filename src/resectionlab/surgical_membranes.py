@@ -670,14 +670,6 @@ def cut(engine, start_ras, end_ras, width_mm=.3):
     return {'kind': 'arachnoid_opened', 'triangles': len(hit), 'openedTriangles': len(state['openedTriangles'])}
 
 
-def tension_map(engine):
-    """Per-triangle membrane tension (N/mm) and centres (RAS) of the current arachnoid record."""
-    geometry = _arachnoid_geometry(engine)
-    membrane = geometry.membrane
-    x = membrane.rest + np.asarray(engine.state[FIELD]['arachnoid']['displacement'], float)
-    return membrane.tension(x), x[membrane.triangles].mean(axis=1), membrane.alive.copy()
-
-
 def view(engine):
     if FIELD not in engine.state:
         return None

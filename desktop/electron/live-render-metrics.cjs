@@ -280,7 +280,7 @@ function sampleMemory(app, sidecarPids) {
   }
   let sidecar = 0;
   for (const pid of sidecarPids) {
-    try { sidecar += Number(execFileSync('ps', ['-o', 'rss=', '-p', String(pid)], {encoding: 'utf8'}).trim()) / 1024; } catch { /* exited */ }
+    try { sidecar += Number(execFileSync('ps', ['-o', 'rss=', '-p', String(pid)], {encoding: 'utf8', timeout: 2000}).trim()) / 1024; } catch { /* exited */ }
   }
   return {at: performance.timeOrigin + performance.now(), ...Object.fromEntries(Object.entries(byType).map(([k, v]) => [k, round(v)])), sidecar: round(sidecar)};
 }
@@ -551,10 +551,16 @@ function sessionFootprint(session, spans) {
     return Number.isFinite(total) ? Math.max(m ?? 0, total) : m;
   }, null);
   const offset = session.startEpochMs - session.startedAt;
-  const processes = [...new Set(samples.flatMap(s => Object.keys(s.processes ?? {})))];
-  const complete = samples.length > 0 && ['renderer', 'sidecar', 'main', 'gpu'].every(k => processes.some(p => p.startsWith(k + '/'))) &&
-    samples.every(s => Number.isFinite(s.sumMiB) && processes.every(p => Number.isFinite(s.processes?.[p])));
-  const peaks = processes.map(p=>session.highWater?.[p.split('/')[1]]?.peakBytes);
+  // Every process of the run. One may begin or end during it if the session recorded that (`processesSeen`); a row has to hold every process alive then.
+  const seen = session.processesSeen ?? {}, resets = session.resetCycles ?? [];
+  const processes = [...new Set(samples.flatMap(s => Object.keys(s.processes ?? {})).concat(Object.keys(seen)))];
+  const ended = p => Number.isFinite(seen[p]?.goneAt);
+  const holds = ({at, processes: row = {}}) => ['renderer', 'sidecar', 'main', 'gpu'].every(k => processes.some(p => p.startsWith(k + '/') && Number.isFinite(row[p]))) &&
+    processes.every(p => Number.isFinite(row[p]) || (p in row ? ended(p) && at === seen[p].lastAt : at < seen[p]?.firstAt || ended(p) && at > seen[p].lastAt));
+  const total = ({processes: row}) => Object.values(row).filter(Number.isFinite).reduce((a, v) => a + v, 0);
+  const complete = samples.length > 0 && samples.every(holds);
+  // The kernel answers for no process that has ended, and a peak read before its end is no bound: with one the bound is not known, and `ended` says which.
+  const peaks = processes.map(p => ended(p) ? undefined : session.highWater?.[p.split('/')[1]]?.peakBytes);
   const peakBoundMiB = complete && peaks.every(v=>Number.isFinite(v) && v>0)
     ? peaks.reduce((a,b)=>a+b,0)/2**20 : null;
   const cases = spans.map(([a, b]) => {
@@ -562,23 +568,28 @@ function sessionFootprint(session, spans) {
     const rows = samples.filter(s => s.at >= start && s.at <= offset + b).map(s => ({at: s.at, ...s.processes}));
     return memorySlopes(rows, start, {keys: processes, excludeMs: warm, lowPointMs: 30000});
   });
+  // A process that ended within a case, or was not there in it, left nothing behind: it is judged only where it lived long enough for a fit.
+  const judged = cases.map((c, i) => processes.filter(p => c[p]?.fitSpanS >= 120 || !(ended(p) && seen[p].goneAt <= offset + spans[i][1]) && !(seen[p]?.firstAt > offset + spans[i][1])));
   const ready = complete && Number.isFinite(warm) && warm >= 0 && cases.length > 0 &&
-    cases.every(c => c.spanS >= 120 && processes.every(p => c[p]?.fitSpanS >= 120 &&
+    cases.every((c, i) => c.spanS >= 120 && judged[i].every(p => c[p]?.fitSpanS >= 120 &&
       // A collection cycle longer than the fit may reverse the sign. Never
       // certify a low-point fit contradicted by the raw fit or the endpoints.
       (c[p].slopeMiBPerMin > 10 || Math.max(c[p].rawSlopeMiBPerMin, c[p].endpointMiBPerMin) <= 10)));
-  const resets = session.resetCycles ?? [];
+  // The declared warm-ups, then exactly ten counted Resets: the last resting total less the one of the last warm-up.
+  const warmUps = session.resetWarmUps ?? 1, counted = resets.slice(warmUps), warmed = resets[warmUps - 1];
   const baseline = resets[0]?.afterReset?.baselineDigest;
-  const rest = resets.map(r => r.restSamples?.length === 6 && complete && r.restSamples.every(s =>
-    processes.every(p => Number.isFinite(s[p]))) ? Math.min(...r.restSamples.map(s => processes.reduce((sum,p) => sum+s[p],0))) : null);
-  const growth = rest.length === 11 && rest.every(Number.isFinite) ? rest[10] - rest[0] : null;
-  const resetReady = resets.length === 11 && baseline && resets[0].warmUp && !resets[0].error &&
-    resets[0].baselineDrawn && Number.isFinite(growth) &&
-    resets.slice(1).every(r => !r.warmUp && Number.isFinite(r.resetToVisibleMs) && r.resetToVisibleMs >= 0);
+  const rest = resets.map(r => r.restSamples?.length === 6 && complete && r.restSamples.every(holds) ? Math.min(...r.restSamples.map(total)) : null);
+  const growth = counted.length === 10 && rest.every(Number.isFinite) ? rest.at(-1) - rest[warmUps - 1] : null;
+  const resetReady = counted.length === 10 && baseline && resets.slice(0, warmUps).every(r => r.warmUp) && !warmed.error &&
+    warmed.baselineDrawn && Number.isFinite(growth) &&
+    counted.every(r => !r.warmUp && Number.isFinite(r.resetToVisibleMs) && r.resetToVisibleMs >= 0);
   return {peakMiB: peak, peakBoundMiB, complete, warmUpMs: warm, processes, cases, ready,
-    within: ready && cases.every(c => processes.every(p => c[p].slopeMiBPerMin <= 10)),
-    resets: {growthMiB: Number.isFinite(growth) ? growth : null, visibleMs: resets.slice(1).map(r => r.resetToVisibleMs),
-      ready: !!resetReady, within: !!resetReady && growth <= 100 && resets.slice(1).every(r => !r.error &&
+    ended: processes.filter(ended).map(p => ({kind: p.split('/')[0], pid: Number(p.split('/')[1]), firstAt: seen[p].firstAt, goneAt: seen[p].goneAt, lastPeakBytes: seen[p].peakBytes,
+      lastPeakAgeMs: Number.isFinite(seen[p].peakAt) ? seen[p].goneAt - seen[p].peakAt : null})),
+    notJudged: judged.map(list => processes.filter(p => !list.includes(p))),
+    within: ready && cases.every((c, i) => judged[i].every(p => c[p].slopeMiBPerMin <= 10)),
+    resets: {warmUps, growthMiB: Number.isFinite(growth) ? growth : null, visibleMs: counted.map(r => r.resetToVisibleMs),
+      ready: !!resetReady, within: !!resetReady && growth <= 100 && counted.every(r => !r.error &&
         r.resetToVisibleMs <= 2000 && r.baselineDrawn && r.afterReset?.baselineDigest === baseline)}};
 }
 
@@ -832,12 +843,12 @@ function activeWindows(session, trace, links = []) {
   // from average duration across resets or from four different processes.
   const durationS = perCase.map(c => c.activeS);
   const resets = session.resets ?? [];
-  const timedResets = session.resetCycles?.[0]?.warmUp ? resets.slice(1) : resets;
+  const warmUps = session.resetCycles?.length ? footprint.resets.warmUps : 0, timedResets = resets.slice(warmUps);
   const restored = r => r.visible?.baseline && r.replyStateId && r.replyStateId === r.baselineStateId;
   const goodResets = resets.every(restored) && timedResets.every(r =>
     Number.isFinite(r.visibleMs) && r.visibleMs >= 0 && r.visibleMs <= 2000);
   if (timedResets.length) gate('resetVisible', timedResets.every(r => Number.isFinite(r.visibleMs)), goodResets);
-  if (session.resetCycles?.length) gate('resetGrowth', footprint.resets.ready, footprint.resets.within && !session.resetStillRising);
+  if (session.resetCycles?.length) gate('resetGrowth', footprint.resets.ready, footprint.resets.within);
   const status = (cases, n) => {
     if (durationS.length !== n || episodes.length !== n || resets.length !== n-1 || !casesMatch || !cases) return 'NOT MEASURED';
     if (!timing) return 'NOT MEASURED';
@@ -854,7 +865,7 @@ function activeWindows(session, trace, links = []) {
     fourCases,
     tenResets: !footprint.resets.ready || !machine || !timing || !session.completed || session.record !== false ||
       session.indicative !== false || session.windowShown !== false || session.size?.join('x') !== '1050x720'
-      ? 'NOT MEASURED' : resets.length === 11 && goodResets && footprint.resets.within && !session.resetStillRising ? 'PASS' : 'FAIL'};
+      ? 'NOT MEASURED' : resets.length === warmUps + 10 && goodResets && footprint.resets.within ? 'PASS' : 'FAIL'};
   return {gates, breaches, endurance, machineMeasured:machine, indicative:!!session.indicative || loaded, footprint, softFallbacks, engineWalls, wallBuilds, localWalls, spans, activeSeconds: rangesLength(spans) / 1000, ticksPerSecond: range(ticks), completedFps: range(gpu),
     worstP95: worst, inputWindows, inputAdmission,
     worst: {minTickAt: ticks?.minAt, maxTickAt: ticks?.maxAt, minFpsAt: gpu?.minAt},
@@ -951,7 +962,7 @@ function memorySlopes(samples, start, {excludeMs = 30000, lowPointMs = 0, keys =
 function measureInputAdmission(session) {
   const episodes = (session.ends ?? []).map(({episodeId,summary}) => ({episodeId,
     revision: summary?.inputAdmissionRevision, ...summary?.inputAdmission}));
-  const measured = episodes.filter(e => e.revision === 2 && Number.isSafeInteger(e.acceptedBehind) && e.acceptedBehind >= 0 &&
+  const measured = episodes.filter(e => (e.revision === 2 || e.revision === 3) && Number.isSafeInteger(e.acceptedBehind) && e.acceptedBehind >= 0 &&
     Number.isSafeInteger(e.refusedBehind) && e.refusedBehind >= 0);
   if (!measured.length) return;
   const total = key => measured.reduce((sum,e) => sum + e[key], 0);

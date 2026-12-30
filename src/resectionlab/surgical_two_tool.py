@@ -22,7 +22,7 @@ from .surgical_engine import SurgicalEngine
 from .surgical_planning_observation import PlanningObservation, project_observation, physical_state_hash
 from .surgical_interactive_planning import (interactive_planning_availability, normalize_constraints,
     plan_observed_approaches, validate_public_approach_plan, _binding, _evidence, _retained_targets)
-from .surgical_task_admission import admission, bind_admission, validate_admission
+from .surgical_task_admission import admission, validate_admission
 from .surgical_motion import envelopes, pair_conflict
 from .surgical_tools import TOOLS, catalog
 from .surgical_program_cache import ProgramPrefixCache

@@ -223,10 +223,8 @@ def world_tick(engine, key, *, active_hand=None):
     """
     from . import surgical_deformation_v2 as brain
     from . import surgical_vessels_v2 as vessel
-    from . import surgical_injury as injury
     from . import surgical_suction_traction as suction_traction
     from .surgical_effects import tick_fields
-    from .surgical_motion import envelopes
     state = engine.state[FIELD]
     dt = 1. / state['rateHz']
     events = []
@@ -270,7 +268,6 @@ def _shaft_plan(engine, items):
     """
     from contextlib import nullcontext
     from .surgical_motion import envelopes
-    from . import surgical_world_state as world_state
     plan, queries, owners = {}, [], []
     for shaft_key, shaft_slot in items:
         rows = list(envelopes(engine.tools[shaft_slot['instrument']], engine.parameters(shaft_slot),
@@ -927,7 +924,6 @@ def _others_clear(engine, key):
     for hand, slot in sorted(engine.state['slots'].items()):
         if hand == key or not slot['inserted']:
             continue
-        tool = engine.tools[slot['instrument']]
         params = engine.parameters(slot)
         if not engine._operative:
             queries.append((slot['position'], slot['position'], params['radiusMm']))

@@ -11,7 +11,7 @@ from resectionlab.surgical_rl_rewards import (MEMBERSHIP_METRICS, MembershipRewa
                                               StructureRewardConfig, compute_reward)
 from resectionlab.surgical_scene import SurgicalScene
 from resectionlab.surgical_vessel_bleeding import _runs
-from tests.test_surgical_functional_mapping import REGIONS, SHAPE, cell, labels
+from tests.test_surgical_functional_mapping import REGIONS, cell, labels
 
 ACCEPTED = {'status': 'accepted'}
 OVERLAP = cell(8, 9, 9)      # Tumour rim, inside the arcuate estimate.

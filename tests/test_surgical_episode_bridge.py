@@ -548,6 +548,42 @@ def test_only_sandbox_requests_select_the_native_world(thermal, tmp_path, world,
         sidecar.close()
 
 
+@pytest.mark.parametrize('reference', ['', 'episode-ordered-unit'])
+def test_the_pose_lane_a_page_asks_for_runs_through_the_sidecar_unless_the_reference_path_is_selected(
+        thermal, tmp_path, monkeypatch, reference):
+    from resectionlab import physics_world
+    if not physics_world.available():
+        pytest.skip('the native physics world is not built')
+    monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', reference)
+    sidecar = Sidecar(tmp_path, world='native')
+    try:
+        identity = sidecar.call('loadCase', path=str(tmp_path / 'parent.ressectionlab'))['caseHash']
+        reply = sidecar.call('surgicalRehearsal', caseHash=identity, command='resumeSavedState',
+                             practiceHistory='selected', steppingRevision=3, worldClockHz=40)
+        args = dict(caseHash=identity, expectedEpisodeId=reply['branchId'], expectedStateId=reply['view']['stateId'],
+                    practiceHistory='selected', stateStream=True, sandbox=True, cavityWall=True)
+        for bad in (2, True, '1'):
+            refused = sidecar.wait(sidecar.send('surgicalEpisode', **args, poseLaneVersion=bad))
+            assert refused['error']['code'] == 'INVALID_ARGUMENT'
+        episode = sidecar.send('surgicalEpisode', **args, poseLaneVersion=1)
+        sidecar.episode = episode
+        wait_for(lambda: sum(kind == stream.UNIT for kind, *_ in sidecar.frames) >= 5)
+        started = next(e for e in sidecar.live(episode) if e['kind'] == 'started')
+        assert started.get('poseLaneVersion') == (None if reference else 1)
+        sidecar.call('episodeInput', episodeId=episode, command='stopEpisode', reason='pose lane test')
+        summary = sidecar.wait(episode)['result']
+        wait_for(lambda: any(kind == stream.END for kind, *_ in sidecar.frames))
+        poses = [seq for kind, seq, _ in sidecar.frames if kind == stream.POSE]
+        units = [seq for kind, seq, _ in sidecar.frames if kind == stream.UNIT]
+        assert summary.get('poseRows') == (None if reference else len(poses))
+        if reference:
+            assert not poses
+        else:
+            assert poses == sorted(set(poses)) and sorted({*poses, *units}) == list(range(1, summary['ticks'] + 1))
+    finally:
+        sidecar.close()
+
+
 def test_a_sandbox_without_native_physics_is_refused_with_the_reason_and_both_remedies(tmp_path, monkeypatch):
     """A missing or stale build never moves a Sandbox to the Python engine behind the user's back."""
     from resectionlab import physics_world

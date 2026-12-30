@@ -37,8 +37,9 @@ evaluator enforces unseen evaluation worlds and rejects changes after freeze.
 Numeric transform uniqueness treats positive and negative zero as identical;
 zero perturbations therefore cannot become robustness evidence through seeds.
 
-The first owner check found and corrected that signed-zero counting bug. A
-Gaussian analytical control correctly lost coverage on a large displacement;
-the full-coverage interval control now uses bounded uniform translations.
-Seventeen owner controls and thirty-eight existing evaluation checks passed.
-These are software controls, not training data or a real-case experiment.
+Run `.venv/bin/python -m pytest -q tests/test_functional_events.py tests/test_native_functional_evaluation.py`
+to check coverage and replay. The [native evaluation](../src/resectionlab/native_functional_evaluation.py)
+tests use a fixed action on a simulated grid, with no learned weights. They
+verify that a seal survives interruption and that a changed candidate, changed
+evaluation seeds or forged outcomes are rejected. The
+[checkpoint-based entry point](artifact-reproducibility.md#retired-training-entry-points) stays closed.

@@ -2,6 +2,8 @@
 // Part of soft.cpp, not a standalone header: soft.cpp includes it once, inside struct Soft::Impl, so the family still compiles as one
 // unit with the same code and inlining.
 
+    bool rebuildNecks = false;
+
     // Snapshot only the region. Existing pieces already have their material measures. New pieces
     // need the bits of the entering elements, never the world's mutable grid or publication arrays.
     void prepare(Region& R, const MaterialGrid& grid) {
@@ -25,6 +27,7 @@
                 Piece entering;
                 entering.gid = gid;
                 entering.bits = element_bits(R, grid, gid);
+                entering.parted = parted_faces(R, grid, gid);
                 next->pieces.push_back(std::move(entering));
             } else next->pieces.insert(next->pieces.end(), first, last);
         }
@@ -51,11 +54,12 @@
             T.pieces.reserve(input.size());
             for (auto& p : input) {
                 if (p.slot >= 0) T.pieces.push_back(std::move(p));
-                else for (auto& part : split(T, p.gid, p.bits)) {
+                else for (auto& part : split(T, p.gid, p.bits, p.parted)) {
                     measure(T, part);
                     T.pieces.push_back(std::move(part));
                 }
             }
+            index_pieces(T);
             number_nodes(T, T.pieces, &T.nodeLattice, &T.nodeRep, nullptr);
             T.pieceIndex.resize(T.pieces.size());
             std::iota(T.pieceIndex.begin(), T.pieceIndex.end(), 0);
@@ -75,6 +79,72 @@
 
     // Transfer only at the fixed boundary. A common node inherits the first retained corner
     // in canonical order, including when the first piece at that node is newly admitted.
+    // Solver 6. Extend kinematics over newly admitted nodes alone. Average
+    // one lattice-edge layer at a time. Node indices encode the bonds of
+    // each piece, so no displacement crosses a severed face. Nodes in a
+    // component with no predecessor retain their zero initial state.
+    static void extend_field(Region& R, const std::vector<int>& source) {
+        std::vector<std::vector<int>> links(source.size());
+        std::vector<int> front;
+        for (const auto& p : R.pieces) {
+            for (int c = 0; c < 8; ++c) {
+                const int n = p.nodes[c];
+                if (source[n] >= 0) continue;
+                for (int axis : {1, 2, 4}) {
+                    const int m = p.nodes[c ^ axis];
+                    links[n].push_back(m);
+                }
+            }
+        }
+        std::vector<int> depth(source.size(), -1);
+        for (std::size_t n = 0; n < source.size(); ++n) {
+            if (source[n] >= 0) depth[n] = 0;
+            else if (std::any_of(links[n].begin(), links[n].end(), [&](int m) { return source[m] >= 0; })) {
+                front.push_back(int(n));
+                depth[n] = 1;
+            }
+        }
+        for (std::size_t i = 0; i < front.size(); ++i) {
+            const int n = front[i];
+            int count = 0;
+            for (int m : links[n]) {
+                if (depth[m] < 0) {
+                    depth[m] = depth[n] + 1;
+                    front.push_back(m);
+                } else if (depth[m] < depth[n]) {
+                    for (int k = 0; k < 3; ++k) {
+                        R.u[3*n+k] += R.u[3*m+k];
+                        R.v[3*n+k] += R.v[3*m+k];
+                    }
+                    ++count;
+                }
+            }
+            for (int k = 0; k < 3; ++k) {
+                R.u[3*n+k] /= count;
+                R.v[3*n+k] /= count;
+            }
+        }
+        // Relax short-wavelength variations tangential to the incoming
+        // boundary. The fixed pass count makes the interpolation local and
+        // independent of worker order. Each incident piece contributes its
+        // three edges. No inherited value is relaxed.
+        std::vector<double> next(3 * front.size());
+        for (auto* x : {&R.u, &R.v}) {
+            for (int pass = 0; pass < 8; ++pass) {
+                for (std::size_t i = 0; i < front.size(); ++i) {
+                    const int n = front[i];
+                    for (int k = 0; k < 3; ++k) {
+                        double sum = 0.;
+                        for (int m : links[n]) sum += (*x)[3*m+k];
+                        next[3*i+k] = .5 * ((*x)[3*n+k] + sum / links[n].size());
+                    }
+                }
+                for (std::size_t i = 0; i < front.size(); ++i)
+                    std::copy_n(&next[3*i], 3, &(*x)[3*front[i]]);
+            }
+        }
+    }
+
     static void transfer(Region& T, Region& R) {
         std::vector<int> source(T.nodeLattice.size(), -1);
         for (auto& p : T.pieces) {
@@ -95,8 +165,11 @@
         };
         gather(R.u, T.u);
         gather(R.v, T.v);
+        if (T.extendField && !R.u.empty() && std::find(source.begin(), source.end(), -1) != source.end())
+            extend_field(T, source);
         T.history.resize(R.history.size());
         for (std::size_t i = 0; i < R.history.size(); ++i) gather(R.history[i], T.history[i]);
+        T.drawn = std::move(R.drawn);
         T.pairs = std::move(R.pairs);
         T.mobile = std::move(R.mobile);
         T.pins = std::move(R.pins);
@@ -115,6 +188,10 @@
         T.pubPialRows = std::move(R.pubPialRows);
         T.pubDefKeys = std::move(R.pubDefKeys);
         T.pubDefRows = std::move(R.pubDefRows);
+        T.pubNodeKeys = std::move(R.pubNodeKeys);
+        T.pubNodeRows = std::move(R.pubNodeRows);
+        T.pubPieceKeys = std::move(R.pubPieceKeys);
+        T.pubPieceRows = std::move(R.pubPieceRows);
         T.report = std::move(R.report);
     }
 
@@ -122,6 +199,38 @@
     // its own weight, so intact tissue that the moving cover adds beside it is at rest as well.
     static bool still_sheet(const Region& R) {
         return R.ratios.empty() && R.mobile.empty() && !R.restHeld && peak_displacement(R.u) <= STILL_MM;
+    }
+
+    // Held tissue at rest (soft.hpp ``follow_held``): the elements that enter and leave lie where it is displaced by no more
+    // than KEPT_MM, so it stays at rest and what little their balance asks for waits until something else wakes it. Without
+    // this a tool that works beside a held flap keeps all of it in the solve.
+    static constexpr double KEPT_MM = .1;          // ASSUMED: half of LOADED_BY_MM, where held tissue is cut off anyway
+    bool still_change(const Region& T, const Region& R) const {
+        if (!R.ratios.empty() || !R.mobile.empty() || R.restHeld) return false;
+        std::vector<std::uint8_t> still(R.nodeLattice.size());
+        for (std::size_t n = 0; n < still.size(); ++n) still[n] = norm(Vec3{R.u[3 * n], R.u[3 * n + 1], R.u[3 * n + 2]}) <= KEPT_MM;
+        const auto rests = [&](const Piece& p) {
+            return std::all_of(std::begin(p.nodes), std::end(p.nodes), [&](auto n) { return still[static_cast<std::size_t>(n)]; });
+        };
+        for (const auto& p : R.pieces) {
+            const auto now = by_gid(T.pieces, p.gid);
+            if (now.first == now.second && !rests(p)) return false;
+        }
+        // A hold or a load in what enters starts to act.
+        const auto acts = [&](Vec3 rest) {
+            const auto gid = element_at(R, *scene, rest);
+            const auto old = by_gid(R.pieces, gid), now = by_gid(T.pieces, gid);
+            return old.first == old.second && now.first != now.second;
+        };
+        for (const auto& [id, hold] : R.holds) if (acts(hold.rest)) return false;
+        for (const auto& [id, load] : R.loads) if (acts(load.rest)) return false;
+        std::set<std::int64_t> corners;   // of what enters
+        for (const auto& p : T.pieces) {
+            const auto old = by_gid(R.pieces, p.gid);
+            if (old.first == old.second) for (auto n : p.nodes) corners.insert(T.nodeLattice[static_cast<std::size_t>(n)]);
+        }
+        for (std::size_t n = 0; n < still.size(); ++n) if (!still[n] && corners.count(R.nodeLattice[n])) return false;
+        return true;
     }
 
     bool enters_intact(const Region& T, const Region& R, const MaterialGrid& grid) const {
@@ -203,20 +312,29 @@
             bool same = T.pieces.size() == R.pieces.size();
             for (std::size_t p = 0; same && p < T.pieces.size(); ++p)
                 same = T.pieces[p].gid == R.pieces[p].gid && T.pieces[p].anchor == R.pieces[p].anchor &&
-                       T.pieces[p].bits == R.pieces[p].bits;
+                       T.pieces[p].bits == R.pieces[p].bits && T.pieces[p].parted == R.pieces[p].parted;
             if (wakeRows) same = false;   // reference: every install is a topology change (before S4)
             // The far-field springs depend on the declared centre: a moved centre changes the equilibrium.
             const bool pending = R.pendingTopologyChange || parted,
                        rest = same && R.atRest && !pending && norm(T.centre - R.centre) == 0.,
-                       kept = stillSheets && R.atRest && !pending && !edited && still_sheet(R) &&
-                              enters_intact(T, R, grid);
+                       kept = stillSheets && R.atRest && !pending && !edited &&
+                              (still_sheet(R) || (followHeld && still_change(T, R))) && enters_intact(T, R, grid);
             if (same) T.schedule = std::move(R.schedule);
             else R.schedule.invalidate(R.discarded);
             T.discarded = R.discarded;
             transfer(T, R);
             // Caches of the scan's labels and of the live grid: made anew, they cost an install 8 to 10 ms.
             if (!fullRebuild) {
+                // Oblique neck geometry uses only the grid and this region's
+                // immutable lattice. A new cover can use the same entries.
+                // Never carry the list of edited elements or the tensile load.
+                if (!rebuildNecks && !R.slantNecks.empty()) {
+                    T.slantNecks = std::move(R.slantNecks);
+                    T.cutRevision = R.cutRevision;
+                    T.reindexCuts = true;
+                }
                 T.labelBits = std::move(R.labelBits);
+                if (!directAnatomy) T.elsewhere = std::move(R.elsewhere);
                 T.emptyCache = std::move(R.emptyCache);
                 T.emptyRevision = R.emptyRevision;
             }
@@ -235,14 +353,37 @@
 
     // ------------------------------------------------------------------------------------------------ embedding
 
+    // Neighbouring samples of a contact batch often share an element.
+    // Only the range is common. Resolve split pieces and trilinear weights
+    // afresh at every position. A hint never outlives the current read batch.
+    struct PieceRange {
+        using Iterator = std::vector<Piece>::const_iterator;
+        std::int64_t gid = -1;
+        std::pair<Iterator, Iterator> pieces;
+    };
+
     // The piece holding rest point ``x`` (voxel ``vox``) and its corner weights, or piece -1.
-    Embedding embed(const Region& R, Vec3 rest) const {
-        const Vec3 vox = scene->to_voxel(rest);
-        return embed_voxel(R, vox);
+    // The weights of a point of an element. Everything that reads or loads the field passes here: watched (``watch_reads``, a check,
+    // no state), it counts what a cell with a section is asked for outside the sheet's own material, where its nodes mean nothing.
+    void weigh(const Region& R, std::int64_t gid, const double t[3], double w[8]) const {
+        hex8::corner_weights(t, w);
+        if (!reads.on || R.s != 1) return;   // a section takes one cell per element
+        const auto* section = scene->section(gid);
+        if (!section) return;
+        const double off = section->off(t);
+        const std::lock_guard lock(reads.gate);
+        ++reads.count;
+        if (off <= 1e-6) return;
+        ++reads.outside;
+        if (off > reads.worst) { reads.worst = off; reads.cell = gid; }
+    }
+
+    Embedding embed(const Region& R, Vec3 rest, PieceRange* hint = nullptr) const {
+        return embed_voxel(R, scene->to_voxel(rest), repeatRanges ? nullptr : hint);
     }
 
     // A point on an element face belongs to the element below it on that axis when the one above holds no piece.
-    Embedding embed_voxel(const Region& R, Vec3 vox) const {
+    Embedding embed_voxel(const Region& R, Vec3 vox, PieceRange* hint = nullptr) const {
         Embedding out;
         const double q[3] = {(vox.x + .5) / R.s, (vox.y + .5) / R.s, (vox.z + .5) / R.s};
         std::int64_t base[3];
@@ -251,6 +392,13 @@
             if (!std::isfinite(q[a])) return out;
             base[a] = static_cast<std::int64_t>(std::floor(q[a]));
             frac[a] = q[a] - static_cast<double>(base[a]);
+        }
+        // Away from a face only option zero can succeed, whether or not
+        // this point falls inside the current (usually much smaller) mesh.
+        if (!faceSearch && frac[0] != 0. && frac[1] != 0. && frac[2] != 0.) {
+            for (int a = 0; a < 3; ++a)
+                if (base[a] < 0 || base[a] >= R.E[a]) return out;
+            return embed_in(R, base, frac, hint);
         }
         for (int option = 0; option < 8; ++option) {
             std::int64_t e[3];
@@ -264,22 +412,23 @@
                 ok = ok && e[a] >= 0 && e[a] < R.E[static_cast<std::size_t>(a)];
             }
             if (!ok) continue;
-            out = embed_in(R, e, t);
+            out = embed_in(R, e, t, hint);
             if (out.piece >= 0) return out;
         }
         return out;
     }
 
-    Embedding embed_in(const Region& R, const std::int64_t e[3], const double t[3]) const {
+    Embedding embed_in(const Region& R, const std::int64_t e[3], const double t[3], PieceRange* hint = nullptr) const {
         Embedding out;
         const auto gid = gid_of(R, e[0], e[1], e[2]);
-        const auto range = by_gid(R.pieces, gid);
+        const auto range = hint && hint->gid == gid ? hint->pieces : element_pieces(R, gid);
+        if (hint) *hint = {gid, range};
         if (range.first == range.second) return out;
         // The containing sample and the nearest retained sample necessarily choose
         // the same piece here, including in a cut element with a vacant query point.
         if (!searchSinglePiece && range.second - range.first == 1 && range.first->count > 0) {
             out.piece = static_cast<std::int32_t>(range.first - R.pieces.begin());
-            hex8::corner_weights(t, out.w);
+            weigh(R, gid, t, out.w);
             return out;
         }
         int x[3];
@@ -302,7 +451,7 @@
                 }
         }
         out.piece = piece;
-        hex8::corner_weights(t, out.w);
+        weigh(R, gid, t, out.w);
         return out;
     }
 
@@ -322,6 +471,7 @@
     // Edits only remove material. No new cell or vertex key can appear between declarations. A vertex on a
     // shared boundary can, however, move to another element when its preferred element disappears.
     void embed_element(Region& R, std::int64_t gid, bool update) const {
+        R.publishedBasis = false;
         const auto* soft = scene->soft();
         const auto& labels = scene->labels();
         const auto& sh = scene->shape();
@@ -363,8 +513,10 @@
                     if (best < 0 && !update) continue;
                     Embedding emb;
                     emb.piece = best;
-                    const double t[3] = {(ci + .5) / R.s, (cj + .5) / R.s, (ck + .5) / R.s};
-                    hex8::corner_weights(t, emb.w);
+                    double t[3] = {(ci + .5) / R.s, (cj + .5) / R.s, (ck + .5) / R.s};
+                    if (const auto* section = scene->section(cell))   // a corner of the sheet moves otherwise than the cell's centre
+                        for (int a = 0; a < 3; ++a) t[a] += section->middle[a] / R.s;
+                    if (best >= 0) weigh(R, gid, t, emb.w);
                     store(R.defCell, R.defEmb, cell, emb);
                 }
         if (soft) {
@@ -374,7 +526,10 @@
             for (auto it = range.first; it != range.second; ++it) {
                 const auto idx = static_cast<std::size_t>(it->second);
                 const Vec3 vox{double(soft->pial.ijk[3 * idx]), double(soft->pial.ijk[3 * idx + 1]), double(soft->pial.ijk[3 * idx + 2])};
-                const auto emb = embed_voxel(R, vox);
+                // A vertex of the pia in a cell of the dura that lies beside the declared sheet is not the dura's to move.
+                const auto* section = R.s == 1 ? scene->section(gid) : nullptr;
+                const double t[3] = {vox.x + .5 - double(e[0]), vox.y + .5 - double(e[1]), vox.z + .5 - double(e[2])};
+                const auto emb = section && section->off(t) > 1e-6 ? Embedding{} : embed_voxel(R, vox);
                 store(R.pialIndex, R.pialEmb, it->second, emb);
             }
         }
@@ -387,6 +542,7 @@
 
     void embeddings(Region& R) {
         if (R.embValid) return;
+        R.publishedBasis = false;   // also a rebuild to an empty region
         R.pialIndex.clear();
         R.pialEmb.clear();
         R.defCell.clear();

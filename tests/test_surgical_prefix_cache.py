@@ -1,5 +1,4 @@
 """Generated authenticated prepared-prefix packages; no replay/engine actions."""
-import copy
 import hashlib
 import hmac
 import json

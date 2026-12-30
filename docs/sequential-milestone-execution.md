@@ -1,48 +1,30 @@
 # Sequential milestone execution record
 
-Started 2026-11-16 10:39 UTC (05:39 America/New_York). Hard ceiling 20:39 UTC;
-implementation/training cutoff 19:09 UTC, reserving 90 minutes for frozen
-evaluation, replay, review and delivery. Existing primary checkout only.
+This November 16, 2026 study began at `8a69c88493cd4076c52685336705344065a33eb9`
+on `shaf/structure-aware-harm-v1` with base `19d532cfa87bc45b40d58460a506db76aa8298fd`.
+It used an Apple M2 Pro with 16 GiB RAM, macOS arm64, Python 3.12.12, NumPy
+2.5.3 and PyTorch 2.14.1. Python enforced the procedure policy with compiled
+numerical kernels and reference checks.
 
-Fetched origin before edits: owning branch `shaf/structure-aware-harm-v1` at
-`8a69c88493cd4076c52685336705344065a33eb9`, identical to its remote, with main
-`19d532cfa87bc45b40d58460a506db76aa8298fd`. Clean initial tree. Author identities
-verified from history and pyproject: shafsthegoat <shafrir.p@gmail.com> and
-skamal23 <sayemkamal12@gmail.com>.
+The [frozen protocol](sequential-milestone-protocol.json) supersedes the initial
+experiment proposal. The original 113-action plan took about 101.98 modeled
+seconds and left 236 mm³ of debris. The earlier RL defaults allowed 60 seconds
+and no debris. The matched comparison therefore required a shared physical
+endpoint, including actual cleanup, withdrawal and STOP. The policies used the
+same observations, skills, constraints and online budgets. The design separated
+reward from action constraints, following [Alshiekh et al., 2017](https://arxiv.org/abs/1708.08611).
 
-Hardware: Apple M2 Pro, 16 GiB RAM, macOS arm64. Existing `.venv`: Python3.12.12,
-NumPy2.5.3, PyTorch2.14.1. Use installed compiled numerical kernels under Python
-policy authority, with reference checks. Resident C++ procedure execution stays
-unsupported. External drive `/Volumes/shafrir/old coding projects/RessectionLabData`
-is mounted; inventory existing manifests/prepared cases before source work.
-
-Ownership: coordinator owns shared contracts/benchmark; desktop worker owns
-visible alternatives and hidden cold replay; source worker has90 minutes for
-UCSF-PDGM-0004 inspection qualification and then independent contract review.
-At most three concurrent workers; workers use GPT-6.1 Sol/high as requested.
-
-Acceptance: shared source classification rejects contradictory policy-present
-sources; equal-treatment exposure cannot be exchanged for bone/time; one
-versioned endpoint is physically replayed through engine and adapter. Same finite
-skills, observations, masks and compute budgets for greedy/search/selector.
-Keep32/8/16 geometry-grouped splits and all failures. Learning requires separate
-generated-only admission review before fitting, reward updates before any RL
-label, frozen validation-selected checkpoints and held-out case-level results.
-Two different physical alternatives with useful treatment, actual cleanup and
-checked withdrawal must survive native Save/cold reopen and visible app replay.
-Motor memberships are generated anatomy, never neurological probabilities.
-Patient packet is inspection-only and cannot be counted as an executed operation.
-
-Bulk evidence: ignored `testcases/overnight-sequential-v1/`; final tracked manifest
-will identify configs, seeds, hashes, result rows, commands, artifact locations and
-unmet criteria. Timing pilot and frozen acceptance results follow in that manifest.
+The geometry split was 32 training, 8 validation and 16 held-out layouts.
+Motor memberships were generated. The acquired case packet was for inspection
+only. The [results](sequential-milestone-results.md) and [manifest](sequential-milestone-manifest.json)
+are tracked. Bulk evidence is local under `testcases/overnight-sequential-v1/`.
 
 At 11:36 UTC the generated-only training contract passed two independent reviews
 after repairs to source markers, runtime inventory/episode binding, componentwise
 beam retention, interrupted-prefix accounting, complete validation selection,
 untrained-checkpoint labels and failed replay computation. No optimizer updates
 preceded admission. `sequential-training-admission-review.json` binds the exact
-eight current implementation hashes and common config4445f613.
+eight implementation hashes and common configuration `4445f613` from that run.
 
 The desktop package already contains two distinct128-action checked paths:
 harm0 selects10/27mm³ treatment with17mm³ residual; harm1 admits/selects18/27mm³
@@ -94,7 +76,7 @@ prototype upper bound. No hyperparameter sweep or imitation warm start was used.
 
 The frozen protocol SHA-256 is
 `6a0399a9690d8fe8077568c07bc59d25ba14f3cb72a336fa71d1b83ff09f7ac0`.
-Its eight implementation files remain exactly at the recorded hashes from
+Its eight implementation files matched the recorded hashes from
 `3872c99fdc93b73d16143b6058818eca20ef4bfb`. Reporting-only commit
 `92f431389da10f25900a03add812074670927bef` passed independent DEVELOPMENT
 corruption probes and three summary tests before publication. The report
@@ -147,12 +129,11 @@ The experiment demonstrates a mean gain and lower online computation, with
 substantial seed instability and lower mean treatment than search. It does not
 establish robust learned superiority.
 
-Open the complete saved package at
+The optional local results package was saved at
 `testcases/overnight-sequential-v1/benchmark-task-v2/index.html`. It links the
 native workspace, six actual frames, all 160 physical rows, 192 paired
 differences, protocol, frozen checkpoints, source qualification packet and
-exportable PNG/SVG figure. No reconstruction is needed on this checkout.
-Tracked evidence:
+exportable PNG/SVG figure. The tracked records are available without this local package.
 
 - [Results and seed variation](sequential-milestone-results.md)
 - [Every case result](sequential-milestone-results.csv)
@@ -161,11 +142,8 @@ Tracked evidence:
 - [Exact frozen protocol](sequential-milestone-protocol.json)
 - [Independent final review](sequential-milestone-independent-review.json)
 
-The measured seed instability motivates one bounded next experiment: train three
-selectors with training-only search warm starts, retain each imitation-only
-checkpoint, then apply the same reward updates and compare both checkpoints on
-new frozen parent geometries. Keep the anatomy, endpoint and online tiers fixed;
-test whether reward updates improve delayed preparation across all three seeds.
+The study left open whether search warm starts or reward updates improved
+delayed preparation across seeds. That follow-up was outside this protocol.
 
 Final independent result review passed; its tracked receipt binds every frozen
 artifact and independently recomputed numeric/program joins. Final hidden

@@ -128,7 +128,7 @@ def test_point_box_distance_preserves_exact_original_floats(basis):
 
 
 def _reference_segment_cell_distances(scene, indices, start, end):
-    """Distances to orthogonal voxel boxes; a lower bound for sheared cells.
+    """Reference distances for the orthogonal voxel boxes in the axial test.
 
     In a box-aligned physical frame the squared segment-to-box distance is a
     convex piecewise quadratic in segment fraction. Crossing the six box faces
@@ -136,8 +136,7 @@ def _reference_segment_cell_distances(scene, indices, start, end):
     This uses full cells and handles segments, points, and parallel faces alike.
     """
     spacing = scene._orthogonal_spacing
-    if spacing is None:
-        return point_segment_distances(scene.voxel_to_world(indices), start, end) - scene._cell_radius_mm
+    assert spacing is not None
     count = len(indices)
     if not count:
         return np.empty(0)

@@ -13,7 +13,6 @@ import {scanLabel,studyTimepoint,studyLabel,sourceEvidenceLabel,defaultAnatomyPr
 import type {ComponentReview,NativeVesselFieldRequest,NativeVesselGraph,VesselDetail,VesselScope} from './native-anatomy-data';
 import {defaultVesselDetail} from './native-anatomy-data';
 import type {NativeWorkspace} from './use-native-workspace';
-import {AnatomyInspection} from './AnatomyInspection';
 import {NativeImportPanel} from './NativeImportPanel';
 import {NativePreparePanel} from './NativePreparePanel';
 import {NativeRegistrationReview} from './NativeRegistrationReview';
@@ -323,10 +322,4 @@ export function NativeCorrectionBar({workspace:w}:{workspace:NativeWorkspace}){
     <button disabled={w.busy} onClick={()=>w.edit('reject')}>Reject</button>
     <button disabled={w.busy||!w.author.trim()||(w.draft.mode==='erase-attached-tof'&&!w.draft.changedVoxels)} onClick={()=>w.edit('commit')}>Accept correction</button>
   </div>;
-}
-export function NativeResearch({workspace:w}:{workspace:NativeWorkspace}){
-  const [sample,setSample]=useState('');if(!w.binding||!w.api)return null;
-  return <div className="unified-research"><h2>Inspect anatomy</h2><button disabled={w.busy||!w.state.cursor||w.registration!=='patient frame'} onClick={()=>w.run(async()=>setSample(JSON.stringify(await w.api!.anatomySample({...w.args(),point:w.state.cursor}),null,2)))}>Inspect at cursor</button>{sample&&<pre>{sample}</pre>}
-  <AnatomyInspection original={w.original} api={w.api} binding={{collectionId:w.binding.collectionId,snapshotId:w.binding.document.snapshot_id}} patientFrame={w.registration==='patient frame'} series={w.series} layers={Object.keys(w.state.visible).filter(id=>w.state.visible[id])} cursor={w.state.cursor} settings={w.state.settings} onSettings={w.setSettings} onRefresh={w.refresh} busy={w.busy||!!w.draft} run={w.run}/>
-  <button disabled={w.busy||!!w.draft} onClick={()=>w.run(async()=>{const result=await w.api!.anatomyExport(w.args());if(result)w.setMessage('Snapshot derivative exported')})}>Export snapshot</button></div>;
 }

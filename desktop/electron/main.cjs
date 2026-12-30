@@ -6,7 +6,7 @@ const {vascularRequest,validateVascularResult}=require('./episode-vascular.cjs')
 
 const { app, BrowserWindow, dialog, ipcMain, session, Menu, screen } = require('electron');
 const {secondaryWindowOptions,isSecondaryDisplayConnected}=require('./secondary-display.cjs');
-const {surgicalTimeoutMs}=require('./surgical-timeout.cjs');
+const {surgicalTimeoutMs,operatorEpisodeArgs}=require('./surgical-timeout.cjs');
 const {runFrozenCusa,loadFrozenWorkspace}=require('./frozen-cusa.cjs');
 const {randomUUID}=require('node:crypto');
 const path = require('node:path');
@@ -20,7 +20,6 @@ const { Sidecar } = require('./sidecar.cjs');
 const { PrefixEngine } = require('./prefix-engine.cjs');
 const { createLogger } = require('./logging.cjs');
 const { assertSender, plainArgs } = require('./security.cjs');
-const { importStructuralEvidence } = require('./structural-import.cjs');
 const { importDisplaySeries } = require('./display-series-import.cjs');
 const { importDiagnosticLayer } = require('./diagnostic-import.cjs');
 const { inspectAxisPlanning } = require('./axis-inspection.cjs');
@@ -154,6 +153,7 @@ async function startEngine() {
   engine.on('event', payload => {
     if(payload.event==='engineStopped')engineLost();
     if(episodeIpc.event(payload)||!window||window.isDestroyed())return;
+    if(payload.event==='engineStopped'&&payload.requested)return; // the page would ask for a new engine
     // The operation indicator consumes the terminal identity. The request
     // promise delivers the complete native reset view exactly once.
     const {event,op,id}=payload;
@@ -532,13 +532,15 @@ function bindOperations() {
   handle('liveInput', async args => engine.request('liveInput', plainArgs(args, ['loopId','seq','intent','release','ack','stop']), 10000));
   // Where a tool can work on the exposed cortex (desktop_bridge.sandbox_working_site): a read of the open session's scene, answered while an episode runs.
   handle('sandboxWorkingSite', async args => engine.request('sandboxWorkingSite', plainArgs(args, ['caseHash','pointRasMm','avoidRasMm','minSeparationMm','slot','rollQuaternion','touching','noPress']), 20000));
-  // Persistent revision-3 episode (surgical_live_loop.EpisodeRunner; docs-drafts/episode-bridge.md): one request runs
+  // Persistent episode (docs/episode-stream-contract.md). One surgicalEpisode request runs
   // until stopped; its JSON events are 'live' research events and its POSE and FIELD frames the binary stream. Goals,
   // acknowledgements, save and stop are episodeInput messages to its mailbox (never waiting for the engine).
   handle('surgicalEpisode', async (owner,args) => {
-    args=plainArgs(args, ['requestId','caseHash','expectedStateId','expectedEpisodeId','practiceHistory','realTime','maxWallSeconds','stateStream','sandbox','cavityWall']);
+    args=plainArgs(args, ['requestId','caseHash','expectedStateId','expectedEpisodeId','practiceHistory','realTime','maxWallSeconds','stateStream','sandbox','cavityWall','poseLaneVersion']);
+    if('poseLaneVersion' in args&&args.poseLaneVersion!==1)throw Error('Unsupported pose lane');
     for(const name of ['sandbox','cavityWall'])if(name in args&&typeof args[name]!=='boolean')throw Error(name+' must be a boolean');
     if(studyReplaySources.has(args.caseHash))throw Error('STUDY_REPLAY_ONLY: use the recorded branch replay controls');
+    if(automationHidden && cliValue('--operator'))args=operatorEpisodeArgs(args,Number(cliValue('--duration')));
     return episodeIpc.run(owner,args);
   },true);
   handle('episodeInput', (owner,args) => episodeIpc.input(owner,plainArgs(args, ['episodeId','command','goal','slot','revision','reason','fields','discardDisplay','inputEpochMs'])),true);
@@ -598,7 +600,8 @@ function bindOperations() {
   });
   handle('importDiagnosticLayer', args => importDiagnosticLayer(args, { pick, request: (...requestArgs) => engine.request(...requestArgs) }));
   handle('importDisplaySeries', args => importDisplaySeries(args, { pick, request: (...requestArgs) => engine.request(...requestArgs) }));
-  handle('importStructuralEvidence', args => importStructuralEvidence(args, { pick, request: (...requestArgs) => engine.request(...requestArgs) }));
+  // Older clients receive the policy refusal without asking the user to select files.
+  handle('importStructuralEvidence', args => engine.request('importStructuralEvidence', plainArgs(args, ['caseHash', 'variant'])));
   handle('saveCase', args => episodeIpc.withStopped('Save workspace.',async()=>{
     plainArgs(args, ['caseHash', 'workspace']);
     const practiceName=unsavedPracticeNames.get(args.caseHash);
@@ -636,12 +639,7 @@ function bindOperations() {
   handle('trainPatient', args => engine.request('trainPatient', plainArgs(args, ['caseHash', 'budgetSeconds', 'seed', 'routeId', 'resumeRunId']), 300000));
   handle('listRuns', args => engine.request('listRuns', plainArgs(args, ['caseHash'])));
   handle('replayTraining', args => engine.request('replayTraining', plainArgs(args, ['caseHash', 'runId', 'step'])));
-  handle('exportCandidate', async args => {
-    plainArgs(args, ['caseHash', 'runId']);
-    const selected = await dialog.showSaveDialog(window, { title: 'Export research candidate record', defaultPath: 'candidate.json', filters: [{ name: 'Research candidate', extensions: ['json'] }] });
-    if (selected.canceled || !selected.filePath) return null;
-    return engine.request('exportCandidate', { ...args, path: selected.filePath, overwrite: true });
-  });
+  handle('exportCandidate', args => engine.request('exportCandidate', plainArgs(args, ['caseHash', 'runId'])));
   handle('cancel', requestId => {
     if (typeof requestId !== 'string' || requestId.length > 128) throw new Error('Invalid request identifier');
     return engine.request('cancel', { requestId });
@@ -664,6 +662,12 @@ async function createWindow() {
   const additionalArguments=[];
   if(engine?.streamAvailable)additionalArguments.push('--rl-episode-stream');
   if(process.argv.includes('--sandbox'))additionalArguments.push('--rl-sandbox');
+  const handSources = process.argv.includes('--hand-sources');
+  if (handSources) {
+    if (!process.argv.includes('--sandbox') || frozenStateDir || devUrl || !cliValue('--hand-sources'))
+      throw Error('Local hand sources require a Sandbox launch and a new socket directory');
+    additionalArguments.push('--rl-hand-sources');
+  }
   if(frozenManifest)additionalArguments.push('--rl-frozen-state='+encodeURIComponent(JSON.stringify({
     label:frozenManifest.label,position:frozenManifest.position,stateId:frozenManifest.stateId})));
   window = new BrowserWindow({ width: 1460, height: 980, minWidth: 1050, minHeight: 720, ...secondary?.options, title: 'RessectionLab', backgroundColor: '#080909', show: false,
@@ -712,6 +716,13 @@ async function createWindow() {
   });
   window.on('closed', () => {void replayRecorder.clear().catch(error=>log(String(error)));screen.removeListener('display-removed',guardSecondaryDisplay);screen.removeListener('display-metrics-changed',guardSecondaryDisplay);window = undefined;});
   await window.loadURL(allowedUrl);
+  if (handSources && !closingWindow.isDestroyed()) {
+    const directory = cliValue('--hand-sources');
+    await require('./sandbox-hand-sources.cjs').bindHandSources({
+      directory, window:closingWindow, ipcMain, allowedUrl, automationHidden,
+    });
+    log('Listening for left and right hand samples in ' + directory);
+  }
 }
 
 const ownsAppInstance = app.requestSingleInstanceLock();

@@ -15,8 +15,9 @@
 //   tick that consumed it; display frame rate and physical tick rate apart; inputs never consumed; stale geometry
 //   (frames drawn while a received FIELD message newer than the drawn geometry waited).
 import {announceHandInput,endsInspectionCommand} from './viewer/inspectionExit.ts';
-import {applyRecord, decodePose, parseRecord, FIELD_MATERIAL_WALL, RECORD_FULL, RECORD_KEYED, RECORD_RANGES, STREAM_FIELD, type AcceptedPose, type AcceptedSlotPose, type FieldBuffer,
+import {applyRecord, decodePose, parseRecord, FIELD_BODY_CELLS, FIELD_MATERIAL_WALL, FIELD_RIGID_BODIES, RECORD_FULL, RECORD_KEYED, RECORD_RANGES, STREAM_FIELD, type AcceptedPose, type AcceptedSlotPose, type FieldBuffer,
   type FieldRecord, type StreamFrame} from './surgical-state-stream.ts';
+import {pointerReading,type PointerReading} from './pointer-reading.ts';
 import type {SurgicalTool} from './surgical-types';
 import {nativeBandEdits,type MaterialBoundaryRow,type MaterialBoundaryView} from './viewer/materialBoundarySurface.ts';
 import {VectorRows,fluidRecord,vectorRows} from './viewer/nativeFieldRows.ts';
@@ -155,6 +156,12 @@ export class EpisodeFieldConsumer {
       if(after)buffers.set(rec.field,after);else buffers.delete(rec.field);
       measureEpisodeField('record-merge',started,{revision:message.revision,family:rec.field,rows:after?.rows});
     }
+    const bodies=buffers.get(FIELD_BODY_CELLS),poses=buffers.get(FIELD_RIGID_BODIES);
+    if(bodies&&(bodies!==this.buffers.get(FIELD_BODY_CELLS)||poses!==this.buffers.get(FIELD_RIGID_BODIES))){
+      // A free body's cells, the hole they left and its pose are one state. Without the pose none of it is taken.
+      const posed=new Set(poses?.keys?.subarray(0,poses.rows));
+      for(let i=0;i<bodies.rows;i++)if(!posed.has(bodies.data[3*i]))return fail(`free body ${bodies.data[3*i]} without a pose`);
+    }
     const changed=[...new Set([...buffers.keys(),...this.buffers.keys()])].filter(field=>buffers.get(field)!==this.buffers.get(field));
     const cortex=message.cortex?{revision:message.cortex.revision,fields:{...held.cortex?.fields,...message.cortex.fields}}:held.cortex;
     if(this.cortex&&(!cortex||cortex.revision<this.cortex.revision)||
@@ -257,7 +264,7 @@ export class EpisodeGoalSender {
   /** `reason`: why the engine's wall could not be drawn. The engine then starts its wall anew. */
   ack(revision:number,reason?:string){return this.push({command:'episodeAck',revision,...(reason?{reason}:{})});}
   /** Other mailbox commands share the same sequence space. */
-  send(command:EpisodeCommand){return this.push(command,'slot' in command?{slot:command.slot}:{});}
+  send(command:EpisodeCommand,inputAt?:number){return this.push(command,'slot' in command?{slot:command.slot}:{},inputAt);}
   numbered(entry:SentCommand,seq:number){entry.seq=seq;}
   matching(slot:EpisodeSlot,goal:EpisodeGoal){
     const held=this.held.get(slot);
@@ -314,14 +321,6 @@ function slerp(a:readonly number[],b:readonly number[],t:number):[number,number,
   return a.map((v,i)=>sa*v+sb*b[i]) as [number,number,number,number];
 }
 
-/** The goal of `slot` that the drawn state does not show yet: sent and not consumed by the drawn tick (`consumed`
- * false), or consumed and not ended (an engine goal event ends it). Draw it apart from the tool. */
-export function pendingGoal(sender:EpisodeGoalSender,slot:EpisodeSlot,drawnInputSeq:number,ended:ReadonlySet<number>){
-  const last=sender.lastGoal(slot);
-  if(!last||last.refused||last.seq!==null&&ended.has(last.seq))return null;
-  return {goal:last.goal!,seq:last.seq,consumed:last.seq!==null&&drawnInputSeq>=last.seq};
-}
-
 // --- measurement ----------------------------------------------------------------------------------------------------
 const quantile=(values:number[],q:number)=>{if(!values.length)return null;const s=[...values].sort((a,b)=>a-b);return s[Math.min(s.length-1,Math.max(0,Math.ceil(q*s.length)-1))];};
 
@@ -336,11 +335,15 @@ interface MeterFrame {contentRevision?:number|null;contentLiquidPending?:boolean
  * transport and liquid of one revision, also while a newer unit already waits), else the settled state's. */
 const drawnField=(f:MeterFrame)=>f.contentRevision??f.fieldRevision;
 interface EpisodeFrameSlot {position:number[];quaternion:number[];active:boolean;inserted:boolean;instrument?:string;visible?:boolean;hidden?:string;
+  /** Published by the pose stream for a tool with jaws, and drawn at that opening. */
+  jawOpeningMm?:number;
   /** Some vertex of the drawn tool mesh lies inside the view (A4: the tip may be off screen while the shaft is drawn). */
   inView?:boolean}
 type MeterGoal={inputSeq:number|null;setSeq:number|null;revision:number;status:string;reason?:string|null;reasonCode?:string|null};
 export interface EpisodeInputEffect {
   acceptedHand?:EpisodeFrameSlot;
+  /** Last positive rotary feed, per tick. Independent of the contact reaction in POSE. */
+  thrustN?:number;feedMmPerSecond?:number;
   electricalJ?:number;
   inputSeq:number;slot:EpisodeSlot;revision:number|null;status:'accepted'|'partial'|'refused'|'rejected'|'superseded'|'cancelled';
   operation?:string;outcomeClass?:string|null;noEffectReason?:string|null;noRemovalReason?:string|null;contactStop?:string|null;
@@ -348,6 +351,8 @@ export interface EpisodeInputEffect {
   liquidChanged?:boolean|null;materialChanged?:boolean|null;setSeq?:number|null;
   /** `removedSubSamples` by the name of the scene region each was taken from (native episodes; absent when nothing was removed). */
   removedByLabel?:Record<string,number>;
+  /** What the navigation system says of its pointer on this input (native episodes; the row's own `readout` is not kept). */
+  pointer?:PointerReading;
 }
 const inputEffectStatuses=new Set(['accepted','partial','refused','rejected','superseded','cancelled']);
 export function decodeEpisodeInputEffects(message:Record<string,unknown>):EpisodeInputEffect[]{
@@ -363,7 +368,7 @@ export function decodeEpisodeInputEffects(message:Record<string,unknown>):Episod
       !Array.isArray(hand.position)||hand.position.length!==3||!hand.position.every(Number.isFinite)||
       !Array.isArray(hand.quaternion)||hand.quaternion.length!==4||!hand.quaternion.every(Number.isFinite)))
       throw Error('EPISODE_INVALID: accepted hand');
-    for(const key of ['movedMm','removedSubSamples','removedCells','aspiratedMm3','irrigatedMm3','electricalJ']){
+    for(const key of ['movedMm','removedSubSamples','removedCells','aspiratedMm3','irrigatedMm3','electricalJ','thrustN','feedMmPerSecond']){
       const value=effect[key];
       if(value!==undefined&&(!Number.isFinite(value)||value<0||
         (key==='removedSubSamples'||key==='removedCells')&&!Number.isSafeInteger(value)))
@@ -380,7 +385,10 @@ export function decodeEpisodeInputEffects(message:Record<string,unknown>):Episod
       if(effect[key]!==undefined&&effect[key]!==null&&typeof effect[key]!=='boolean')
         throw Error('EPISODE_INVALID: input effect flag');
     }
-    return {...effect,revision};
+    const pointer=pointerReading(effect.readout);
+    if(!pointer)return {...effect,revision};
+    const {readout:_readout,...rest}=effect;
+    return {...rest,revision,pointer};
   });
 }
 const cutsMaterial=(effect:EpisodeInputEffect)=>!!(effect.removedSubSamples||effect.removedCells);
@@ -389,8 +397,10 @@ const movesTool=(effect:EpisodeInputEffect)=>(effect.movedMm??0)>.001||!!effect.
 const physicalEffect=(effect:EpisodeInputEffect)=>cutsMaterial(effect)||movesTool(effect)||
   !!(effect.toolStateChanged||effect.materialChanged||(effect.liquidChanged??effect.aspiratedMm3));
 type PhysicalEffect='move'|'instrument'|'removal'|'liquid'|'heat';
+/** Both openings are known and differ. */
+const jawMoved=(a:EpisodeFrameSlot,b:EpisodeFrameSlot)=>a.jawOpeningMm!==undefined&&b.jawOpeningMm!==undefined&&Math.abs(a.jawOpeningMm-b.jawOpeningMm)>1e-6;
 const sameHand=(a:EpisodeFrameSlot,b:EpisodeFrameSlot)=>a.instrument===b.instrument&&a.active===b.active&&a.inserted===b.inserted&&
-  a.position.every((v,i)=>v===b.position[i])&&a.quaternion.every((v,i)=>v===b.quaternion[i]);
+  a.position.every((v,i)=>v===b.position[i])&&a.quaternion.every((v,i)=>v===b.quaternion[i])&&!jawMoved(a,b);
 type StreamTiming={publishedEpochMs?:number;mainReceivedEpochMs?:number;rendererAt:number};
 type InputTiming={revision:number;mailboxEpochMs:number;tickStartEpochMs:number;tickEndEpochMs:number;owedTicks:number|null};
 type ResponseMatch={episodeId:string|undefined;inputAt:number;slot:EpisodeSlot;seq:number;kind:string;effect:PhysicalEffect;
@@ -627,6 +637,9 @@ export class EpisodeResponseMeter {
           if(kind==='place')return hand.inserted&&(!before.inserted||toolMoved(hand,before));
           if(s.goal?.pose){
             const target=s.goal.pose;
+            // An opening asked for with the pose is a change of its own: the jaws are nearer to it, whether or not the tip moved.
+            const jaw=s.goal.parameters?.jawOpeningMm;
+            if(jaw!==undefined&&jawMoved(hand,before)&&Math.abs(jaw-hand.jawOpeningMm!)<Math.abs(jaw-before.jawOpeningMm!))return true;
             const distance=(p:EpisodeFrameSlot)=>Math.hypot(...target.position.map((v,j)=>v-p.position[j]));
             return distance(before)-distance(hand)>.001||rotated(hand,before)&&
               Math.abs(hand.quaternion.reduce((sum,v,j)=>sum+v*target.quaternion[j],0))>
@@ -649,7 +662,7 @@ export class EpisodeResponseMeter {
               const persisted=insertion||pose.loopId===episodeId&&pose.inputSeq>=seq&&pose.inputSeq<(until??Infinity)&&
                 (exchange||engineEffects.some(e=>e.acceptedHand&&e.revision!=null&&e.revision<=f.poseRevision&&sameHand(e.acceptedHand,sample)));
               if(!persisted&&!inWindow(pose))return false;
-              if(toolMoved(hand,sample)||hand.instrument!==sample.instrument||hand.active!==sample.active||hand.inserted!==sample.inserted)return false;
+              if(toolMoved(hand,sample)||jawMoved(hand,sample)||hand.instrument!==sample.instrument||hand.active!==sample.active||hand.inserted!==sample.inserted)return false;
               const prior=i>0?fenced[i-1].slots?.[slot]:undefined;
               if(!seen(hand)&&!(seen(prior)&&!!prior&&(toolMoved(prior,hand)||prior.instrument!==hand.instrument||prior.inserted!==hand.inserted||prior.active!==hand.active)))return false;
               if(kind==='withdraw')return !hand.inserted&&before.inserted||toolMoved(hand,before);
@@ -674,7 +687,7 @@ export class EpisodeResponseMeter {
             const persisted=this.native&&pose.loopId===episodeId&&pose.inputSeq>=seq&&pose.inputSeq<(until??Infinity)&&
               (exchange||engineEffects.some(e=>e.acceptedHand&&e.revision!=null&&e.revision<=f.poseRevision&&sameHand(e.acceptedHand,sample)));
             if(!persisted&&!inWindow(pose))return false;
-            if(toolMoved(hand,sample)||hand.instrument!==sample.instrument||hand.active!==sample.active||hand.inserted!==sample.inserted){
+            if(toolMoved(hand,sample)||jawMoved(hand,sample)||hand.instrument!==sample.instrument||hand.active!==sample.active||hand.inserted!==sample.inserted){
               miss='installed hand differs from accepted POSE';
               return false;
             }
@@ -1144,10 +1157,11 @@ export function episodeOutcomeText(event:{goal:string;status:string;outcomeClass
 
 // --- the displayed view of an episode -------------------------------------------------------------------------------
 const FIELD_PIAL=1,FIELD_REMOVED=2,FIELD_MOVED=3,FIELD_DEFORMATION=4,FIELD_FLUID=5;
-/** The native world's families (FIELD ids 8 to 16, docs/episode-stream-contract.md): each reaches the view under its
+/** The native world's families (FIELD ids 8 to 23, docs/episode-stream-contract.md): each reaches the view under its
  * native name as `NativeRows` (ascending keys and their rows, a read-only snapshot the renderer may keep). */
 export const nativeFamilyFields=[[8,'fluidSpeciesV1'],[9,'woundsV1'],[10,'coagulationV1'],[11,'rigidBodies'],
-  [12,'detachedCells'],[13,'temperatureV1'],[14,'fluidLedgerV1'],[15,'injuryV1'],[16,'releasedInstrumentsV1']] as const;
+  [12,'detachedCells'],[13,'temperatureV1'],[14,'fluidLedgerV1'],[15,'injuryV1'],[16,'releasedInstrumentsV1'],
+  [17,'bodyCellsV1'],[18,'crumbsV1'],[19,'looseLedgerV1'],[20,'startIslandsV1'],[21,'staysV1'],[22,'softNodesV1'],[23,'softPiecesV1']] as const;
 export interface NativeRows {keys:Int32Array;rows:Float64Array|Uint32Array;width:number}
 export const episodeStaleFields={
   materialBoundaryV1:'Cavity wall', cusaV4:'Sub-cell removal', vesselBleedingV1:'Bleeding', fluidBodiesV2:'Fluid bodies',
@@ -1274,8 +1288,21 @@ export function episodeWall(value:unknown):EpisodeWall|undefined{
 function lazyNativeWall(meta:EpisodeWall,buffer:FieldBuffer,digest:string):MaterialBoundaryView{
   const {wallRowWords,wallLayout,...packet}=meta;
   let full:MaterialBoundaryRow[]|undefined;
-  return {...packet,bandDigest:digest,
+  const view={...packet,bandDigest:digest,
     get rows(){return full??=new EpisodeMaterialWall(meta).view(buffer,digest).rows;}};
+  lazyWalls.set(view,buffer);
+  return view;
+}
+const lazyWalls=new WeakMap<MaterialBoundaryView,FieldBuffer>();
+/** The cells a material-mask wall holds in part, read without decoding the rows of an engine-built one. */
+export function maskedCells(wall:MaterialBoundaryView):number[]{
+  const buffer=lazyWalls.get(wall),out:number[]=[];
+  if(!buffer){
+    for(const [key,,mask] of wall.rows)if(key>=0&&Array.isArray(mask))out.push(key);
+    return out;
+  }
+  for(let i=0;i<buffer.rows;i++)if(buffer.keys![i]>=0&&!(buffer.data[i*buffer.width]&65536))out.push(buffer.keys![i]);
+  return out;
 }
 
 /** Keyed wall rows on the binary lane. The wall's own revision identifies the captured geometry. */
@@ -1430,10 +1457,11 @@ export function episodeView<V extends {stateId:string;slots:Record<string,{instr
     const parameters=confirmed?.parameters??(instruments?{...instruments.defaults[slot.instrument],
       ...(useStart&&original?.instrument===slot.instrument?original.parameters:{})}:useStart?held.parameters:{});
     slots[name]={...(confirmed??(useStart?held:{grip:[]})),parameters,instrument:slot.instrument,position:[...slot.position],
-      quaternion:[...slot.quaternion],active:slot.active,inserted:slot.inserted};
+      quaternion:[...slot.quaternion],active:slot.active,inserted:slot.inserted,
+      ...(slot.driven===undefined?{}:{jawOpeningMm:slot.jawOpeningMm,driven:slot.driven})};
   }
   const stale=(Object.keys(episodeStaleFields) as EpisodeDisplay['stale']).filter(name=>!(name in fields)&&(name in base||name==='fragments'));
-  return {...base,...fields,...(instruments?{catalog:instruments.catalog}:{}),slots,
+  return {...base,...fields,...(instruments?{catalog:instruments.catalog}:{}),slots,...(pose?.left?{leftInstruments:pose.left}:{}),
     stateId:`episode:${episodeId}:${revision}`+(displaySerial===undefined?'':`:${displaySerial}`),
     episodeDisplay:{episodeId,revision,poseRevision:pose?.quantum??null,
       ...(corticalRevision===undefined?{}:{corticalRevision}),

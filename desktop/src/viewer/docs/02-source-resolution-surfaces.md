@@ -31,6 +31,49 @@ static display model for the operative field, without fragment or flap
 dynamics. [The synthetic check](../nativeHeadBand.test.mjs) requires the shared
 rim to agree within 0.00001 mm on tilted source sheets.
 
+A positive distance in the next tissue cannot supply missing scalp or bone.
+At the inner boundary the [column rule](../headCutTermination.ts) continues
+a negative cut distance across the gap to the registered sheet only where
+the last physical sample is gone. This leaves the roof and the next tissue's
+own field intact.
+
+A signed cut that stops immediately beyond a lost bone face has no usable
+crossing for the lower table. For that opening the [retained bone
+surface](../retainedBone.ts) uses faces of the actual remaining samples.
+It clips both registered tables over edited columns, carries source triangle
+coordinates through the clip and joins the perimeter to the retained faces.
+The inner table continues over the first undisturbed sample beside the cut
+to keep a registration offset out of the aperture. Clip the outer sheet in place. Split the cut wall at the
+intersections with its source triangles. At each boundary pillar fit
+the upper vertex to the clipped sheet and reduce that displacement
+linearly to zero 2 mm down the physical wall, along the projection axis.
+This transition inherits the error of the registered sheet. Measure it
+separately from the retained bed below. The shoulder shares the original
+surface finish. A missing distance alone keeps the signed band with its
+extension through unmeasured gaps.
+
+Inside the bore, lift the concave corner of a fully supported floor step
+by 0.32 of a sample toward the next tread. Keep unsupported edges, lips
+and overhangs in place. Average incident normals over connected triangles
+for the lighting. A thin lip may still show steps against the membrane.
+For diagnosis, set `HeadSource.exactBoneFaces` to `true` to omit this fit
+and the upper wall transition. Neither mode changes contact or material state.
+
+The [oblique exposure test](../headCutExposure.test.mjs) compares first
+hits, including the patches, with an independent walk through retained
+quarter-millimetre boxes. The bone fixture allows zero label errors,
+including edge rays, in both fitted and exact modes. For rays that first
+enter a cut face, it also requires at most 0.125 mm error along the ray.
+It reports offsets on intact source sheets separately. That depth test
+covers the fixture view. It gives no guarantee at arbitrary incidence.
+Separate views cover a thin lip, a grazing exit
+and a complete scalp clearance. Seeing the membrane through part of the
+opening does not establish tool clearance. The [material
+tests](../boneBedFinish.test.mjs) cover a cooler, glossier membrane with
+diffuse scatter, warm bone and a darkening at the inner edge based on the
+remaining wall depth. Reflectance and the 0.20 mm rim are illustrative.
+There is no identity overlay or new information about the anatomy.
+
 A head delta that re-cuts an opening on the same sheet updates that sheet's
 working index in place. Only triangles whose hiding changed are written and
 uploaded, by ranges. The first cell sets the opening key. If it changes, the
@@ -147,6 +190,21 @@ The atlas reads corrected points through `eachCorrectionAt`, which passes the po
 loose doubles. The pia's incremental normals return their moved and renormalised vertices as views of
 reused scratch on the native sheet; callers read them before the next update.
 
+For scalp, skull and dura openings, the worker scans shared cube faces in lattice order and passes only
+mixed-sign cubes with at least one corner inside the shell to the existing tetrahedral march. One bounded
+`NativeCrossings` table retains signed crossings only while lattice origin, size and spacing match. The old
+edge needs identical restriction values at both endpoints and unchanged distances in the two-node normal
+halo. Above 524,288 nodes or 24,576 candidate cubes the worker runs without retaining crossings. Signed cuts
+read the original distance array for shading. Mask-only cuts keep their separate blurred copy.
+With explicit gap rows the worker groups changes only in affected layers. For a completely removed cell
+whose signed samples all stay strictly negative, it stores the new row without rebuilding if the cell is
+outside every mixed cube's gradient stencil and every registered triangle's interpolation and rim-normal
+neighbourhood. A later rim edit reads the updated distances. A crossing in another layer has no bearing
+on this test. `native-temporary-buffers` restores grouping all layers, rebuilding edited interiors, the
+full lattice walk, fresh crossings and separate copy for both paths.
+[Head band tests](../nativeHeadBand.test.mjs) compare the candidate cube order and every output buffer
+through repeated edits and removal.
+
 For the native sheet each moved vertex already identifies the affected
 faces. [Normal admission](../incrementalVertexUpdate.ts) shares each
 unrounded triangle cross across those vertices within one pose. A
@@ -182,21 +240,46 @@ between synchronous admission steps on this path. A timed-out check
 leaves the scheduled poll intact. A completed frame cannot start the
 next draw halfway through a buffer swap. A unit or pose is drawn as soon
 as it is installed, and a unit that also changed the displayed anatomy
-commits in the same step when nothing is left to prepare. A pose is a
-change of the scene, so the microscope never reuses its last picture for
-it. While nothing new has arrived, the live picture repeats every
-28 ms instead of back to back: a repeat holds the GPU for 10–15 ms and
-the next unit would wait for it. Select `native-timer-only` to compare
+commits in the same step when nothing is left to prepare. A change in
+either hand or in a parked instrument invalidates the microscope
+picture, including when a pose arrives ahead of a field. While nothing
+new has arrived, the live picture repeats every 28 ms. A repeat holds
+the GPU for 10–15 ms and the next unit would wait for it. Select `native-timer-only` to compare
 the prior schedule. [Tests](../anatomyWorkspace.test.mjs).
+
+A live native view flushes the draw commands before the synchronous
+depth probes on `anatomy-frame`. The probes still use the submitted
+pose and geometry. The same single GPU fence after the listeners
+controls completion and publication. Set
+`RESECTIONLAB_REFERENCE_PATHS=native-late-flush` to flush only after
+the listeners. [Tests](../anatomyWorkspace.test.mjs).
 
 Both native paths keep [slice textures](../sliceFrameCache.ts) through
 3D-only changes. A volume commit, cursor, fusion, layout, framing
 or appearance change still invalidates them. The [microscope](../microscopeOptics.ts)
 can reuse its full-size colour and depth when a stationary scene is
-asked for another refresh without any change. Scene revision, view
-and projection matrices and both dimensions must agree. The optics
-composite always runs. Select `native-full-redraw` to turn off both
-reuse rules. See [the pixel checks](../../../../docs/rehearsal-performance/30-first-drawn-contact-a14.md#first-drawn-contact-a14-december-20).
+asked for another refresh without any change. In a settled live field,
+a new unit can keep the microscope revision when only the clock has
+advanced. Compare the field and geometry revisions, both sets of
+displayed poses, activation and the other scene inputs. A separate
+change such as a lamp adjustment invalidates that comparison. View
+and projection matrices and both dimensions must still agree. Each
+unit still runs the optics composite and takes its own fence. Select
+`RESECTIONLAB_REFERENCE_PATHS=native-unit-redraw` to force the previous
+redraw on every unit or pose. Select `native-full-redraw` to turn off
+both microscope and slice reuse. See [the pixel checks](../../../../docs/rehearsal-performance/30-first-drawn-contact-a14.md#first-drawn-contact-a14-december-20).
+
+When the microscope and lamp stay still, [draw indices](../nativeDrawRanges.ts)
+can exclude groups of 96 consecutive source triangles outside both frusta.
+The test includes whole boxes, displacement in each voxel axis and an
+extra voxel of slack. A small orbit drift can retain the list only
+when every clipping plane stays within a quarter voxel of the plane
+used for that list over the entire displaced sheet. This covers fixed
+scalp and skull, the registered pia and the underlying white matter.
+The original geometry remains available for picks, edits and the first
+draw after a topology change or a move outside these bounds. In the live microscope, select `native-all-indices` to submit
+the full meshes. [Coverage](../anatomyWorkspace.test.mjs) includes a
+hidden caster inside the lamp frustum.
 
 The A13 reference path (`RESECTIONLAB_REFERENCE_PATHS=native-worker-first`)
 retains the installation credit through a second worker reply ([NativeBandPose](../nativeBandPose.ts)). It keeps
@@ -238,12 +321,30 @@ A native band gains its head part (`MaterialBandInit.head`) only with the first 
 bone or dura edit beyond the baseline. That edit joins the band that is drawn: `attachHead`
 gives the worker the three layers against the rows it already holds, and the worker, the walls
 and their shader programs stay. With the engine's wall (default, `episode-page-wall` for the comparison) the worker builds the three
-layers alone (`headOnly`), and a unit that cut them is drawn when they have been joined
-to its wall. With a build still in flight, another baseline or
+layers alone (`headOnly`), and the picture does not wait for them: see late cuts below. With a build still in flight, another baseline or
 `RESECTIONLAB_REFERENCE_PATHS=native-head-rebuild`, a whole new band is made. The band it replaces
 stays drawn, with its walls, tiles and pial hiding, until the new band's first result
 draws; `dropRetiringBand` then removes it in the same task. A Reset still keeps or drops the band as before.
 [Test](../nativeHeadBand.test.mjs): both ways draw what a fresh scene draws.
+
+The three layers are built in [tiles of 8 × 8 cells](../headCutTiles.ts) across the outward axis, so an edit costs its own
+neighbourhood: it works out the columns of samples it changed, marches the wall of their tiles, and sends the pieces that are
+then different. The rim at the registered sheets runs round closed loops and stays one build per cut with held crossings, so it
+still grows with the length of the cut; an edit that stays clear of the sheets, as when a cut deepens, leaves it out. A wall vertex may face one in another piece ([facing walls](../cutGap.ts)). The page poses,
+and measures the gap of, only the pieces that moved or were exchanged. A shallow cut takes the thickness of the whole tissue
+for its layers. `RESECTIONLAB_REFERENCE_PATHS=native-head-whole` builds each cut whole after every edit, as before.
+[Tests](../headCutTiles.test.mjs) hold random sequences of cuts, deepening and removal byte for byte against a fresh build of the
+end state, and against the whole build.
+
+**Late cuts.** A unit is drawn with the engine's wall, its tissue motion and its tool poses as soon as those are there; the scalp,
+skull and dura surfaces that its edit changed are exchanged when their build ends ([`lateHeadCuts.ts`](../lateHeadCuts.ts)).
+A build takes every edit that was sent before it began, so the drawn cut is behind by at most the build in progress and
+the next, and is exactly the surface of all edits once they stop. It can only lag: a reply is held until the unit it belongs to is drawn,
+so nothing is shown cut that the drawn state still holds. The first opening of a band, and a unit in which tissue comes loose as a
+body, are still drawn together with their surfaces. A build that fails is done once more, whole. Each exchange is logged as `head-cut` with
+the newest `wallRevision` it shows, from which the lateness of the cut is measured apart from that of the tools.
+`RESECTIONLAB_REFERENCE_PATHS=native-head-in-step` makes every unit wait for its cuts, as before.
+[Test](../headCutTiles.test.mjs): every state it reaches is the one drawn in step, and no reply is drawn before its unit.
 
 Native wall films (`updateNativeBleeding`) are cached per piece. A piece is
 refilmed when its geometry, position array or version, film attributes,
@@ -297,7 +398,10 @@ count and pick:
   bands (outer table about a third, inner about a fifth of the measured
   thickness) round a red-brown cancellous diploe; on scalp epidermis, dermis,
   lobulated fat, a white galea and pericranium. These are illustrative
-  proportions, not segmented layers. The dura's cut edge is a 0.6 mm wall
+  proportions, not segmented layers. The bone walls of a native cut and the edge of a freed
+  bone are the exception: they carry `cutMarrow`, the label of the cell behind each vertex,
+  and show diploe only where the model is cancellous (`isMarrow`, the engine's own name rule).
+  A vault without such cells is drawn as solid bone, as the drill meets it. The dura's cut edge is a 0.6 mm wall
   (the asset's assumed thickness) down its normal. Bone surfaces carry a
   subtle mottling and foramina in rest coordinates (the parked flap keeps
   them); the dura is pale with a fine grain and its back face (the inner
@@ -350,6 +454,38 @@ count and pick:
   `data-source-vacancy="off"` on the document is a hidden A/B switch for
   verification, read on the next state. Only vacated cells count (tissue at
   rest, empty now): a cell the grid holds as CSF or air never opens a surface.
+- The cut bone still casts and receives shadows, including a tool's shadow
+  on the floor. Only this material queries the operative lamp 0.09 mm closer
+  along the light axis. The depth row of the directional shadow matrix converts
+  that assumed display tolerance to the current fitted range. This reduces
+  self-shadow speckle on the exchanged table faces. Geometry, colour, camera
+  depth, lamp settings and other receivers keep the original values.
+  [Shader test](../boneBedFinish.test.mjs) and [caster test](../nativeHeadBand.test.mjs).
+
+- **Thin bone under the microscope.** In an operative view the [cut-floor
+  material](../thinBone.ts) measures the retained length along the view ray
+  from the physical samples of the local bone cut. Where a thin floor has a
+  backing surface, a fraction of the bed's already drawn colour shows through.
+  At 2 mm and above the surface is opaque. Below that the contribution grows
+  as `exp(-1.5 mm⁻¹ · thickness)`, limited to 65% so closed bone retains its own
+  surface: about 12% at 1 mm, 29% at 0.5 mm, 44% at 0.25 mm. The rate is the square
+  of a slab's diffuse transmission with the optical properties of pig skull at
+  650 nm (Firbank 1993). Its use for this skull, for all colours, and the 65% are
+  display assumptions. Bone is held in 0.25 mm samples and a pressed burr breaks
+  the last of them, so an onset at 0.5 mm showed nothing before breakthrough. The grid is discretized and fine islands
+  can be smaller than a pixel. No colour guarantees clearance. The cut keeps its
+  camera depth and shadow. Labels and transparent inspection omit this effect.
+  A ray crossing several intervals adds them together. Side walls, an uncut
+  surface, empty rays, rays without a backing cell and rays exceeding the
+  192-cell traversal limit retain their usual finish.
+  [Retained mask](../headCutExposure.test.mjs) and [material](../boneBedFinish.test.mjs)
+  tests run with the viewer suite. From desktop run
+  `pnpm exec electron electron/verify-thin-bone.cjs` for the
+  [hidden GPU check](../../../electron/verify-thin-bone.cjs). It renders a
+  stepped wedge over two different beds and checks the expected change in
+  each strip, occlusion of a late surface and no colour change in the control
+  row, which includes two separated ledges adding up to 2 mm.
+
 - Accepted bone removal is drawn by cutting the skull meshes (`boneCutMesh.ts`), not by discarding
   fragments. At each bone state change the outer and inner tables (the intact sheets before the flap
   moves; afterwards the whole fixed table, with the flap's columns open) are clipped exactly along the

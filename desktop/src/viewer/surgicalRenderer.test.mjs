@@ -65,6 +65,16 @@ test('declared exact Q1 body hides only represented rounded anatomy, restores it
   const bytes=[...mask];r.setSurgical(input);assert.equal(r.surfaces.get('body').visible,false);assert.equal(r.surfaces.get('other').visible,true);assert(r.surgicalEffects.getObjectByName('effect:planar-blade-q1-surface'));assert.deepEqual([...mask],bytes);
   r.setSurgical({...input,view:{...input.view,planarBladeManeuver:undefined}});assert.equal(r.surfaces.get('body').visible,true);assert.equal(r.surgicalEffects.getObjectByName('effect:planar-blade-q1-surface'),undefined);assert.deepEqual([...mask],bytes);
 });
+test('while a cut is inspected the instrument that holds tissue stays drawn, one that holds nothing does not, and all come back',()=>{
+  const r=renderer(),input=interaction(),view=grip=>({...input.view,metrics:{},episodeDisplay:{episodeId:'e',revision:1,stale:[],fieldRevisions:{},slotGeometryPending:[],hands:{left:{grip,held:false},right:{grip:false,held:false}}}});
+  r.panes={anatomy:{clientWidth:100,clientHeight:100,dataset:{}}};
+  const drawn=()=>['left','right'].map(name=>r.surgicalGroup.visible&&r.surgicalSlots.get(name).group.visible);
+  r.setSurgical({...input,view:view(true)});assert.deepEqual(drawn(),[true,true]);
+  r.setInstrumentsHidden(true);assert.deepEqual(drawn(),[true,false]);
+  r.setSurgical({...input,view:view(true)});assert.deepEqual(drawn(),[true,false],'a new state keeps it so');
+  r.setSurgical({...input,view:view(false)});assert.deepEqual(drawn(),[false,false],'the hold is gone');
+  r.setInstrumentsHidden(false);assert.deepEqual(drawn(),[true,true]);
+});
 test('pose-only rehearsal edits retain all accepted geometry and only transform the resident ghost',()=>{
   const r=renderer(),input=interaction(),before=structuredClone(input.view);r.setSurgical(input);
   const accepted=r.surgicalGroup.children.slice(),ghost=r.surgicalGhost.children[0],counts={...r.displayWork};
@@ -116,6 +126,31 @@ test('scene navigation pointer uses accepted capsules and stays hidden when with
   const withdrawn={...view,slots:{...view.slots,right:{...accepted,inserted:false}}};
   r.setSurgical({...input,view:withdrawn,insertedInstrumentsOnly:true,readOnly:true});
   assert.equal(r.surgicalSlots.has('right'),false);
+});
+test('the navigation ball has one distal pole at the accepted tip after rotation',()=>{
+  const r=renderer(),input=interaction(),id='navigation_pointer',zero=[0,0,0];
+  const parts=[
+    {a0:[0,0,-40],b0:[0,0,-1.25],a1:zero,b1:zero,radius:.5,role:'shaft',form:'shaft'},
+    {a0:[0,0,-1.25],b0:[0,0,-1.25],a1:zero,b1:zero,radius:1.25,role:'working',form:'probe-tip'},
+  ];
+  const pointer={...tool(id),radiusMm:1.25,assembly:{instrument:id,profileId:id,parts}};
+  const accepted={...slot(id),inserted:true,quaternion:[0,Math.SQRT1_2,0,Math.SQRT1_2]};
+  const view={...input.view,navigationV1:{instrument:pointer},slots:{...input.view.slots,right:accepted}};
+  r.setSurgical({...input,view,selectedSlot:'right',insertedInstrumentsOnly:true,readOnly:true});
+  const mesh=r.surgicalSlots.get('right').group;
+  mesh.updateMatrixWorld(true);
+  const pole=new THREE.Vector3(...accepted.position),centre=pole.clone().add(new THREE.Vector3(-1.25,0,0));
+  let nearest=Infinity,outer=0;
+  mesh.traverse(m=>{
+    if(!m.isMesh)return;
+    const v=m.geometry.attributes.position;
+    for(let i=0;i<v.count;i++){
+      const p=new THREE.Vector3().fromBufferAttribute(v,i).applyMatrix4(m.matrixWorld);
+      nearest=Math.min(nearest,p.distanceTo(pole));
+      if(p.x>centre.x)outer=Math.max(outer,p.distanceTo(centre));
+    }
+  });
+  assert.ok(nearest<1e-6 && Math.abs(outer-1.25)<1e-6);
 });
 test('observed effective activation colors both tools without mutating latched state and hides the editable ghost',()=>{
   const r=renderer(),input=interaction(),before=structuredClone(input.view);
@@ -1507,4 +1542,31 @@ test('R1: the depth ray is answered again only when the installed scene, the ray
   r.requestedSourceMotion = {};                          // moving source geometry: always recomputed
   r.surfaceAlong([1, 2, 3.5], axis); r.surfaceAlong([1, 2, 3.5], axis);
   assert.equal(rays, 6);
+});
+
+test('A4: heat leaves hands free but a cut holds both its own pose and every later heat pose',()=>{
+  const r=renderer(),input={...interaction(),practiceHud:{episodeId:'e'}};
+  Object.assign(r,{volume:{caseHash:'case'},heldPoses:[],settledEpisode:null,poseHoldsReleased:[]});
+  const install=revision=>{
+    const episodeDisplay={episodeId:'L',revision,fieldRevisions:{},stale:[]};
+    r.setSurgical({...input,view:{...input.view,stateId:`episode:L:${revision}`,episodeDisplay}});
+    r.releaseHeldPoses();
+  };
+  const step=(quantum,geometryRevision)=>r.acceptPosePacket({loopId:'L',quantum,persistentEpisode:true,
+    geometryRevision,stateId:`episode:L:pose:${quantum}`,
+    slots:{left:{instrument:'cusa',position:[1,2,quantum],quaternion:[0,0,0,1],active:false,inserted:true}}});
+  install(1);
+  const z=()=>r.surgicalSlots.get('left').group.position.z;
+  step(2,1);step(3,1);
+  assert.equal(z(),3);
+  step(4,4);step(5,4);step(6,4);
+  assert.equal(z(),3);
+  assert.deepEqual(r.heldPoses.map(p=>p.quantum),[4,5,6]);
+  install(4);
+  assert.equal(z(),6);
+  assert.equal(r.heldPoses.length,0);
+  step(7,7); // first tick after a reset
+  assert.equal(z(),6);
+  install(7);
+  assert.equal(z(),7);
 });

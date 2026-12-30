@@ -19,7 +19,7 @@ from build_eden2020_vascular_companion import CANDIDATE, HDD_ROOT, HDD_UUID, RUN
 from resectionlab.anatomy_bridge import VASCULAR_REVIEW_REVISION, open_anatomy_manifest
 from resectionlab.anatomy_geometry import mesh, read_source_branch_graph, source_branch_cache_path, vascular_cleanup_source
 from resectionlab.data_root import atomic_json, checked_root, safe_path, sha256_file
-from resectionlab.patient_anatomy import PatientImagingCollection, world
+from resectionlab.patient_anatomy import world
 
 
 def install_graph(collection, candidate, prepared):

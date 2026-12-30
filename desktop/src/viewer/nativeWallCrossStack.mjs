@@ -52,7 +52,9 @@ for(const [full,packed,built] of frames){
   assert.deepEqual([...engineTiles.keys()],[...tiles.keys()]);
   for(const [id,tile] of tiles)for(const key of surface)assert.deepEqual(engineTiles.get(id)?.[key],tile?.[key],'engine tile '+id+' '+key);
   for(const tile of engineTiles.values())lone+=+!!(tile?.owners.length&&!tile.wall.length);
+  // The page's own marks for the scalp and skull cuts, which the engine's wall does not carry.
   delete update.head;
+  delete update.headWhole;
   if(!update.rimOrder)delete update.rimOrder;
   assert.deepEqual(engineUpdate,update);
   held=applyRecord(held,decode(packed));
@@ -103,8 +105,9 @@ for(let x=8;x<12;x++)for(let y=7;y<12;y++)for(let z=8;z<12;z++)cells.push((x*sha
 const at=affine.slice(0,3).map(r=>r[0]*9.5+r[1]*9+r[2]*9+r[3]);
 const loose={detachedCells:{keys:Int32Array.from(cells),rows:new Uint32Array(cells.length).fill(1),width:1},
   rigidBodies:{keys:Int32Array.of(1),rows:Float64Array.from([...at,0,0,0,1,0,0,0,0,0,0]),width:13}};
-async function session(engineWall){
-  process.env.RESECTIONLAB_REFERENCE_PATHS=engineWall?'':'episode-page-wall';
+// In step (`native-head-in-step`) a unit waits for its openings, so every picture of a session can be compared. Otherwise the openings follow.
+async function session(engineWall,inStep=true){
+  process.env.RESECTIONLAB_REFERENCE_PATHS=[...engineWall?[]:['episode-page-wall'],...inStep?['native-head-in-step']:[]].join();
   const surfaces=new Map();
   for(const [name,body,layer,mesh] of [['pial',null,'Cortex',{positions:Float32Array.from(sheet.positions.flat()),normals:Float32Array.from(sheet.normals.flat()),triangles:pial.triangles}],['skullOuter','bone','Skull',plane(11.4,1)],['skullInner','bone','Skull',plane(7.6,-1)]]){
     const cells=new Int32Array(mesh.positions.length/3);
@@ -131,7 +134,7 @@ async function session(engineWall){
           mb.backend.attachHead=(...args)=>attachHead(...structuredClone(args));
         }
         if(sent&&revision===7)new Int32Array(sent.record,0,1)[0]=9;
-        if(engineWall&&mb?.engineRims){
+        if(engineWall&&inStep&&mb?.engineRims){
           // Hold back the worker's openings: the engine's wall of this unit is there, and nothing of it is drawn.
           const {backend}=mb,{build}=backend,jobs=[],before=triangles(scene);
           backend.build=job=>jobs.push(job);
@@ -182,5 +185,8 @@ assert.deepEqual(engine.waited,['2,wall','5,openings','6,openings','7,wall','1']
 assert.deepEqual(page.built,['full',...Array(8).fill('local')]);
 assert.ok(page.acks.every(reason=>!reason));
 engine.drawn.forEach((unit,i)=>assert.equal(unit.join('\n')===page.drawn[i].join('\n'),true,'unit '+i+' is drawn as from the page\'s own wall'));
+// The session as it runs by default draws the same. How late an opening may be is checked in headCutTiles.test.mjs.
+const following=await session(true,false);
+following.drawn.forEach((unit,i)=>assert.equal(unit.join('\n')===page.drawn[i].join('\n'),true,'unit '+i+' ends as from the page\'s own wall'));
 for(const [i,skull] of [[3,false],[4,true],[6,true],[7,true],[8,false]])
   assert.equal(engine.drawn[i].some(t=>t.startsWith('source-native-wall:bone')),skull,'skull opening in unit '+i);

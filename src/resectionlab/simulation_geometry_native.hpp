@@ -187,15 +187,6 @@ inline Point world_point(const Scene& scene, std::int64_t cell) {
         Point{static_cast<double>(index[0]), static_cast<double>(index[1]), static_cast<double>(index[2])});
 }
 
-inline double point_segment_distance(const Point& point, const Point& start, const Point& end) {
-    geometry_detail::finite(point, "point must be a finite three-vector");
-    geometry_detail::finite(start, "start_mm must be a finite three-vector");
-    geometry_detail::finite(end, "end_mm must be a finite three-vector");
-    const double result = geometry_detail::point_distance(point, start, end);
-    if (!std::isfinite(result)) throw std::overflow_error("Native segment distance overflow");
-    return result;
-}
-
 inline double segment_distance(const Point& a0, const Point& a1, const Point& b0, const Point& b1) {
     geometry_detail::finite(a0, "native geometry metadata must be finite");
     geometry_detail::finite(a1, "native geometry metadata must be finite");

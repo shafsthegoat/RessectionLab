@@ -213,13 +213,48 @@ there is no detached-volume tracking. The [orientation guide](../orientationGuid
 frustum in mint on a sample of the original scalp surface when available. This is a locator on the
 head at rest. Neither aid supplies inputs to the operator or physics.
 
-[Instrument meshes](../operativeInstrument.ts) use the declared capsule radii at the shaft, working
-jaws, blade strips, scalpel edge, drill and router. The flats and flutes are changes in finish on those
-solids. The CUSA keeps the declared face and bore revision. For these checks run
-`node --experimental-strip-types --test src/viewer/{hostOperativeScene,operativeInstrument,orientationGuide,pialAppearance,sourceContextMaterial,nativeRim}.test.mjs`
+[Instrument meshes](../operativeInstrument.ts) are carved out of the engine's own solids. In a native episode
+those are the affine parts of `nativeWorld.assembliesV1`; a recorded slot supplies its contact capsules.
+[Each form](../instrumentForms.ts) (blade, flutes, teeth, flat jaw, guard, paddle, seam, grip) is a distance
+from the part's axis that never exceeds its radius, so a form takes metal away and adds none. Two limits are
+[measured](../instrumentForms.test.mjs) for every profile, at five openings when it has jaws: whole drawn
+triangles lie at most 0.05 mm outside the solid (the contact law's touching tolerance), and the solid's surface
+lies at most 0.25 mm from drawn metal (one tissue sub-sample). Only a paddle uses the first: its flat face
+bridges the hollows between the round strips. A thin native blade already has the radius of the simulated
+0.38 mm blank. The bevel preserves that thickness within the contact solid. A
+[roll test](../operativeInstrument.test.mjs) checks both faces and the tip section at three radii, since
+the general 0.25 mm tolerance alone would allow a face to disappear.
+The open mouth of the CUSA and of the Frazier tube is a declared
+difference, since contact closes it. The jaws stand at the opening POSE publishes. While POSE says that the
+engine drives the tool, the ring near the working end lights and a burr or cutter is drawn as the surface its
+edges sweep. Neither reads a key or a request. On a stream without those fields the jaws keep the opening of the
+slot's parameters. Forms are built once, in idle time after the episode starts. For these checks run
+`node --experimental-strip-types --test src/viewer/{hostOperativeScene,instrumentForms,operativeInstrument,orientationGuide,pialAppearance,releasedInstruments,sourceContextMaterial,nativeRim}.test.mjs`
 from `desktop/` with the project Python environment. For a hidden app comparison use the
 [Sandbox session](../../../../docs/agent-index.md#build-and-test) with a prepared start, recording separately
 from the timed run.
+
+**Unassisted tissue colour.** In the Sandbox's [unassisted display](../../field-display.ts) the wall finish,
+the cortical shader and the pieces take their colour from [`scanTissue.ts`](../scanTissue.ts): the registered
+scan's brightness at the rest position of the tissue, so it moves with the tissue and equal brightness gives
+equal colour whatever the label. The colours at the dark, grey and bright ends are declared material choices.
+On a contrast T1 scan a dark place may be tumour, cortex, oedema or fluid, and the colour does not say which.
+The slice shader returns the scan before any overlay is composed (`uSourceOnly`). Run
+`node_modules/.bin/electron tests/unassisted-pixels.cjs [OUTPUT under testcases/]` from `desktop/` for the
+hidden GPU comparison of both displays. It draws its own slice pane and wall patches with the production shaders,
+so it proves the colour rule only: it opens no field and cannot see which surfaces the window draws.
+
+**No surface of the lesion.** Where the prepared surfaces include the pia, the unassisted display draws neither
+the lesion's own sheet nor, in a start without one, the label surface the viewer would draw in its place. Drawn in
+the brain's colour it still showed through the pia where the label reaches it, and so told where the label is. The
+pia and the cut walls carry every parenchymal cell. Without a prepared pia the label surfaces would be the brain
+itself, and the lesion would show whether drawn or left out: the field is then covered, the window says why, and
+it reports its display as `withheld`, for which an operator session gives no picture. The picture itself is the test:
+[`scripts/unassisted_label_check.py`](../../../../scripts/unassisted_label_check.py) opens one start with its own
+lesion mask, again to leave out what changes by itself, with no lesion and with a moved one, and requires equal
+fields pixel for pixel, except for the corner readout with the running clock. The engine keeps the true labels, so nothing but the drawing can differ. Run it for the intact field, the opened dura and
+a cut face, through the machine lock. It does not cover what a start's builder did with the label: a pia raised
+over labelled lesion is the same in every run.
 
 **Native aperture lighting.** The [wall finish](../cavityWallFinish.ts) keeps the tissue colours from
 the local label weights. Under a coaxial lamp a round bore and a ball have much the same diffuse

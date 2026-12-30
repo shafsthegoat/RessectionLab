@@ -25,7 +25,7 @@ observation alone. Tissue appearance at the cavity wall is not modelled.
 """
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 import copy
 import json
 import math

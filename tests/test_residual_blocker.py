@@ -13,7 +13,6 @@ import sys
 import numpy as np
 import pytest
 
-from resectionlab.core import thaw_json
 from resectionlab.geometry import AccessWindow, GENERIC_TOOLS
 from resectionlab.native_proposals import (NominalCavityProposalConfig,
     RESIDUAL_OBSTRUCTION_RULE, _residual_aperture_test)

@@ -2989,7 +2989,7 @@ def runtime_episode_job(runtime, runner, args, request):
         if writer.failure is not None:
             raise RuntimeError('STREAM_FAILED: ' + str(writer.failure))
         if not request.terminal:
-            send(kind, job)
+            return send(kind, job)
     try:
         # BridgeRuntime accepts custom Python emitters in tests and embedded clients. The sidecar's own
         # encoder only receives detached wire data and executes on the worker that owns the scene.

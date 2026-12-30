@@ -150,7 +150,7 @@ def test_the_native_container_flood_matches_the_python_flood_on_the_pia_clipped_
     if kernel is None:
         pytest.skip('optional _world_cpp without priority_flood_container (python -m resectionlab.build_world_native)')
     from registered_cortex_coupon import registered_cortex
-    from test_surgical_fluid_pia import carved, grid_cell
+    from test_surgical_fluid_pia import carved
     from resectionlab import surgical_removal_field as rf
     scene, _ = registered_cortex(84.2)
     engine = carved(scene)

@@ -173,7 +173,6 @@ def next_removal_candidates(engine, access, *, slot='left', limit=8, radii=None)
     max_offset = max(2., float(access.get('searchRadiusMm', float(access['drillRadiusMm']) + 2.)))
     fine_step = min(.05, max(.02, float(access.get('frontierStepMm', .05))))
     frontier_inflation = fine_step / 2. + 1e-4
-    spacing = float(min(scene.spacing[:2]))
     # Reuse a source lattice, sorting all remaining target columns by proximity
     # to the selected opening. Existing cavities can connect adjacent columns.
     columns = np.argwhere(window)

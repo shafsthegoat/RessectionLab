@@ -13,7 +13,7 @@ if __name__ == '__main__':
     from resectionlab.desktop_bridge import main
     raise SystemExit(main())
 
-from .data_policy import DataPolicyError, LEGACY_OPERATION_EXCLUSIONS, historical_only
+from .data_policy import DataPolicyError, LEGACY_OPERATION_EXCLUSIONS
 
 import argparse
 import builtins
@@ -35,14 +35,14 @@ import threading
 import time
 from types import ModuleType, FunctionType, BuiltinFunctionType, MappingProxyType
 import uuid
-from typing import Any, Callable
+from typing import Any, Callable, NoReturn
 
 import numpy as np
 
 from .core import CaseData, freeze_json, thaw_json
 from .geometry import AccessWindow, GENERIC_TOOLS
 from .native_resection import NATIVE_GENERIC_TOOLS
-from .imaging import create_synthetic_case, inspect_nifti, load_case, load_nifti_case, read_case_artifacts, save_case
+from .imaging import inspect_nifti, load_nifti_case, read_case_artifacts
 from .planning import SearchConfig, generate_candidate_routes
 from .rehearsal_bridge import OPERATIONS as REHEARSAL_OPERATIONS
 from .rehearsal_timing import RehearsalTimingMonitor, RequestTiming, monotonic_ns
@@ -66,6 +66,7 @@ OPERATIONS = frozenset({'anatomyInspectIntake','anatomyImportBatch','anatomyDiff
 from .surgical_bridge import OPERATIONS as SURGICAL_OPERATIONS
 OPERATIONS = OPERATIONS | REHEARSAL_OPERATIONS | SURGICAL_OPERATIONS | {'sandboxWorkingSite'}
 MAX_RUN_JSON_BYTES = 32 * 1024 * 1024
+ARCHIVED_RUN_OPERATIONS = frozenset({"replayTraining", "evaluateCandidate", "exportCandidate"})
 TRANSFER_SUPERVISOR_SHA256 = "5491f528bada7a0ca569f0254c0659144b40bce95b4a6daa9552ae17c0bf43bd"
 RESEARCH_TOOLS = GENERIC_TOOLS + NATIVE_GENERIC_TOOLS
 RUN_INTEGRITY_FILES = {"checkpointSha256": "checkpoint.pt", "contractSha256": "contract.json",
@@ -135,12 +136,13 @@ def choose_working_site(candidates: list, point: np.ndarray, avoid: np.ndarray |
 
 
 def _scalar_working_sites(scene, point, outward, e1, e2, vessel_xyz, lifts, native):
-    from . import surgical_patch_centre as centre
+    from . import physics_clearance, surgical_patch_centre as centre
 
     found, seen = [], set()
     for lift in lifts:
         for radius in SANDBOX_SITE_RADII_MM:
             for degrees in ((0,) if radius == 0. else range(0, 360, 30)):
+                physics_clearance.check_bring()
                 direction = np.cos(np.radians(degrees)) * e1 + np.sin(np.radians(degrees)) * e2
                 anchor = point + lift * outward + radius * direction
                 hit = next(centre.registered_sites(scene, {"corticalContactRasMm": anchor.tolist()}), None)
@@ -180,13 +182,16 @@ def _surface_working_site(native_clearance: Any, point: np.ndarray, outward: Any
     approach = -np.asarray(answer["axis"], float)
     site = np.asarray(answer["site"], float)
     # A way that meets soft tissue ends where the tool first touches it: its stand-off is that much farther back (``touchBackMm``), so the hand stops at the touch, never at its cap.
-    stand = SANDBOX_SITE_STANDOFF_MM + float(answer.get("touchBackMm") or 0.)
+    # A bone rim can instead require a slightly longer, independently swept stand-off along the bore.
+    stand = SANDBOX_SITE_STANDOFF_MM + float(answer.get("touchBackMm") or 0.) + float(answer.get("boreBackMm") or 0.)
     return {"status": "site", "siteRasMm": site.tolist(), "outwardRasUnit": (axis if axis is not None else np.asarray(answer["normal"], float)).tolist(),
             "approachRasUnit": approach.tolist(), "normalRasUnit": answer["normal"],
             "standoffRasMm": (site + approach * stand).tolist(), "standoffMm": stand, "touchBackMm": float(answer.get("touchBackMm") or 0.),
             "distanceFromPointMm": float(np.linalg.norm(site - point)), "veinEstimateVoxels": 0,
             "source": SANDBOX_SURFACE_SOURCE, "surface": answer["surface"], "rule": answer["rule"], "snappedMm": answer.get("snappedMm", 0.), "wasInside": bool(answer.get("wasInside")), "yielding": list(answer.get("yields") or []),
-            "clearance": answer["clearance"], "routeViaExterior": bool(answer.get("viaExterior"))}
+            "clearance": answer["clearance"], "routeViaExterior": bool(answer.get("viaExterior")),
+            "routeLiftMm": float(answer.get("liftMm") or 0.), "routeFrom": answer.get("from"),
+            **({"bore": answer["bore"]} if "bore" in answer else {})}
 
 
 def sandbox_working_site(session: Any, args: dict, native_clearance: Any = None) -> dict:
@@ -289,7 +294,8 @@ def sandbox_working_site(session: Any, args: dict, native_clearance: Any = None)
                     "approachRasUnit": approach.tolist(), "normalRasUnit": answer["normal"],
                     "standoffRasMm": (site + approach * SANDBOX_SITE_STANDOFF_MM).tolist(), "standoffMm": SANDBOX_SITE_STANDOFF_MM,
                     "distanceFromPointMm": float(np.linalg.norm(site - point)), "veinEstimateVoxels": answer["veins"],
-                    "source": SANDBOX_SITE_SOURCE, "clearance": answer["clearance"], "routeViaExterior": bool(answer.get("viaExterior"))}
+                    "source": SANDBOX_SITE_SOURCE, "clearance": answer["clearance"], "routeViaExterior": bool(answer.get("viaExterior")),
+                    "routeLiftMm": float(answer.get("liftMm") or 0.), "routeFrom": answer.get("from")}
     chosen = choose_working_site(found, point, avoid, separation)
     if chosen is None and surfaced:
         return _surface_working_site(native_clearance, point, outward, args,
@@ -727,6 +733,11 @@ def _stock_grip_move_request(request):
 
 
 class BridgeSession:
+    # The frozen axis-inspection audit reads both inventories. Archived runs
+    # cannot publish a learner report or a replay mask in a live session.
+    run_reports = MappingProxyType({})
+    replay_transfers = MappingProxyType({})
+
     def __init__(self, transfer_dir: Path, *, max_cases: int = 2, run_dir: Path | None = None,
                  observed_source_root: Path | None = None):
         if not isinstance(max_cases, int) or not 1 <= max_cases <= 4:
@@ -734,8 +745,6 @@ class BridgeSession:
         self.transfers = BinaryTransfers(transfer_dir)
         self.max_cases = max_cases
         self.cases: OrderedDict[str, _CaseEntry] = OrderedDict()
-        self.replay_transfers: OrderedDict[tuple, dict] = OrderedDict()
-        self.run_reports: OrderedDict[str, Any] = OrderedDict()
         self.observed_source_root = observed_source_root
         self.observed_replay = None
         self.run_dir = None
@@ -979,11 +988,6 @@ class BridgeSession:
                 retained.add(proposal["array"]["path"])
             for proposal in cached.descriptor["priorProposals"]:
                 retained.update((proposal["data"]["path"], proposal["samplingCoverage"]["path"]))
-        for key, descriptor in list(self.replay_transfers.items()):
-            if key[0] in self.cases:
-                retained.add(descriptor["path"])
-            else:
-                self.replay_transfers.pop(key)
         self.transfers.prune(retained)
 
     @staticmethod
@@ -1017,6 +1021,10 @@ class BridgeSession:
             }
         else:
             result = thaw_json(entry.artifacts)
+        from .surgical_start_edits import summary as prepared_field
+        opened = prepared_field(toolbox)
+        if opened is not None:
+            result['startEdits'] = opened
         workspace = result.get("workspace", {})
         if workspace and workspace.get("case_hash") != entry.case.semantic_hash:
             result.pop("workspace", None)
@@ -1271,9 +1279,11 @@ class BridgeSession:
             raise BridgeError("CANCELLED", "Inspection cancelled; no inventory published") from error
         except ValueError as error:
             message = str(error)
+            support_blocked = (isinstance(error, DataPolicyError) and error.operation == "planning_brain_support"
+                               or "BRAIN_MASK_" in message or "Reviewed brain support" in message)
             code = ("AXIS_ACCESS_UNSUPPORTED" if message.startswith("UNSUPPORTED_") else
                     "AXIS_SUPPORT_ACKNOWLEDGEMENT_REQUIRED" if "estimated-support acknowledgement" in message else
-                    "AXIS_SUPPORT_UNAVAILABLE" if "BRAIN_MASK_" in message or "Reviewed brain support" in message else
+                    "AXIS_SUPPORT_UNAVAILABLE" if support_blocked else
                     "AXIS_BINDING_CHANGED" if "Stale axis inspection binding" in message else
                     "CASE_VERSION_MISMATCH" if "Stale source" in message else "AXIS_INSPECTION_REJECTED")
             raise BridgeError(code, message) from error
@@ -1326,7 +1336,7 @@ class BridgeSession:
         return result
 
     @staticmethod
-    def _report_summary(manifest: dict, report: dict | None = None) -> dict:
+    def _report_summary(manifest: dict) -> dict:
         summary = {key: manifest[key] for key in ("runId", "caseHash", "planningHash", "createdAt", "status", "config")}
         summary["clinicalDeficitProbability"] = None
         summary["clinicalRiskReason"] = "no_validated_clinical_outcome_model"
@@ -1334,56 +1344,22 @@ class BridgeSession:
         summary["functionalEvaluationStatus"] = manifest.get("functionalEvaluationStatus", "not_evaluated")
         if manifest.get("lastResumeAttempt") is not None:
             summary["lastResumeAttempt"] = manifest["lastResumeAttempt"]
-        if report is not None:
-            training = {key: value for key, value in report.items() if key not in {"replay", "output_dir", "native_certificate"}}
-            replay = report.get("replay")
-            if replay is not None:
-                training["replay"] = {key: replay[key] for key in ("role", "case_hash", "decision_model_hash", "checkpoint_hash", "artifact_hash", "shape", "affine", "final_evaluation", "scope")}
-                training["replay"].update(stepCount=len(replay["metrics"]["history"]),
-                    metrics={key: value for key, value in replay["metrics"].items() if key != "history"},
-                    native_certificate=replay["native_certificate"])
-                if replay.get("functional_assessment") is not None:
-                    training["replay"]["functional_assessment"] = replay["functional_assessment"]
-            else:
-                training["replay"] = None
-            summary["training"] = training
         return summary
 
-    def _saved_report(self, case: CaseData, run_id: str, request: _Request) -> tuple[Path, dict, dict]:
-        directory, manifest = self._read_run(case, run_id)
+    @staticmethod
+    def _check_selection_report(case: CaseData, directory: Path, manifest: dict) -> None:
+        """Read historical selection evidence without loading a checkpoint."""
         path = directory / "native-refinement.json"
         if not path.is_file() or path.stat().st_size > MAX_RUN_JSON_BYTES:
             raise BridgeError("REPLAY_UNAVAILABLE", "This run has no completed selection report")
         contents = path.read_bytes()
         if hashlib.sha256(contents).hexdigest() != manifest.get("reportSha256"):
             raise BridgeError("RUN_INTEGRITY_FAILED", "Saved training report changed after completion")
-        if run_id in self.run_reports:
-            self.run_reports.move_to_end(run_id)
-            report = thaw_json(self.run_reports[run_id])
-            self._require_selected_replay(directory, report)
-            return directory, manifest, report
         report = json.loads(contents)
         if report.get("case_hash") != case.semantic_hash or report.get("final_evaluation") is not False:
             raise BridgeError("CASE_VERSION_MISMATCH", "Saved report has an invalid case or partition")
-        replay = report.get("replay")
-        if replay is not None:
-            self._require_selected_replay(directory, report)
-            from .native_refinement import recheck_native_replay
-            from .learning import load_policy, policy_hash
-            request.check()
-            if policy_hash(load_policy(directory / "checkpoint.pt")) != replay.get("checkpoint_hash"):
-                raise BridgeError("RUN_INTEGRITY_FAILED", "Selected replay does not match the saved policy")
-            report["replay"] = recheck_native_replay(case, replay, cancelled=request.cancelled.is_set,
-                                                    **self._run_options(manifest["config"], case))
-        self.run_reports[run_id] = freeze_json(json.loads(self._json_bytes(report)))
-        while len(self.run_reports) > 4:
-            self.run_reports.popitem(last=False)
-        return directory, manifest, report
-
-    @staticmethod
-    def _require_selected_replay(directory: Path, report: dict) -> None:
         if report.get("replay") is None:
-            return
+            raise BridgeError("REPLAY_UNAVAILABLE", "Run has no independently accepted native selection replay")
         from .native_refinement import require_completed_selection_replay
         try:
             contract = json.loads((directory / "contract.json").read_text())
@@ -1391,96 +1367,8 @@ class BridgeSession:
         except (ValueError, OSError, TypeError) as error:
             raise BridgeError("REPLAY_UNAVAILABLE", "This checkpoint has no completed matching selection panel") from error
 
-    @historical_only("RECORDED_EXPERIENCE_REQUIRED")
-    def _train_patient(self, args: dict, request: _Request, progress: Callable) -> dict:
-        _keys(args, {"caseHash", "budgetSeconds", "seed", "routeId", "resumeRunId"})
-        entry = self._get_case(args.get("caseHash"))
-        if self.run_dir is None:
-            raise BridgeError("RUN_STORAGE_REQUIRED", "Configure a persistent local run directory before training")
-        budget, seed = args.get("budgetSeconds", 30), args.get("seed", 0)
-        if type(budget) not in (int, float) or not math.isfinite(budget) or not 5 <= budget <= 120:
-            raise BridgeError("INVALID_ARGUMENT", "Training budget must be between 5 and 120 seconds")
-        if type(seed) is not int or not 0 <= seed < 2 ** 31:
-            raise BridgeError("INVALID_ARGUMENT", "seed must be a nonnegative 31-bit integer")
-        resume = args.get("resumeRunId") is not None
-        if resume:
-            directory, manifest = self._read_run(entry.case, args["resumeRunId"])
-            if manifest.get("evaluationSealed") or (directory / "native-functional-freeze.json").exists():
-                raise BridgeError("RUN_EVALUATION_SEALED", "Independent evaluation has sealed this candidate. Resume its evaluation or inspect the frozen result; optimizer training cannot resume after evaluation worlds are revealed.")
-            if manifest.get("checkpointSha256") is None or manifest.get("contractSha256") is None:
-                raise BridgeError("RUN_NOT_RESUMABLE", "Run ended before a checkpoint could be integrity-checked; start a new run")
-            for name in ("budgetSeconds", "seed", "routeId"):
-                if name in args and args[name] != manifest["config"].get(name):
-                    raise BridgeError("RESUME_CONTRACT_CHANGED", "Resume retains the original budget, seed, and access geometry")
-        else:
-            if sum(child.is_dir() for child in self.run_dir.iterdir()) >= 256:
-                raise BridgeError("RUN_STORAGE_LIMIT", "Local run limit reached; archive old runs before starting another")
-            config = {"budgetSeconds": float(budget), "seed": seed, **self._route_config(entry, args.get("routeId"))}
-            run_id = str(uuid.uuid4())
-            directory = self._run_path(run_id)
-            directory.mkdir(mode=0o700)
-            manifest = {"schema": 1, "runId": run_id, "caseHash": entry.case.semantic_hash,
-                        "planningHash": entry.case.planning_hash, "createdAt": time.time(), "status": "preparing", "config": config}
-        original_manifest = dict(manifest)
-        config = manifest["config"]
-        manifest["status"] = "running"
-        manifest.pop("reportSha256", None)
-        manifest.pop("replayStatus", None)
-        self.run_reports.pop(manifest["runId"], None)
-        self._write_run(directory, manifest)
-        def training_progress(snapshot: dict) -> None:
-            # The learner emits progress after atomically saving a checkpoint.
-            # Sign that exact checkpoint so an interrupted process can resume
-            # only from counters, optimizer state and weights we actually saw.
-            manifest["checkpointSha256"] = hashlib.sha256((directory / "checkpoint.pt").read_bytes()).hexdigest()
-            manifest["contractSha256"] = hashlib.sha256((directory / "contract.json").read_bytes()).hexdigest()
-            manifest["nativeRequestSha256"] = hashlib.sha256((directory / "native-request.json").read_bytes()).hexdigest()
-            self._write_run(directory, manifest)
-            if not request.cancelled.is_set():
-                fraction = min(.9, float(snapshot.get("elapsed_seconds", 0)) / config["budgetSeconds"])
-                progress(fraction, "Updating and selecting patient-specific policy", {"runId": manifest["runId"], "phase": "training", "metrics": snapshot})
-        try:
-            progress(0., "Preparing native patient simulation", {"runId": manifest["runId"], "phase": "preparing"})
-            from .native_refinement import run_native_refinement
-            report = run_native_refinement(entry.case, directory, budget_seconds=config["budgetSeconds"], seed=config["seed"],
-                resume=resume, cancelled=request.cancelled.is_set, progress=training_progress,
-                **self._run_options(config, entry.case))
-            manifest["status"] = "cancelled" if request.cancelled.is_set() else report["status"]
-            report_path = directory / "native-refinement.json"
-            report_bytes = report_path.read_bytes()
-            report = json.loads(report_bytes)
-            self._require_selected_replay(directory, report)
-            manifest["reportSha256"] = hashlib.sha256(report_bytes).hexdigest()
-            if report["status"] != "no_actionable_moves":
-                manifest["checkpointSha256"] = hashlib.sha256((directory / "checkpoint.pt").read_bytes()).hexdigest()
-                manifest["contractSha256"] = hashlib.sha256((directory / "contract.json").read_bytes()).hexdigest()
-            manifest["nativeRequestSha256"] = hashlib.sha256((directory / "native-request.json").read_bytes()).hexdigest()
-            manifest["replayStatus"] = report.get("replay_status")
-            self._write_run(directory, manifest)
-            request.begin_commit()
-            self.run_reports[manifest["runId"]] = freeze_json(report)
-            while len(self.run_reports) > 4:
-                self.run_reports.popitem(last=False)
-            return self._report_summary(manifest, report)
-        except Exception as error:
-            if resume and self._persisted_run_matches(directory, original_manifest):
-                original_manifest["lastResumeAttempt"] = {"status": "cancelled" if request.cancelled.is_set() else "failed",
-                    "reason": str(error)[:1000], "at": time.time()}
-                self._write_run(directory, original_manifest)
-                raise
-            manifest["status"] = "cancelled" if request.cancelled.is_set() else "failed"
-            manifest["failure"] = str(error)[:1000]
-            checkpoint = directory / "checkpoint.pt"
-            if checkpoint.is_file() and not checkpoint.is_symlink() and checkpoint.stat().st_size <= MAX_RUN_JSON_BYTES:
-                manifest["checkpointSha256"] = hashlib.sha256(checkpoint.read_bytes()).hexdigest()
-            contract = directory / "contract.json"
-            if contract.is_file() and not contract.is_symlink() and contract.stat().st_size <= MAX_RUN_JSON_BYTES:
-                manifest["contractSha256"] = hashlib.sha256(contract.read_bytes()).hexdigest()
-            native_request = directory / "native-request.json"
-            if native_request.is_file() and not native_request.is_symlink() and native_request.stat().st_size <= MAX_RUN_JSON_BYTES:
-                manifest["nativeRequestSha256"] = hashlib.sha256(native_request.read_bytes()).hexdigest()
-            self._write_run(directory, manifest)
-            raise
+    def _train_patient(self, *args: Any, **kwargs: Any) -> NoReturn:
+        raise DataPolicyError(LEGACY_OPERATION_EXCLUSIONS["trainPatient"], "BridgeSession._train_patient")
 
     def execute(self, operation: str, args: dict, request: _Request, progress: Callable[[float, str], None]) -> Any:
         if (self.__dict__.get('surgical_pending_commit') is not None or self.__dict__.get('surgical_live_view') is not None
@@ -1835,13 +1723,6 @@ class BridgeSession:
             if authorship is not None:
                 response["episodeAuthorship"]=authorship
             return response
-        if operation == "createSyntheticCase":
-            _keys(args, {"shape"})
-            shape = args.get("shape", [64, 64, 64])
-            if not isinstance(shape, list) or len(shape) != 3 or any(type(item) is not int or not 24 <= item <= 128 for item in shape):
-                raise BridgeError("INVALID_ARGUMENT", "Synthetic shape needs three integers between 24 and 128")
-            progress(0.1, "Creating the synthetic geometry fixture")
-            return self._install_case(create_synthetic_case(tuple(shape)), {}, request)
         if operation == "loadCase":
             _keys(args, {"path", "preparedRehearsalSource"})
             path = _path(args.get("path"), kind="case")
@@ -1966,26 +1847,6 @@ class BridgeSession:
             # The renderer reads these arrays after the reply: keep them until the next case install.
             self.source_surface_transfer_paths = tuple(array["path"] for array in (result.get("arrays") or {}).values())
             return result
-        if operation == "importStructuralEvidence":
-            _keys(args, {"caseHash", "sourceImagePath", "maskPath", "reportPath", "variant"})
-            entry = self._get_case(args.get("caseHash"))
-            if len(entry.case.structural_evidence) >= 8:
-                raise BridgeError("CASE_SIZE_LIMIT", "Structural proposal limit reached")
-            source = _path(args.get("sourceImagePath"), kind="NIfTI")
-            mask = _path(args.get("maskPath"), kind="NIfTI")
-            report = _path(args.get("reportPath"), kind="json")
-            if report.stat().st_size > MAX_RUN_JSON_BYTES:
-                raise BridgeError("REPORT_SIZE_LIMIT", "Structural extraction report is too large")
-            if args.get("variant") not in {"nocsf", "main"}:
-                raise BridgeError("INVALID_ARGUMENT", "Select the recorded main or nocsf model variant")
-            for selected in (source, mask):
-                if math.prod(inspect_nifti(selected)["shape"]) * 4 > MAX_ARRAY_BYTES:
-                    raise BridgeError("ARRAY_SIZE_LIMIT", "Structural extraction grid exceeds the desktop limit")
-            from .imaging import import_brain_extraction_evidence
-            progress(.1, "Checking extraction source, model, output hashes and native frame")
-            case = import_brain_extraction_evidence(entry.case, source_image_path=source, mask_path=mask,
-                                                    report_path=report, variant=args["variant"])
-            return self._install_case(case, thaw_json(entry.artifacts), request)
         if operation == "importPriorProposals":
             _keys(args, {"caseHash", "registrationDirectory", "sourceCacheDirectory", "priorManifestPath",
                          "sourceImagePath", "registrationImagePath", "lesionPath"})
@@ -2173,8 +2034,6 @@ class BridgeSession:
                 published = publish_saved_checkpoint(self, thaw_json(saved_artifacts["surgical_toolbox"]))
             return {"caseHash":entry.case.semantic_hash,"path":str(destination),"saved":True,"sessionHash":workspace_hash,
                     **({"verifiedCachePublication": published} if published is not None else {})}
-        if operation in {"nativeTraining", "trainPatient"}:
-            return self._train_patient(args, request, progress)
         if operation == "listRuns":
             _keys(args, {"caseHash"})
             case = self._get_case(args.get("caseHash")).case
@@ -2193,97 +2052,22 @@ class BridgeSession:
                     summary["hasAcceptedReplay"] = manifest.get("replayStatus") == "accepted_independent_geometry"
                     if summary["hasAcceptedReplay"]:
                         try:
-                            retained = json.loads((directory / "native-refinement.json").read_text())
-                            self._require_selected_replay(directory, retained)
-                            summary["hasAcceptedReplay"] = retained.get("replay") is not None
+                            self._check_selection_report(case, directory, manifest)
                         except (BridgeError, ValueError, OSError):
                             summary["hasAcceptedReplay"] = False
                     runs.append(summary)
             return {"caseHash": case.semantic_hash, "runs": sorted(runs, key=lambda value: value["createdAt"], reverse=True)}
-        if operation in {"replayTraining", "evaluateCandidate", "exportCandidate"}:
+        if operation in ARCHIVED_RUN_OPERATIONS:
             allowed = ({"caseHash", "runId", "step"} if operation == "replayTraining" else
                        {"caseHash", "runId"} if operation == "evaluateCandidate" else
                        {"caseHash", "runId", "path", "overwrite"})
             _keys(args, allowed)
             case = self._get_case(args.get("caseHash")).case
-            directory, manifest, report = self._saved_report(case, args.get("runId"), request)
-            replay = report.get("replay")
-            if replay is None or report.get("replay_status") != "accepted_independent_geometry":
-                raise BridgeError("REPLAY_UNAVAILABLE", "Run has no independently accepted native selection replay")
-            from .native_refinement import native_replay_mask, validate_native_replay
-            validate_native_replay(case, replay)
-            if operation == "evaluateCandidate":
-                if case.functional_evidence is None:
-                    raise BridgeError("FUNCTIONAL_EVIDENCE_UNAVAILABLE", "Select source-bound functional evidence before evaluating sensitivity; structural-only planning remains unassessed.")
-                from .native_refinement import evaluate_native_refinement_candidate
-                def sealed(_seal):
-                    manifest["evaluationSealed"] = True
-                    manifest["functionalEvaluationStatus"] = "sealed_pending_evaluation"
-                    manifest["functionalFreezeSha256"] = hashlib.sha256(
-                        (directory / "native-functional-freeze.json").read_bytes()).hexdigest()
-                    self._write_run(directory, manifest)
-                progress(0., "Sealing the selected sequence before independent functional sensitivity evaluation")
-                try:
-                    report = evaluate_native_refinement_candidate(case, directory, replay,
-                        cancelled=request.cancelled.is_set, on_seal=sealed,
-                        **self._run_options(manifest["config"], case))
-                except Exception as error:
-                    self.run_reports.pop(manifest["runId"], None)
-                    if manifest.get("evaluationSealed"):
-                        manifest["functionalEvaluationStatus"] = (
-                            "sealed_interrupted" if isinstance(error, InterruptedError) or request.cancelled.is_set()
-                            else "sealed_failed")
-                        self._write_run(directory, manifest)
-                    if isinstance(error, InterruptedError):
-                        raise BridgeError("CANCELLED", str(error)) from error
-                    raise
-                manifest["reportSha256"] = hashlib.sha256((directory / "native-refinement.json").read_bytes()).hexdigest()
-                manifest["functionalReportSha256"] = hashlib.sha256((directory / "native-functional-events.json").read_bytes()).hexdigest()
-                manifest["functionalEvaluationStatus"] = "complete"
-                self._write_run(directory, manifest)
-                self.run_reports[manifest["runId"]] = freeze_json(json.loads(self._json_bytes(report)))
-                return {**self._report_summary(manifest, report),
-                        "functionalAssessment": report["replay"]["functional_assessment"]}
-            if operation == "exportCandidate":
-                destination = _path(args.get("path"), kind="json", output=True)
-                if destination.exists() and args.get("overwrite") is not True:
-                    raise BridgeError("DESTINATION_EXISTS", "The native dialog must confirm replacement")
-                payload = {"schema": "ressectionlab.native-selection-candidate.v1", "run": self._report_summary(manifest, report),
-                           "candidate": replay, "clinical_deficit_probability": None,
-                           "clinical_risk_reason": "no_validated_clinical_outcome_model", "final_evaluation": False}
-                with tempfile.TemporaryDirectory(prefix=".resection-export-", dir=destination.parent) as temporary:
-                    staged = Path(temporary) / "candidate.json"
-                    staged.write_bytes(self._json_bytes(payload))
-                    request.begin_commit()
-                    os.replace(staged, destination)
-                return {"runId": manifest["runId"], "caseHash": case.semantic_hash, "path": str(destination), "exported": True}
-            history = replay["metrics"]["history"]
-            step = args.get("step", len(history))
-            if type(step) is not int or not 0 <= step <= len(history):
-                raise BridgeError("INVALID_ARGUMENT", "Replay step is outside the certified history")
-            removed = native_replay_mask(replay, step)
+            directory, manifest = self._read_run(case, args.get("runId"))
+            self._check_selection_report(case, directory, manifest)
             request.check()
-            descriptor = self.transfers.array(removed, "uint8")
-            request.begin_commit()
-            key = (case.semantic_hash, manifest["runId"], step)
-            self.replay_transfers[key] = descriptor
-            self.replay_transfers.move_to_end(key)
-            while len(self.replay_transfers) > 4:
-                self.replay_transfers.popitem(last=False)
-            target = np.zeros(case.mri.shape, bool)
-            for mask in case.compartments.values():
-                target |= mask
-            volume = case.voxel_volume_mm3
-            return {"runId": manifest["runId"], "caseHash": case.semantic_hash, "step": step,
-                    "stepCount": len(history), "role": "selection", "finalEvaluation": False,
-                    "frame": "RAS+", "affine": replay["affine"], "removedMask": descriptor,
-                    "simulatedRemovedTargetVolumeMm3": float(np.count_nonzero(removed & target) * volume),
-                    "simulatedRemovedNormalVolumeMm3": float(np.count_nonzero(removed & ~target) * volume),
-                    "modeledResidualTargetVolumeMm3": float(np.count_nonzero(target & ~removed) * volume),
-                    "clinicalDeficitProbability": None, "clinicalRiskReason": "no_validated_clinical_outcome_model",
-                    "functionalAssessment": replay.get("functional_assessment"),
-                    "functionalAssessmentScope": "entire_frozen_sequence_not_current_replay_prefix" if replay.get("functional_assessment") else None,
-                    "training": self._report_summary(manifest, report)["training"]}
+            # A matching recorded selection does not establish weight lineage.
+            raise DataPolicyError("WEIGHT_LINEAGE_UNVERIFIED", "load_policy")
         raise BridgeError("UNSUPPORTED_OPERATION", "Unknown sidecar operation")
 
     def close(self) -> None:
@@ -2365,6 +2149,11 @@ class BridgeRuntime:
             preparation_comparison = operation == 'surgicalRehearsal' and args.get('command') == 'generatePreparations'
             surface_rebuild = operation == 'operativeSourceSurfaces' and args.get('rebuild') is True
             maximum_timeout = 3600000 if operation in ('surgicalLiveLoop', 'surgicalEpisode') else 1800000 if operation == 'anatomyReconstruct' or surface_rebuild else 3600000 if replay_admission or operation == "anatomyPrepare" and args.get("action") in {"run", "rehearsalRun", "rehearsalExplore"} else 600000 if preparation_comparison else 300000
+            if operation == 'surgicalEpisode' and args.get('sandbox') is True and 'maxWallSeconds' in args:
+                from .physics_episode import NATIVE_MAX_WALL_S, selected
+                seconds = args['maxWallSeconds']
+                if type(seconds) in (int, float) and 3600 < seconds <= NATIVE_MAX_WALL_S and selected():
+                    maximum_timeout = math.ceil(seconds * 1000) + 60000  # native drain, see surgical-timeout.cjs
             if type(timeout) is not int or not 100 <= timeout <= maximum_timeout:
                 raise BridgeError("INVALID_ARGUMENT", f"timeoutMs must be an integer between 100 and {maximum_timeout}")
             if len(json.dumps(message, allow_nan=False).encode()) > MAX_REQUEST_BYTES:
@@ -2388,8 +2177,11 @@ class BridgeRuntime:
                     from .native_backend import backend_identity
                     from .surgical_bridge import cache_directories
                     import platform
+                    # Keep retired names recognizable for explicit policy errors, but only
+                    # advertise operations that clients can actually request.
+                    available = OPERATIONS.difference(LEGACY_OPERATION_EXCLUSIONS, ARCHIVED_RUN_OPERATIONS)
                     self.emit({"id": request_id, "event": "result", "result": {"protocolVersion": PROTOCOL_VERSION,
-                               "operations": sorted(OPERATIONS), "tools": [asdict(tool) for tool in GENERIC_TOOLS],
+                               "operations": sorted(available), "tools": [asdict(tool) for tool in GENERIC_TOOLS],
                                "nativeResearchTools": [asdict(tool) for tool in NATIVE_GENERIC_TOOLS],
                                "numericalBackend": backend_identity(),
                                "cacheDirectories": cache_directories(self.session),
@@ -2453,12 +2245,23 @@ class BridgeRuntime:
                         answer(sequence)
                     return
                 if operation == "sandboxWorkingSite":
-                    # A read of the scene, answered on its own thread: no engine writer, no mailbox, no episode stop.
+                    # Capture the hand generation here, before Escape or a later key can overtake the worker.
+                    slot = copied_args.get("slot")
+                    watch = getattr(self._episode, "bring_interrupted", None)
+                    interrupted = watch(slot) if watch and slot in ("left", "right") and not copied_args.get("touching") else None
                     def answer(session=self.session, args=copied_args, request_id=request_id, episode=self._episode):
                         try:
                             # A native episode answers from its own world (physics_episode.NativeEpisodeRunner.working_site).
                             clearance = getattr(episode, "working_site", None) if getattr(episode, "engine", None) == "native" else None
-                            self.emit({"id": request_id, "event": "result", "result": sandbox_working_site(session, args, clearance)})
+                            def search():
+                                return sandbox_working_site(session, args, clearance)
+
+                            if interrupted is not None:
+                                from .physics_clearance import bounded_bring
+                                result = bounded_bring(search, interrupted)
+                            else:
+                                result = search()
+                            self.emit({"id": request_id, "event": "result", "result": result})
                         except BridgeError as exc:
                             self.emit({"id": request_id, "event": "error", "error": {"code": exc.code, "message": str(exc)}})
                         except Exception as exc:  # a failed query is a refusal, never a stopped sidecar
@@ -2531,8 +2334,11 @@ class BridgeRuntime:
                 if operation == "surgicalEpisode":
                     from .surgical_live_loop import EpisodeRunner
                     _keys(copied_args, {"caseHash", "expectedStateId", "expectedEpisodeId", "practiceHistory", "realTime",
-                                        "maxWallSeconds", "stateStream", "sandbox", "cavityWall"})
+                                        "maxWallSeconds", "stateStream", "sandbox", "cavityWall", "poseLaneVersion"})
                     sandbox = copied_args.pop("sandbox", False)
+                    if "poseLaneVersion" in copied_args and (type(copied_args["poseLaneVersion"]) is not int or
+                                                              copied_args["poseLaneVersion"] != 1):
+                        raise BridgeError("INVALID_ARGUMENT", "unsupported pose lane")
                     if type(sandbox) is not bool or type(copied_args.get("cavityWall", False)) is not bool:
                         raise BridgeError("INVALID_ARGUMENT", "sandbox and cavityWall must be booleans")
                     if "stateStream" in copied_args and (copied_args["stateStream"] is not True or self.stream is None):

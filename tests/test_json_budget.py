@@ -1,7 +1,6 @@
 """A True result must imply the ordinary stock ASCII encoder fits."""
 import copy
 import json
-import math
 import random
 import sys
 

@@ -21,7 +21,6 @@ from resectionlab.surgical_scene import from_case
 CASE_ID = "generated-convexity-glioma-v1"
 SHAPE = (108, 106, 127)
 ORIGIN = (-30, -28, -16)
-CENTER_XY = (32, 32)
 SCOPE = ("Independent generated convexity phantom with synthetic image contrast, vessel identity, "
          "folds and mechanical assignments. Physiological mapping and patient tissue properties are unknown.")
 # Source label IDs follow this declaration order.

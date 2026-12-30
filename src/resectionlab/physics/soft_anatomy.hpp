@@ -87,10 +87,11 @@
             if (!bit(piece.bits,local(P,i,j,k))) continue;
             const auto cell=cell_of(e[0]*P.s+i/4,e[1]*P.s+j/4,e[2]*P.s+k/4);
             const int sub=(i%4)*16+(j%4)*4+k%4;
-            const double t[3]={(i+.5)/P.m,(j+.5)/P.m,(k+.5)/P.m};
+            double t[3]={(i+.5)/P.m,(j+.5)/P.m,(k+.5)/P.m};
+            if (const auto* section=scene->section(cell)) t[section->axis]+=section->clip(sub).shift/P.s;
             Embedding emb;
             emb.piece=static_cast<int>(pi);
-            hex8::corner_weights(t,emb.w);
+            weigh(P,piece.gid,t,emb.w);
             const auto x=grid.sample_centre(cell,sub)+displacement(P,emb);
             leaf.samples.push_back({cell,sub,x});
         }
@@ -117,9 +118,92 @@
         return names.find(",soft-anatomy-boxes,") != std::string::npos;
     }();
 
+    // Where the scan has cells that belong to none of the region's layers, as running sums over blocks of 4^3 cells. Labels never
+    // change and edits only take material away, so a box without such a cell never holds a face to bear on: a flap that falls
+    // from 30 mm asked for every cell within the 20 mm it travels in a tick, 560 ms of one tick.
+    static constexpr std::int64_t BLOCK = 4;
+    const bool blindAnatomySearch = [] {
+        const auto* paths = std::getenv("RESECTIONLAB_REFERENCE_PATHS");
+        std::string names = "," + std::string(paths ? paths : "") + ",";
+        names.erase(std::remove(names.begin(), names.end(), ' '), names.end());
+        return names.find(",soft-anatomy-blind,") != std::string::npos;
+    }();
+    std::array<std::int64_t, 3> blocks() const {
+        const auto& sh = scene->shape();
+        return {(sh[0] + BLOCK - 1) / BLOCK + 1, (sh[1] + BLOCK - 1) / BLOCK + 1, (sh[2] + BLOCK - 1) / BLOCK + 1};
+    }
+    void build_elsewhere(Region& R) const {
+        if (R.elsewhere || blindAnatomySearch || fullAnatomySearch || anatomyRings) return;
+        const auto n = blocks();
+        const auto& sh = scene->shape();
+        const auto& labels = scene->labels();
+        std::vector<std::int32_t> sum(static_cast<std::size_t>(n[0] * n[1] * n[2]), 0);
+        const auto at = [&](std::int64_t i, std::int64_t j, std::int64_t k) -> std::int32_t& {
+            return sum[static_cast<std::size_t>((i * n[1] + j) * n[2] + k)];
+        };
+        for (std::int64_t i = 0; i < sh[0]; ++i) for (std::int64_t j = 0; j < sh[1]; ++j) for (std::int64_t k = 0; k < sh[2]; ++k) {
+            const auto label = labels[static_cast<std::size_t>(cell_of(i, j, k))];
+            if (label && R.slot[label] < 0) at(i / BLOCK + 1, j / BLOCK + 1, k / BLOCK + 1) = 1;
+        }
+        for (std::int64_t i = 1; i < n[0]; ++i) for (std::int64_t j = 1; j < n[1]; ++j) for (std::int64_t k = 1; k < n[2]; ++k)
+            at(i, j, k) += at(i - 1, j, k) + at(i, j - 1, k) + at(i, j, k - 1) - at(i - 1, j - 1, k) - at(i - 1, j, k - 1) -
+                           at(i, j - 1, k - 1) + at(i - 1, j - 1, k - 1);
+        R.elsewhere = std::make_shared<const std::vector<std::int32_t>>(std::move(sum));
+    }
+    // Whether the cells a to b, both included, may hold one.
+    bool any_elsewhere(const Region& R, const std::array<std::int64_t, 3>& a, const std::array<std::int64_t, 3>& b) const {
+        if (!R.elsewhere) return true;
+        const auto n = blocks();
+        const auto at = [&](std::int64_t i, std::int64_t j, std::int64_t k) {
+            return (*R.elsewhere)[static_cast<std::size_t>((i * n[1] + j) * n[2] + k)];
+        };
+        const std::int64_t i0 = a[0] / BLOCK, j0 = a[1] / BLOCK, k0 = a[2] / BLOCK;
+        const std::int64_t i1 = b[0] / BLOCK + 1, j1 = b[1] / BLOCK + 1, k1 = b[2] / BLOCK + 1;
+        return at(i1, j1, k1) - at(i0, j1, k1) - at(i1, j0, k1) - at(i1, j1, k0) + at(i0, j0, k1) + at(i0, j1, k0) + at(i1, j0, k0) -
+                   at(i0, j0, k0) > 0;
+    }
+
+    const bool directAnatomy = [] {
+        const auto* paths = std::getenv("RESECTIONLAB_REFERENCE_PATHS");
+        std::string names = "," + std::string(paths ? paths : "") + ",";
+        names.erase(std::remove(names.begin(), names.end(), ' '), names.end());
+        return names.find(",soft-direct-neighbours,") != std::string::npos;
+    }();
+
+    // A task sees one grid and one region. Nearby corner samples often search
+    // the same 3x3x3 cube. Cache only cell eligibility for this one task.
+    // Distances, face selection, edits and the previous pair still use each
+    // sample's own data. A collision just replaces the entry.
+    struct Neighbours {
+        struct Entry { std::int64_t cell = -1; std::uint32_t bits = 0; };
+        std::array<Entry, 128> slots;
+        static constexpr std::uint32_t centre = 1u << 13;
+        std::uint32_t eligible(const Region& R, const MaterialGrid& grid, const Scene& scene,
+                               std::int64_t cell) {
+            const auto h = (static_cast<std::uint64_t>(cell) * 11400714819323198485ull) >> 57;
+            auto& entry = slots[h];
+            if (entry.cell == cell) return entry.bits;
+            const auto& sh = scene.shape();
+            const auto& labels = scene.labels();
+            std::uint32_t bits = 0;
+            // Call only for an interior cell. Lowest bit first is (di,dj,dk) order.
+            unsigned index = 0;
+            for (int i = -1; i <= 1; ++i) for (int j = -1; j <= 1; ++j) {
+                const auto at = cell + (i * sh[1] + j) * sh[2];
+                for (int k = -1; k <= 1; ++k, ++index) {
+                    const auto label = labels[static_cast<std::size_t>(at+k)];
+                    if (label && R.slot[label] < 0 && R.sliding[label] != 2 &&
+                        !grid.owner(at+k) && grid.mask(at+k) != 0) bits |= 1u << index;
+                }
+            }
+            entry = {cell, bits};
+            return bits;
+        }
+    };
+
     // The row of sample ``a`` (at its current deformed position) for an assumed travel: false when none.
-    bool anatomy_row(const Region& R, const MaterialGrid& grid, const AnatomySample& a, double travel, double k,
-                     ContactRow& row, std::int64_t source, Region::Face& face, MovingTargets& moving, bool skipPartner = false, bool yielding = false) const {
+    bool anatomy_row(const Region& R, const MaterialGrid& grid, const AnatomySample& a, const Vec3& motion, Neighbours* nearby, double travel, double k,
+                     ContactRow& row, std::int64_t source, Region::Face& face, MovingTargets& moving, bool skipPartner, bool yielding, std::vector<ContactRow>* corners) const {
         const auto& sh = scene->shape();
         const auto& labels = scene->labels();
         const auto sp = scene->spacing();
@@ -137,7 +221,7 @@
             }
             return label && R.slot[label] < 0 && R.sliding[label] != 2 && !grid.owner(cell) && grid.mask(cell) != 0;
         };
-        const Vec3 u = displacement(R, a.emb);
+        const Vec3 u = nearby ? motion : displacement(R, a.emb);
         const Vec3 p = a.X + u;
         const Vec3 vox = scene->to_voxel(p);
         const std::array<std::int64_t, 3> at{static_cast<std::int64_t>(std::floor(vox.x + .5)),
@@ -148,14 +232,21 @@
         // strictly nearer wins), visited ring by ring and stopped once no farther ring can hold a nearer sample or a
         // row: a sample in Chebyshev ring r is at least (r - 7/8) voxels from p along one axis.
         const auto reach = static_cast<std::int64_t>(std::ceil((ANATOMY_MARGIN_MM + travel) / cellMin));
+        const bool localCube = nearby && reach == 1 && at[0] > 0 && at[0]+1 < sh[0] &&
+                               at[1] > 0 && at[1]+1 < sh[1] && at[2] > 0 && at[2]+1 < sh[2];
+        const auto bits = localCube ? nearby->eligible(R, grid, *scene, cell_of(at[0],at[1],at[2])) : 0u;
+        if (localCube && !bits) return false;
         double best = std::numeric_limits<double>::infinity();
         std::array<std::int64_t, 4> bestKey{};
-        const auto it = R.sheet ? R.pairs.find(source) : R.pairs.end();
+        const bool facing = faces(R) || corners;
+        const bool sections = !scene->sections().empty();   // sample centres then leave the lattice by up to half a sub-sample
+        const double rim = sections ? .5 : .375;
+        const auto it = facing ? R.pairs.find(source) : R.pairs.end();
         bool incumbent = false;
         Vec3 q;
         const auto visit = [&](std::int64_t i, std::int64_t j, std::int64_t kk) {
             const auto n = cell_of(i, j, kk);
-            if (!other(n)) return;
+            if (localCube ? (skipPartner && R.coupleLabel[labels[static_cast<std::size_t>(n)]]) : !other(n)) return;
             const auto mask = grid.mask(n);
             const auto consider = [&](int t) {
                 const Vec3 y2 = grid.sample_centre(n, t);
@@ -166,7 +257,7 @@
                     best = d; q = y2; bestKey = key; incumbent = previous;
                 }
             };
-            if (!anatomyRings && !fullAnatomySearch) {
+            if (!anatomyRings && !fullAnatomySearch && !scene->section(n)) {
                 // The closest centre in voxel space gives a lower bound in RAS. The next closest
                 // differs by at least one lattice step along one axis. Only skip a strict loser,
                 // even for a sheared affine, a clipped mask or a tie with the sheet's previous face.
@@ -191,7 +282,16 @@
             for (int t = 0; t < GRID_SAMPLES; ++t)
                 if ((mask >> t) & 1u) consider(t);
         };
-        if (reach > 2 && !anatomyRings) {
+        if (localCube) {
+            if (bits & Neighbours::centre) visit(at[0],at[1],at[2]);
+            const double bound = (.5 - rim) * sigmaMin * (1. - 1.e-12);
+            if (!(best < bound || bound - s >= ANATOMY_MARGIN_MM + travel)) {
+                for (auto mask = bits & ~Neighbours::centre; mask; mask &= mask-1) {
+                    const int b = __builtin_ctz(mask);
+                    visit(at[0]+b/9-1, at[1]+b/3%3-1, at[2]+b%3-1);
+                }
+            }
+        } else if (reach > 2 && !anatomyRings) {
             // A fast-moving or newly unsupported fragment can ask for
             // hundreds of rings, even outside the grid. Search the same
             // cube clipped to the image. The distance to any centre in a
@@ -211,12 +311,12 @@
                 int axis = 0;
                 double d2 = 0.;
                 for (int i=0; i<3; ++i) {
-                    const auto delta = std::max({0.,a[i]-.375-x[i],x[i]-b[i]-.375});
+                    const auto delta = std::max({0.,a[i]-rim-x[i],x[i]-b[i]-rim});
                     d2 += delta*delta;
                     if (b[i]-a[i] > b[axis]-a[axis]) axis = i;
                 }
                 const double lower = std::sqrt(d2)*sigmaMin*(1.-1e-12);
-                if (lower > best || lower-s >= ANATOMY_MARGIN_MM+travel) return;
+                if (lower > best || lower-s >= ANATOMY_MARGIN_MM+travel || !any_elsewhere(R, a, b)) return;
                 if (b[axis]-a[axis] < 4) {
                     for (auto i=a[0]; i<=b[0]; ++i)
                         for (auto j=a[1]; j<=b[1]; ++j)
@@ -231,7 +331,7 @@
                 self(self,first ? a : right, first ? left : b);
                 self(self,first ? right : a, first ? b : left);
             };
-            const bool cache = reach > 4 && !fullAnatomySearch && !R.sheet && !skipPartner && !moving.partner;
+            const bool cache = reach > 4 && !fullAnatomySearch && !facing && !skipPartner && !moving.partner;
             // layer_labels changes all other soft labels together between ordinary and excluded (2).
             const bool layers = cache && std::find(R.sliding.begin(), R.sliding.end(), 2) != R.sliding.end();
             bool hit = false;
@@ -257,7 +357,7 @@
         } else {
             for (std::int64_t ring = 0; ring <= reach; ++ring) {
                 if (ring > 0) {
-                    const double bound = (static_cast<double>(ring) - .875) * sigmaMin * (1. - 1e-12);
+                    const double bound = (static_cast<double>(ring) - .5 - rim) * sigmaMin * (1. - 1e-12);
                     if (best < bound || bound - s >= ANATOMY_MARGIN_MM + travel) break;
                 }
                 for (std::int64_t di = -ring; di <= ring; ++di)
@@ -305,12 +405,18 @@
             }
             return k;
         };
-        if (R.sheet) {
+        if (facing) {
             // The material samples are grid-aligned boxes. Use their separating
             // face rather than the tangent of a sphere at each corner. Sliding
             // over one plane now leaves both its normal and its offset fixed.
             const auto target = GRID_SAMPLES * cell_of(at[0]+bestKey[0],at[1]+bestKey[1],at[2]+bestKey[2])+bestKey[3];
             const bool same = !moved && incumbent;
+            const auto near = target/GRID_SAMPLES, own = source/GRID_SAMPLES;
+            const bool clipped = scene->section(own) || (!moved && scene->section(near));
+            const auto reach2 = [&](const Vec3& n, double pitch) {
+                return clipped ? half_height(own,int(source%GRID_SAMPLES),n,pitch) +
+                                 (moved ? .5*pitch : half_height(near,int(target%GRID_SAMPLES),n,pitch)) : pitch;
+            };
             // If the centre has entered retained material use the face back
             // toward its origin, as in the original recovery rule.
             bool inside = true;
@@ -322,12 +428,13 @@
                 const double pitch = R.height[axis]/R.m;
                 // The two rest centres differ by an integer number of face
                 // spacings, even on an oblique scan. Preserve exact zero gaps.
-                const auto offset = moved ? physics::dot(n,a.X-q)/pitch : std::round(physics::dot(n,a.X-q)/pitch);
+                const auto offset = moved || clipped ? physics::dot(n,a.X-q)/pitch : std::round(physics::dot(n,a.X-q)/pitch);
                 const double shift = physics::dot(n,u);
                 const double distance = pitch*offset + (inside ? 0. : shift);
                 const bool negative = distance < 0. || (distance == 0. && offset < 0.);
-                const double gap = ((negative ? -offset : offset)-1.)*pitch;
-                const double separation = std::fabs(distance)-pitch;
+                const double apart = reach2(n,pitch);
+                const double gap = clipped ? (negative ? -offset : offset)*pitch-apart : ((negative ? -offset : offset)-1.)*pitch;
+                const double separation = std::fabs(distance)-apart;
                 const unsigned side = 2*axis + negative;
                 if (separation > bestFace || (same && separation == bestFace && side == it->second.side)) {
                     bestFace = separation;
@@ -338,6 +445,35 @@
             }
             row.rest = a.X;
             row.stiffness = pair_stiffness();
+            // At a reentrant corner there can be a supporting face on more than one axis.
+            // A single nearest target swaps between the faces rather than balancing both reactions.
+            // Only add direct face neighbours of an empty sample, never an edge or diagonal.
+            if (corners && !inside) {
+                std::array<std::int64_t, 3> centre{};
+                int j = 0;
+                for (double v : {vox.x, vox.y, vox.z}) centre[j++] = std::int64_t(std::floor((v + .5) * GRID_N));
+                for (unsigned axis = 0; axis < 3; ++axis) if (axis != face.side / 2) {
+                    for (int direction : {-1, 1}) {
+                        auto c = centre;
+                        c[axis] += direction;
+                        if (c[0] < 0 || c[1] < 0 || c[2] < 0 || c[0] >= GRID_N * sh[0] ||
+                            c[1] >= GRID_N * sh[1] || c[2] >= GRID_N * sh[2]) continue;
+                        const auto cell = cell_of(c[0] / GRID_N, c[1] / GRID_N, c[2] / GRID_N);
+                        if (!other(cell)) continue;
+                        const int sub = (c[0] % GRID_N * GRID_N + c[1] % GRID_N) * GRID_N + c[2] % GRID_N;
+                        if (!((grid.mask(cell) >> sub) & 1u) || cell * GRID_SAMPLES + sub == target) continue;
+                        const auto label = labels[cell];
+                        if (std::any_of(regions.begin(), regions.end(), [&](const auto& r) { return r.slot[label] >= 0; })) continue;
+                        const auto y = grid.sample_centre(cell, sub);
+                        const auto normal = physics::dot(p - y, R.normal[axis]) < 0. ? -1. * R.normal[axis] : R.normal[axis];
+                        const auto pitch = R.height[axis] / R.m;
+                        const auto gap = scene->section(own) || scene->section(cell)
+                            ? physics::dot(a.X - y, normal) - half_height(own,int(source%GRID_SAMPLES),normal,pitch) - half_height(cell,sub,normal,pitch)
+                            : (std::round(physics::dot(a.X - y, normal) / pitch) - 1.) * pitch;
+                        corners->push_back({a.X, normal, gap, k, gap + physics::dot(normal, u) < 0.});
+                    }
+                }
+            }
             row.active = same && it->second.side == face.side ? it->second.active : row.gap + physics::dot(row.normal,u) < 0.;
             return true;
         }
@@ -361,7 +497,10 @@
             n = (1. / back) * (a.X - q);
         }
         // Each sub-sample stands for a cube of side s: the represented surfaces are s apart.
-        const double clearance = physics::dot(n, p - q) - s;
+        const double apart = sections && !moved
+            ? half_height(source/GRID_SAMPLES,int(source%GRID_SAMPLES),n,s) +
+              half_height(cell_of(at[0]+bestKey[0],at[1]+bestKey[1],at[2]+bestKey[2]),int(bestKey[3]),n,s) : s;
+        const double clearance = physics::dot(n, p - q) - apart;
         row = ContactRow();
         row.rest = a.X;
         row.normal = n;
@@ -369,6 +508,17 @@
         row.stiffness = yielding ? pair_stiffness() : k;
         row.active = clearance < 0.;
         return true;
+    }
+
+    // Half the height of a sub-sample's material along a unit direction: half a sub-sample, or less where a declared
+    // section ends inside it.
+    double half_height(std::int64_t cell, int sub, const Vec3& n, double pitch) const {
+        const auto* section = scene->section(cell);
+        if (!section) return .5*pitch;
+        const auto& a = scene->affine();
+        const int k = section->axis;
+        const Vec3 edge{a[k], a[4+k], a[8+k]};
+        return .5*pitch*(1. - (1. - section->clip(sub).fill) * std::fabs(physics::dot(n, edge)) / norm(edge));
     }
 
     double anatomy_stiffness(const Region& R) const {

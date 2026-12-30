@@ -18,6 +18,7 @@ from resectionlab.surgical_joint_cranial_skills import (
 from resectionlab.surgical_joint_cranial_exit import find_checked_joint_exit
 from resectionlab.surgical_joint_cranial_search import (
     freeze_joint_resection_goal,checked_joint_sequence_search,joint_goal_assessment)
+from scripts.generated_cranial_demo_case import cleanup_program
 from test_surgical_joint_cranial_skills import prepared,preparation_program
 from test_surgical_membrane_transport import joint_source
 from test_surgical_bone_transport import pose,request
@@ -28,6 +29,12 @@ def cusa_proposal(engine,name='checked-work',z=66.5):
             'motion':request('apply',pose=pose(z=z),duration=30.)}
 
 
+def work_preparation(engine, contract, contour):
+    # The endpoint counts residual kerf debris even after a successful opening.
+    return preparation_program(engine, contract, contour) + cleanup_program() + [
+        request('exchange', instrument='cusa'), request('place', pose=pose())]
+
+
 @pytest.fixture(scope='module')
 def ready():
     source,contract,contour,p,r,meter,limits=prepared(max_public_calls=800,max_wall_seconds=240.)
@@ -35,8 +42,7 @@ def ready():
     strict=freeze_joint_resection_goal(source,limits=limits,minimum_target_fraction=1.)
     spatial=freeze_joint_resection_goal(source,limits=limits,minimum_zones=8)
     initial=source.snapshot()
-    engine,receipt=checked_joint_actions(source,preparation_program(source,contract,contour)+[
-        request('exchange',instrument='cusa'),request('place',pose=pose())],limits=limits,meter=meter,phase='independent.search.preparation')
+    engine,receipt=checked_joint_actions(source,work_preparation(source,contract,contour),limits=limits,meter=meter,phase='independent.search.preparation')
     assert receipt['status']=='accepted' and receipt['ledger']['wholeNonTargetRemovedMm3']==334.
     assert source.snapshot()==initial
     return SimpleNamespace(source=source,initial=initial,engine=engine,meter=meter,limits=limits,goal=goal,strict=strict,spatial=spatial)
@@ -155,8 +161,7 @@ def overlap_ready():
     limits=freeze_joint_cranial_limits(source,meter=meter,max_bone_mm3=285.,max_preparation_nonbone_mm3=49.,
         max_work_nonbone_mm3=20.,max_native_actions=300,max_public_calls=800,max_wall_seconds=180.)
     goal=freeze_joint_resection_goal(source,limits=limits)
-    ready,receipt=checked_joint_actions(source,preparation_program(source,contract,contour)+[
-        request('exchange',instrument='cusa'),request('place',pose=pose())],limits=limits,meter=meter,phase='independent.overlap.preparation')
+    ready,receipt=checked_joint_actions(source,work_preparation(source,contract,contour),limits=limits,meter=meter,phase='independent.overlap.preparation')
     assert receipt['status']=='accepted',receipt
     return SimpleNamespace(source=source,initial=initial,engine=ready,meter=meter,limits=limits,goal=goal)
 

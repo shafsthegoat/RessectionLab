@@ -5,7 +5,6 @@ from pathlib import Path
 import sys
 import numpy as np
 import pytest
-from resectionlab.core import thaw_json
 from resectionlab.geometry import AccessWindow
 from resectionlab.native_proposals import (NominalCavityProposalConfig,RESIDUAL_OBSTRUCTION_RULE,
     TARGET_RAY_OBSTRUCTION_RULE,_target_ray_group_order)

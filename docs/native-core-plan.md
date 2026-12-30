@@ -57,18 +57,15 @@ The [Sandbox switch](rehearsal-performance/18-the-session-programme-completes-on
 retains `EpisodeRunner` for Rehearse, saved practice and explicit Python runs; a Sandbox without a native build is refused.
 Their replay, reset, working-site search and reference paths remain in use.
 
-The sections below are the December 12 design for moving ownership stage by stage inside the Python tick. The
-material-field ownership built from it stays in use by the Python engine; its remaining units are not pursued.
+## Earlier Python engine design
 
-Written on December 12, 2026 as the hand-over for native ownership of state, when the real-time engine branch
-was closed. The unit table records the material field work built since that closeout.
-Evidence paths of the form `testcases/outputs/surgical-sandbox-20261210/...`
-refer to that round's working folder, archived on the owner's drive under
-`qc/surgical-sandbox-20261210/round-3-20261212/` ([storage ledger](local-storage-ledger.md)). Without the
-drive, the commands under "Reproducible without earlier agents' programs" still apply.
-The closeout design describes shaf/the-game-engine-branch at 4bea1532 and concurrent edits.
-Use the current checkout and the unit table when applying its integration details.
-Paths in the design are relative to src/resectionlab unless prefixed with scripts/, tests/ or desktop/. Evidence paths are relative to testcases/outputs/surgical-sandbox-20261210. The design and new measurement protocol below stand independently of these archived reports.
+The remainder records the December 12 design for moving ownership stage by stage inside
+the Python tick (`4bea1532`). Only the material-field work carried forward. For the native
+Sandbox, use the resident world above and the [native session checks](agent-index.md#build-and-test).
+The old inputs under `testcases/outputs/surgical-sandbox-20261210/` are archived under
+`qc/surgical-sandbox-20261210/round-3-20261212/` on the owner's drive
+([storage ledger](local-storage-ledger.md)). Unprefixed source paths below are relative
+to `src/resectionlab/`.
 
 ## Decision and budget
 
@@ -279,17 +276,18 @@ Tracked commands still need local case packages and surface assets. Run these wi
 * `$P scripts/engine_segment_bench.py $D/patients/u6/ctrl1686-existing-patch-witness/patch-contact.ressectionlab --from checkpoint --checkpoint $D/patients/ctrl1686-standoff/run-static/cusa-standoff.ressectionlab --profile $O/load.prof --json $O/load.json`. Require 277–282 checked.
 * `$P scripts/live_tick_profile.py $J --quanta 160 --seed 1 --native-coverage --out $O/current.json` measures the package declarations only. Freeze this baseline before changes. It cannot replace the historic configured comparison.
 
-Unit 1 must supply the following tracked CLI before production work. This is its proposed command contract. It must work without private probe scripts.
-Load the embedded checkpoint via engine_segment_bench.load_package/start_from_state, preserve the prefix, withdraw inserted hands, apply integrated_rehearsal declarations and record stepping 3. Derive site A and exterior depth from the shown state as in desktop/electron/live-scenario.cjs deriveTargets with seed 1. Save targets and effective actions.
-Drive EpisodeLoop unpaced. Exchange right CUSA, place exterior, approach at 10 mm/s. Activate amplitude 1, aspiration 0.5, irrigation 2, duty 1. Apply axial targets 1, 0.4, 1.6, 0.8, 2 mm at 2 mm/s. Hold apply 3 s, deactivate and back out to −3 mm.
-Idle 70 s, reactivate and move to 1 mm at 5 mm/s. Apply at 2.4, 1.4 and 2.8 mm at 2 mm/s, apply 2 s, deactivate and idle 3 s. Report observed shift levels. Helper adds left retractor approach with right cut, hold, 2 s cut, release and withdrawal before stationary apply.
-Use one file per run containing initial id, actual controls and durations, every commit boundary, action, outcome, stateAfter and endpoint. Replay the same inputs on a fresh fork. Fail on first mismatch. Compare identical boundaries only.
-* `$P scripts/resident_tick_profile.py $A --scenario late --mode wall --out $O/late.json` supplies the actual 25 ms budget. Repeat with `--mode coverage` for 3–10, `--mode copies` for 2/4/5/9 and `--mode stages` for narrow substep, plan, cache, shift, rest and solver timing. In each case change the filename to the mode.
-* `$P scripts/resident_tick_profile.py $A --scenario helper --mode stages --out $O/helper.json` separates host build, ties, provider contacts and commit. Require evidence of actual purchase for any claim about loaded holds.
-* `$P scripts/resident_tick_profile.py $A --scenario loaded --mode stages --out $O/loaded.json` uses admitted passive indentation or hold at the prepared patch, logging residual, contact solves, factor time, iterations and convergence. Fail as uncovered if no nonzero iterations.
-* `$P scripts/resident_tick_profile.py $A --scenario split --mode stages --out $O/split.json` requires a compatible recorded fracture declaration and exercised split blocks. Count actual fallback calls. Report unsupported if the case cannot generate these.
-* `$P scripts/resident_tick_profile.py $A --scenario bridge --mode copies --out $O/bridge.json` uses EpisodeRunner, acknowledged and delayed streams, 60 Hz retargeting, refusal, exchange, mid-save, cold/warm continuation, frame oracle and capture timing. Export the prepared revision-3 package for desktop checks.
-* `$P scripts/resident_tick_profile.py $A --scenario wet --mode stages --out $O/wet.json` measures table, flood, solve, booking and shift per wet tick on the integrated law. Require actual deposits, aspiration and redistribution. Report absent events explicitly.
+For an unpaced Python episode on a compatible local checkpoint, use
+[`live_tick_profile.py`](../scripts/live_tick_profile.py). Choose one scenario from
+`late`, `helper`, `loaded` or `wet`. Choose `wall` for timing, `stages` for attribution
+or `coverage` for native crossings. For example, the late scenario with tick checks runs as
+
+```sh
+"$P" scripts/live_tick_profile.py "$A" --scenario late --mode wall --tick-ids --out "$O/late.json"
+```
+
+Use `--recorded FILE` in place of a scenario to replay an app control trace from the
+same start. Keep replay enabled and use `--compare FILE` for the matching baseline.
+The [profile tests](../tests/test_live_tick_profile.py) cover the supported inputs.
 
 ### Historical comparisons when the original fixtures are available
 
@@ -303,8 +301,11 @@ Preserve the original packages, same-stem JSON receipts, scenario setup and targ
   If reproducing the pre-integration tree only, insert `$F/fluid7_contract.py script` before the driver. Require firstDifference null, no refusals, 71 accepted, two partial, final `sha256:c21ee6dddee47aea736942705fe83ec86db770105e7760058d5ee2e0d6699f78`. Boundary 2, wall loss 2 and fluid 5 differ from integrated fluid 4.
   Original 8,162 checked ticks balanced including 1.21555 mm³ closed overflow in spill. Quarantine fluid7-chain.json separately. Its first action matched only when stale relocated cubes were reused (90108c90… vs d3daee18… from Python and fresh native gathers). Keep the regression and investigate affected archives without rewriting their ids.
 * Cold 353 — `env RL_NO_TIMERS=1 $P $B/stream_proof.py cold ctrl1277 $K $O/cold.json --cache $O/empty`. Require SHA-256 of default json.dumps of all stateAfter strings in order equal to `0f69ea6707ef1fc33b288a2035feb3d1b1f8349e1363f921830386faa65c963f`.
-* Save and commit segment — `$P scripts/resident_tick_profile.py $K --scenario export-history --cache $O/empty --out $O/saved.json` (unit 1 CLI, run after cold in the same O) exports a private copy of K as `$O/saved.ressectionlab` and `$O/saved.json` with actions rows index (1-based), label and stateAfter from VerifiedSurgicalCache.read_entry_history(name,353) after verifying that chain digest.
-  `$P scripts/engine_segment_bench.py $O/saved.ressectionlab --from checkpoint --checkpoint $B/runs/ctrl1277-p0.ressectionlab --json $O/segment.json --profile $O/segment.prof`. Require idsChecked=71 for 283–353. Endpoint-only success is insufficient.
+* Save and commit segment. The original measurement requires the exact saved package, its per-action
+  receipt, and the matching checkpoint at position 282. Run
+  `$P scripts/engine_segment_bench.py $O/saved.ressectionlab --from checkpoint --checkpoint $B/runs/ctrl1277-p0.ressectionlab --json $O/segment.json --profile $O/segment.prof`.
+  Require `idsChecked=71` at positions 283–353. For a new recording, use the episode profiler's
+  `--export-package` option and verify the positions in that recording's own receipt.
 * Save/reopen latency — `env RL_NO_TIMERS=1 $P $B/stream_proof.py episode ctrl1277 $B/runs/ctrl1277-p0.ressectionlab $O/episode.json --cache $O/cache`. Replay its own timed input list. Distinct paced sessions differ.
 * Label contact and publication — `env RL_NO_TIMERS=1 RL_STREAM_REQUIRE_LABEL=1 RL_STREAM_CONTACT_PROOF=1 RL_STREAM_AUDIT_REPLAY=1 $P $B/stream_proof.py audit ctrl1277 $E/ctrl1277-label-p0.ressectionlab $O/label.json --cache $O/cache`. Earlier deep contact was refused. Require actual contact stops, continuing cuts and full field parity.
 

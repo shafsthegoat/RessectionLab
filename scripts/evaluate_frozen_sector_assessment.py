@@ -23,7 +23,7 @@ import torch
 
 from prepare_frozen_ucsf_assessment import (
     ACCESS_METHOD, CASE, CHOSEN, ROSTER, NativeCallCounter, digest, freeze_path,
-    output_root, protocol_path, validate_acquired_role, validate_freeze)
+    protocol_path, validate_acquired_role, validate_freeze)
 from resectionlab.core import semantic_digest
 from resectionlab.imaging import save_case
 from resectionlab.patient_sector_learning import (

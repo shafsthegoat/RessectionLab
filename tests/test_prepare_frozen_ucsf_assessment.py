@@ -5,6 +5,7 @@ import importlib.util
 import hashlib
 import json
 import copy
+from functools import partial
 from zipfile import ZipFile
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,7 +20,8 @@ frozen = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(frozen)
 
 
-def test_metadata_only_declaration_selects_first_unused_and_is_immutable(tmp_path, monkeypatch):
+@pytest.fixture
+def prospective_metadata(tmp_path, monkeypatch):
     inventory = tmp_path / "inventory.json"
     inventory.write_text(json.dumps([{"type": "directory", "path": f"UCSF-PDGM-{n:04d}",
                                       "oid": f"oid-{n}"}
@@ -29,6 +31,11 @@ def test_metadata_only_declaration_selects_first_unused_and_is_immutable(tmp_pat
         "mirror_revision": frozen.REVISION,
         "cases": ["UCSF-PDGM-0005", "UCSF-PDGM-0007"]}))
     monkeypatch.setattr(frozen, "INVENTORY_SHA256", frozen.digest(inventory))
+    return inventory, development
+
+
+def test_metadata_only_declaration_selects_first_unused_and_is_immutable(tmp_path, prospective_metadata):
+    inventory, development = prospective_metadata
     path = frozen.declare(tmp_path, inventory=inventory, development=development)
     initial = path.read_bytes()
     protocol = frozen.validate_protocol(tmp_path, inventory=inventory,
@@ -52,14 +59,8 @@ def test_metadata_only_declaration_selects_first_unused_and_is_immutable(tmp_pat
                                  development=development)
 
 
-def test_declaration_rejects_changed_inventory_or_role(tmp_path, monkeypatch):
-    inventory = tmp_path / "inventory.json"
-    inventory.write_text(json.dumps([{"type": "directory", "path": "UCSF-PDGM-0008",
-                                      "oid": "oid-8"}]))
-    development = tmp_path / "development.json"
-    development.write_text(json.dumps({"role": "DEVELOPMENT",
-        "mirror_revision": frozen.REVISION,
-        "cases": ["UCSF-PDGM-0005", "UCSF-PDGM-0007"]}))
+def test_declaration_rejects_changed_inventory_or_role(tmp_path, monkeypatch, prospective_metadata):
+    inventory, development = prospective_metadata
     monkeypatch.setattr(frozen, "INVENTORY_SHA256", "0" * 64)
     with pytest.raises(ValueError, match="inventory changed"):
         frozen.declare(tmp_path, inventory=inventory, development=development)
@@ -71,14 +72,18 @@ def test_declaration_rejects_changed_inventory_or_role(tmp_path, monkeypatch):
     assert not frozen.protocol_path(tmp_path).exists()
 
 
-def test_seal_requires_all_six_paired_dev_checkpoints_before_any_pixels(tmp_path,
-                                                                          monkeypatch):
+def test_seal_requires_all_six_paired_dev_checkpoints_before_any_pixels(
+        tmp_path, monkeypatch, prospective_metadata):
     import run_patient_sector_learning as runner
     from resectionlab import patient_sector_learning as policy
     from resectionlab.core import semantic_digest
     import torch
 
-    protocol_path = frozen.declare(tmp_path)
+    inventory, development = prospective_metadata
+    # seal() and validate_freeze() must recheck the same temporary metadata.
+    monkeypatch.setattr(frozen, "validate_protocol", partial(
+        frozen.validate_protocol, inventory=inventory, development=development))
+    protocol_path = frozen.declare(tmp_path, inventory=inventory, development=development)
     assert protocol_path.exists()
     fit_dir = tmp_path / "fit"
     fit_dir.mkdir()

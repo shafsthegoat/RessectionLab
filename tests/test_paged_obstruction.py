@@ -5,12 +5,10 @@ import hashlib
 import os
 from pathlib import Path
 import sys
-from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
-from resectionlab.core import semantic_digest, thaw_json
 from resectionlab.native_proposals import NominalCavityProposalConfig
 from resectionlab.native_resection import NativeResectionEngine
 from resectionlab.native_spatial_task import NativeSpatialTask

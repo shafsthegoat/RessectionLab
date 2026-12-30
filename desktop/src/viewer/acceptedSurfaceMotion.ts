@@ -372,18 +372,14 @@ export class AcceptedSurfaceMotion {
   /** The active native cells in slot order (slot i+1 is `layout.ids[i]`, the order of `restCorners`). Their guarded
    * residuals are what `sampleRest` interpolates; the GPU path uploads exactly these values (A12). */
   get layoutToken():object|undefined{return this.layout??this.fresh;}
-  slotResiduals(write:(slot:number,residual:readonly number[])=>void,slots?:Iterable<number>){
+  slotResiduals(write:(slot:number,residual:readonly number[])=>void,slots:Iterable<number>){
     const layout=this.layout??this.fresh;
-    if(!layout)return 0;
+    if(!layout)return;
     this.activate!();
-    const resolved=this.resolved!;
-    for(const slot of slots??layout.ids.keys()){
-      const i=slots?slot-1:slot as number;
-      const cell=this.slotCurrent(i)?resolved[i]:resolved[i]=this.cell(layout.ids[i]);
-      const r=cell?.residual??zero;
-      write(i+1,r);
+    for(const slot of slots){
+      const cell=this.resolvedSlot(slot-1,layout.ids[slot-1]);
+      write(slot,cell?.residual??zero);
     }
-    return layout.ids.length;
   }
   /** C1 interpolation of accepted neighboring center remainders. At material
    * boundaries the MRI may be transported only when all contributing owners
@@ -502,7 +498,6 @@ export class AcceptedResidualAtlas {
   readonly uniform:{value:THREE.DataTexture};
   private pixels=new Float32Array(4*atlasWidth*8);
   private first=true;
-  private written=0;
   private field?:AcceptedSurfaceMotion;
   private shared?:NativeDisplacement;
   private readonly dirty=new Map<number,{start:number;count:number}>();
@@ -545,8 +540,7 @@ export class AcceptedResidualAtlas {
       else{const end=Math.max(i+4,range.start+range.count);range.start=Math.min(range.start,i);range.count=end-range.start;}
     };
     // Unread slots keep whatever they held; no vertex of this layout addresses them.
-    const written=field.slotResiduals(write,usedSlots.get(field.layoutToken!)??[])+1;
-    this.written=written;
+    field.slotResiduals(write,usedSlots.get(field.layoutToken!)??[]);
     const tex=this.uniform.value;
     if(this.first){tex.needsUpdate=true;}
     else if(this.dirty.size){

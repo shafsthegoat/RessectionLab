@@ -43,7 +43,7 @@ def test_cold_cranial_report_remeasures_paths_cleanup_and_common_endpoint():
         g=row['recordedGeometry']
         if field=='path':g['paths'][-1]['pointsRasMm'][-1][0]+=.5
         if field=='membership':g['structures'][0]['pointsRasMm'][0][0]+=.5
-        if field=='cleanup':g['cleanup']['debrisPresentMm3']=0.
+        if field=='cleanup':g['cleanup']['debrisPresentMm3']+=1.
         if field=='policy':g['harmBounds']['maximumNeuralRemovalMm3']+=1.
         if field=='endpoint':row['endpointAssessment']['classification']='successful-treatment'
         g['geometrySeal']=semantic_digest({k:v for k,v in g.items() if k!='geometrySeal'})

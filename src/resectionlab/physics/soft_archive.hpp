@@ -58,10 +58,7 @@ void Soft::save(Writer& w) const {
             w.f64(R.anatomyPenetrationMm); w.f64(R.anatomyForceN);
         }
         if (R.sheet) {
-            w.u64(R.pairs.size());
-            for (const auto& [sample,face] : R.pairs) {
-                w.i64(sample); w.i64(face.target); w.u32(face.side); w.boolean(face.active);
-            }
+            impl_->write_faces(w, R);
         }
         if (model_version() >= 19) {
             w.u64(R.coupleSeen.size());
@@ -151,6 +148,11 @@ void Soft::save(Writer& w) const {
                 w.boolean(entry.out);
             }
         }
+        if (impl_->followHeld) {
+            w.u64(R.drawn.size());
+            for (auto gid : R.drawn) w.i64(gid);
+            if (!R.sheet) impl_->write_faces(w, R);
+        }
     }
 }
 
@@ -161,7 +163,7 @@ void Soft::load(Reader& r, std::uint32_t version) {
     if (version == 18) {
         params.failureRevision = r.u32();
         version = r.u32();
-        if (params.failureRevision < 2 || params.failureRevision > 7 || version < 9 || (version > 17 && version != 19 && version != 20))
+        if (params.failureRevision < 2 || params.failureRevision > 10 || version < 9 || (version > 17 && version != 19 && version != 20))
             throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: soft step revision");
     }
     if (version < 5) (void)r.vec3();   // the former separate gravity parameter: gravity is the world's (scene posture)
@@ -169,8 +171,11 @@ void Soft::load(Reader& r, std::uint32_t version) {
     if ((version < 13 && (version == 11) != nonlinear_) ||
         (version >= 10 && (params.lawRevision < (nonlinear_ || version >= 12 ? 1u : 2u) || params.lawRevision > 4)))
         throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: soft law revision");
-    params.solverRevision = version >= 12 ? r.u32() : 1;
-    if (version >= 16 ? (nonlinear_ || params.solverRevision != 1) : version >= 14 ? (nonlinear_ || params.solverRevision != (version == 14 ? 3u : 4u)) : version < 13 ? params.solverRevision != (version == 12 ? 2u : 1u)
+    const auto declaredSolver = scene_->soft()->solverRevision;
+    const bool fixedSolver = declaredSolver >= 5;
+    params.solverRevision = version >= 12 ? r.u32() : (fixedSolver ? declaredSolver : 1u);
+    if (fixedSolver ? ((version != 11 && version != 13) || params.solverRevision != declaredSolver) :
+        version >= 16 ? (nonlinear_ || params.solverRevision != 1) : version >= 14 ? (nonlinear_ || params.solverRevision != (version == 14 ? 3u : 4u)) : version < 13 ? params.solverRevision != (version == 12 ? 2u : 1u)
                      : params.solverRevision != 1 && (nonlinear_ || params.solverRevision != 2))
         throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: soft solver revision");
     params.contactRevision = version >= 13 ? r.u32() : 1;
@@ -272,14 +277,7 @@ void Soft::load(Reader& r, std::uint32_t version) {
             R.anatomyPenetrationMm = r.f64(); R.anatomyForceN = r.f64();
         }
         if (R.sheet) {
-            const auto end = std::int64_t(scene_->labels().size())*GRID_SAMPLES;
-            for (auto n = r.count(21); n; --n) {
-                const auto sample = r.i64();
-                Impl::Region::Face face{r.i64(),r.u32(),r.boolean()};
-                if (sample < 0 || sample >= end || face.target < 0 || face.target >= end ||
-                    face.side >= 6 || !R.pairs.emplace(sample,face).second)
-                    throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: sheet contact");
-            }
+            impl_->read_faces(r, R);
         }
         R.coupleSeen.clear();
         if (version >= 19) {
@@ -299,6 +297,7 @@ void Soft::load(Reader& r, std::uint32_t version) {
             for (auto& word : p.bits) word = r.u64();
             p.z.resize(R.in->memorySize());
             for (auto& v : p.z) v = r.f64();
+            if (grid_) p.parted = impl_->parted_faces(R, *grid_, p.gid);   // the grid restores first
             impl_->measure(R, p);
         }
         for (std::size_t p = 1; p < pieces.size(); ++p)
@@ -329,6 +328,7 @@ void Soft::load(Reader& r, std::uint32_t version) {
                 for (auto& value : h) value = r.f64();
         }
         R.pieces = std::move(pieces);
+        impl_->index_pieces(R);
         if (version < 5) R.settleDue = R.pieces.empty();
         R.nodeLattice = std::move(lattice);
         R.nodeRep = std::move(rep);
@@ -406,6 +406,12 @@ void Soft::load(Reader& r, std::uint32_t version) {
                 if (age > static_cast<std::uint32_t>(Impl::LEAVE) || (!R.leaving.empty() && gid <= R.leaving.back().gid)) invalid("leaving element");
                 R.leaving.push_back({gid, static_cast<std::int32_t>(age), r.boolean()});
             }
+        R.drawn.clear();
+        if (impl_->followHeld) for (auto n = r.count(8); n; --n) {
+            R.drawn.push_back(r.i64());
+            if (R.drawn.size() > 1 && R.drawn.back() <= R.drawn[R.drawn.size() - 2]) invalid("drawn element");
+        }
+        if (impl_->followHeld && !R.sheet) impl_->read_faces(r, R);
         if (R.automatic) {
             // Auto regions admit only populated elements and the grid can only lose material.
             R.candidates.clear();

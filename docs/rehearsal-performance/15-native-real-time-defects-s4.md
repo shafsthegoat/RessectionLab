@@ -328,7 +328,20 @@ points. A low fit under the limit cannot certify a pass if the raw fit or
 the endpoint rate exceeds it, or the retained points span under 120 s. For
 `--reset-cycles 10`, warm once, then require ten identical baselines
 visible within 2 s each and at most 100 MiB growth between the warm and
-last resting totals. No forced collection.
+last resting totals. No forced collection. A longer warm-up is a fixed number declared
+in the command (`--reset-warm-ups N`) and written into the record (`resetWarmUps`); the gate then
+counts the ten after it. The fitted growth and `resetStillRising` are diagnostics beside the gate.
+The 60 s are `--memory-warm-up-s` (`warmUpMs`), and a case is what lies between two Resets (`caseSpans`).
+
+A process may begin or end during the run. `processesSeen` holds when each was first and last seen, the first
+row without it (`goneAt`), and its lifetime peak as last read. A row is complete when it holds every process alive then. The peak bound sums the
+peaks of all of them, read at the end. The kernel answers for no process that has ended, and its last reading is up to one round (10 s) old and no bound,
+so a run in which one ended has its peak NOT MEASURED; `activeWindows.footprint.ended` names it, with its last reading and that reading's age.
+
+The session reads that count from the kernel for all processes at once (`desktop/electron/session-footprint.cjs`, 2 s at most) and never calls
+`/usr/bin/footprint`, whose task inspection can hang on the whole machine. A process that is gone or unreadable is `null`, and so is the sum;
+a round that falls due while the last is out is left out and counted (`footprintsSkipped`). At the end of a session the episode is stopped and
+its recording written before memory, the film's file and the environment are waited for.
 
 Review load and swap at both ends. Compare recording separately with the
 same programme and build. Compare the capture count, missed frames, active
@@ -388,6 +401,106 @@ of 0.400 / 4.062 / 3.813 / 0.398 ms. Mean complete ticks were 108.49 /
 105.26 / 91.80 / 90.25 ms with 1-minute load 8.64–12.86. The stage
 saving is repeatable. The whole-session effect is confounded. See
 local `testcases/outputs/sandbox-20261220/{candidate,heat-diff.log,sessions-a.log}`.
+
+##### Contact and multigrid replay checks
+
+Capture the same recording once with each build. Use the same number
+of workers and task order on both runs. Keep the receipts outside Git.
+
+```sh
+.venv/bin/python scripts/native_tick_trace.py RECORDING --replay --workers 4 --out BEFORE.json
+# After building the candidate, repeat with --out AFTER.json.
+.venv/bin/python scripts/native_replay_budget.py --against BEFORE.json AFTER.json
+.venv/bin/python scripts/native_replay_budget.py --against BEFORE.json AFTER.json --ticks 4661 4840
+```
+
+The [paired comparison](../../scripts/native_replay_budget.py) checks both
+original final digests and every tick's hand, removal and solve statistics,
+even when timing a shorter interval (one-based, inclusive). Traces,
+overrides, audits and restores belong in separate runs. Independent brain
+and dura work can overlap. Use the enclosing soft and contact wall times.
+The slowest and fastest ten-second windows model a 25 ms release schedule
+with backlog starting empty at the first selected tick. The upper rate
+captures catch-up, including after a slow first tick. A short interval may have no
+complete window. These unpaced measurements exclude display and input lag.
+
+For a wall-clock check, capture both receipts with
+[`--replay --pace`](../../scripts/native_tick_trace.py). Use the app's
+worker count on each build (`--workers 6` on a Mac with six performance
+cores). Tick one starts immediately. The driver releases successive ticks
+25 ms apart on a 40 Hz recording, runs overdue ticks back to back and
+timestamps each completion after taking its publication. The paired report's
+`observedFullReplay10s` counts completions over all full ten-second windows
+of the **entire** run, including stalls and catch-up. It includes the cost of
+replay bookkeeping. For the native target, check 39.6–40.4 Hz and a tick p95
+of at most 25 ms. This does not measure desktop interaction or rendering.
+
+```sh
+.venv/bin/python scripts/native_replay_budget.py --against PACED_BEFORE.json PACED_AFTER.json --require-40hz
+```
+
+The command prints the verdict for each build. Exit 0 means the candidate
+meets both limits, 1 means it misses at least one and 2 means the comparison
+is ineligible. The gate requires the full run, at least one complete
+ten-second window and matching recorded physics on both builds.
+
+For a separate accuracy run, add `--audit-states 4661 4840` to both
+unpaced capture commands and compare them with `--against`. The range
+uses one-based ticks and includes both endpoints. Each tick in the range
+gets two SHA-256 digests. One covers the full native archive. The other
+covers both hands' total and soft force and torque vectors, each region's
+anatomy and layer force totals and each reported contact normal force
+in row order, in double precision. The comparison reports the first
+disagreement, including one that disappears by the end of the session.
+It excludes timing because serializing a world can affect the next tick.
+
+The [contact tests](../../tests/test_physics_contact.py) exercise thin layers
+across 64-bit mask boundaries and check candidate counts, sample origins and
+forces through movement, cuts and restores. The [soft tissue tests](../../tests/test_physics_soft.py) compare the
+per-tick archive, contact forces, iteration counts and residuals as the
+load crosses a slit. They also check all pressure set changes and CG
+coefficients through an edit and a restore.
+
+```sh
+.venv/bin/python -m pytest tests/test_physics_soft.py -q -k 'converged_pieces or contact_changes_replay or dense_contact_rank or worker_count_and_task_order or regions_solved_at'
+.venv/bin/python -m pytest tests/test_physics_contact.py -q -k 'moving_contact_scan or sparse_tool_cover or independent_tool_windows'
+.venv/bin/python -m pytest tests/test_physics_loose_material.py -q -k 'start_islands or vessel_bed'
+```
+
+Use these comma-separated names in `RESECTIONLAB_REFERENCE_PATHS` to
+select the earlier computations independently.
+
+| Name | Earlier computation |
+| --- | --- |
+| `attach-cell-islands` | Look up the starting mask cell by cell, materialize each part list and finish scanning even after a component has enough support. |
+| `contact-repeat-axes` | Recompute each tool segment's axis at every sample and evaluate every segment at cell centres. Swept intermediate poses always use their own axes. |
+| `contact-scan-samples` | Alias for `grid-scan-samples`. Decode each retained sample separately in contact, attachment, grip and impact. |
+| `soft-cover-cells` | Scan the tool window one cell at a time with a byte per mark. Sort and deduplicate after every pass. |
+| `soft-serial-follow` | Update the independent regions' tool windows one at a time. Coupled regions always keep that order. |
+| `soft-repeat-ranges` | Search the mesh's sorted element ids at every sample, even within a batch of points in one element. Split pieces and shape weights are always resolved individually. |
+| `soft-serial-gaps` | Interpolate each row's normal displacement serially. Pressure decisions, line-search reductions and reaction sums always use the original order. |
+| `soft-all-components` | Visit every disconnected component even after its own conjugate gradient recurrence stops. Paired and rigid projections always keep the joint solve. |
+| `soft-single-blocks` | Restore the original sparse row partitions and the original multigrid transfer chunks. |
+| `soft-separate-history` | Apply each warm start correction and then compute the next dot product in a separate pass. Both paths use two passes of modified Gram-Schmidt and the same ordered 256-node partial sums. |
+| `soft-dense-projection` | Multiply all entries of the trilinear interpolation matrix, including exact zeros, in the coarse element projection. |
+| `soft-column-solve` | Read Cholesky columns directly during back substitution. The fast path mirrors large terminal factors into the unused upper triangle and skips trailing structural zeros when that leaves the result unchanged. |
+| `soft-full-contact-assembly` or `soft-round-rebuild` | Restore all contact blocks and assemble the full coarse hierarchy on every pressure round. |
+| `soft-size-lanes` | Give the larger worker pool to the region with the most elements and keep both pools fixed until both finish. |
+
+The incremental assembly lives for one linearization. Adding, moving
+or removing a constraint invalidates its eight fine node rows and the
+containing coarse element at each level. Each changed row starts from
+the matrix without the penalties, then receives **all** its contributions
+in their original order. This includes unchanged neighbours. Projection
+and factor paths that require provisional assemblies keep the full path.
+
+Independent regions use the previous number of shared CG passes and the
+current node count to choose between the existing worker pools. Each
+region also uses its own pool during a contact line search. When one lane
+finishes, the other can use the full pool starting at the next operation.
+Sparse products group adjacent whole rows by the number of 3 × 3 blocks,
+in multiples of twelve ranges for even dispatch on four or six workers.
+Restoring without a previous solve report only affects scheduling.
 
 ##### Held cut contact diagnosis (S15, December 20)
 
@@ -544,3 +657,84 @@ cea67453 comparison retained all 423,216 stiff samples and 28,891 sweep substeps
 The stiff stage took 1,062 ms versus 1,814 ms with the repeated reads.
 A separate 937-tick interleaved test improved this stage by 38% with no
 consistent improvement in overall p95.
+
+##### Exact native tick optimizations
+
+The fast paths keep the recorded laws, step size, solve tolerance and summation order.
+The simulator derives all lookup tables from the recorded state and its scene.
+Time measurements and task assignments stay outside the snapshot. Build the [native world](../agent-index.md#build-and-test)
+before running these small synthetic checks. They need no local cases.
+
+```sh
+.venv/bin/python -m pytest -q \
+  tests/test_physics_soft.py::test_incremental_edits_equal_full_rebuild_and_fresh_restore \
+  tests/test_physics_soft.py::test_independent_pcg_components_stop_and_wake_with_identical_histories \
+  tests/test_physics_soft.py::test_regions_solved_at_the_same_time_give_the_bytes_of_one_after_another \
+  tests/test_physics_soft.py::test_soft_publication_reference_on_shared_pia_and_skipped_samples \
+  tests/test_physics_grid.py::test_mask_index_matches_search_across_sparse_pages_edits_and_owner_restore \
+  tests/test_physics_world.py::test_publication_repeated_keys_and_erases_match_the_row_merge \
+  tests/test_physics_grasp.py::test_grip_sample_order_matches_the_original_scan \
+  tests/test_physics_gravity.py::test_attachment_flood_rows_match_the_reference_path \
+  tests/test_physics_contact.py::test_moving_contact_scan_matches_fixed_scan_through_cut_and_restore \
+  tests/test_physics_cutting.py::test_draw_on_deformed_sheet_replays_every_tick_with_the_original_edge_search \
+  tests/test_physics_fluid.py::test_arterial_overflow_matches_reference_through_restore \
+  tests/test_physics_contact.py::test_coordinate_batches_match_face_search_for_strides_and_element_boundaries \
+  tests/test_physics_contact.py::test_way_query_batches_preserve_deformed_samples_labels_and_read_only_state \
+  tests/test_physics_cutting.py::test_puncture_front_matches_serial_samples_after_restore \
+  tests/test_physics_clearance.py::test_surface_direction_order_and_projected_distances_match_the_scalar_tests \
+  tests/test_physics_clearance.py::test_standing_grid_skips_only_regions_that_cannot_reach_the_displacement_threshold \
+  tests/test_cpp_predicate_contacts.py::test_diagonal_separation_keeps_the_guard_band_and_any_conflicting_pair \
+  tests/test_surgical_material_field_store.py::test_optional_row_probes_keep_missing_distinct_from_stored_zero \
+  tests/test_physics_thermal_box.py
+```
+
+| Operation | Basis for reuse or parallel work |
+| --- | --- |
+| [Soft tissue](../../src/resectionlab/physics/soft.cpp) and [solver](../../src/resectionlab/physics/soft_solver.cpp) | Assign the larger pool by node count and the previous solve’s iteration counts. Stop applying the preconditioner to converged independent components. Keep full passes when constraints couple components. The trilinear projection reuses equal weights and keeps the original addition order. Adjacent balanced row blocks can share a task. The moving mesh visits labelled elements in order by scanning the existing bit mask. |
+| [Grid](../../src/resectionlab/physics/grid.cpp) and [attachments](../../src/resectionlab/physics/attach.cpp) | Two bit counts locate a cell in the sorted pia table. Edit and owner bits only rule out absent keys. Restore rebuilds both filters. The local attachment search marks the union of edit neighborhoods in its existing scratch array. |
+| [Contact](../../src/resectionlab/physics/contact.cpp) and [cutting](../../src/resectionlab/physics/cutting.cpp) | Contact reuses the tool axes for a fixed pose. Contact, grips, attachment and rigid impacts decode each cell once and visit retained samples in ascending order. Assign each cell an output range before parallel gathering. A new sequence of pieces rebuilds the element index. Each query still chooses its own split piece and interpolation weights. |
+| [Tissue queries](../../src/resectionlab/physics/soft_queries.hpp) and [damage](../../src/resectionlab/physics/grid_front.cpp) | Read and write coordinate triples directly. Points strictly between element faces can belong to just one element. Filter strain views by loaded element and keep the original piece numbers for split elements. |
+| [Placement](../../src/resectionlab/physics/way_query.cpp) and [clearance](../../src/resectionlab/physics_clearance.py) | Test membership once per retained cell. Preserve sample and label order. The nodal bound skips a search only if every interpolated displacement is safely below the movement threshold. Scalar dot products decide close angular comparisons. |
+| [Saved actions](../../src/resectionlab/surgical_engine.py) and [material fields](../../src/resectionlab/surgical_material_native.py) | Try fixed diagonal directions after the axis-aligned box test. All capsule pairs must clear the guard band to bypass the existing predicates. A missing mask or front still returns the caller's default. |
+| [Heat](../../src/resectionlab/physics/thermal_box.cpp) | Traverse occupied spans with a one-cell diffusion halo. Edits invalidate conductance at the changed cell and its neighbors. |
+| [Fluid](../../src/resectionlab/physics/fluid_solver.hpp) and [wet faces](../../src/resectionlab/physics/fluid_solids.hpp) | Preserve node order and ordered pressure sums. Retain face counts only for matching cells, open masks and grid revisions. Recompute displacement at every moving wall. |
+| [Publication](../../src/resectionlab/physics/soft_publish.hpp) | Skip pial and deformation deltas only when both the mapping and the exact displacement bytes are unchanged. A full publication always rebuilds both fields. The [field store](../../src/resectionlab/physics/publication.hpp) transfers unchanged key sets and disjoint deletions without recopying rows. |
+
+For a paired [native replay](#native-replay-budget-december-20), leave
+`RESECTIONLAB_REFERENCE_PATHS` unset for the fast run. Start the comparison
+in a fresh process with the desired [reference switches](../../src/resectionlab/reference_paths.py)
+joined by commas. Use the same recording and worker count. For saved actions run
+[`engine_segment_bench.py`](../../scripts/engine_segment_bench.py) from the recorded
+source and check every state ID. For the native world compare the digest,
+the fields and the per-tick distribution. The [hidden session](#hidden-native-session-budget-december-20)
+measures response and display timing separately.
+
+**Paired check on December 29, 2026.** The M2 Pro was shared with other work.
+The table shows unpaced tick time in milliseconds, original → optimized,
+on three deliberately busy intervals. Each pair used four workers and the
+same saved state and commands. The run order was original, optimized,
+optimized, original. Each column pools two passes. Percentiles use nearest rank. Tick indices start at zero.
+
+| Recording | Inclusive ticks | Mean ms | p95 ms | Ticks above 25 ms |
+| --- | ---: | ---: | ---: | ---: |
+| `830c7a06` | 3100–3249 | 38.80 → 30.26 | 53.41 → 41.99 | 300 → 206 |
+| `4c1647b9` | 4660–4839 | 75.96 → 74.28 | 156.89 → 168.34 | 314 → 291 |
+| `f189ebd3` | 13900–13941 | 155.17 → 151.70 | 222.17 → 233.99 | 84 → 84 |
+
+Across 744 timed ticks per build the mean fell from 69.92 to 65.27 ms.
+Ticks over budget fell from 698 to 581. The 95th percentile increased on
+two of the three intervals. One-minute system load averages at the ends
+of the runs ranged from 11.5 to 14.4, so treat these times as indicative.
+
+The original binary (`0beeb7dab07b`) and optimized binary
+(`29e58a085261`) both included the same pre-existing local engine
+changes on top of `632a42e2f6fb`. The intervals matched on final digest,
+action outcomes and per-tick solve histories. Across a separate 108 ticks,
+snapshot bytes, published fields, outcomes and solver reports also matched
+after save and restore, with six workers in reverse task order and with one
+worker on the reference paths.
+
+A separate build of `b170be0d59de` excluded those local changes. Both that
+build and the optimized local build reproduced all 12 and 13 saved action
+IDs from the two corridor packages. Long tissue solves still exceed
+the 25 ms budget. Sustained 40 Hz remains unverified.

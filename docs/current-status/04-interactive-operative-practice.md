@@ -6,7 +6,7 @@ Part of [Current status](../current-status.md).
 
 A verified generated checkpoint can start a separate editable episode. The child retains its source, target, physical model, action prefix and original target volume. In Rehearse, mouse or keyboard input proposes an instrument pose. Place, move, activate, apply and withdraw send checked actions to the engine. A contact-limited advance leaves the instrument at its accepted endpoint. Saving and reopening restores the independent episode. [Practice from an accepted state](../desktop-workflow.md#practice-from-an-accepted-engine-state)
 
-The complete generated task begins after bone evacuation and the membrane perimeter cut, at boundary 99. Over 121 manual commands, the operator inspects the target and approach, lifts and extracts 49 mm³ of membrane, treats the entire original 27 mm³ target, clears 236 mm³ of kerf debris and withdraws both instruments. A fresh desktop process reproduced all 121 new boundaries, and an independent uncached replay reproduced the 220-action snapshot. **Hold controls** repeats a checked axial move or a short application at the tip as each accepted state reaches the microscope. The deliberate jog and commit controls remain available. The native forceps path preserves the numeric representation of an unguarded jaw request so that placing the instrument and reopening its history give the same state identity. The earlier protected-checkpoint encoding remains readable. [Open and perform the task](../desktop-workflow.md#practice-from-an-accepted-engine-state)
+The complete generated task begins after bone evacuation and the membrane perimeter cut, at boundary 99. Over 121 manual commands, the operator inspects the target and approach, lifts and extracts 49 mm³ of membrane, treats the entire original 27 mm³ target, clears 236 mm³ of kerf debris and withdraws both instruments. A fresh desktop process reproduced all 121 new boundaries, and an independent uncached replay reproduced the 220-action snapshot. **Hold controls** repeats a checked axial move or a short application at the tip as each accepted state reaches the microscope. The deliberate jog and commit controls remain available. The native forceps path preserves the numeric representation of an unguarded jaw request so that placing the instrument and reopening its history give the same state identity. Protected checkpoints have a [known backend compatibility issue](../cpp-acceleration.md#replay-compatibility-on-the-full-resection-branch). [Open and perform the task](../desktop-workflow.md#practice-from-an-accepted-engine-state)
 
 The BITE-09 geometric microscope exposes the registered gray-matter estimate through a 14.03 mm dural window. The retained planning surface contributes 4,152 native vertices. The detached estimated membrane and the opening lip now meet on a source-derived sheet. Target conditioning preserved the signs of all source cells through 4,741 geometric cell removals. The earlier five-shell result included a spurious enclosed pocket. The updated mesh has four closed shells, comprising two residual solids and two source-supported voids. The smaller 15-cell focus touched the main component along a voxel edge in the raw mesh. All 91,764 edges of the updated mesh have two incident faces. The whole-residual raw-to-conditioned p95 distance fell from 0.508 to 0.140 mm. [Fixed-camera comparisons and physical measurements](../local-storage-ledger.md)
 
@@ -188,7 +188,7 @@ outcomes. [Native glioma evidence](../approach-comparison-checkpoint.md#native-g
 
 | Need | Entry point |
 | --- | --- |
-| Objective, capability boundaries and next dependencies | [Decision-system objective](../decision-system-objective.md), [progress and evidence](../decision-system-progress.md), [procedure policy](../supratentorial-procedure-policy.md) |
+| November 2026 objective, capability limits and open dependencies | [Decision-system objective](../decision-system-objective.md), [progress and evidence](../decision-system-progress.md), [procedure policy](../supratentorial-procedure-policy.md) |
 | Current architecture and backend limits | [Desktop architecture/workflow](../desktop-workflow.md), [C++ delivery](../cpp-acceleration.md), [packaging](../electron-packaging.md) |
 | Native comparison, generated procedure controls and matched baseline | [Verified results and reproduction](../approach-comparison-checkpoint.md) |
 | Build and ordinary verification | [README development commands](../../README.md#local-development); `pnpm --dir desktop test`, `pnpm --dir desktop build`; focused Python tests for the touched subsystem |
@@ -201,9 +201,9 @@ outcomes. [Native glioma evidence](../approach-comparison-checkpoint.md#native-g
 SurgicalEngine remains authoritative. Source ownership/admission, anatomical
 exclusions, cumulative harm, vascular consequences, STOP/withdrawal, residual
 target and replay/save compatibility remain required across both backends.
-Historical disabled planners and the optional Qt prototype remain available;
-`app/reslice.py` is also used by current registration. Do not reopen guarded
-planning/training paths while reproducing earlier work.
+Registration uses the [reslicing helper](../../src/resectionlab/reslice.py).
+The [Qt prototype was retired](../local-storage-ledger.md#december-22-retired-research-code).
+Keep guarded planning and training paths closed when reproducing earlier work.
 
 The [cleanup execution record](../cleanup-execution-20261116.md) explains the verified
 historical archives, checkout reduction, restoration and remaining KEEP decisions.

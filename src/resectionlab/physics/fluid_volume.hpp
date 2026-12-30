@@ -68,15 +68,35 @@ std::int64_t Fluid::capacity(const World& world, std::int64_t cell) const {
     return cap(*grid, cell);
 }
 
+std::uint64_t Fluid::tissue(const MaterialGrid& grid, std::int64_t cell) const {
+    if (grid.owner(cell)) return 0;
+    const auto* section = scene_->section(cell);
+    if (!section) return grid.mask(cell);
+    if (section->bits) return section->shut(grid.mask(cell));
+    // The sheet passes beside this cell of its label, which holds none of it. It opens with a neighbour that is cut through.
+    const auto ijk = grid.index(cell);
+    for (int a = 0; a < 3; ++a) for (int side : {-1, 1}) {
+        if (ijk[a] + side < 0 || ijk[a] + side >= geo_->shape[a]) continue;
+        const auto next = cell + side * geo_->stride[a];
+        const auto* beside = scene_->section(next);
+        if (beside && beside->bits && (grid.owner(next) || ~beside->shut(grid.mask(next)))) return 0;
+    }
+    return GRID_FULL;
+}
+
 std::uint64_t Fluid::open_mask(const MaterialGrid& grid, std::int64_t cell) const {
-    const auto open = ~(grid.owner(cell) ? 0 : grid.mask(cell));
+    const auto open = ~tissue(grid, cell);
+    if (sys_->undrawn) draw_objects(grid);
     if (!open || sys_->occupied.empty()) return open;
     const auto it = sys_->occupied.find(cell);
     return it == sys_->occupied.end() ? open : open & ~it->second;
 }
 
 std::int64_t Fluid::cap(const MaterialGrid& grid, std::int64_t cell) const {
-    const auto open = open_mask(grid, cell);
+    return open_capacity(cell, open_mask(grid, cell));
+}
+
+std::int64_t Fluid::open_capacity(std::int64_t cell, std::uint64_t open) const {
     std::int64_t cap = popcount(open) * QUANTA_PER_SAMPLE;
     const auto it = intrusion_.find(cell);
     if (it != intrusion_.end()) {
@@ -189,7 +209,7 @@ void Fluid::settle_excess(World& world, std::int64_t cell) {
             if (queue.empty()) {
                 route.seen.assign(volume, false);
                 route.seen[volume / 2] = true;
-                queue.push_back({cell, 0, 0, volume / 2});
+                queue.push_back({cell, 0, -1, 0, volume / 2});
                 route.expanded = 0;
             }
             // Every visit starts at the first neighbour. Room and species may
@@ -216,13 +236,15 @@ void Fluid::settle_excess(World& world, std::int64_t cell) {
                         }
                         route.seen[local] = true;   // a blocked face must allow another approach
                         const auto limit = cap(*grid, nb);
-                        if (limit > 0) queue.push_back({nb, limit, at.depth + 1, local});
+                        if (limit > 0) queue.push_back({nb, limit, sys_->live ? sys_->slot(q) : -1, at.depth + 1, local});
                     }
                 }
                 if (pos == queue.size()) break;
                 const auto& target = queue[pos];
-                const auto held = liquid_.find(target.cell);
-                const auto room = target.capacity - (held == liquid_.end() ? 0 : sum(held->second));
+                std::int64_t have = 0;
+                if (target.slot >= 0) have = sys_->slots[static_cast<std::size_t>(target.slot)].total;
+                else if (const auto held = liquid_.find(target.cell); held != liquid_.end()) have = sum(held->second);
+                const auto room = target.capacity - have;
                 if (room <= 0) continue;
                 const auto part = take(cell, std::min(room, excess));
                 auto& dst = liquid_[target.cell];

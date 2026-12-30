@@ -13,12 +13,10 @@ import numpy as np
 import pytest
 
 from resectionlab import surgical_fluid_hydrostatic as hydrostatic
-from resectionlab import surgical_world_clock as world_clock
 from resectionlab.surgical_engine import SurgicalEngine
 from resectionlab.surgical_physics_v2 import default_profile
 from resectionlab.surgical_scene import SurgicalScene
 
-Q = [0., 0., 0., 1.]
 SCALE = hydrostatic.SCALE
 
 

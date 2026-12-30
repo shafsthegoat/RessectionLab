@@ -11,7 +11,6 @@ import json
 from pathlib import Path
 import sys
 import time
-import numpy as np
 from resectionlab.core import array_digest
 from resectionlab.imaging import load_case
 from resectionlab.surgical_scene import from_case

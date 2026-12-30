@@ -1,7 +1,6 @@
 """Source identity, portable originals and display settings are persistence contracts."""
 from dataclasses import replace
 from hashlib import sha256
-import copy
 import json
 from zipfile import ZipFile
 

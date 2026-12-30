@@ -3,10 +3,58 @@ import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import * as THREE from 'three';
-import {surgicalToolGeometryKey,surgicalToolMesh,updateSurgicalToolAnimation} from './surgicalGeometry.ts';
-import {GHOST_HIDDEN_FORMS} from './operativeInstrument.ts';
+import {OUTSIDE_MM} from './instrumentForms.ts';
+import {instrumentHit,operativeInstrument} from './operativeInstrument.ts';
+import {surgicalToolGeometryKey,surgicalToolMesh,updateSurgicalToolMesh} from './surgicalGeometry.ts';
 
 const cwd=fileURLToPath(new URL('../../../',import.meta.url));
+test('thin native blade stays solid through roll at both working parts',()=>{
+  // The opt-in native assembly narrows the catalogue capsules after tool selection.
+  // The ordinary mesh tolerance alone exceeds the entire radius of that blade.
+  for(const radius of [.19,.18,.2]){
+    const zero=[0,0,0],joint=[-.55,0,-22*2.4/5.8];
+    const parts=[['blade-heel',[0,0,-22],joint],['blade-point',joint,zero]].map(([form,a0,b0])=>
+      ({form,role:'working',a0,b0,a1:zero,b1:zero,radius}));
+    const group=operativeInstrument({id:'scalpel',assembly:{parts}},{parameters:{}},false);
+    const slots=new Map([['right',{group}]]);
+    for(const {a0,b0,form} of parts){
+      const centre=new THREE.Vector3(...a0).lerp(new THREE.Vector3(...b0),.5);
+      const axis=new THREE.Vector3(...b0).sub(new THREE.Vector3(...a0)).normalize();
+      for(let i=0;i<16;i++){
+        const out=new THREE.Vector3(0,1,0).applyAxisAngle(axis,i*Math.PI/8);
+        const origin=centre.clone().addScaledVector(out,10);
+        const hit=instrumentHit(new THREE.Raycaster(origin,out.negate()),slots,[]);
+        const depth=hit&&10-hit.distance;
+        assert.ok(depth>=.9*radius&&depth<=radius+1e-6,
+          `${form} radius ${radius}, roll ${i}, drawn radius ${depth}`);
+      }
+    }
+  }
+});
+test('the ray through the tracked pole sees the front of the installed ball and only visible triangles',()=>{
+  const zero=[0,0,0],centre=[0,0,-1.25];
+  const tool={id:'navigation_pointer',assembly:{parts:[{form:'probe-tip',role:'working',a0:centre,b0:centre,a1:zero,b1:zero,radius:1.25}]}};
+  const slots=new Map(), scene=new THREE.Group();
+  const axis=.872505, direction=new THREE.Vector3(Math.sqrt(1-axis*axis),0,axis);
+  const ray=new THREE.Raycaster(direction.clone().multiplyScalar(-300),direction);
+  const put=(slot,distance)=>{
+    const group=operativeInstrument(tool,{parameters:{}},false);
+    group.position.copy(direction).multiplyScalar(-distance);
+    scene.add(group);slots.set(slot,{group});scene.updateMatrixWorld(true);
+    return group;
+  };
+  put('right',0);
+  const hit=instrumentHit(ray,slots,[]);
+  assert.equal(hit.slot,'right');
+  assert.ok(300-hit.distance>2 && 300-hit.distance<2.19, 'front face lies well in front of tissue 0.62 mm from pole');
+  const other=put('left',5);
+  assert.equal(instrumentHit(ray,slots,[]).slot,'left');
+  assert.equal(instrumentHit(ray,slots,[new THREE.Plane(direction,3)]).slot,'right');
+  other.visible=false;
+  assert.deepEqual(instrumentHit(ray,slots,[]),hit);
+  scene.visible=false;
+  assert.equal(instrumentHit(ray,slots,[]),null);
+});
 const probe=`
 import json
 from resectionlab.surgical_tools import catalog,operative_tool_parameters
@@ -19,7 +67,17 @@ for tool in catalog(operative=True)+catalog(operative=2)+catalog(operative=3):
   rows.append([tool,[dict(a=a.tolist(),b=b.tolist(),radiusMm=r,part=part) for a,b,r,part in cover],jaw])
 print(json.dumps(rows))
 `;
-test('the 21 physical profile meshes of revisions 1-3 and proposed tools fit every native local contact cover',()=>{
+/** Points of everything drawn, in the tool's own frame. */
+function drawnPoints(group,keep=()=>true){
+  const out=[];group.updateMatrixWorld(true);
+  group.traverse(mesh=>{
+    if(!mesh.isMesh||!mesh.visible||!keep(mesh))return;
+    const p=mesh.geometry.getAttribute('position');
+    for(let i=0;i<p.count;i++)out.push(group.worldToLocal(new THREE.Vector3().fromBufferAttribute(p,i).applyMatrix4(mesh.matrixWorld)));
+  });
+  return out;
+}
+test('the 21 physical profile meshes of revisions 1-3 and proposed tools stay in every native local contact cover',()=>{
   const rows=JSON.parse(execFileSync(cwd+'.venv/bin/python',['-c',probe],{cwd,encoding:'utf8'}));
   assert.equal(rows.length,126);
   // Revision 3 draws the anatomy-scale blade and router from their own covers.
@@ -31,66 +89,54 @@ test('the 21 physical profile meshes of revisions 1-3 and proposed tools fit eve
   for(const [tool,cover,jaw] of rows){
     for(const ghost of [false,true]){
       const slot={position:[0,0,0],quaternion:[0,0,0,1],parameters:{jawOpeningMm:jaw,rpm:15000},
-        contactGeometry:cover,instrument:tool.id,active:true};
-      const group=surgicalToolMesh(tool,slot,ghost);
-      updateSurgicalToolAnimation(group,.017,.25);
-      group.updateMatrixWorld(true);
-      assert.equal(group.children.length,cover.length);
-      for(const [i,frame] of group.children.entries()){
-        const {a,b,radiusMm}=cover[i],segment=new THREE.Line3(new THREE.Vector3(...a),new THREE.Vector3(...b));
-        assert.equal(frame.name,'instrument:'+tool.physicalProfile.parts[i]);
-        let vertices=0;
-        frame.traverse(mesh=>{
-          if(!mesh.isMesh)return;
-          assert.equal(mesh.material.transparent,ghost);
-          const positions=mesh.geometry.getAttribute('position'),vertex=new THREE.Vector3(),nearest=new THREE.Vector3();
-          for(let j=0;j<positions.count;j++){
-            vertex.fromBufferAttribute(positions,j).applyMatrix4(mesh.matrixWorld);
-            if(segment.distanceSq()===0)nearest.copy(segment.start);
-            else segment.closestPointToPoint(vertex,true,nearest);
-            const distance=vertex.distanceTo(nearest);
-            if(tool.id!=='frazier_suction'&&['shaft','blade-heel','blade-point','scissor-edge','paddle-strip','fluted-burr','side-cutter','forceps-arm','serrated-jaw','fine-jaw'].includes(tool.physicalProfile.parts[i]))
-              assert(Math.abs(distance-radiusMm)<2e-5,tool.id+' '+frame.name+' follows the full contact surface');
-            assert(distance<=radiusMm+2e-5,tool.id+' '+frame.name+' must fit the checked profile');
-          }
-          if(['blade-heel','blade-point','scissor-edge'].includes(tool.physicalProfile.parts[i])){
-            const indices=mesh.geometry.index, p=new THREE.Vector3(),q=new THREE.Vector3(),r=new THREE.Vector3();
-            let windingVolume=0;
-            for(let k=0;k<indices.count;k+=3){
-              p.fromBufferAttribute(positions,indices.getX(k));q.fromBufferAttribute(positions,indices.getX(k+1));
-              r.fromBufferAttribute(positions,indices.getX(k+2));windingVolume+=p.dot(q.cross(r))/6;
-            }
-            assert(windingVolume>0,'beveled cutting steel must render its outward face');
-          }
-          vertices+=positions.count;
-        });
-        // These forms share the cover's shape, so they are drawn as wide as what tissue meets, in both directions.
-        const form=tool.physicalProfile.parts[i];
-        if(!ghost&&['flat-handle','motor-handpiece','ultrasonic-handpiece','driver-grip'].includes(form)){
-          const inFrame=frame.matrixWorld.clone().invert(),box=new THREE.Box3(),vertex=new THREE.Vector3();
-          frame.traverse(mesh=>{
-            if(!mesh.isMesh)return;
-            const positions=mesh.geometry.getAttribute('position');
-            for(let j=0;j<positions.count;j++)box.expandByPoint(vertex.fromBufferAttribute(positions,j).applyMatrix4(mesh.matrixWorld).applyMatrix4(inFrame));
-          });
-          const size=box.getSize(new THREE.Vector3());
-          for(const across of [size.x,size.z])assert(Math.abs(across-2*radiusMm)<=.5,`${tool.id} ${form} is drawn ${across} mm across a ${2*radiusMm} mm cover`);
-        }
-        // The requested-pose ghost draws the working part only; the proximal assembly keeps an empty named frame.
-        if(ghost&&GHOST_HIDDEN_FORMS.has(tool.physicalProfile.parts[i]))assert.equal(vertices,0);
-        else assert(vertices>0);
-      }
-      // The paddle's rounded strips have the solid's outer size.
-      const strips=cover.map((c,i)=>[c,group.children[i]]).filter(([,frame])=>frame.name==='instrument:paddle-strip');
-      if(strips.length){
-        const drawn=new THREE.Box3(),solid=new THREE.Box3();
-        for(const [{a,b,radiusMm},frame] of strips){
-          drawn.expandByObject(frame,true);
-          for(const end of [a,b])solid.union(new THREE.Box3().setFromCenterAndSize(new THREE.Vector3(...end),new THREE.Vector3().setScalar(2*radiusMm)));
-        }
-        assert(drawn.min.distanceTo(solid.min)<1e-6&&drawn.max.distanceTo(solid.max)<1e-6,tool.id+' blade must have the solid\'s outer size');
-      }
+        contactGeometry:cover,instrument:tool.id,active:false};
+      const group=surgicalToolMesh(tool,slot,ghost),meshes=()=>group.children.filter(m=>m.visible).map(m=>m.name.slice(11)).sort();
+      const segments=cover.map(({a,b,radiusMm})=>[new THREE.Line3(new THREE.Vector3(...a),new THREE.Vector3(...b)),radiusMm]),near=new THREE.Vector3();
+      const over=point=>Math.min(...segments.map(([line,r])=>(line.distanceSq()?line.closestPointToPoint(point,true,near):near.copy(line.start)).distanceTo(point)-r));
+      for(const point of drawnPoints(group))assert(over(point)<=OUTSIDE_MM,`${tool.id} is drawn ${over(point)} mm outside its cover`);
+      for(const mesh of group.children)assert.equal(mesh.material.transparent,ghost);
+      const head=tool.physicalProfile.parts.some(form=>form==='fluted-burr'||form==='side-cutter'),handle=tool.physicalProfile.revision>1;
+      // The requested-pose ghost draws the working part only.
+      assert.deepEqual(meshes(),['body',...(handle&&!ghost?['handle']:[]),...(head?['head']:[])].sort(),tool.id);
+      // Driven, the head is drawn as the surface its edges sweep and the lamp lights. The ghost never is.
+      updateSurgicalToolMesh(group,{...slot,driven:true},ghost);
+      assert.deepEqual(meshes(),['body',...(handle&&!ghost?['handle']:[]),...(head?[ghost?'head':'driven-head']:[])].sort(),tool.id);
+      if(!ghost)assert(group.children[0].material.emissive.r>.5);
+      // The engine's word on this tick outranks the latched switch, both ways.
+      updateSurgicalToolMesh(group,{...slot,active:true,driven:false},ghost);
+      assert.equal(group.children[0].material.emissive.r,0);
+      if(head)assert(meshes().includes('head'));
     }
+  }
+});
+
+test('the jaws follow the opening the engine publishes, without a new mesh',()=>{
+  const assemblies=JSON.parse(execFileSync(cwd+'.venv/bin/python',['-c',`
+import json
+from resectionlab.physics_world import tool_shape_input
+from resectionlab.surgical_tool_profiles import PROFILE_INDEX
+print(json.dumps([dict(tool_shape_input(PROFILE_INDEX[n]), instrument=n) for n in ('tumor_forceps', 'dural_scissors')], default=float))
+`],{cwd,encoding:'utf8',env:{...process.env,PYTHONPATH:cwd+'src'}}));
+  for(const assembly of assemblies){
+    const tool={id:assembly.instrument,assembly,parameters:{}},slot={instrument:tool.id,position:[0,0,0],quaternion:[0,0,0,1],parameters:{},
+      active:false,inserted:true,jawOpeningMm:8};
+    const group=surgicalToolMesh(tool,slot),jaws=group.getObjectByName('instrument:jaws'),key=surgicalToolGeometryKey(tool,slot);
+    // The outermost point of the left jaw's end: half the opening and the jaw's own radius from the axis.
+    const left=()=>-Math.min(...drawnPoints(group,mesh=>mesh===jaws).filter(p=>p.z>-.1).map(p=>p.x)),r=left()-4;
+    assert(r>.1&&r<.381,'the jaws are drawn at the engine\'s opening');
+    for(const opening of [3,0]){
+      const now={...slot,jawOpeningMm:opening},before=jaws.geometry;
+      assert.equal(surgicalToolGeometryKey(tool,now),key);
+      updateSurgicalToolMesh(group,now);
+      assert.equal(jaws.geometry,before);
+      assert(Math.abs(left()-opening/2-r)<.03,`${tool.id} at ${opening} mm is drawn ${left()} mm to the left`);
+      const fresh=surgicalToolMesh(tool,now).getObjectByName('instrument:jaws').geometry;
+      assert.deepEqual(jaws.geometry.getAttribute('position').array,fresh.getAttribute('position').array);
+    }
+    // The ghost shows the opening that is asked for, not the one the hand has.
+    const asked={...slot,parameters:{jawOpeningMm:3}};
+    assert.notEqual(surgicalToolGeometryKey(tool,asked,true),surgicalToolGeometryKey(tool,slot,true));
+    assert.equal(surgicalToolGeometryKey(tool,asked),key);
   }
 });
 
@@ -112,19 +158,10 @@ print(json.dumps([tool,cover,mouth_descriptor()]))
   const morph={...declared,suctionMouthGeometry:{...mouth,innerRadiusMm:.82}};
   assert.notEqual(surgicalToolGeometryKey(tool,declared),surgicalToolGeometryKey(tool,morph));
   for(const [instrument,slot] of [[tool,declared],[ordinary,{...pose,suctionMouthGeometry:mouth}],[tool,morph]]){
-    const group=surgicalToolMesh(instrument,slot);group.updateMatrixWorld(true);
-    let shell;
-    group.getObjectByName('instrument:suction-lumen').traverse(object=>{
-      if(object.isMesh&&object.geometry.type==='LatheGeometry')shell=object;
-    });
-    assert(shell);
-    const positions=shell.geometry.getAttribute('position'),point=new THREE.Vector3(),z=[],radius=[];
-    for(let i=0;i<positions.count;i++){
-      group.worldToLocal(point.fromBufferAttribute(positions,i).applyMatrix4(shell.matrixWorld));
-      z.push(point.z);radius.push(Math.hypot(point.x,point.y));
-    }
-    assert(Math.abs(Math.min(...z)-mouth.startMm[2])<1e-6);
-    assert(Math.abs(Math.max(...z)-mouth.endMm[2])<1e-6);
+    const group=surgicalToolMesh(instrument,slot);
+    const tube=drawnPoints(group,mesh=>!/handle/.test(mesh.name)).filter(p=>p.z>=mouth.startMm[2]-1e-6),radius=tube.map(p=>Math.hypot(p.x,p.y));
+    assert(tube.length>0);
+    assert(Math.abs(Math.max(...tube.map(p=>p.z))-mouth.endMm[2])<1e-6);
     assert(Math.abs(Math.min(...radius)-slot.suctionMouthGeometry.innerRadiusMm)<1e-6);
     assert(Math.abs(Math.max(...radius)-mouth.outerRadiusMm)<1e-6);
     const axis=new THREE.Vector3(0,0,1).applyQuaternion(group.quaternion);
@@ -142,19 +179,20 @@ test('the checked V4 CUSA shaft uses the open research tube at the accepted tip'
   const slot={instrument:'cusa',position:[43.82,39.17,34.68],quaternion:rotation.toArray(),parameters:{},
     active:true,contactGeometry:[shaft,working]};
   assert.notEqual(surgicalToolGeometryKey(tool,slot,false,true),surgicalToolGeometryKey(tool,slot));
-  assert.equal(surgicalToolMesh(tool,slot).getObjectByName('instrument:cusa-shaft-bore'),undefined);
+  const reach=group=>Math.max(...drawnPoints(group).map(p=>p.z));
+  assert(reach(surgicalToolMesh(tool,slot))>1.49,'the stock profile draws the sphere it collides with');
   for(const unmatched of [
     {...slot,contactGeometry:[{...shaft,radiusMm:.725},working]},
     {...slot,contactGeometry:[shaft,{...working,b:[0,0,.5]}]},
   ]){
     assert.equal(surgicalToolGeometryKey(tool,unmatched,false,true),surgicalToolGeometryKey(tool,unmatched));
-    assert.equal(surgicalToolMesh(tool,unmatched,false,true).getObjectByName('instrument:cusa-shaft-bore'),undefined);
+    assert(reach(surgicalToolMesh(tool,unmatched,false,true))>1.49);
   }
   for(const ghost of [false,true]){
     const group=surgicalToolMesh(tool,slot,ghost,true);group.updateMatrixWorld(true);
-    const tube=group.getObjectByName('instrument:cusa-shaft-bore');
+    const tube=group.getObjectByName('instrument:body');
     assert.equal(tube.material.transparent,ghost);
-    assert.equal(group.getObjectByName('instrument:aspiration-lumen').children.length,0);
+    assert(reach(group)<1e-6);
     const axis=new THREE.Vector3(0,0,1).applyQuaternion(rotation);
     const radial=new THREE.Vector3(1,0,0).applyQuaternion(rotation);
     const tip=new THREE.Vector3(...slot.position);
@@ -169,48 +207,35 @@ test('the checked V4 CUSA shaft uses the open research tube at the accepted tip'
   }
 });
 
-test('accepted open CUSA puts the finish on the visible wall and draws one rim at the face plane',()=>{
+test('accepted open CUSA draws one rim at the face plane, a satin end on its wall and an open bore',()=>{
   const tool={id:'cusa',physicalProfile:{profileId:'cusa_flat_tip',parts:['shaft','flat-annular-tip']}};
   const rotation=new THREE.Quaternion().setFromEuler(new THREE.Euler(.41,-.27,.83));
-  const cusaTip={revision:3,outerRadiusMm:1,innerRadiusMm:.785,exactLengthMm:12,faceLocal:[0,0,0],axisLocal:[0,0,1],
-    shaft:{aLocal:[0,0,-40],bLocal:[0,0,-12],radiusMm:1}};
+  const cusaTip={revision:3,outerRadiusMm:1,innerRadiusMm:.785,exactLengthMm:12,faceLocal:[0,0,0],axisLocal:[0,0,1]};
   const slot={instrument:'cusa',position:[3.2,-4.1,7.7],quaternion:rotation.toArray(),parameters:{},active:false,
     contactGeometry:[{a:[0,0,-40],b:[0,0,-12],radiusMm:1,part:'shaft'},
       {a:[0,0,-1],b:[0,0,-1],radiusMm:1,part:'working'}],cusaTip};
   const group=surgicalToolMesh(tool,slot);group.updateMatrixWorld(true);
-  const wall=group.getObjectByName('instrument:cusa-flat-wall');
-  const rim=group.getObjectByName('instrument:cusa-flat-rim');
-  const shaft=group.getObjectByName('instrument:cusa-flat-shaft');
-  const bore=group.getObjectByName('instrument:cusa-flat-bore');
-  for(const mesh of [wall,rim,shaft,bore]){
-    assert.equal(mesh.material.transparent,false);
-    assert.equal(mesh.material.depthWrite,true);
-    assert.equal(mesh.material.polygonOffset,false);
-  }
+  const [mesh]=group.children;
+  assert.equal(group.children.length,1);
+  assert.equal(mesh.material.transparent,false);assert.equal(mesh.material.depthWrite,true);assert.equal(mesh.material.polygonOffset,false);
 
-  // The actual annulus is the sole face hit; the open axis reaches the shaft closure.
+  // The annulus is the sole face hit; the open axis reaches the shaft closure.
   const axis=new THREE.Vector3(0,0,1).applyQuaternion(rotation);
-  const fromFront=(x,y)=>new THREE.Raycaster(group.localToWorld(new THREE.Vector3(x,y,1)),axis.clone().negate())
-    .intersectObject(group,true);
-  const faceHits=fromFront(.89,.04).filter(hit=>Math.abs(hit.distance-1)<1e-6);
-  assert.deepEqual(faceHits.map(hit=>hit.object.name),[rim.name]);
+  const fromFront=(x,y)=>new THREE.Raycaster(group.localToWorld(new THREE.Vector3(x,y,1)),axis.clone().negate()).intersectObject(group,true);
+  assert.equal(fromFront(.89,.04).filter(hit=>Math.abs(hit.distance-1)<1e-6).length,1);
   const [centreHit]=fromFront(0,0);
-  assert.equal(centreHit.object,shaft);
   assert(Math.abs(centreHit.distance-12)<1e-6);
 
   // A camera behind the face sees the distal finish on the same outer surface.
-  const viewFromRear=new THREE.Vector3(.46,0,-.89).normalize();
-  const wallPoint=new THREE.Vector3(1,0,-.3);
-  const rayOrigin=group.localToWorld(wallPoint.clone().addScaledVector(viewFromRear,5));
-  const [sideHit]=new THREE.Raycaster(rayOrigin,viewFromRear.negate().applyQuaternion(rotation)).intersectObject(group,true);
-  assert.equal(sideHit.object,wall);
-  assert(sideHit.point.distanceTo(group.localToWorld(wallPoint))<1e-6);
-  const finish=wall.material.roughnessMap;
-  assert.equal(wall.material.metalnessMap,finish);
-  const {data,height}=finish.image;
-  const distalRow=Math.floor(sideHit.uv.y*height)*4, shaftwardRow=Math.floor(.75*height)*4;
-  assert(data[distalRow+1]>data[shaftwardRow+1],'the distal wall has a satin finish');
-  assert(data[distalRow+2]<data[shaftwardRow+2],'the satin finish has a stronger diffuse response');
+  const seen=z=>{
+    const from=new THREE.Vector3(.46,0,-.89).normalize(),point=new THREE.Vector3(1,0,z);
+    const [hit]=new THREE.Raycaster(group.localToWorld(point.clone().addScaledVector(from,5)),from.clone().negate().applyQuaternion(rotation)).intersectObject(group,true);
+    assert(hit.point.distanceTo(group.localToWorld(point))<1e-6);
+    const surface=mesh.geometry.getAttribute('instrumentSurface');
+    return {metalness:surface.getX(hit.face.a),roughness:surface.getY(hit.face.a)};
+  };
+  assert(seen(-.3).roughness>seen(-3).roughness,'the distal wall has a satin finish');
+  assert(seen(-.3).metalness<seen(-3).metalness,'the satin finish has a stronger diffuse response');
 });
 
 const flatTipQuery=`
@@ -236,52 +261,40 @@ print(json.dumps(rows))
 test('the flat CUSA tube is drawn from the engine descriptor: radii, length, face plane and bore (cusaTip)',()=>{
   const rows=JSON.parse(execFileSync(cwd+'.venv/bin/python',['-c',flatTipQuery],{cwd,encoding:'utf8'}));
   const rotation=new THREE.Quaternion().setFromEuler(new THREE.Euler(.41,-.27,.83));
-  const local=(group,mesh)=>{
-    const positions=mesh.geometry.getAttribute('position'),point=new THREE.Vector3(),out=[];
-    for(let i=0;i<positions.count;i++)out.push(group.worldToLocal(point.fromBufferAttribute(positions,i).applyMatrix4(mesh.matrixWorld)).clone());
-    return out;
-  };
   const close=(a,b,label)=>assert(Math.abs(a-b)<1e-6,`${label}: ${a} vs ${b}`);
   for(const [descriptor,cover,forms] of rows){
-    for(const face of [[0,0,0],[0,0,.5]]){
-      const tip={...descriptor,faceLocal:face};
+    for(const tilt of [[0,0,1],[0,0,2]]){
+      // The descriptor's own axis need not be a unit vector.
+      const tip={...descriptor,axisLocal:tilt};
       const tool={id:'cusa',radiusMm:1.5,shaftRadiusMm:.5,physicalProfile:{profileId:'cusa_flat_tip',parts:forms}};
       const slot={instrument:'cusa',position:[3.2,-4.1,7.7],quaternion:rotation.toArray(),parameters:{},active:true,
         contactGeometry:cover,cusaTip:tip};
       // The geometry key follows every drawn descriptor field of revision 3; revision 2 keeps its radii-only key.
       const key=surgicalToolGeometryKey(tool,slot);
-      const moved=surgicalToolGeometryKey(tool,{...slot,cusaTip:{...tip,faceLocal:[0,0,face[2]+.25]}});
-      const shaftless=surgicalToolGeometryKey(tool,{...slot,cusaTip:{...tip,shaft:{...(tip.shaft??{}),radiusMm:.7}}});
-      if(tip.revision===3){assert.notEqual(moved,key);assert.notEqual(shaftless,key);}
+      const moved=surgicalToolGeometryKey(tool,{...slot,cusaTip:{...tip,faceLocal:[0,0,.25]}});
+      if(tip.revision===3)assert.notEqual(moved,key);
       else{
-        assert.equal(moved,key);assert.equal(shaftless,key);
+        assert.equal(moved,key);
         assert(key.endsWith(JSON.stringify(['cusaTip',2,tip.outerRadiusMm,tip.innerRadiusMm])+']'));
       }
-      const group=surgicalToolMesh(tool,slot);group.updateMatrixWorld(true);
-      assert.deepEqual(group.userData.cusaFlatTip,{revision:tip.revision,outerRadiusMm:tip.outerRadiusMm,
-        innerRadiusMm:tip.innerRadiusMm,exactLengthMm:tip.exactLengthMm});
-      const ro=tip.outerRadiusMm,ri=tip.innerRadiusMm,length=tip.exactLengthMm,z0=face[2];
-      const metal=group.getObjectByName(tip.revision===3?'instrument:cusa-flat-wall':'instrument:cusa-flat-tube');
-      const points=local(group,metal),r=points.map(p=>Math.hypot(p.x,p.y)),z=points.map(p=>p.z);
-      close(Math.max(...r),ro,'outer radius');close(Math.max(...z),z0,'face plane');close(Math.min(...z),z0-length,'exact length');
+      const group=surgicalToolMesh(tool,slot),ro=tip.outerRadiusMm,ri=tip.innerRadiusMm,length=tip.exactLengthMm,declared=cover.find(c=>c.part==='shaft');
+      const closure=declared.b[2]+declared.radiusMm;
+      // In front of the shaft's round end only the tube is drawn; its rear edge ring stands at the exact length.
+      const points=drawnPoints(group),tube=points.filter(p=>p.z>closure+1e-6),r=tube.map(p=>Math.hypot(p.x,p.y));
+      close(Math.max(...r),ro,'outer radius');close(Math.max(...points.map(p=>p.z)),0,'face plane');
+      assert(points.some(p=>Math.abs(p.z+length)<1e-6&&Math.abs(Math.hypot(p.x,p.y)-ri)<1e-6),'exact length');
       if(tip.revision===3){
         close(Math.min(...r),ri,'bore radius');
         close(ro-ri,tip.wallThicknessMm,'wall thickness');
-        // Every vertex at the face plane lies on the annular rim Ri <= r <= Ro.
-        for(const [i,p] of points.entries())if(Math.abs(p.z-z0)<1e-9)assert(r[i]>=ri-1e-6&&r[i]<=ro+1e-6);
+        close(-closure,tip.bore.openDepthOnAxisMm,'open bore depth');
+        assert.deepEqual(declared,{...declared,a:tip.shaft.aLocal,b:tip.shaft.bLocal,radiusMm:tip.shaft.radiusMm},'the descriptor names the cover\'s shaft');
       }
-      const shaft=local(group,group.getObjectByName('instrument:cusa-flat-shaft'));
-      const shaftZ=shaft.map(p=>p.z),shaftR=shaft.map(p=>Math.hypot(p.x,p.y));
-      const declared=tip.revision===3?tip.shaft:cover.find(c=>c.part==='shaft');
-      const front=tip.revision===3?declared.bLocal[2]:declared.b[2],rear=tip.revision===3?declared.aLocal[2]:declared.a[2];
-      close(Math.max(...shaftR),declared.radiusMm,'shaft radius');
-      close(Math.max(...shaftZ),z0+front+declared.radiusMm,'bore closure');close(Math.min(...shaftZ),z0+rear-declared.radiusMm,'shaft rear');
-      if(tip.revision===3)close(-front-declared.radiusMm,tip.bore.openDepthOnAxisMm,'open bore depth');
+      close(Math.min(...points.map(p=>p.z)),declared.a[2]-declared.radiusMm,'shaft rear');
       // Rays along the axis from in front of the face: the open bore receives the axial ray until its closure,
       // the rim stops a ray between Ri and Ro; the revision 2 face is closed metal.
       const world=group.getWorldQuaternion(new THREE.Quaternion()),axis=new THREE.Vector3(0,0,1).applyQuaternion(world);
       for(const [offset,depth] of [[0,tip.revision===3?tip.bore.openDepthOnAxisMm:0],[(ri+ro)/2,0]]){
-        const ray=new THREE.Raycaster(group.localToWorld(new THREE.Vector3(offset,0,z0+.5)),axis.clone().negate(),0,60);
+        const ray=new THREE.Raycaster(group.localToWorld(new THREE.Vector3(offset,0,.5)),axis.clone().negate(),0,60);
         const [hit]=ray.intersectObject(group,true);
         close(hit.distance-.5,depth,`axial ray at r=${offset}`);
       }

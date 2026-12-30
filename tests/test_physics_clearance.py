@@ -35,6 +35,51 @@ def test_orientation_points_the_shaft_along_the_axis_and_keeps_the_roll():
     assert np.allclose(pc.quaternion_about(pc.shaft_axis(q0), q0), q0, atol=1e-9)
 
 
+def test_surface_direction_order_and_projected_distances_match_the_scalar_tests(monkeypatch):
+    n = np.array([0., 0., 1.])
+    rng = np.random.default_rng(87)
+    for tilt in [0., .5 - 1.e-12, .5, .5 + 1.e-12, 6., 81.]:
+        a = math.radians(tilt)
+        previous = np.array([math.sin(a), 0., -math.cos(a)])
+        outward = rng.normal(size=3)
+        answers = []
+        for flags in (frozenset(), frozenset({'bring-repeated-dots', 'bring-scalar-clip'})):
+            monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', flags)
+            directions = [(axis.tobytes(), angle, source) for axis, angle, source in pc.surface_axes(n, outward, previous)]
+            clipped = [pc._segment_fraction(x) for x in np.array([-1.e-15, 0., 1.e-15, .3, 1., 1. + 1.e-15])]
+            answers.append((directions, clipped))
+        assert answers[0] == answers[1]
+
+
+def test_standing_grid_skips_only_regions_that_cannot_reach_the_displacement_threshold(monkeypatch):
+    geometry = SimpleNamespace(labels=np.arange(60).reshape(3, 4, 5) % 3, affine=np.eye(4))
+    for distance in [0., .5 * pc.STANDING_MOVED_MM, .6 * pc.STANDING_MOVED_MM, 1.]:
+        step = np.full((1, 3), distance)
+        calls = []
+
+        def displace(name, rest):
+            calls.append(len(rest))
+            return np.broadcast_to(step, rest.shape)
+
+        soft = SimpleNamespace(regions=['sheet'], nodes=lambda name: {'u': step},
+                               region_input=lambda name: {'labels': [1, 2]}, displacement_at=displace,
+                               deformed=lambda name, points: points + step)
+        world = SimpleNamespace(grid=object(), soft=soft)
+        monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', frozenset())
+        result = pc.StandingGrid.about(world, geometry, np.ones(3))
+        assert bool(calls) == (distance > .5 * pc.STANDING_MOVED_MM)
+        monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', frozenset({'bring-standing-scan'}))
+        expected = pc.StandingGrid.about(world, geometry, np.ones(3))
+        if expected is None:
+            assert result is None
+        else:
+            assert np.array_equal(result.moved, expected.moved)
+            assert np.array_equal(result.posed, expected.posed)
+            assert result.fine.keys() == expected.fine.keys()
+            for cell in expected.fine:
+                assert np.array_equal(result.fine[cell], expected.fine[cell])
+
+
 def test_approaches_start_with_the_corridor_axis_then_cones_leaning_away_first():
     outward = np.array([0., 0., 1.])
     ordered = pc.approaches(outward, away_from=np.array([1., 0., 0.]))
@@ -196,6 +241,60 @@ def test_a_straight_way_through_the_rim_is_blocked_and_one_beside_it_is_not():
     assert through['clear'] is False and through['blocker'].startswith('bone, vessel or dura')
     beside = pc.route_clearance(scene, world, 'cusa', {'position': [8., 6., 2.], 'quaternion': down}, {'position': [0., 6., 2.], 'quaternion': down}, [])
     assert beside['clear'] is True
+
+
+class ThinScene(FakeScene):
+    def posed_tool(self, name, pose, aperture):
+        row = super().posed_tool(name, pose, aperture)['capsules'][0]
+        row[6] = .35
+        row[1] += aperture / 2
+        row[4] += aperture / 2
+        return {'capsules': np.array([row])}
+
+
+def test_thin_return_checks_the_actual_jaw_against_a_fold_between_steps(monkeypatch):
+    # In the old test even a sample on the axis was only .35 mm deep against a .7 mm allowance.
+    fold = np.array([[.75, 1., -2.]])
+    contact = SimpleNamespace(moved_body_revision=2, moved_samples=lambda *_: (fold, [0]),
+                              parameters=lambda: {'stiffToleranceMm': .05})
+    world = SimpleNamespace(grid=FakeGrid([]), contact=contact)
+    start = {'position': [0., 0., 0.], 'quaternion': Q0, 'jawOpeningMm': 2.}
+    goal = {'position': [1.5, 0., 0.], 'quaternion': Q0}
+
+    def route(hand):
+        return pc.route_clearance(ThinScene(), world, 'thin', hand, goal, [])
+
+    monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', frozenset({'bring-route-grid-allowance'}))
+    assert route(start)['clear']
+    monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', frozenset())
+    assert route(dict(start, jawOpeningMm=0.))['clear']
+    assert route(start)['blocker'] == pc.OPENING_ANATOMY
+
+
+def test_a_thin_shaft_turning_in_place_cannot_cross_a_stiff_sample():
+    # Midway through a quarter turn the shaft crosses this cell. Neither endpoint touches it.
+    world = SimpleNamespace(grid=FakeGrid([np.array([-5., 0., -5.])]))
+    start = {'position': [0., 0., 0.], 'quaternion': Q0}
+    goal = dict(start, quaternion=[0., .5**.5, 0., .5**.5])
+    assert not pc.route_clearance(ThinScene(), world, 'thin', start, goal, [])['clear']
+
+
+def test_a_thin_tool_finishes_travel_before_a_long_turn():
+    # At 15 mm/s and 30 deg/s the 1.5 mm move ends after 3 degrees. Halfway through the turn
+    # the tool is at its final position, not .75 mm short of it.
+    world = SimpleNamespace(grid=FakeGrid([np.array([-3.5, 0., -5.])]))
+    start = {'position': [0., 0., 0.], 'quaternion': Q0}
+    goal = {'position': [1.5, 0., 0.], 'quaternion': [0., .5**.5, 0., .5**.5]}
+    result = pc.route_clearance(ThinScene(), world, 'thin', start, goal, [])
+    assert not result['clear'] and result['at'] == pytest.approx(1.5)
+
+
+def test_a_thin_tool_may_back_out_of_initial_stiff_contact():
+    world = SimpleNamespace(grid=FakeGrid([np.array([-.2, 0., -1.])]))
+    start = {'position': [0., 0., 0.], 'quaternion': Q0}
+    goal = dict(start, position=[2., 0., 0.])
+    assert pc.route_clearance(ThinScene(), world, 'thin', start, goal, [])['clear']
+    assert not pc.route_clearance(ThinScene(), world, 'thin', goal, start, [])['clear']
 
 
 class StrokeScene(FakeScene):

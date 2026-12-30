@@ -12,7 +12,7 @@
     "test": "pnpm test:main && pnpm test:renderer && pnpm test:viewer",
     "test:main": "node --test electron/*.test.cjs",
     "test:viewer": "node --experimental-strip-types --test src/viewer/*.test.mjs",
-    "test:renderer": "node --experimental-strip-types --test tests/*.test.mjs"
+    "test:renderer": "node --experimental-strip-types --test --test-concurrency=1 tests/*.test.mjs"
   },
   "dependencies": {
     "@radix-ui/react-dialog": "1.1.23",

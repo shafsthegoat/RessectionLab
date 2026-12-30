@@ -112,28 +112,26 @@ const full = {...plan, burrPorts: [{centerRasMm: [1, 2, 3], axisRas: [0, 0, -1],
   kerfCourse: {guardedPathRasMm: [[5, 5, 5], [6, 5, 5], [7, 5, 5]], axisRas: [0, 0, -1]}, duralSeam: {pointsRasMm: [[0, 0, 90], [3, 0, 90], [6, 0, 90]], axisRas: [0, 0, -1]},
   flapGrip: {pointRasMm: [9, 9, 100], outwardRas: [0, 0, 1], hingeAxisRas: [1, 0, 0]}, boneGrip: {pointRasMm: [8, 8, 100], outwardRas: [0, 0, 1]}};
 
-test('F on the opening tools aims at the published targets: the scalpel at the nearest point of the line to the pointer, the line start without one', () => {
-  const near = openingTarget(full, 'scalpel', [10, 2, 100]), start = openingTarget(full, 'scalpel', null);
-  assert.equal(near.kind, 'planned-incision');
-  assert.ok(Math.hypot(...near.point.map((v, i) => v - [10, 2, 100][i])) < 1e-9);
+test('an unpointed assisted scalpel Bring starts at the planned incision', () => {
+  const start = openingTarget(full, 'scalpel');
+  assert.equal(start.kind, 'planned-incision');
   assert.deepEqual(start.point, points[0]);
-  const bring = targetBringPlan(near);
-  assert.ok(Math.abs(new Vector3(...bring.standoff.position).distanceTo(new Vector3(...near.point)) - 4) < 1e-9, '4 mm stand-off');
+  const bring = targetBringPlan(start);
+  assert.ok(Math.abs(new Vector3(...bring.standoff.position).distanceTo(new Vector3(...start.point)) - 4) < 1e-9, '4 mm stand-off');
   assert.ok(bring.standoff.position[2] > 100, 'outside the skin, along the published axis');
   assert.ok(angle(new Vector3(...shaftAxis(bring.standoff)), new Vector3(...axisRas)) < .1);
-  assert.ok(angle(flatOf(bring.standoff.quaternion), new Vector3(...near.flat)) < .1, 'the flat along the line');
+  assert.ok(angle(flatOf(bring.standoff.quaternion), new Vector3(...start.flat)) < .1, 'the flat along the line');
 });
 
-test('the drill, craniotome, dural scissors and grips have bring targets; other tools and bare plans have none', () => {
+test('only the drill, craniotome and dural scissors have other planned starts, even when the plan declares grips', () => {
   const drill = openingTarget(full, 'cranial_drill'), cut = openingTarget(full, 'craniotome'), dural = openingTarget(full, 'dural_scissors');
   assert.equal(drill.kind, 'burr-port'); assert.ok(Math.abs(drill.point[2] - 3 - 1.3) < 1e-9, '1.3 mm outside the table on the port axis');
   assert.equal(cut.kind, 'kerf-course'); assert.deepEqual(cut.point, [5, 5, 5]); assert.equal(cut.standoffMm, 20);
   assert.ok(angle(new Vector3(...cut.flat).normalize(), new Vector3(-1, 0, 0)) < 1e-6, 'the foot trails the travel');
   assert.equal(dural.kind, 'dural-seam'); assert.deepEqual(dural.point, [0, 0, 90]);
-  assert.equal(openingTarget(full, 'bone_flap_holder').kind, 'bone-grip');
-  const grip = openingTarget(full, 'membrane_forceps');
-  assert.equal(grip.kind, 'flap-grip'); assert.ok(Math.abs(grip.axis[2] + 1) < 1e-9);
-  assert.equal(openingTarget(full, 'cusa'), null);
+  for (const tool of ['bone_flap_holder', 'membrane_forceps', 'tumor_forceps', 'cusa']) {
+    assert.equal(openingTarget(full, tool), null, tool);
+  }
   assert.equal(openingTarget({pilotCenterRasMm: [1, 2, 3]}, 'scalpel'), null);
   assert.equal(openingTarget(null, 'scalpel'), null);
 });

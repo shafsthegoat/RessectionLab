@@ -15,14 +15,14 @@
 
     // At a cut, a face query can coincide with a virtual node of a different
     // component. Evaluate shape functions in the recorded source element.
-    Embedding witness(const Region& R, Vec3 rest, int piece) const {
-        if (piece < 0) return embed(R,rest);
+    Embedding witness(const Region& R, Vec3 rest, int piece, PieceRange* hint = nullptr) const {
+        if (piece < 0) return embed(R, rest, hint);
         const auto e = eijk(R,R.pieces[piece].gid);
         const auto v = scene->to_voxel(rest);
         const double t[3] = {(v.x+.5)/R.s-e[0],(v.y+.5)/R.s-e[1],(v.z+.5)/R.s-e[2]};
         Embedding out;
         out.piece = piece;
-        hex8::corner_weights(t,out.w);
+        weigh(R,R.pieces[piece].gid,t,out.w);
         return out;
     }
 
@@ -33,6 +33,34 @@
             u = u + e.w[j]*Vec3{x[i],x[i+1],x[i+2]};
         }
         return u;
+    }
+
+    static double normal_motion(const Region& R, const ContactRow& row, const Embedding& e,
+                                const std::vector<double>& u) {
+        const auto& piece = R.pieces[static_cast<std::size_t>(e.piece)];
+        double normal = 0.;
+        for (int k = 0; k < 8; ++k) {
+            const auto i = 3 * static_cast<std::size_t>(piece.nodes[k]);
+            normal += e.w[k] * (row.normal.x * u[i] + row.normal.y * u[i + 1] + row.normal.z * u[i + 2]);
+        }
+        return normal;
+    }
+
+    // Only the independent eight-corner interpolations are parallel. Keep
+    // decisions, pressure changes and line-search reductions in row order.
+    void contact_motion(Region& R, const System& S, const std::vector<double>& u,
+                        std::vector<double>& out) const {
+        constexpr std::size_t chunk = 128;
+        const auto n = R.contacts.size();
+        if (n < 4 * chunk || lane(R).workers() < 2 || serialGaps) return;
+        out.resize(n);
+        lane(R).run((n + chunk - 1) / chunk, [&](std::size_t t) {
+            auto end = std::min(n, (t + 1) * chunk);
+            for (std::size_t c = t * chunk; c < end; ++c) {
+                const auto& e = S.contactEmb[c];
+                if (e.piece >= 0) out[c] = normal_motion(R, R.contacts[c], e, u);
+            }
+        });
     }
 
     double opposite(const Region& R, const ContactRow& row, const std::vector<double>& x) const {
@@ -188,7 +216,7 @@
             const auto p = static_cast<std::size_t>(pi);
             const auto& piece = R.pieces[p];
             gather(R, piece, x, xl);
-            hex8::apply(R.ref, R.rot[p], S.pmu[p], S.pkappa[p], xl, yl);
+            hex8::apply(piece.reference(R.ref), R.rot[p], S.pmu[p], S.pkappa[p], xl, yl);
             if (!S.spin.empty()) S.spin[p].add(xl, yl);
             scatter(piece, yl, y);
         }
@@ -216,6 +244,14 @@
             for (int c = 0; c < 8; ++c) {
                 const auto n = static_cast<std::size_t>(piece.nodes[static_cast<std::size_t>(c)]);
                 ux += e.w[c] * x[3 * n]; uy += e.w[c] * x[3 * n + 1]; uz += e.w[c] * x[3 * n + 2];
+            }
+            if (holds[h].slides || holds[h].opens) {
+                const Vec3 f = resisted(holds[h], {ux, uy, uz});
+                for (int c = 0; c < 8; ++c) {
+                    const auto n = 3 * static_cast<std::size_t>(piece.nodes[static_cast<std::size_t>(c)]);
+                    y[n] += e.w[c] * f.x; y[n + 1] += e.w[c] * f.y; y[n + 2] += e.w[c] * f.z;
+                }
+                continue;
             }
             const double k = holds[h].stiffness;
             for (int c = 0; c < 8; ++c) {
@@ -269,7 +305,7 @@
                 for (int i = 0; i < 3; ++i)
                     for (int j = 0; j < 3; ++j)
                         local[static_cast<std::size_t>(3 * i + j)] =
-                            S.pmu[p] * R.ref.kdev[static_cast<std::size_t>(24 * (3 * c + i) + 3 * c + j)] +
+                            S.pmu[p] * piece.reference(R.ref).kdev[static_cast<std::size_t>(24 * (3 * c + i) + 3 * c + j)] +
                             S.pkappa[p] * R.ref.volume * R.ref.div[static_cast<std::size_t>(3 * c + i)] * R.ref.div[static_cast<std::size_t>(3 * c + j)];
                 const M3 g = hex8::mul3(hex8::mul3(r, local), hex8::transpose3(r));
                 auto& t = b[static_cast<std::size_t>(piece.nodes[static_cast<std::size_t>(c)])];
@@ -395,21 +431,19 @@
               const std::vector<double>& newShift, double extra, double& alpha) const {
         struct Crossing { double start, slope, k; bool active; };
         std::vector<Crossing> crossings;
+        std::vector<double> first, last;
+        contact_motion(R, S, from, first);
+        contact_motion(R, S, x, last);
         for (std::size_t c = 0; c < R.contacts.size(); ++c) {
             const auto& e = S.contactEmb[c];
             if (e.piece < 0) continue;
             const auto& row = R.contacts[c];
-            const auto& piece = R.pieces[e.piece];
-            const auto gap = [&](const auto& u) {
-                double normal = 0.;
-                for (int k = 0; k < 8; ++k) {
-                    const auto i = 3 * piece.nodes[k];
-                    normal += e.w[k] * (row.normal.x * u[i] + row.normal.y * u[i + 1] + row.normal.z * u[i + 2]);
-                }
+            const auto gap = [&](const auto& u, const auto& motion) {
+                const double normal = motion.empty() ? normal_motion(R, row, e, u) : motion[c];
                 return normal + row.gap - opposite(R,row,u);
             };
-            const double g0 = gap(from)-(oldShift.empty() ? 0. : oldShift[c]);
-            const double g1 = gap(x)-(newShift.empty() ? 0. : newShift[c]);
+            const double g0 = gap(from, first) - (oldShift.empty() ? 0. : oldShift[c]);
+            const double g1 = gap(x, last) - (newShift.empty() ? 0. : newShift[c]);
             const bool active = S.contactActive[c] != 0;
             if ((g0 < 0.) != active || (g1 < 0.) != active)
                 crossings.push_back({g0, g1 - g0, row.stiffness, active});
@@ -417,8 +451,10 @@
         if (crossings.empty()) return false;
         std::vector<double> d(x.size()), ad, ax;
         for (std::size_t i = 0; i < d.size(); ++i) d[i] = x[i] - from[i];
-        R.solver->apply(d, ad, *pool);
-        R.solver->apply(x, ax, *pool);
+        // Two independent regions may need a line search at the same time.
+        // Each Pool permits one caller, including for these extra products.
+        R.solver->apply(d, ad, lane(R));
+        R.solver->apply(x, ax, lane(R));
         for (std::size_t i = 0; i < ax.size(); ++i) ax[i] -= b[i];
         const double curvature = dot(d, ad) + extra, end = dot(d, ax);
         const auto derivative = [&](double alpha) {

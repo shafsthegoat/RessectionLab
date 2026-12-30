@@ -226,6 +226,31 @@ test('native depth probes preserve all ordered hits and refit after position and
   g.dispose();second.geometry.dispose();material.dispose();
 });
 
+test('a depth probe that wants the first accepted hit finds the same one without searching behind it',()=>{
+  let seed=7;const random=()=>(seed=seed*16807%2147483647)/2147483647,material=new THREE.MeshBasicMaterial({side:THREE.DoubleSide});
+  const shells=[8,7,5].map(r=>new THREE.Mesh(new THREE.SphereGeometry(r,80,48),material));
+  shells.forEach((m,i)=>{m.scale.set(1+.2*i,.9,1.1);m.rotation.set(.3*i,.2,.1);m.updateMatrixWorld();});
+  const twin=new THREE.Mesh(shells[1].geometry,material);twin.applyMatrix4(shells[1].matrixWorld);twin.updateMatrixWorld();
+  const wrapped=new THREE.Mesh(shells[0].geometry,material);wrapped.scale.setScalar(1.05);wrapped.updateMatrixWorld();
+  // A clip inside the surface's own raycast, as the native cut hides removed skin.
+  wrapped.raycast=function(ray,out){const all=[];THREE.Mesh.prototype.raycast.call(this,ray,all);for(const h of all)if(h.point.x<1)out.push(h);};
+  const targets=[...shells.toReversed(),twin,wrapped];
+  const row=h=>h&&[targets.indexOf(h.object),h.distance,h.faceIndex,h.point.toArray()];
+  let found=0,fewer=0;
+  for(let n=0;n<300;n++){
+    const from=new THREE.Vector3(random()-.5,random()-.5,random()-.5).setLength(12+20*random());
+    const at=new THREE.Vector3(random()-.5,random()-.5,random()-.5).multiplyScalar(14);
+    const ray=new THREE.Raycaster(from,at.sub(from).normalize()),plane=new THREE.Plane(new THREE.Vector3(random()-.5,random()-.5,random()-.5).normalize(),12*random()-3);
+    const accept=h=>h.object!==shells[0]&&plane.distanceToPoint(h.point)>=0;
+    const all=nativeProbeHits(ray,targets),some=nativeProbeHits(ray,targets,accept);
+    assert.deepEqual(row(some.find(accept)),row(all.find(accept)));
+    assert.equal(ray.far,Infinity);
+    found+=!!some.find(accept);fewer+=some.length<all.length;
+  }
+  assert.ok(found>150&&fewer>150,`${found} found, ${fewer} with less searched`);
+  for(const m of shells)m.geometry.dispose();material.dispose();
+});
+
 test('native depth queries preserve clipped source hits through a pending BVH and a finite draw range',()=>{
   const {owner}=fixture(),g=new THREE.SphereGeometry(8,80,48),m=mesh(g);
   g.setDrawRange(300,g.index.count-600);

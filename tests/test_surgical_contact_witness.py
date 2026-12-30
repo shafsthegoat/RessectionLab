@@ -3,7 +3,7 @@ import numpy as np
 import pytest
 from itertools import product
 
-from resectionlab.surgical_contact_witness import Q1ContactWitness,REFERENCE_POINTS,WEIGHTS
+from resectionlab.surgical_contact_witness import Q1ContactWitness,WEIGHTS
 from resectionlab.surgical_scene import SurgicalScene
 from resectionlab.geometry import GeometryScene,capsule_voxel_indices
 

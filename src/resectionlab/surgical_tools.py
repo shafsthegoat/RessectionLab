@@ -40,6 +40,14 @@ for _name, _radius, _shaft in (('craniotome',.75,.85), ('cranial_drill',2.,.9),
     OPERATIVE_TOOLS[_name] = {**TOOLS[_name], 'radiusMm':_radius, 'shaftRadiusMm':_shaft}
 
 
+# Only in a native Sandbox that declares the stay law (physics_world.STAY_ENV, physics/stay.hpp): OPERATIVE_TOOLS and every
+# catalogue hash are unchanged. The hook or needle sits in the jaws of the needle driver's profile, and stays in the tissue.
+RETAINING_TOOLS = {
+    'scalp_hook': _tool('Scalp hook on an elastic', 'Manipulation', 'forceps', ['soft_tissue'], 'stay'),
+    'stay_suture': _tool('Stay suture', 'Manipulation', 'forceps', ['soft_tissue', 'membrane'], 'stay'),
+}
+
+
 def tools_for_operative_profile(enabled):
     return OPERATIVE_TOOLS if enabled else TOOLS
 
@@ -47,7 +55,7 @@ def tools_for_operative_profile(enabled):
 def operative_tool_parameters(instrument, params, revision=1):
     # Revision 3 is the revision 2 whole-device assembly with anatomy-scale
     # distal profiles for the scalpel and craniotome.
-    return {**params, 'radiusMm': OPERATIVE_TOOLS[instrument]['radiusMm'],
+    return {**params, 'radiusMm': (OPERATIVE_TOOLS.get(instrument) or RETAINING_TOOLS[instrument])['radiusMm'],
             'operativeToolProfileV1': operative_profile(instrument, revision),
             **({'operativeToolAssemblyRevision':2} if revision in (2, 3) else {})}
 
@@ -82,7 +90,13 @@ NAVIGATION_POINTER = _tool('Navigation pointer', 'Navigation', 'probe', [], 'nav
 
 
 def navigation_pointer_parameters(params, revision=1):
-    """Operative geometry of the pointer: the existing slender probe profile."""
+    """Original operative alias. A native scene may select a dedicated ball in physics_world."""
     return {**params, 'radiusMm': NAVIGATION_POINTER['radiusMm'],
             'operativeToolProfileV1': operative_profile('cortical_probe', revision),
             **({'operativeToolAssemblyRevision': 2} if revision in (2, 3) else {})}
+
+
+# Native-only. Do not append to the frozen operative catalogue or to a
+# previously recorded scene. Width and opening in mm per Aesculap FK948B.
+BONE_PUNCH = dict(_tool('Kerrison punch', 'Bone', 'punch', ['bone'], 'punch', .5),
+                  id='bone_punch', shaftRadiusMm=.85, workingLengthMm=140.)

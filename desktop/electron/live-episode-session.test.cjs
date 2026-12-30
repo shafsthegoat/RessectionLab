@@ -44,6 +44,33 @@ test('an episode is visible at the fence of its first frame drawn whole, not whe
   } finally { Object.assign(globalThis, saved); }
 });
 
+test('both hands are recorded when asked for: every engine pose, and the pose each completed frame showed', () => {
+  const {installSessionRecorder} = require('./live-session-page.cjs');
+  const page = new EventTarget(), saved = {window: globalThis.window, document: globalThis.document};
+  Object.assign(globalThis, {window: {}, document: page});
+  try {
+    installSessionRecorder();
+    const s = window.__sandboxSession, send = (type, detail) => page.dispatchEvent(Object.assign(new Event(type), {detail}));
+    const hand = (x, more) => ({instrument: 'scalpel', position: [x, 0, 0], quaternion: [0, 0, 0, 1], active: false, inserted: true, ...more});
+    const pose = (quantum, slots) => send('surgical-accepted-pose', {loopId: 'a', quantum, simulatedS: quantum / 40, receivedAt: 1000 + quantum, inputSeq: 7, lagS: 0, slots});
+    const frame = (serial, revision, slots) => send('anatomy-frame', {serial, at: serial, submittedAt: serial + .5, engineFrame: {poseStateId: 'episode:a:' + revision, poseRevision: revision, slots}});
+    pose(1, {left: hand(1), right: hand(2)}); frame(1, 1, {left: hand(1), right: hand(2)});
+    assert.equal(s.handPoses, undefined, 'nothing is kept unless it is asked for');
+    s.recordHands(); s.recordHands();
+    const moving = hand(3, {active: true, jawOpeningMm: 4, visible: true, grip: true, held: true, reactionN: .4, softReactionN: 0});
+    pose(2, {left: hand(1), right: moving}); pose(3, {left: hand(1), right: hand(5)});
+    frame(2, 2, {left: hand(1), right: moving}); frame(3, 3, {left: hand(1), right: hand(5)}); frame(4, null, null);
+    moving.position[0] = 99;   // the page goes on to use its own objects
+    send('anatomy-gpu', {serial: 2, completionAt: 12}); send('anatomy-gpu', {serial: 3, completionAt: 13, completed: false});
+    assert.deepEqual(s.handPoses.map(r => [r.at, r.loop, r.revision, r.simulatedS, r.inputSeq, r.slots.left.position[0], r.slots.right.position[0], r.slots.right.jawOpeningMm, r.slots.right.active]), [[1002, 0, 2, .05, 7, 1, 3, 4, true], [1003, 0, 3, .075, 7, 1, 5, null, false]]);
+    const forces = h => [h.grip, h.held, h.softReactionN, h.stopForceN, h.reactionN];
+    assert.deepEqual([forces(s.handPoses[0].slots.right), forces(s.handPoses[0].slots.left)], [[true, true, 0, null, .4], [null, null, null, null, null]], 'no force is not a force of zero');
+    assert.deepEqual(s.handFrames, [{serial: 2, startedAt: 2, submittedAt: 2.5, completedAt: 12, loop: 0, revision: 2, slots: {
+      left: {instrument: 'scalpel', position: [1, 0, 0], quaternion: [0, 0, 0, 1], active: false, inserted: true, visible: false, jawOpeningMm: null},
+      right: {instrument: 'scalpel', position: [3, 0, 0], quaternion: [0, 0, 0, 1], active: true, inserted: true, visible: true, jawOpeningMm: 4}}}]);
+  } finally { Object.assign(globalThis, saved); }
+});
+
 test('vessel steering follows retained native samples with their current displacement', () => {
   const view = {scene: {regions: [{id: 8, material: 'vessel'}]}, deformation: {7: [1, -2, 3]},
     materialBoundaryV1: {nativeCutFront: 1, subSamplesPerAxis: 4, shape: [3, 2, 2],
@@ -186,11 +213,74 @@ test('cut and revisit coverage requires cuts in both passes, idle simulation tim
   assert.equal(cutRevisitCoverage(missingStill),false);
 });
 
-test('the --sandbox session is exported with the episode record it needs in the page before the episode starts',()=>{
-  const session=require('./live-episode-session.cjs');
-  assert.equal(typeof session.sandbox,'function');
-  assert.match(session.installScript,/__episodeHarness/);
-  assert.match(session.installScript,/episodeHarness=''|dataset\.episodeHarness/);
+test('Sandbox retains the drawn frame without collecting every accepted pose; cut revisit can opt into history', () => {
+  const session = require('./live-episode-session.cjs');
+  assert.equal(typeof session.sandbox, 'function');
+  const page = Object.assign(new EventTarget(), {documentElement: {dataset: {}}, querySelector: () => null});
+  const window = {}, run = {id: 'a', meter: {frame() {}}};
+  require('node:vm').runInNewContext(session.installScript, {
+    document: page, window, __resectionlabEpisode: run, PerformanceObserver: class { observe() {} },
+  });
+  assert.equal(page.documentElement.dataset.episodeHarness, '');
+  const h = window.__episodeHarness;
+  const send = (name, detail) => page.dispatchEvent(Object.assign(new Event(name), {detail}));
+  const accepted = (quantum, position) => send('surgical-accepted-pose', {loopId: run.id, quantum, slots: {right: {inserted: true, position}}});
+  const slots = {right: {inserted: true, position: [1, 2, 3]}};
+  send('anatomy-frame', {serial: 9, engineFrame: {poseStateId: 'episode:a:5', poseRevision: 5, slots, removal: {cells: 4}}});
+  accepted(6, [4, 5, 6]);
+  assert.equal(h.rightPoses, undefined);
+  assert.equal(h.lastDrawnFrame.serial, 9);
+  assert.equal(h.lastDrawnFrame.slots, slots);
+  assert.equal(h.lastDrawnFrame.removal.cells, 4);
+
+  h.rightPoses = new Map();
+  accepted(7, [7, 8, 9]);
+  accepted(8, [3, 2, 1]);
+  assert.deepEqual(h.rightPoses.get(7), [7, 8, 9]);
+  run.id = 'b';
+  accepted(1, [0, 0, 0]);
+  assert.deepEqual([...h.rightPoses.keys()], [1]);
+});
+
+test('Sandbox probes select the requested hand once and send printable text only on key down', async () => {
+  const {probeControls} = require('./live-session-tools.cjs');
+  let selected = 'right';
+  const sent = [], left = {position: [2, 3, 4]};
+  const context = {
+    __resectionlabEpisode: {poses: {newest: {slots: {left}}}},
+    document: {querySelectorAll: () => [{getAttribute: () => 'true', querySelector: () => ({textContent: selected + ' hand'})}]},
+  };
+  const controls = probeControls({
+    js: code => require('node:vm').runInNewContext(code, context),
+    send(method, data) {
+      assert.equal(method, 'dispatchKeyEvent');
+      sent.push([data.code, data.type, data.text]);
+      if (data.code === 'Tab' && data.type === 'keyUp') selected = 'left';
+    },
+    wait: async ready => assert.ok(await ready()),
+  });
+  await controls.selectHand('left');
+  await controls.selectHand('left');
+  assert.equal(await controls.pose('left'), left);
+  await controls.holdKey('KeyF', 0);
+  assert.deepEqual(sent, [
+    ['Tab', 'keyDown', undefined], ['Tab', 'keyUp', undefined],
+    ['KeyF', 'keyDown', 'f'], ['KeyF', 'keyUp', undefined],
+  ]);
+});
+
+test('the Sandbox probes share the drawn camera and leave off-pane points unclamped', () => {
+  const {fieldCamera, pixelOf, centreClearance} = require('./live-session-tools.cjs');
+  const projection = {position: [0, 0, 10], target: [0, 0, 0], up: [0, 1, 0], verticalFovDeg: 90};
+  const pane = {dataset: {steerProjection: JSON.stringify(projection)},
+    getBoundingClientRect: () => ({left: 20, top: 30, right: 420, bottom: 230})};
+  const js = code => require('node:vm').runInNewContext(code, {document: {querySelector: () => pane}});
+  const camera = fieldCamera(js);
+  assert.deepEqual([...fieldCamera(js, true).target], projection.target, 'access census retains its target');
+  assert.deepEqual(pixelOf(camera, projection.target), {x: 220, y: 130});
+  const p = pixelOf(camera, [30, 5, 0]);
+  assert.ok(Math.abs(p.x - 520) < 1e-9 && Math.abs(p.y - 80) < 1e-9);
+  assert.equal(centreClearance(camera, projection.target, projection.target, [0, 0, -1]).radiusPx, 40);
 });
 
 test('session inputs: an applied input takes its shortest time, and every class is counted with the lost ones named', () => {
@@ -307,6 +397,25 @@ test('sectioned scalp strokes pick the whole path before pressing and share the 
   for (let i = 1; i < r.sections.length; i++) assert.deepEqual(r.sections[i - 1].path.at(-1), r.sections[i].path[0]);
   assert.deepEqual(r.sections[0].path.at(-1).pixel, [17, 8]);
   assert.deepEqual(inputs, []);
+});
+
+test('the opening driver judges a Reset by what it left, and sends no keys for a step that was not asked for', async () => {
+  const {opening} = require('./sandbox-opening.cjs');
+  const start = {replyStateId: 's', baselineStateId: 's', visible: {baseline: true}}, clean = {episode: 'b', owned: 0, bodies: [], drawn: []};
+  const run = async (reset, after) => {
+    const none = async () => null, inputs = [], states = [{episode: 'a', owned: 9, bodies: [{id: 1}], drawn: [{id: 1}]}, after];
+    const h = {out: {}, now: none, camera: async () => ({forward: [0, 0, -1], rect: [0, 0, 100, 100]}), surfaceAt: async (x, y) => [x, y, 0], reset: async () => reset,
+      phase: (_phase, _step, act) => act(), key: async k => inputs.push(k), holdKey: async k => inputs.push(k), releaseAll: none, card: none, pose: async () => ({inserted: false, visible: false, serial: 1}), note: none,
+      js: async text => text.includes('detachedCells') ? states.shift() ?? after : null};
+    const report = await opening(h, {incisionPixels: [[5, 8], [29, 8]], scalpCentreRasMm: [0, 0, 0], duraPixels: [[13, 19], [16, 21]], holes: [], only: ['reset']});
+    assert.deepEqual([inputs, report.steps.map(s => s.name)], [[], ['reset']]);
+    return report.steps[0];
+  };
+  const good = await run(start, clean);
+  assert.deepEqual([good.ok, good.faults, good.error], [true, [], undefined]);
+  for (const [reset, after] of [[start, {...clean, episode: 'a'}], [{...start, replyStateId: 't'}, clean], [{...start, visible: {baseline: false}}, clean],
+    [start, {...clean, bodies: [{id: 2}]}], [start, {...clean, owned: 3}], [start, {...clean, drawn: [{id: 1}]}], [start, null]])
+    assert.ok(!(await run(reset, after)).ok);
 });
 
 test('the opening driver reads the stop load separately from the soft load', () => {

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Attribute the 25 ms tick budget in exact, unpaced native replay receipts."""
+"""Attribute the 25 ms tick budget and compare exact native replay receipts."""
 
 from __future__ import annotations
 
@@ -74,7 +74,10 @@ def worst_paced_rate(samples):
 
 def worst_sliding_rate(samples):
     """Include stalls between completions. A minimum occurs initially or as a tick leaves the window."""
-    ends = paced_completions(samples)
+    return minimum_rate(paced_completions(samples))
+
+
+def minimum_rate(ends):
     if not ends or ends[-1] < WINDOW_MS:
         return None
     worst = bisect_right(ends, WINDOW_MS)
@@ -83,6 +86,35 @@ def worst_sliding_rate(samples):
             break
         worst = min(worst, bisect_right(ends, start + WINDOW_MS) - (index + 1))
     return worst / (WINDOW_MS / 1000)
+
+
+def maximum_rate(ends):
+    """Include catch-up after a stall, including one on the very first tick."""
+    # A maximum occurs as a tick enters the window, or at the first window.
+    if not ends or ends[-1] < WINDOW_MS:
+        return None
+    best = bisect_right(ends, WINDOW_MS)
+    for i, end in enumerate(ends):
+        if end >= WINDOW_MS:
+            best = max(best, i + 1 - bisect_right(ends, end - WINDOW_MS))
+    return best / (WINDOW_MS / 1000)
+
+
+def observed_windows(rows):
+    """Extrema over all complete (start, start + 10 s] windows in the wall clock trace."""
+    ends = [amount(r['completedMs']) for r in rows]
+    for i, end in enumerate(ends):
+        if end < i * BUDGET_MS or (i and end <= ends[i - 1]):
+            raise ValueError('completion times must increase and respect tick release times')
+    return {'elapsedMs': ends[-1], 'minHz': minimum_rate(ends), 'maxHz': maximum_rate(ends)}
+
+
+def meets_40hz(summary):
+    """The native tick target needs observed windows and an entire recording's tick times."""
+    observed = summary.get('observedFullReplay10s')
+    if not observed or observed['minHz'] is None or observed['maxHz'] is None:
+        raise ValueError('--require-40hz needs paired --pace runs with at least ten seconds of observations')
+    return (summary['p95Ms'] <= BUDGET_MS and observed['minHz'] >= 39.6 and observed['maxHz'] <= 40.4)
 
 
 def remainder(parent, children):
@@ -163,10 +195,106 @@ def receipt(path):
     rows = report['perTick']
     if not isinstance(rows, list) or not rows:
         raise ValueError('expected nonempty perTick rows')
+    audit = report.get('auditStates')
+    if 'auditStates' in report and (report.get('paced') or not isinstance(audit, list) or len(audit) != 2
+                                    or not 1 <= count(audit[0]) <= count(audit[1]) <= len(rows)):
+        raise ValueError('invalid state audit interval or pacing')
     for index, row in enumerate(rows, 1):
         if count(row['tick']) != index:
             raise ValueError(f'expected contiguous perTick rows starting at 1, found {row["tick"]} at row {index}')
+        if audit and audit[0] <= index <= audit[1]:
+            hashes = row.get('stateAudit', {})
+            for key in ('archive', 'reactions'):
+                digest = hashes.get(key)
+                if not isinstance(digest, str) or len(digest) != 64 or any(c not in '0123456789abcdef' for c in digest):
+                    raise ValueError(f'tick {index}: missing or invalid {key} digest')
+        elif 'stateAudit' in row:
+            raise ValueError(f'tick {index}: unexpected state audit')
     return report, (build, workers, permute)
+
+
+def compare(before, after, ticks=None):
+    """Check the whole replay before timing a one-based, inclusive interval.
+
+    Independent regions run concurrently. Their CG timers can overlap, so
+    use the enclosing soft wall clock for a paired comparison.
+    """
+    baseline, (_, workers, permute) = receipt(before)
+    candidate, (_, other_workers, other_permute) = receipt(after)
+    if (workers, permute) != (other_workers, other_permute):
+        raise ValueError('different workers or task orders')
+    if flag(baseline.get('paced', False)) != flag(candidate.get('paced', False)):
+        raise ValueError('different pacing')
+    for key in ('recording', 'expectedDigest', 'failureRevision', 'sheetRevision', 'couplingRevision', 'auditStates'):
+        if baseline.get(key) != candidate.get(key):
+            raise ValueError(f'different {key}')
+    n = len(baseline['perTick'])
+    if len(candidate['perTick']) != n:
+        raise ValueError('different tick counts')
+    first, last = ticks if ticks is not None else (1, n)
+    if not 1 <= first <= last <= n:
+        raise ValueError(f'expected an inclusive interval within ticks 1 through {n}')
+
+    def decisions(row):
+        if AUDIT_FIELDS.intersection(row) or 'gaussAudit' in row:
+            raise ValueError('audit timings cannot be compared')
+        regions = []
+        for s in row['soft']:
+            if 'contactTrace' in s:
+                raise ValueError('contact tracing changes the timed solve')
+            regions.append(tuple(s[k] for k in (
+                'region', 'solved', 'converged', 'fallback', 'topologyChanged', 'nodes', 'rounds',
+                'iterations', 'trialIterations', 'roundIterations', 'initialResidual', 'residual',
+                'activeContacts', 'contactRows', 'anatomyActive', 'anatomyRows', 'maxDisplacementMm',
+                'anatomyPenetrationMm', 'installed', 'historyUsed', 'elements', 'levels', 'attempts',
+                'settlePasses', 'materialLaw', 'trialRounds', 'invalidTrials', 'backtracks')))
+        return row['situation'], row['removed'], row['hands'], regions
+
+    for a, b in zip(baseline['perTick'], candidate['perTick']):
+        if decisions(a) != decisions(b):
+            raise ValueError(f'tick {a["tick"]}: removal, contact or solve history differs')
+        if 'stateAudit' in a:
+            for key in ('archive', 'reactions'):
+                if a['stateAudit'][key] != b['stateAudit'][key]:
+                    raise ValueError(f'tick {a["tick"]}: {key} digest differs')
+
+    if 'auditStates' in baseline:
+        if ticks is not None:
+            raise ValueError('state audits cannot be used for --ticks timing')
+        first, last = baseline['auditStates']
+        return {
+            'schema': 'resectionlab.native-state-comparison.v1',
+            'recording': baseline['recording'], 'digest': baseline['expectedDigest'],
+            'workers': workers, 'permute': permute, 'checkedTicks': n,
+            'firstTick': first, 'lastTick': last, 'auditedTicks': last - first + 1,
+            'baselineBuild': baseline['build'], 'candidateBuild': candidate['build'],
+        }
+
+    def times(report):
+        rows = report['perTick'][first - 1:last]
+        elapsed = [amount(r['ms']['tickMs']) for r in rows]
+        if min(elapsed) <= 0.:
+            raise ValueError('tickMs must be positive')
+        ends = paced_completions(elapsed)
+        return {
+            'build': report['build'], 'loadAverage': report.get('loadAverage'),
+            **({'observedFullReplay10s': observed_windows(report['perTick'])} if report.get('paced') else {}),
+            'meanMs': math.fsum(elapsed) / len(rows),
+            'p95Ms': p95(elapsed), 'maxMs': max(elapsed),
+            'overBudgetTicks': sum(t > BUDGET_MS for t in elapsed),
+            'modeledWorstAny10sTicksPerSecond': minimum_rate(ends),
+            'modeledFastestAny10sTicksPerSecond': maximum_rate(ends),
+            'familyMeanMs': {key: math.fsum(amount(r['ms'][key]) for r in rows) / len(rows)
+                             for key in ('contact', 'soft')},
+        }
+
+    previous, current = times(baseline), times(candidate)
+    return {
+        'schema': 'resectionlab.native-replay-comparison.v1',
+        'recording': baseline['recording'], 'digest': baseline['expectedDigest'],
+        'workers': workers, 'permute': permute, 'checkedTicks': n, 'firstTick': first, 'lastTick': last,
+        'baseline': previous, 'candidate': current, 'speedup': previous['meanMs'] / current['meanMs'],
+    }
 
 
 class Budget:
@@ -236,6 +364,10 @@ def analyze(paths):
     for path in paths:
         try:
             report, configuration = receipt(path)
+            if 'auditStates' in report:
+                raise ValueError('use --against for state audits')
+            if report.get('paced'):
+                raise ValueError('use --against for paced receipts')
             if settings is not None and configuration != settings:
                 raise ValueError('mixed native builds, worker counts or task order')
             settings = configuration
@@ -302,13 +434,28 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('receipts', metavar='REPORT', type=Path, nargs='+',
                         help='single-run native_tick_trace.py --replay JSON or JSON.gz receipt')
+    parser.add_argument('--against', type=Path, metavar='BASELINE',
+                        help='compare one candidate with an exact replay of the same recording')
+    parser.add_argument('--ticks', type=int, nargs=2, metavar=('FIRST', 'LAST'),
+                        help='with --against, time these ticks (one-based, inclusive) after checking the entire run')
+    parser.add_argument('--require-40hz', action='store_true',
+                        help='exit 1 if the complete paced candidate misses the tick p95 or sliding 10 s target')
     args = parser.parse_args()
+    if args.require_40hz and (not args.against or args.ticks):
+        parser.error('--require-40hz requires --against and the full run without --ticks')
+    if args.ticks and not args.against:
+        parser.error('--ticks requires --against')
+    if args.against and len(args.receipts) != 1:
+        parser.error('--against requires one candidate receipt')
     try:
-        report = analyze(args.receipts)
-    except ValueError as error:
+        report = compare(args.against, args.receipts[0], args.ticks) if args.against else analyze(args.receipts)
+        if args.require_40hz:
+            report['native40Hz'] = {key: meets_40hz(report.get(key, {})) for key in ('baseline', 'candidate')}
+    except (OSError, EOFError, KeyError, ValueError, TypeError, AttributeError) as error:
         parser.error(str(error))
     print(json.dumps(report, indent=2, allow_nan=False))
+    return 1 if args.require_40hz and not report['native40Hz']['candidate'] else 0
 
 
 if __name__ == '__main__':
-    main()
+    raise SystemExit(main())

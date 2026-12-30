@@ -5,9 +5,8 @@
 import * as THREE from 'three';
 import type {SurgicalView} from '../surgical-types';
 import type {Affine} from './coordinates';
-import {placeInSourceFrame} from './sceneGeometry.ts';
 import {BrainShiftDisplay,analyticShift,sampleRatios,TaperInterpolator,shiftAt,type BrainShiftGrid,type BrainShiftViewV1} from './brainShiftField.ts';
-import {latestMapping,type BleedingWound,type InjuryDisplay,type MappingObservation,type VesselBleedingState} from '../operative-scenarios.ts';
+import type {BleedingWound,InjuryDisplay,MappingObservation,VesselBleedingState} from '../operative-scenarios.ts';
 
 /** Planned (preoperative image) target outline, violet; target where the scenario moved it, amber. */
 export const SCENARIO_COLORS={planned:'#a58cff',shifted:'#f0b45a',response:'#f0b45a',noResponse:'#9fb2b8',unknown:'#7d8587',

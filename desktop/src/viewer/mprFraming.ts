@@ -1,7 +1,10 @@
 import { PLANE_AXES, slicePoint, transformPoint, volumeBounds } from './coordinates.ts';
 import type { Affine, Bounds3, Point3, Shape3, SlicePlane, SliceRect } from './coordinates.ts';
 
-export interface SliceFraming { fit: 'image'|'anatomy'; zoom: number }
+export interface SliceFraming { fit: 'image'|'anatomy'; zoom: number;
+  /** One pane for the time of a measurement: MEASURE_SPAN_MM around `centre`. It is laid over the framing when a pane is drawn and never stored with it. */
+  magnified?: {plane: SlicePlane; centre: Point3} }
+export const MEASURE_SPAN_MM = 40;
 export interface MprView { bounds: Bounds3; rect: SliceRect; fit: SliceFraming['fit']; zoom: number }
 export function sliceFraming(input?: Partial<SliceFraming>): SliceFraming {
   return { fit: input?.fit === 'image' ? 'image' : 'anatomy',
@@ -65,6 +68,11 @@ export function mprView(full: Bounds3, support: Bounds3, plane: SlicePlane, widt
   const [a,b]=PLANE_AXES[plane], mmWidth=Math.max(1e-3,bounds[1][a]-bounds[0][a]), mmHeight=Math.max(1e-3,bounds[1][b]-bounds[0][b]);
   const availableWidth=Math.max(1,width-16),availableHeight=Math.max(1,height-26);
   const scale=Math.min(availableWidth/mmWidth,availableHeight/mmHeight)*framing.zoom;
+  if (input?.magnified?.plane===plane) {
+    const {centre}=input.magnified, near=Math.min(availableWidth,availableHeight)/MEASURE_SPAN_MM;
+    return {bounds,rect:{left:width/2-(centre[a]-bounds[0][a])*near,top:8+availableHeight/2-(bounds[1][b]-centre[b])*near,
+      width:mmWidth*near,height:mmHeight*near},...framing};
+  }
   const w=mmWidth*scale,h=mmHeight*scale;
   return {bounds,rect:{left:(width-w)/2,top:8+(availableHeight-h)/2,width:w,height:h},...framing};
 }

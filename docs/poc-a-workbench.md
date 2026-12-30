@@ -1,11 +1,9 @@
 # POC A: local patient anatomy workbench
 
-October 14, 2026. This milestone uses the existing Electron/React/WebGL viewer and
-Python imaging engine. It opens saved acquired imaging with cached segmentation
-surfaces and linked axial, coronal, and sagittal source views. The application
-starts in Cases / Data / 3D Workspace. Earlier experimental workflows remain
-under the small research control; the three POC cases cannot be submitted to
-route generation, patient training, or surgical replay operations.
+The October 14, 2026 milestone opened three saved studies with cached
+segmentation surfaces and linked axial, coronal and sagittal views. The cases
+are for inspection only. For the current controls, see
+[Open and inspect a study](desktop-workflow.md#open-and-inspect-a-study).
 
 ## Open the prepared app
 
@@ -15,10 +13,9 @@ From the repository root:
 ./scripts/launch_poc.sh
 ```
 
-This builds the current interface and launches Electron with the local Python
-engine. It restores the last opened saved case. **Cases** also lists the three
-prepared cases in `outputs/poc-cases/`. To choose the canonical glioma case
-explicitly:
+The launcher builds the desktop and opens Electron with the local Python
+engine. If the original prepared cases are available under `outputs/poc-cases/`,
+open the saved glioma case explicitly with the following command.
 
 ```sh
 ./scripts/launch_poc.sh --case ../outputs/poc-cases/UCSF-PDGM-0004.ressectionlab
@@ -30,40 +27,20 @@ are `.venv` and `desktop/node_modules`; on a fresh checkout, install the Python
 environment and desktop dependencies described in the main README first.
 Patient data and weights are intentionally absent from Git.
 
-## Short walkthrough
+## What the recorded walkthrough checked
 
-1. Open **UCSF-PDGM-0004** from **Cases**. The default view shows T1CE, three linked
-   source-image slices, the extracted brain envelope, and source-provided tumor
-   annotations. The seven layer entries distinguish imported annotations from
-   MONAI/SynthStrip estimates. Turn any combination on; use each layer's color
-   and opacity controls. **Hide all** permits inspection of the source alone.
-2. Click or drag a source slice to move the linked RAS cursor. Use the slice
-   arrows/wheel to move through the volume. **Source scan** switches among T1CE,
-   T1, T2, and FLAIR. Each scan retains its own view settings.
-3. Drag in 3D to orbit, scroll to zoom, or choose **Pan** and drag to move the
-   camera sideways. **Orbit** restores rotation; right-drag also pans.
-   **Fit 3D** and the anatomical camera presets restore useful framing. The
-   cutaway axis, position, and flip controls clip displayed surfaces without
-   changing masks or source images. **Image review** and **3D focus** change
-   the pane layout; all views use the same physical coordinates.
-4. Open **Data**. With the reference T1CE selected, choose FLAIR under registered
-   blending and adjust its contribution. These four MRI scans have an explicit
-   source-provided registration declaration and matching physical grids.
-   Newly imported images stay in separate frames and cannot enter this blend.
-   Expand the source/model entries to see licenses, original-file hashes,
-   local weight paths, mask hashes, and saved run details.
-5. **Save case**, quit the application, and run the same launch command. The
-   saved camera, cursor, selected scan, visibility, colors, opacity, cutaway,
-   blend, and layout are restored. The `.ressectionlab` file includes exact
-   downloaded originals and cached masks; it does not need to rerun a model.
-6. In **Cases**, open **SynthRAD2023-1BA336** to inspect CT with estimated skull
-   and brain, then **Lausanne-sub-000-ses-20110101** for TOF-MRA with estimated
-   vessels. These are different people. They are never fused with the glioma
-   case. Missing structures remain named as missing in the layer panel.
+UCSF-PDGM-0004 linked the three source slices to the same RAS cursor and
+3D view. The seven layers distinguished supplied tumor annotations from
+MONAI and SynthStrip estimates. Blending T1CE and FLAIR relied on explicit
+registration and matching grids. Other imports stayed in their own frames.
+Reopening the saved case restored the camera, cursor, scan, layer settings,
+cutaway, blend and layout from the original images and cached masks.
 
-The local [screenshot walkthrough](../outputs/poc-acceptance/walkthrough.html)
-records actual app interactions. Images and the reviewed saved session are kept
-locally in `outputs/poc-acceptance/` and `outputs/poc-cases/`.
+The SynthRAD2023 CT and Lausanne TOF-MRA came from different people. They
+were inspected separately and supplied no missing anatomy to the glioma case.
+
+The original local walkthrough is `outputs/poc-acceptance/walkthrough.html`.
+Its images and the reviewed saved session under `outputs/poc-cases/` are outside Git.
 
 ## Acquired cases and coordinate limits
 

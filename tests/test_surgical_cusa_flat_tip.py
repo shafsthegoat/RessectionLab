@@ -5,7 +5,6 @@ research law (no removal without contact, a bounded zone ahead of the face, a
 contact stop on the surface, exact conservation, determinism, snapshot and
 opt-in isolation), not tissue or device validation.
 """
-from copy import deepcopy
 import json
 import math
 
@@ -15,7 +14,6 @@ import pytest
 from resectionlab import surgical_cusa_flat_tip as flat
 from resectionlab import surgical_cusa_v4 as v4
 from resectionlab import surgical_removal_field as rf
-from resectionlab.surgical_engine import SurgicalEngine
 from resectionlab.surgical_tool_profiles import PROFILE_INDEX, profile_segments
 
 from test_surgical_removal_field import (Q, SETTINGS, block, carved_points, declaration, legacy_episode,

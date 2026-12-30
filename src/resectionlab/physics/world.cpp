@@ -8,6 +8,7 @@
 #include "grasp.hpp"
 #include "rigid.hpp"
 #include "soft.hpp"
+#include "stay.hpp"
 
 #include <cmath>
 #include <stdexcept>
@@ -77,6 +78,8 @@ void World::set_goal(const GoalSpec& goal, std::int64_t input_seq) {
 
 bool World::cancel_goal(int slot, std::int64_t input_seq, const std::string& reason) {
     if (slot != LEFT && slot != RIGHT) throw std::invalid_argument("EPISODE_GOAL_INVALID: slot");
+    if (hands_.hand[slot].goal)
+        if (auto* contact = find<Contact>()) contact->cancel_steer(*this, slot);
     return hands_.cancel_goal(slot, input_seq, reason, pending_);
 }
 
@@ -237,14 +240,19 @@ std::unique_ptr<World> build_world(std::shared_ptr<const Scene> scene, const std
     if (world->scene().material()) world->add_family(std::make_unique<MaterialGrid>(world->scene_ptr()));
     if (world->scene().material()) world->add_family(std::make_unique<Contact>(world->scene_ptr()));
     if (world->scene().material()) world->add_family(std::make_unique<Grasp>(world->scene()));
-    if (world->scene().material() && world->scene().soft()) world->add_family(std::make_unique<Soft>(world->scene_ptr()));
+    if (world->scene().material() && world->scene().soft()) world->add_family(std::make_unique<Soft>(world->scene_ptr(), world->find<MaterialGrid>()));
     // Cutting after the solve: it reads the solved forces at the end of a tick and cuts kerfs before the next one moves.
     if (world->scene().material()) world->add_family(std::make_unique<Cutting>(world->scene_ptr()));
     world->add_family(std::make_unique<Rigid>(*world), true);
     // Detachment last: it reads this tick's edits and hands free material to the rigid family for the next tick.
-    if (world->scene().material()) world->add_family(std::make_unique<Attach>(world->scene_ptr()), true);
+    if (world->scene().material()) world->add_family(std::make_unique<Attach>(*world), true);
     // The wet field after every family that changes geometry (fluid.hpp): liquid moves on this tick's open space.
     if (world->scene().material()) world->add_family(std::make_unique<Fluid>(world->scene_ptr()), true);
+    // Elastic stays (stay.hpp): their pull enters the next tick's solve.
+    if (world->scene().material() && world->scene().soft()) {
+        world->add_family(std::make_unique<Stay>(world->scene()), true);
+        world->find<Soft>()->follow_held(Stay::declared(world->scene()));
+    }
     return world;
 }
 

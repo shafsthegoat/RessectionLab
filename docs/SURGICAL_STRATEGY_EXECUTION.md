@@ -1,10 +1,9 @@
-# Surgical strategy foundation — current execution record
+# Surgical strategy foundation, October 2026
 
-Updated October 31, 2026. Goal: one source-bound, reproducible system for
-comparing executable patient-specific strategies. The pasted October 31 steering
-supersedes the older training-first priorities. No new training or acquisition
-was started. Work began at `72c81843` on `shaf/data-foundation-rebuild`; unrelated
-data and experimental retractor changes in the primary checkout are preserved.
+This historical record covers strategy comparison work that began at `72c81843`.
+Its commands refer to the sources, test fixtures and local workspaces of that
+period. See [current status](current-status.md) for the active Sandbox work and
+[the storage ledger](local-storage-ledger.md) for archived inputs.
 
 ## Completed: explicit shared physical clock v1
 
@@ -142,14 +141,19 @@ Checks: the final proposed-commit backend run passes 116 tests; 23 focused admis
 cover source exchange, cold original-byte rechecks, native ownership, task bounds,
 observation scope, stage compatibility, first-contact failure ordering and native
 persistence. Desktop build and all 1,212 desktop tests pass. Counts overlap.
-Current local evidence and exact run commands are indexed in
-`testcases/task-admission-v1/README.md`; acquired data remain ignored. No download,
-optimizer update or reserved evaluation was used.
+The recorded run used `testcases/task-admission-v1/README.md` and ignored
+acquired data. It involved no download, optimizer update or reserved evaluation.
 
-Generic reproduction (from the repository root; choose a fresh output):
+Run `.venv/bin/python -m pytest tests/test_surgical_task_admission.py -q`
+from the repository root. The historical V2 reopen check needs both the
+saved case and the original native collection identified in the report.
+If the original manifest is missing, the check verifies that admission
+refuses the case and skips the successful reopen. The generated cases
+run without those files.
+
+To reproduce preparation with the original local inputs, choose a fresh output.
 
 ```sh
-.venv/bin/python -m pytest tests/test_surgical_task_admission.py -q
 .venv/bin/python scripts/prepare_admitted_planning.py \
   --source testcases/cases/UCSF-PDGM-0007-operative-demo.ressectionlab \
   --branch original-exposure \
@@ -224,9 +228,8 @@ replayed branches. Exact hidden-native commands are in the ignored inventory.
 suffix from the existing source-qualified inactive baseline. It does not extend
 historical inactive-task permissions. The typed public baseline drives entry
 proposals, full paired-tool screening, finite native-model execution, reassessment,
-withdrawal and STOP. Both entry points obey the user's requested patch. The
-catalog radii stay 1.5 mm; no new non-target work/removal or target-region escape
-is accepted. Caps bound activation, total duration, actions and search. Unsupported
+withdrawal and STOP. Both entry points keep the 1.5 mm catalog radii and reject
+new non-target work, non-target removal and target-region escape. Caps bound activation, total duration, actions and search. Unsupported
 physical regimes still refuse. V1/V2/V3 approach behavior remains versioned.
 
 **Rehearse → Compare two-tool strategies** compares two user-controlled CUSA
@@ -633,15 +636,14 @@ cancellation/failure. Only numeric diagnostics remain. No cross-call native
 checkpoint authority or installation bypass is added.
 
 The reusable paired harness `scripts/benchmark_strategy_workspace.py` loads the
-retained9352e7c1planning/proof modules without changing the checkout. Both arms
+retained planning and proof modules from `9352e7c1` without changing the checkout. Both arms
 use identical physics, alternating order and empty canonical proof caches against
 one frozen DEVELOPMENT workspace. Source/OS caches are warm; source loading and
 rendering are excluded, while source qualification and complete canonical proof
 are included. It verifies complete comparison/application/sensitivity/branch/
 ancestry fields and original source bytes, rather than comparing only choices.
-The three unrelated ongoing physics edits remain untouched; backend tests and
-paired measurements load those three files from the index in memory. Actual
-Electron checks use the shared working checkout and remain hidden.
+The paired measurements and backend tests used the indexed versions of three physics files.
+The Electron checks ran in a hidden window.
 
 Three alternating paired cold proofs reduce median108.833→94.179s (13.5% lower;
 before108.717–110.488s, after93.462–94.674s). Warm medians124.573→123.668ms
@@ -1125,8 +1127,7 @@ failed prototypes remain indexed under `testcases/strategy-proof-cache-v1/README
 Hidden actual Electron 0007/0005 reopen/save checks preserve all six source arrays
 and entire native records; 0007 still changes nominal/fixed short contact to STOP
 across all tested label shifts, while 0005 remains all-policy STOP. Windows never
-become visible. The frozen 291-file backend matches the staged commit; unrelated
-data/physics changes are excluded. The first snapshot's missing-declaration
+become visible. The frozen 291-file backend excluded concurrent data and physics changes. The first snapshot's missing-declaration
 refusal is preserved, with its resource mapping corrected in the test harness.
 
 A single serial fresh-process pair observes a correctness cost: cold canonical
@@ -1141,26 +1142,14 @@ verdict authority and makes no speedup claim. Authenticated cross-session strate
 reuse remains deferred; reducing repeated proof cost is the next performance
 dependency. Physics, saved schemas and qualification holds remain unchanged.
 
-## Remaining milestones and next dependency
+## Limits of the recorded comparison
 
-This is a bounded acquired-anatomy operating task, not the complete strategy
-platform. Patient-specific functional consequences still need compatible evidence;
-the functional control remains a refusal. The new anatomical endpoint is a
-geometric source constraint, not a qualified motor/language map. The new finite
-execution stress is integrated but does not complete uncertainty qualification.
-Add supported anatomical/execution uncertainty, a frozen comparison with matched
-route-search baselines and independent challenge cases; continue reducing cold
-proof/display cost and migrate remaining planner interfaces. The matched exposure
-experiment is now an explicit negative result: the current preparation family does
-not solve two-tool operation on 0004. Common surgeon controls now connect
-preparation alternatives and their complete-plan consequences; paired lanes have
-a complete generated software control and an explicit acquired negative. Next
-qualify the limiting source/entry geometry and anatomical/execution error models
-against matched route-search baselines. Finite source-label stress now exposes
-decision changes and coverage refusals; calibrated uncertainty remains open.
-Source pixels and GPU-qualified display admission are now verified separately
-from native array/study preservation. Expand the
-patient distribution without touching
-reserved evaluations. Older lattice resolution dependence and
-continuum empirical/domain gates remain qualification holds. No RL campaign,
-new data acquisition, clinical-outcome probability or novelty claim was added.
+The anatomical endpoint was a geometric source constraint. Functional mapping
+remained unsupported. Finite execution and source-label perturbations exposed
+decision changes and coverage refusals, but uncertainty was uncalibrated.
+The preparation family did not solve two-tool operation on 0004. Paired lanes
+had a positive generated control and a negative acquired result.
+
+Proof and display costs, matched route-search comparisons, independent challenge
+cases, lattice resolution dependence and continuum qualification remained open.
+The study added no RL campaign, new acquisition or clinical-outcome estimate.

@@ -31,7 +31,7 @@ from .native_backend import native_engine_copy
 from . import native_backend
 from . import reference_paths
 from . import surgical_vessel_rods as vessel_rods
-from .geometry import GeometryScene, capsule_voxel_indices, segment_segment_distance
+from .geometry import GeometryScene, capsule_voxel_indices
 from .surgical_tools import TOOLS, catalog
 from .surgical_action_contract import ACTION_FIELD_SET
 # Stepping revision 3's quantum carries its controls (validated by surgical_world_clock.validate_action).
@@ -728,6 +728,17 @@ def rotation(q):
 # distance has rounding error near 1e-12 mm; 1e-6 mm leaves a wide margin.
 _SEPARATION_SLACK_MM = 1e-6
 
+# Six face diagonals and four body diagonals. Leave the projections
+# unnormalised so each one is just a signed sum of coordinates.
+_SEPARATION_DIAGONALS = np.array([
+    [1., 1., 0.], [1., -1., 0.], [1., 0., 1.], [1., 0., -1.],
+    [0., 1., 1.], [0., 1., -1.], [1., 1., 1.], [1., 1., -1.],
+    [1., -1., 1.], [1., -1., -1.],
+]).T
+_SEPARATION_LENGTHS = np.linalg.norm(_SEPARATION_DIAGONALS, axis=0)
+_SEPARATION_DIAGONALS.setflags(write=False)
+_SEPARATION_LENGTHS.setflags(write=False)
+
 
 def _capsules_separated(first, second, predicate):
     """True only when every capsule pair is provably clear of ``pair_conflict``.
@@ -757,7 +768,22 @@ def _capsules_separated(first, second, predicate):
         return False
     gap = np.maximum(b.min(axis=1)[None] - a.max(axis=1)[:, None],
                      a.min(axis=1)[:, None] - b.max(axis=1)[None]).max(axis=-1)
-    return bool((gap > ra[:, None] + rb[None] + (1e-9 + _SEPARATION_SLACK_MM)).all())
+    threshold = ra[:, None] + rb[None] + (1e-9 + _SEPARATION_SLACK_MM)
+    clear = gap > threshold
+    if clear.all():
+        return True
+    if reference_paths.use_reference('action-axis-boxes'):
+        return False
+    # Long oblique tools can have overlapping boxes for an entire stroke.
+    # A gap between their projections onto d is bounded by |d| times
+    # their separation. Each pair needs one strict separating direction.
+    # Keep roundoff well below the slack and defer atypical scales.
+    if np.abs(a).max() > 1e6 or np.abs(b).max() > 1e6 or ra.max() > 1e6 or rb.max() > 1e6:
+        return False
+    x, y = a @ _SEPARATION_DIAGONALS, b @ _SEPARATION_DIAGONALS
+    diagonal_gap = np.maximum(y.min(axis=1)[None] - x.max(axis=1)[:, None],
+                              x.min(axis=1)[:, None] - y.max(axis=1)[None])
+    return bool((clear | (diagonal_gap > threshold[..., None] * _SEPARATION_LENGTHS).any(axis=-1)).all())
 
 
 def _flat_scalar_map(value):
@@ -1128,8 +1154,11 @@ class SurgicalEngine:
 
     def fresh(self):
         """Intact anatomy with the same evidence and guard policy."""
-        return type(self)(self.scene, protection=self.protection, guard_config=self.guard_config,
+        result = type(self)(self.scene, protection=self.protection, guard_config=self.guard_config,
             **({'cranial_stages':self._cranial_stages} if self._cranial_stages is not None else {}))
+        if '_recorded_jaw_type' in self.__dict__:
+            result._recorded_jaw_type = self._recorded_jaw_type
+        return result
 
     def guard_report(self):
         from .surgical_rl_protection import missing_critical
@@ -1506,6 +1535,43 @@ class SurgicalEngine:
         declaration = action.get('tissueMechanics')
         return isinstance(declaration, Mapping) and declaration.get('revision') == 4
 
+    @staticmethod
+    def _integer_jaw_request(action):
+        parameters = action.get('parameters') if isinstance(action, Mapping) else None
+        return isinstance(parameters, Mapping) and type(parameters.get('jawOpeningMm')) is int
+
+    def _select_recorded_jaw_type(self, record, check):
+        """Two historical guarded executors encoded an articulated endpoint as 0 or 0.0.
+
+        A checkpoint can hint at its number type. With actions alone, try the
+        resident representation privately before exposing any replay boundaries.
+        Full replay still has to verify the state ID and the entire checkpoint.
+        """
+        if (not self._protected_ids or self._operative or self._cranial_access is not None
+                or record.get('hardConstraintPolicy') != 'atomic-protection-v1'
+                or record.get('legacyGuardPartialActions')):
+            return
+        request = next((a for a in reversed(record['actions']) if self._integer_jaw_request(a)), None)
+        if request is None:
+            return
+        state = (record.get('checkpoint') or {}).get('state')
+        if (isinstance(state, Mapping) and isinstance(state.get('slots'), Mapping)
+                and isinstance(request.get('slot'), str)):
+            slot = state['slots'].get(request['slot'])
+            params = slot.get('parameters') if isinstance(slot, Mapping) else None
+            jaw = params.get('jawOpeningMm') if isinstance(params, Mapping) else None
+            if type(jaw) in (int, float) and jaw == request['parameters']['jawOpeningMm']:
+                self._recorded_jaw_type = type(jaw)
+                return
+        trial = self.fresh()
+        trial._recorded_jaw_type = float
+        trial._restoring_legacy_guard_partial = False
+        with replaying():
+            for action in record['actions']:
+                if trial._step_recorded(action, check=check)['status'] == 'rejected':
+                    return
+        self._recorded_jaw_type = float if trial.state_id == record['stateId'] else int
+
     def _step_recorded(self, action, *, stored_surface_green=False, check=None):
         """Replay the short-lived stored-calibration format without altering the recorded action."""
         if stored_surface_green and self._configures_tissue_v4(action):
@@ -1592,6 +1658,11 @@ class SurgicalEngine:
                                                  or action['exposureGateRevision'] != 1
                                                  or type(action['exposureGateRevision']) is not int):
             raise ValueError('INVALID_EXPOSURE_GATE_REVISION')
+        if 'startEdits' in action and action.get('operation') != 'configure':
+            raise ValueError('START_EDITS_REQUIRE_CONFIGURE')
+        if 'startEditsV1' in self.state:   # the opening is the native world's: this state still holds the closed head
+            from .surgical_start_edits import SANDBOX_ONLY
+            raise ValueError(SANDBOX_ONLY)
         if action.get('slot') not in self.state['slots']: raise ValueError('Choose left or right instrument slot')
         if 'sheetAreaMm2' in action and 'fieldDressingRevision' not in action:
             raise ValueError('SHEET_AREA_REQUIRES_FIELD_COVER_REVISION')
@@ -1971,7 +2042,7 @@ class SurgicalEngine:
                                                      and 'cusaPassiveContactRevision' not in action
                                                      and 'embeddedVessels' not in action and 'membranes' not in action
                                                      and 'vesselWallLossRevision' not in action
-                                                     and 'exposureGateRevision' not in action):
+                                                     and 'exposureGateRevision' not in action and 'startEdits' not in action):
                     self.state['toolMechanicsRevision'] = action.get('mechanicsRevision', 2 if self._operative else 1)
                     from .surgical_cusa_v3 import initialize
                     initialize(self)
@@ -2005,6 +2076,9 @@ class SurgicalEngine:
                     # Opt-in: the operative exposure's procedural gates are lifted (surgical_operative_exposure).
                     self.state['exposureGateRevision'] = 1
                     events.append({'kind': 'exposure_gates_declared', 'revision': 1})
+                if 'startEdits' in action:
+                    from .surgical_start_edits import configure as configure_start_edits
+                    events.append(configure_start_edits(self, action['startEdits']))
             else:
                 from .surgical_position import apply_position
                 if not self.scene.properties.get('tissuePhysicsV2'): raise ValueError('POSITION_REQUIRES_V2_MECHANICS')
@@ -2045,6 +2119,11 @@ class SurgicalEngine:
             validate_holder(self, key)
         jaw_target = params['jawOpeningMm']
         articulate = self.state.get('toolMechanicsRevision') in (1, 2) and tool['geometry'] in ('forceps','scissors') and previous_jaw != jaw_target
+        # An observer or cancellation callback can require Python replay of a
+        # resident checkpoint. Preserve the endpoint type without editing the action.
+        if (articulate and '_restoring_legacy_guard_partial' in self.__dict__
+                and self.__dict__.get('_recorded_jaw_type') is float):
+            jaw_target = float(jaw_target)
         if articulate: slot['parameters']['jawOpeningMm'] = previous_jaw
         # cusa_v3 marks the contact-limited CUSA; cusaV4, when declared, replaces V3.
         selective = slot['instrument'] == 'cusa' and cusa_v4.enabled(self)
@@ -3510,6 +3589,7 @@ class SurgicalEngine:
         legacy = set(legacy)
         historical = 'hardConstraintPolicy' not in record
         stored = result._recorded_surface_green(record, check=check)
+        result._select_recorded_jaw_type(record, check)
         if on_boundary is not None:
             on_boundary(result)
         writer = cache._begin_replay(result, record) if cache is not None else None

@@ -39,7 +39,7 @@ from scipy import ndimage
 from . import surgical_access_strategy as v1
 from .surgical_access_strategy import (Anatomy, Fields, TIP_INSET_MM, VESSEL_CLEARANCE_MM, KERF_MM, SCALP_MARGIN_MM,
                                        DURAL_HINGE_MM, _edt, _skull_depth, _window, basis, fibonacci_cap, pial_entry,
-                                       wall_visibility, sensitivity, sulcal_entry, swept)
+                                       wall_visibility, sensitivity, sulcal_entry)
 
 SCHEMA = 'resectionlab.access-strategy-candidates.v2'
 AXIS_COUNT = 6

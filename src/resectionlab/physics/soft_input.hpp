@@ -39,6 +39,8 @@ struct SoftRegionInput {
     double contusionStrain = .21;             // exposure ledger threshold (max of compressive and shear strain)
     double contusionDoseStrainSeconds = .05;
     double tensileTearStrain = .34;
+    double viscositySeconds = 0.;       // an elastic region: shear viscosity over shear modulus; 0: none, it takes its place within a tick
+    bool drawnElements = false;         // publish the region's pieces and node displacements for the drawing; not state, not in the digest
     // Buoyancy (phase 3): the density of the fluid the region is immersed in at the start (kg/m^3; 0: in air). While
     // the region is submerged its body force is (rho - rho_fluid) V g; its inertia is always rho V.
     double immersionDensityKgPerM3 = 0.;

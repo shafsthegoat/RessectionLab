@@ -314,7 +314,7 @@ def test_a_practice_episode_declares_the_removal_field_and_steps_send_its_change
         with pytest.raises(ValueError, match='REMOVAL_FIELD_REQUIRES_STEPPING_REVISION_2'):
             request(session, 'surgicalRehearsal', caseHash=case_hash, command='resumeSavedState',
                     practiceHistory='selected', removalField=True)
-        from test_surgical_view_delta import Client, merge, wire
+        from test_surgical_view_delta import Client
         client = Client(session, case_hash)
         start = client.send('resumeSavedState', steppingRevision=2, worldClockHz=40, removalField=True,
                             practiceHistory='selected')

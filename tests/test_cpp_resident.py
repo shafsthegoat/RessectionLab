@@ -86,22 +86,60 @@ def test_articulated_jaw_placement_partial_and_cold_snapshot(compiled, monkeypat
     assert replay.history == compiled.simulation_data(native, 'history')
 
 
-def test_guarded_native_integer_jaw_preserves_existing_checkpoint(compiled):
+def guarded_jaw():
     from resectionlab.generated_cpp_fixture import request
 
     labels = np.zeros((8, 8, 8), np.uint16)
     labels[7, 7, 7] = 1
     scene = SurgicalScene(labels, np.eye(4), [{'id': 1, 'name': 'Guard', 'material': 'bone', 'protected': True}], {}, {})
-    engine = SurgicalEngine(scene)
     outside = {'position': [32, 32, 55], 'quaternion': [0, 0, 0, 1]}
-    for action in (request('configure', mechanicsRevision=2, clockRevision=1),
+    return scene, (request('configure', mechanicsRevision=2, clockRevision=1),
                    request('exchange', instrument='tumor_forceps'),
-                   request('place', path=[outside], parameters={'radiusMm': 1.5, 'jawOpeningMm': 0})):
+                   request('place', path=[outside], parameters={'radiusMm': 1.5, 'jawOpeningMm': 0}))
+
+
+def test_guarded_native_integer_jaw_preserves_existing_checkpoint(compiled):
+    scene, actions = guarded_jaw()
+    engine = SurgicalEngine(scene)
+    for action in actions:
         assert engine.step(action)['status'] == 'accepted'
     snapshot = engine.snapshot()
     # Recorded with the previously shipped resident engine.
     assert snapshot['stateId'] == 'sha256:92bb2db22ebf2d3d244abb231d2eb187de2fdb3cd44174047015f64f161e7f45'
     assert SurgicalEngine.restore(scene, snapshot).state_id == snapshot['stateId']
+
+
+@pytest.mark.parametrize("integer", [True, False])
+@pytest.mark.parametrize("include_checkpoint", [True, False])
+def test_guarded_jaw_reopens_both_recorded_number_types(compiled, monkeypatch, integer, include_checkpoint):
+    from resectionlab.surgical_replay_cache import SurgicalReplayCache
+
+    scene, actions = guarded_jaw()
+    engine = SurgicalEngine(scene)
+    with monkeypatch.context() as patch:
+        if integer:
+            patch.setattr(backend, '_module', None)
+        for action in actions:
+            assert engine.step(action)['status'] == 'accepted'
+        snapshot = engine.snapshot()
+    if integer:
+        assert snapshot['stateId'] == 'sha256:675fcd52de50792c55ed6885825105dff4c672812ecc1c600ad5637540c4a1fb'
+    if not include_checkpoint:
+        del snapshot['checkpoint']
+    saved = copy.deepcopy(snapshot)
+    restored = SurgicalEngine.restore(scene, snapshot)
+    assert restored.branch(len(actions)).state_id == saved['stateId']
+    assert restored.replay(actions).state_id == saved['stateId']
+    cold = SurgicalReplayCache().seek(SurgicalEngine(scene), snapshot, len(actions))
+    assert cold.state_id == saved['stateId']
+    assert type(cold.state['slots']['left']['parameters']['jawOpeningMm']) is (int if integer else float)
+    assert saved == snapshot
+    with pytest.raises(ValueError, match='identity differs'):
+        SurgicalEngine.restore(scene, {**snapshot, 'stateId': 'sha256:' + '0' * 64})
+    if include_checkpoint:
+        snapshot['checkpoint']['state']['slots']['left']['parameters']['jawOpeningMm'] = 1
+        with pytest.raises(ValueError, match='Checkpoint differs'):
+            SurgicalEngine.restore(scene, snapshot)
 
 
 def test_complete_native_cranial_opening_and_preparation(compiled,monkeypatch):
@@ -183,6 +221,41 @@ def test_initial_method_replacement_declines_resident_execution(compiled, monkey
     assert not adapter._stock(engine)
     engine.step({'slot': 'left', 'operation': 'inspect', 'duration': .1})
     assert engine.__dict__.get('_resident') is None
+
+
+def test_stock_uses_declared_generator_for_live_scopes(compiled, monkeypatch):
+    import contextlib
+    from resectionlab import surgical_engine as live, surgical_native_engine as adapter
+
+    monkeypatch.setattr(adapter, '_stock_capture', None)
+    engine = empty()
+    assert adapter._stock(engine)
+    assert adapter._stock(engine)
+    original = live.sole_writer
+
+    @contextlib.contextmanager
+    def changed():
+        yield
+
+    # A helper with the right outer code and advertised generator can still
+    # execute a different closure. Check initial admission as well as reuse.
+    changed.__wrapped__ = original.__wrapped__
+    monkeypatch.setattr(live, 'sole_writer', changed)
+    assert not adapter._stock(engine)
+    monkeypatch.setattr(adapter, '_stock_capture', None)
+    assert not adapter._stock(engine)
+
+
+def test_reference_scope_selection_keeps_the_prior_public_path(compiled, monkeypatch):
+    from resectionlab import reference_paths
+
+    monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', frozenset({'resident-scopes'}))
+    scene, actions = guarded_jaw()
+    engine = SurgicalEngine(scene)
+    for action in actions:
+        assert engine.step(action)['status'] == 'accepted'
+    assert engine.__dict__.get('_resident') is None
+    assert engine.state_id == 'sha256:675fcd52de50792c55ed6885825105dff4c672812ecc1c600ad5637540c4a1fb'
 
 
 @pytest.mark.parametrize('action', [

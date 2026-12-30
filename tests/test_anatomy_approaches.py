@@ -821,7 +821,7 @@ def test_explicit_lesion_candidate_selection_preserves_evidence_and_reopens(nati
     corrected = labels == 4
     corrected[21, 11, 15] = False
     restored.commit_edit(
-        target_id, corrected, expected=restored.identity(), author="fixture", operations=["erase"]
+        target_id, corrected, expected=restored.identity(), author="fixture", operations=[{"operation": "erase"}]
     )
     assert "changed" in dispatch_plan(restored, {"action": "list"})["targetSelectionIssue"]
     with pytest.raises(ValueError, match="Select this lesion"):

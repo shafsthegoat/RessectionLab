@@ -62,7 +62,7 @@ def sphere(R):
 
 
 def scene_of(size, *, spacing=1., cpe=2, young=E, prony=(), tools=(), margin=2, shape_labels=None, alpha=None, contact_revision=1,
-             regions=None, fluid=None):
+             regions=None, fluid=None, drawn=False, extra_region=None):
     """Label 1 (soft, region 'brain') fills a block of ``size`` cells; RAS = (voxel + .5 - margin) * spacing, so the
     block spans [0, size * spacing] mm. ``shape_labels(labels, margin)`` may rewrite the labels (label 2 is bone)."""
     shape = tuple(int(n) + 2 * margin for n in size)
@@ -83,8 +83,12 @@ def scene_of(size, *, spacing=1., cpe=2, young=E, prony=(), tools=(), margin=2, 
                          'tensileTearStrain': 0.}]}   # elastic coupons: no failure law (unit P2b tears above it)
     if contact_revision != 1:
         soft['contactRevision'] = contact_revision
+    if extra_region is not None:
+        soft['regions'].append(extra_region)
     if alpha is not None:
         soft['regions'][0].update(materialLaw='ogden-1', ogdenAlpha=[alpha])
+    if drawn:
+        soft['regions'][0]['drawnElements'] = True
     return native.Scene(labels, affine, regions, list(tools), material, soft, fluid=fluid)
 
 
@@ -189,6 +193,63 @@ def soft_world(cap=10., *, prony=PRONY, a=2., size=(40, 40, 24)):
     world = native.World(scene, hands(right=('probe', centre + [0., 0., 1.])))
     world.contact.set_parameters({'regionHalfMm': (10., 10., 10.)})
     return world, centre
+
+
+def test_coordinate_batches_match_face_search_for_strides_and_element_boundaries(monkeypatch):
+    world, centre = soft_world(size=(16, 16, 14))
+    move(world, 'right', centre - [0., 0., 1.], speed=5.)
+    for _ in range(12):
+        world.tick()
+    saved = world.snapshot()
+    nodes = world.soft.nodes('brain')['rest']
+    assert len(nodes) and world.soft.report('brain')['maxDisplacementMm'] > 0.
+    rng = np.random.default_rng(824)
+    points = np.concatenate([nodes, np.nextafter(nodes, -np.inf), np.nextafter(nodes, np.inf),
+                             rng.uniform(-10., 32., (3500, 3))])
+    results = []
+    for flags in ('', 'soft-copy-points,soft-face-search,soft-repeat-ranges'):
+        monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', flags)
+        copy, _ = soft_world(size=(16, 16, 14))
+        copy.restore(saved)
+        rows = []
+        for query in (copy.soft.displacement_at, copy.soft.deformed):
+            for x in (points, points[::-3], points.astype(np.float32), points[:0]):
+                values = query('brain', x)
+                assert values.shape == x.shape and values.dtype == np.float64
+                rows.append(values.tobytes())
+            with pytest.raises(ValueError, match='points must be'):
+                query('brain', points[:, :2])
+        assert copy.snapshot() == saved
+        results.append(rows)
+    assert results[0] == results[1]
+
+
+def test_way_query_batches_preserve_deformed_samples_labels_and_read_only_state(monkeypatch):
+    tissue, centre = soft_world(size=(16, 16, 14))
+    move(tissue, 'right', centre - [0., 0., 1.5], speed=5.)
+    for _ in range(12):
+        tissue.tick()
+    assert tissue.soft.report('brain')['maxDisplacementMm'] > 0.
+    bone, top = bone_world()
+
+    for world, point in [(tissue, centre), (bone, np.array([10., 10., top]))]:
+        saved = world.snapshot()
+        for axis in [(0., 0., -1.), (.2, -.1, -1.)]:
+            for deformed in (False, True):
+                args = ('right', tuple(point + [0., 0., 8.]), axis, tuple(DOWN), 11.)
+
+                def query(paths):
+                    monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', paths)
+                    answer = world.way_query(*args, deformed=deformed)
+                    assert answer['status'] == 'ok' and answer['samples'] > 0
+                    if world is tissue:
+                        assert answer['softSamples'] > 0
+                    else:
+                        assert answer['blockKind'] == 'stiff' and answer['label'] == 2
+                    return {k: v for k, v in answer.items() if k not in ('ms', 'phaseMs')}
+
+                assert query('') == query('way-cell-samples')
+        assert world.snapshot() == saved
 
 
 def test_contact_row_origins_identify_the_hand_and_material_sample():
@@ -335,7 +396,7 @@ def test_a_moved_body_stops_a_tool_where_it_is_posed():
             asked(edge, p, DOWN)
         hand, short = asked(edge, beside, leaned(DOWN, .9, .05))
         assert hand['stiff'] and short > 20.        # the shaft stands on the edge, the hand's turn wound up against it
-        assert stopped(edge) == (None, 'bone')
+        assert stopped(edge) == (None, 'bone') and np.isnan(edge.hands()[1]['stiffForceN'])     # what a held turn presses with: UNKNOWN
         at, q, held = np.array(hand['position']), hand['quaternion'], edge.snapshot()
         about = (Rotation.from_quat(q) * Rotation.from_euler('z', 30., degrees=True)).as_quat()
         for goal in (leaned(q, 0., .4), leaned(q, 0., -.4), about):
@@ -373,7 +434,7 @@ def pushed_and_held():
     return world
 
 
-@pytest.mark.parametrize('projection', [3, 4])
+@pytest.mark.parametrize('projection', [3, 4, 5])
 def test_a_shaft_leaned_on_bone_rolls_and_turns_along_the_edge(monkeypatch, projection):
     """Contact 15 (projectionRevision 4): a shaft wound up against a bone edge rolls about itself and turns along the edge, and still
     stops when turned on into it. Under revision 3 the lean holds it."""
@@ -404,8 +465,9 @@ def test_a_shaft_leaned_on_bone_rolls_and_turns_along_the_edge(monkeypatch, proj
     across, along = handle[:2] / handle[2]
     for goal, turn in ((q * Rotation.from_euler('z', 30., degrees=True), 29.), (shaft(across, along + .4), 20.)):
         world.restore(held)
+        assert world.contact.parameters()['projectionRevision'] == projection
         short = asked(at, goal)[1]
-        assert short < 1. if projection == 4 else short > turn
+        assert short < 1. if projection >= 4 else short > turn
     world.restore(held)
     hand, short = asked(at, shaft(across + .4, along))
     assert hand['stiff'] and short > 10. and np.linalg.norm(np.subtract(hand['position'], at)) < .15
@@ -428,6 +490,82 @@ def test_pulling_back_moves_a_leaning_tool_at_once(goal, waits):
         assert ticks == expected
         step = world.contact.hand('right')['position'][2] - start
         assert step <= (.375 if goal['kind'] == 'withdraw' else .125) + 1e-9   # never faster than it was steered
+
+
+@pytest.mark.parametrize('coalesced', [False, True])
+def test_cancelled_velocity_releases_stored_push_without_moving_the_tip(coalesced):
+    """A last direction change and key-up can arrive together before the next tick."""
+    for revision in (1, 2, 3, 4):
+        world = pushed_and_held()
+        spec = dict(kind='steer', slot='right', velocityMmPerSecond=[0., 0., -5.],
+                    parameters=dict(steerReleaseRevision=revision))
+        world.set_goal(spec)
+        world.tick()
+        if coalesced:
+            world.set_goal(dict(spec, velocityMmPerSecond=[0., 5., 0.]))
+        start = world.hands()[1]['position']
+        before = world.snapshot()
+        for _ in range(2):
+            assert world.cancel_goal('right')
+            np.testing.assert_array_equal(world.hands()[1]['position'], start)
+            world.tick()
+            np.testing.assert_allclose(world.hands()[1]['position'], start, atol=1e-8)
+            force = np.linalg.norm(world.contact.hand('right')['forceN'])
+            assert force == pytest.approx(0. if revision >= 2 else 10., abs=1.e-8)
+            world.restore(before)
+
+
+@pytest.mark.parametrize('revision', [3, 4])
+def test_cancel_free_position_approach_at_its_achieved_pose(revision):
+    w = pushed_and_held()
+    h = w.hands()[1]
+    goal = dict(kind='move', slot='right', parameters={'steerReleaseRevision': revision},
+                pose=pose(np.subtract(h['commandPosition'], [0., 0., 5.]), h['quaternion']))
+    w.set_goal(goal)
+    w.tick()
+    assert w.cancel_goal('right')
+    stopped = w.hands()[1]
+    if revision == 4:
+        assert stopped['position'] == stopped['commandPosition']
+        assert stopped['quaternion'] == stopped['commandQuaternion']
+    w.tick()
+    assert np.linalg.norm(w.contact.hand('right')['forceN']) == pytest.approx(0. if revision == 4 else 10., abs=1e-8)
+
+
+@pytest.mark.parametrize('redirect', [False, True])
+def test_cancel_dissipates_only_the_first_recoil_and_yields_to_a_new_input(redirect):
+    w, _ = soft_world(size=(16, 16, 16))
+    steer = dict(kind='steer', slot='right', velocityMmPerSecond=[0., 0., -5.])
+    w.set_goal(steer)
+    for _ in range(10):
+        w.tick()
+    before = w.snapshot()
+    answers = []
+    for revision in (2, 3):
+        w.restore(before)
+        w.set_goal(dict(steer, parameters=dict(steerReleaseRevision=revision)))
+        assert w.cancel_goal('right')
+        if redirect:
+            w.set_goal(dict(steer, velocityMmPerSecond=[2., 0., 0.]))
+        pending = w.snapshot()
+        for attempt in range(2):
+            if attempt:
+                w.restore(pending)
+                assert w.snapshot() == pending
+            w.tick()
+            hand = w.contact.hand('right')
+            assert np.linalg.norm(hand['softForceN']) > 0.
+            if attempt:
+                assert w.snapshot() == answers[-1][0]
+            else:
+                answers.append((w.snapshot(), hand))
+        w.tick()
+        assert np.linalg.norm(w.contact.hand('right')['forceN']) > 0.
+    (_, a), (_, b) = answers
+    np.testing.assert_array_equal(a['position'], b['position'])
+    np.testing.assert_array_equal(a['softForceN'], b['softForceN'])
+    assert np.linalg.norm(a['forceN']) > 0.
+    np.testing.assert_array_equal(b['forceN'], a['forceN'] if redirect else np.zeros(3))
 
 
 def test_releasing_a_push_keeps_what_the_new_goal_does_not_pull_against():
@@ -697,6 +835,54 @@ def test_a_loose_piece_on_bone_is_named_and_is_no_stiff_contact():
         world.tick()
     hand = world.hands()[1]
     assert stopped(world) == ('looseBody', None) and hand['stopForceN'] > 1. and hand['stiffForceN'] == 0.
+
+
+@pytest.mark.parametrize('end, start, goal, centre, half', [
+    (0, (10., 10., 14.), (10., 10., 6.), (10., 10., 10.9), (1.5, 1.5, 1.)),      # the tip comes down on it, bone 2 mm below
+    (1, (-6., 10., 2.), (4., 10., 2.), (-1.6, 10., 8.), (1.5, 1.5, 1.5))],       # the shaft is drawn against it, bone behind it
+    ids=['tip', 'shaft'])
+def test_a_loose_piece_between_the_tool_and_bone_is_named_and_the_bone_is_not(end, start, goal, centre, half):
+    """The hand's lean reaches bone behind the piece on every tick; the tool stands on the piece."""
+    world, top = bone_world()
+    world.rigid.add(7, .002, np.diag([1e-3] * 3), [dict(kind='box', centre=[0, 0, 0], half=list(half), axes=np.eye(3).tolist())],
+                    position=list(centre), friction=.4)
+    place(world, 'right', start)
+    world.tick()
+    move(world, 'right', goal, speed=10.)
+    met = []
+    for _ in range(80):
+        world.tick()
+        met.append(stopped(world))
+    hand = world.hands()[1]
+    assert {m[end] for m in met} == {None, 'looseBody'} and {m[1 - end] for m in met} == {None}
+    assert met[-1][end] == 'looseBody' and hand['stopForceN'] > 1. and hand['stiffForceN'] == 0.
+    assert world.contact.hand('right')['deepestStiffMm'] == 0.
+
+
+def test_a_shaft_held_by_its_turn_reports_no_force_the_engine_does_not_resolve():
+    """The tip stands 8 mm below the edge of a bone block, the shaft beside it: drawn straight against the bone the force is the hand's;
+    turned into it, only a torque holds it there, and its force on the bone is UNKNOWN until the turn is taken back."""
+    world, top = bone_world()
+    beside = np.array([-1.2, 10., top - 8.])
+    place(world, 'right', beside)
+    world.tick()
+    assert stopped(world) == (None, None)
+
+    def asked(p, q=DOWN, ticks=80):
+        world.set_goal({'kind': 'move', 'slot': 'right', 'pose': pose(p, q), 'speedMmPerSecond': 15., 'angularDegPerSecond': 30.,
+                        'parameters': {'releasePush': 1.}})
+        for _ in range(ticks):
+            world.tick()
+        return world.hands()[1], world.contact.hand('right')
+
+    turned = (Rotation.from_euler('y', 20., degrees=True) * Rotation.from_quat(DOWN)).as_quat()
+    frame, hand = asked(beside, turned)
+    assert stopped(world) == (None, 'bone') and np.linalg.norm(hand['torqueNmm']) > 0.
+    assert np.isnan(frame['stiffForceN']) and frame['stopForceN'] < .5            # the spring's stretch: not the force on the bone
+    frame, hand = asked(hand['position'], hand['quaternion'])                     # taken back to where the shaft stands
+    assert frame['stiffForceN'] == pytest.approx(frame['stopForceN'], abs=1e-3)
+    frame, hand = asked(np.array(hand['position']) + [3., 0., 0.], hand['quaternion'])
+    assert stopped(world)[1] == 'bone' and frame['stiffForceN'] == pytest.approx(frame['stopForceN'], rel=1e-3) and frame['stiffForceN'] > 1.
 
 
 # --- archive, rules ------------------------------------------------------------------------------------------------
@@ -1067,7 +1253,9 @@ def test_moving_contact_scan_matches_fixed_scan_through_cut_and_restore(monkeypa
         w.contact.set_parameters({'regionHalfMm': (6.,) * 3, 'recentreMm': 1.5})
         return w
 
-    worlds = [make('', 6), make('contact-fixed-scan', 1), make('contact-full-scan', 2)]
+    worlds = [make('', 6), make('contact-fixed-scan', 1), make('contact-full-scan', 2),
+              make('grid-scan-samples,soft-repeat-ranges,contact-repeat-axes', 4),
+              make('contact-repeat-axes,contact-scan-samples,soft-repeat-ranges,soft-cover-cells', 4)]
     loaded = edited = False
     for i in range(24):
         for w in worlds:
@@ -1086,7 +1274,71 @@ def test_moving_contact_scan_matches_fixed_scan_through_cut_and_restore(monkeypa
         loaded |= report['activeContacts'] > 0
         edited |= i == 8 and report['topologyChanged']
         assert len({w.digest() for w in worlds}) == 1, i
+        assert worlds[0].contact.row_origins(0) == worlds[-1].contact.row_origins(0), i
+        np.testing.assert_array_equal(report['contactForces'], worlds[-1].soft.report('brain')['contactForces'])
+        assert worlds[0].contact.hand('right')['softCandidates'] == worlds[-1].contact.hand('right')['softCandidates']
     assert loaded and edited
+
+
+def test_independent_tool_windows_follow_the_same_edits_and_installs(monkeypatch):
+    def layers(lab, margin):
+        lab[margin:-margin, margin:-margin, -margin-1] = 3
+
+    scene = scene_of((28, 16, 12), tools=[dict(id='probe', toolShape=sphere(.75))], shape_labels=layers,
+                     regions=[dict(id=1, material='soft_tissue'), dict(id=2, material='bone'),
+                              dict(id=3, material='membrane')],
+                     extra_region=dict(name='dura', labels=[3], youngPa=[10000.], poissonRatio=NU, cellsPerElement=1))
+    worlds = []
+    for path, workers, reverse in (('soft-serial-follow', 4, False), ('', 1, False), ('', 6, True)):
+        monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', path)
+        w = native.World(scene, hands(right=('probe', (7., 8., 12.7))))
+        w.soft.set_parameters(dict(workers=workers, permuteTasks=reverse, couplingRevision=1))
+        w.contact.set_parameters(dict(regionHalfMm=(5., 5., 4.), recentreMm=1.))
+        move(w, 'right', (21., 8., 12.7), speed=15.)
+        worlds.append(w)
+    installed = set()
+    for tick in range(32):
+        for w in worlds:
+            if tick == 6:
+                w.grid.clear_solid(dict(kind='capsule', a=[11., 8., 10.], b=[11., 8., 12.], radius=.7), None)
+            if tick == 11:
+                w.restore(w.snapshot())
+            w.tick()
+        for region in ('brain', 'dura'):
+            if worlds[0].soft.report(region)['installed']:
+                installed.add(region)
+        assert worlds[0].snapshot() == worlds[1].snapshot() == worlds[2].snapshot(), tick
+    assert installed == {'brain', 'dura'}
+
+
+def test_sparse_tool_cover_crosses_multiple_label_words(monkeypatch):
+    # Rows of 147 cells start on different bit offsets. Two separated tools
+    # span complete and partial words, with thin disconnected layers in between.
+    def labels(lab, margin):
+        lab.fill(0)
+        for z in (1, 2, 61, 62, 63, 64, 65, 123, 124, 126, 127, 128, 141, 142):
+            lab[margin:-margin, margin:-margin, margin + z] = 1
+
+    scene = scene_of((6, 7, 143), cpe=1, tools=[dict(id='probe', toolShape=sphere(.7))], shape_labels=labels)
+    worlds = []
+    for path in ('', 'soft-cover-cells'):
+        monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', path)
+        w = native.World(scene, hands(right=('probe', (3., 3., 3.1)), left=('probe', (3., 3., 129.1))))
+        w.contact.set_parameters({'regionHalfMm': (4., 4., 5.), 'recentreMm': 1.})
+        worlds.append(w)
+    for i in range(12):
+        for w in worlds:
+            if i == 1:
+                move(w, 'right', (3., 3., 2.5))
+            if i == 4:
+                w.grid.clear_solid({'kind': 'capsule', 'a': [3., 3., 1.], 'b': [3., 3., 3.], 'radius': .7}, None)
+            if i == 6:
+                place(w, 'right', (3., 3., 66.1))
+            if i == 8:
+                w.restore(w.snapshot())
+            w.tick()
+        assert worlds[0].soft.report('brain')['elements'] > 0
+        assert worlds[0].snapshot() == worlds[1].snapshot(), i
 
 
 @pytest.mark.parametrize('h,half,elements', [(1., 8., 2048), (1., 12., 6912), (.5, 6., 6912), (.5, 8., 16384)])
@@ -1187,6 +1439,39 @@ def test_region_deadline_is_state_even_with_a_cut_and_a_delayed_worker(monkeypat
         for k in range(int(z / 2) + 1, 15):
             assert all((i * 14 + j) * 16 + k in active for i in (6, 7) for j in (6, 7))
     assert 0 < decision < due < tick
+
+
+def test_who_reads_every_change_has_what_a_new_reader_gets_when_solved_tissue_comes_and_goes():
+    # A tool sinks in and goes on sideways: tissue ahead is taken in, tissue behind is let go.
+    scene = scene_of((48, 24, 20), tools=[dict(id='probe', toolShape=sphere(1.))], drawn=True)
+    w = native.World(scene, hands(right=('probe', (12., 12., 20.25))))
+    w.contact.set_parameters({'regionHalfMm': (6.,) * 3, 'recentreMm': 1.5})
+    names, held, installs, left = ('softNodesV1', 'softPiecesV1', 'deformation'), {}, 0, 0
+
+    def take(full):
+        nonlocal left
+        publication = native.Publication()
+        w.publish(publication, w.ticks, full)
+        out = {name: {} for name in names} if full else {name: dict(held.get(name, {})) for name in names}
+        for d in publication.take():
+            if d['name'] not in names:
+                continue
+            if d['full']:
+                out[d['name']] = {}
+            for key in d['deleted'].tolist():
+                del out[d['name']][key]
+                left += 1
+            out[d['name']].update(zip(d['keys'].tolist(), (row.tobytes() for row in np.asarray(d['rows']).reshape(len(d['keys']), d['width']))))
+        return out
+
+    for step in range(240):
+        if step in (0, 24, 110):
+            move(w, 'right', {0: (12., 12., 18.75), 24: (34., 12., 18.75), 110: (34., 12., 40.)}[step], speed=15.)
+        w.tick()
+        installs += w.soft.report('brain')['installed']
+        held = take(step == 0)
+        assert held == take(True), step
+    assert installs > 2 and left > 100
 
 
 @pytest.mark.parametrize('contact_revision', [1, 4])

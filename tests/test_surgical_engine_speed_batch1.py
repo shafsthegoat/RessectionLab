@@ -9,7 +9,6 @@ append-only ledgers (observations, injury events, navigation readings).
 """
 import copy
 import json
-import math
 
 import numpy as np
 import pytest
@@ -144,7 +143,7 @@ def test_stock_checkpoint_replacement_keeps_the_reference_rollback(monkeypatch):
         calls.append(1)
         return copy.deepcopy(state)
     monkeypatch.setattr(module, '_microstep_checkpoint', counting)
-    engine = prepared(injury_mode=True)
+    prepared(injury_mode=True)
     assert calls  # Any replaced checkpoint helper still owns every substep.
 
 

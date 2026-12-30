@@ -3,7 +3,6 @@
 The action/horizon choice is supplied by the caller, never inferred from a
 teacher outcome. This stage does not assert that any patient task is reachable.
 """
-from dataclasses import asdict
 
 from .core import freeze_json, semantic_digest, thaw_json
 from .native_proposals import NominalCavityProposalConfig, DEFAULT_COLUMN_OFFSETS
@@ -167,71 +166,3 @@ def validate_union_obstruction_learning(protocol, *, learning_protocol_hash, pro
             or max_steps != execution['max_steps']):
         raise ValueError('Declared union learning protocol, proposal configuration or horizon differs')
     return protocol
-
-
-def preview_budget_sizing(protocol):
-    """Conservative dispatch estimate; actual instrumented counters are authority.
-
-Each visit includes one construction inventory. A complete collection, native
-replay and independent replay check each receive a horizon allowance. IL now
-recollects/replays its teacher every update, in addition to the original RL work.
-Search receives one root inventory plus a child inventory allowance per call.
-The opt-in cache retains this conservative recollection envelope; actual cache
-fill, reuse, native and forward costs are counted separately by the runner.
-This does not prove runtime/RSS feasibility and is not a measured cost.
-"""
-    protocol = validate_sequential_protocol(protocol)
-    execution = protocol['cohort_execution']; updates = protocol['updates_per_method']
-    horizon = execution['max_steps']; visits = 1+2*updates+2
-    candidates = execution['proposal_config']['max_candidates']
-    dispatches = visits*(1+3*horizon)+1+execution['search']['max_calls']
-    return {'patients': 4, 'horizon': horizon, 'visits_per_patient': visits,
-        'candidate_inventory_ceiling': candidates,
-        'teacher_search_calls_per_patient': execution['search']['max_calls'],
-        'suggested_preview_cap': 4*candidates*dispatches,
-        'suggested_forward_cap': 4*horizon*(updates+2*updates+2),
-        'interpretation': 'sizing only; no measured runtime or feasibility claim'}
-
-
-def sequential_limits(protocol, *, worker_seconds, memory_bytes, output_bytes):
-    sizing = preview_budget_sizing(protocol)
-    limits = {'max_steps': protocol['cohort_execution']['max_steps'],
-        'max_optimizer_updates': 2*protocol['updates_per_method'],
-        'max_native_previews': sizing['suggested_preview_cap'],
-        'max_policy_forwards': sizing['suggested_forward_cap'],
-        'worker_seconds': worker_seconds, 'memory_bytes': memory_bytes, 'threads': 1,
-        'search': thaw_json(protocol['cohort_execution']['search']),
-        'output_bytes': output_bytes, 'checkpoint_bytes': 8*1024**2}
-    validate_limits(protocol, limits)
-    return freeze_json(limits)
-
-
-def validate_limits(protocol, limits):
-    protocol = validate_sequential_protocol(protocol)
-    keys = {'max_steps', 'max_optimizer_updates', 'max_native_previews', 'max_policy_forwards',
-        'worker_seconds', 'memory_bytes', 'threads', 'search', 'output_bytes', 'checkpoint_bytes'}
-    if set(limits) != keys or any(type(limits[k]) is not int or limits[k] <= 0 for k in keys-{'search'}):
-        raise ValueError('Exact positive bounded sequential limits required')
-    sizing = preview_budget_sizing(protocol)
-    # This is the conservative two-method context envelope, not permission to
-    # execute both methods. The owned IL-only contrast enforces its smaller
-    # actual counters separately. Extend only to this protocol's derived size.
-    long_balanced = (protocol['updates_per_method'] == 64
-        and protocol['cohort_execution'].get('il_teacher_weighting') == BALANCED_TEACHER_CE)
-    preview_ceiling = max(4194304, sizing['suggested_preview_cap']) if long_balanced else 4194304
-    forward_ceiling = max(4096, sizing['suggested_forward_cap']) if long_balanced else 4096
-    if (limits['max_steps'] != protocol['cohort_execution']['max_steps']
-            or limits['search'] != protocol['cohort_execution']['search']
-            or limits['max_optimizer_updates'] != 2*protocol['updates_per_method']
-            or not sizing['suggested_preview_cap'] <= limits['max_native_previews'] <= preview_ceiling
-            or not sizing['suggested_forward_cap'] <= limits['max_policy_forwards'] <= forward_ceiling
-            or limits['worker_seconds'] > 3600 or limits['memory_bytes'] > 3*1024**3
-            or limits['threads'] != 1 or not 16*1024**2 <= limits['output_bytes'] <= 256*1024**2
-            or limits['checkpoint_bytes'] != 8*1024**2):
-        raise ValueError('Sequential limits differ from declared protocol or bounded staging envelope')
-
-
-def validate_factories(factories, learning_protocol=None):
-    subjects = TRAIN if learning_protocol is None else protocol_train_subjects(learning_protocol)
-    if set(factories) != set(subjects) or any(not callable(factories[s]) for s in subjects):
-        raise ValueError('Exactly four fixed TRAIN visit factories required; SELECT/EVAL closed')

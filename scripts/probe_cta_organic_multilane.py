@@ -13,7 +13,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 from probe_cta_organic_rehearsal import (
-    COLLECTION, DIRECTIONS, DISCLOSURES, OBSERVATION, ORDER, RAY_MM, UUID,
+    DIRECTIONS, DISCLOSURES, OBSERVATION, ORDER, RAY_MM, UUID,
     cells, checked_mask, cover, envelope_admission, fibonacci_directions, screen_direction,
     target_points, tool_segments,
 )

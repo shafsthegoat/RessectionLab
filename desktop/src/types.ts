@@ -327,81 +327,15 @@ export interface BridgeEvent {
   result?: unknown;
 }
 
-export interface TrainingStats {
-  status?: string;
-  readiness?: RefinementReadiness;
-  gradient_steps?: number;
-  optimization_environment_steps?: number;
-  selection_environment_steps?: number;
-  elapsed_seconds?: number;
-  initial_selection_return?: number | null;
-  selected_selection_return?: number | null;
-  actor_parameters_changed?: boolean;
-  role?: string;
-  final_evaluation?: boolean;
-  replay_status?: string;
-  selection_history?: { gradient_steps: number; mean_return: number }[];
-  replay?: {
-    stepCount: number;
-    metrics: Record<string, unknown>;
-    native_certificate: Record<string, unknown>;
-  } | null;
-}
-export interface TrainingRun {
+/** History records what a local run reported. They grant no checkpoint access. */
+export interface SavedRunSummary {
   runId: string;
   caseHash: string;
   status: string;
-  createdAt?: number;
+  createdAt?: number | string;
   hasCheckpoint?: boolean;
   hasAcceptedReplay?: boolean;
-  config: {
-    budgetSeconds: number;
-    seed: number;
-    routeId?: string;
-    optimizationChoiceScope?: string;
-  };
-  training?: TrainingStats;
-}
-export interface ReplayResult {
-  caseHash: string;
-  runId: string;
-  step: number;
-  stepCount: number;
-  role: "selection";
-  finalEvaluation: false;
-  frame: "RAS+";
-  affine: number[][];
-  removedMask: ArrayDescriptor;
-  clinicalDeficitProbability: null;
-  simulatedRemovedTargetVolumeMm3: number;
-  simulatedRemovedNormalVolumeMm3: number;
-  modeledResidualTargetVolumeMm3: number;
-  training: TrainingStats;
-}
-export interface CertifiedReplay {
-  result: ReplayResult;
-  mask: Uint8Array;
-}
-export interface TrainingApi {
-  trainPatient(args: {
-    caseHash: string;
-    budgetSeconds?: number;
-    seed?: number;
-    routeId?: string;
-    resumeRunId?: string;
-  }): Promise<TrainingRun>;
-  listRuns(args: {
-    caseHash: string;
-  }): Promise<{ caseHash: string; runs: TrainingRun[] }>;
-  replayTraining(args: {
-    caseHash: string;
-    runId: string;
-    step?: number;
-  }): Promise<ReplayResult>;
-  exportCandidate(args: {
-    caseHash: string;
-    runId: string;
-  }): Promise<{ exported?: boolean } | null>;
+  config: { seed?: number };
 }
 
 export type ObservedLandmarkPhase = "before" | "during";
@@ -481,7 +415,8 @@ export interface ObservedLandmarkResult {
 
 export type CaseLibraryFolder = {folder:string|null;error?:string};
 
-export interface ResectionApi extends TrainingApi {
+export interface ResectionApi {
+  listRuns(args: { caseHash: string }): Promise<{ caseHash: string; runs: SavedRunSummary[] }>;
   importSurgicalScene?(args:{frame:string;units:string;material:string;resolution:number;topology:string;thicknessMm?:number}):Promise<CasePayload|null>;
   compareSurgicalAnatomy?(args:{beforeCaseHash:string;afterCaseHash:string;changedLayers?:string[];prefix?:Record<string,unknown>[];decisions?:number}):Promise<import('./surgical-types').AnatomyComparisonResult>;
   recordEngineMovie?(args:{command:'begin';caseHash:string;branchId:string}|{command:'cancel'|'finish';id:string}|{command:'capture';id:string;stateId:string;rect:{x:number;y:number;width:number;height:number}}):Promise<string|{id:string;positions:number[]}|{captured:number;simulatedSeconds:number}|null|void>;
@@ -501,6 +436,7 @@ export interface ResectionApi extends TrainingApi {
   /** Sandbox: the app was started with `--sandbox`; a prepared start opened at launch lands in the Sandbox. */
   sandboxLaunch?:boolean;
   viewerReferencePaths?: readonly string[];
+  sandboxPoseLane?:boolean;
   /** Sandbox work never marks the workspace unsaved: the main process stops asking "Unsaved rehearsal" while it is on. */
   setSandboxActive?(active:boolean):Promise<boolean>;
   /** Open the current prepared case again (a fresh resume), without the Rehearse state it held. */
@@ -534,15 +470,10 @@ export interface ResectionApi extends TrainingApi {
   readOnly?: boolean;
   ping(): Promise<unknown>;
   startupCase(): Promise<CasePayload | null>;
-  createSyntheticCase(): Promise<CasePayload>;
   openCase(): Promise<CasePayload | null>;
   importNifti(): Promise<CasePayload | null>;
   importDiagnosticLayer?(args: import("./scan-diagnostic-data").DiagnosticRequest): Promise<import("./scan-diagnostic-data").DiagnosticTransport|null>;
   importDisplaySeries?(args: ImportDisplaySeriesRequest): Promise<DisplaySeriesPayload | null>;
-  importStructuralEvidence?(args: {
-    caseHash: string;
-    variant: "main" | "nocsf";
-  }): Promise<CasePayload | null>;
   saveCase(args: {
     caseHash: string;
     workspace?: Record<string, unknown>;

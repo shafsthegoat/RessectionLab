@@ -2,7 +2,13 @@
 
 Research date: 2026-10-16. Scope: adult supratentorial glioma, specialist research review. Companion contract: [operative-workflow-v1.json](../manifests/operative-workflow-v1.json). Patient evidence and acquisition priorities belong to [patient-corpus-plan.md](patient-corpus-plan.md).
 
-This is a source-linked simulation specification, not a surgical protocol, clinical validation, or a claim that every listed phase is implemented. It follows the supplied `RessectionLab_POC_First_Codex_Supergoal.md`: the first executable gate remains a bounded **post-exposure episode**. Researching the full operation must not defer that gate. The separately mentioned operative attachment was unavailable; no claim is made to have inspected it. The existing [research dossier](glioma-operative-research-dossier.md) is background, with primary sources rechecked for this document.
+This research specification describes the proposed operation. The first
+executable milestone covered a bounded **post-exposure episode**. For the
+current distinction between that starting point and an intact head, see
+[current status](current-status.md). The cited sources complement the
+[research dossier](glioma-operative-research-dossier.md). The unavailable
+operative attachment contributed no evidence. This specification provides
+neither a surgical protocol nor clinical validation.
 
 ## What the clinical evidence changes
 

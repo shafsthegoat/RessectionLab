@@ -4,7 +4,7 @@
 // goal that the engine admits or refuses, and the progress shown is the engine's own cut-edge count.
 import {Matrix4, Quaternion, Vector3} from 'three';
 import {bringLimits, orientAlong, standoffPose} from './sandbox.ts';
-import type {BringPlan, HandPose, Vec3} from './sandbox.ts';
+import type {BringPlan, HandPose, OpeningTargetKind, Vec3} from './sandbox.ts';
 
 export interface PlannedLine {pointsRasMm: number[][]; thicknessMm?: number[]; tipDepthMm?: number[]; axisRas: number[]; corridorHalfWidthMm?: number; depthRangeMm?: number[]}
 /** The published `integrated_rehearsal.openingPlan` of an intact start, as far as the desktop reads it. */
@@ -14,9 +14,6 @@ export interface OpeningPlan {
   burrPorts?: Array<{centerRasMm: number[]; axisRas: number[]; radiusMm?: number}>;
   kerfCourse?: {guardedPathRasMm?: number[][]; pointsRasMm?: number[][]; axisRas: number[]};
   duralSeam?: PlannedLine;
-  flapGrip?: {pointRasMm: number[]; outwardRas: number[]; hingeAxisRas?: number[]};
-  duraGrip?: {pointRasMm: number[]; outwardRas: number[]; hingeAxisRas?: number[]};
-  boneGrip?: {pointRasMm: number[]; outwardRas: number[]};
 }
 
 export const lineLimits = {
@@ -142,25 +139,19 @@ export function lineCardText(onLine: boolean, progress: {cutMm: number; totalMm:
 }
 
 // --- the bring targets of the opening tools -------------------------------------------------------------------------------------
-export type OpeningTargetKind = 'planned-incision' | 'burr-port' | 'kerf-course' | 'dural-seam' | 'flap-grip' | 'bone-grip' | 'dura-grip';
-export const openingTargetText: Record<OpeningTargetKind, string> = {'planned-incision': 'planned incision', 'burr-port': 'burr port', 'kerf-course': 'start of the kerf course',
-  'dural-seam': 'start of the dural seam', 'flap-grip': 'grip of the scalp flap', 'bone-grip': 'grip of the bone flap', 'dura-grip': 'grip of the dural flap'};
 export interface OpeningTarget {kind: OpeningTargetKind; point: Vec3; axis: Vec3; flat: Vec3; standoffMm: number}
 
 const perpendicular = (axis: Vector3) => axis.clone().cross(Math.abs(axis.x) < .9 ? new Vector3(1, 0, 0) : new Vector3(0, 1, 0)).normalize();
-const lineStart = (line: IncisionLine, kind: OpeningTargetKind, pointer: readonly number[] | null | undefined): OpeningTarget => {
-  const fix = pointer && pointer.length === 3 && pointer.every(Number.isFinite) ? projectOnLine(line, pointer) : null;
-  const k = fix ? fix : {point: line.points[0], tangent: line.tangents[0]};
-  return {kind, point: k.point, axis: line.axis, flat: k.tangent, standoffMm: bringLimits.standoffMm};
-};
+function lineStart(source: PlannedLine | undefined, kind: 'planned-incision' | 'dural-seam'): OpeningTarget | null {
+  const line = parseIncisionLine(source);
+  return line && {kind, point: line.points[0], axis: line.axis, flat: line.tangents[0], standoffMm: bringLimits.standoffMm};
+}
 
-/** Where the opening tool `tool` is aimed on this plan, the way the engine's own opening test aims it (tests/test_sandbox_intact_start.py): the scalpel at the
- * nearest point of the incision to the pointer (the line's start without one), the drill on the burr port's axis, the craniotome at the start of the
- * guarded kerf course, the dural scissors at the seam's start, the forceps and flap holder at the published grips. Null for any other tool or plan. */
-export function openingTarget(plan: OpeningPlan | null | undefined, tool: string | undefined, pointer?: readonly number[] | null): OpeningTarget | null {
+/** Assisted Bring with no pointer can use a planned start. The operator always chooses where to grip. */
+export function openingTarget(plan: OpeningPlan | null | undefined, tool: string | undefined): OpeningTarget | null {
   if (!plan || !tool) return null;
-  if (tool === 'scalpel') { const line = parseIncisionLine(plan.incisionLine); return line ? lineStart(line, 'planned-incision', pointer) : null; }
-  if (tool === 'dural_scissors') { const line = parseIncisionLine(plan.duralSeam); return line ? lineStart(line, 'dural-seam', pointer) : null; }
+  if (tool === 'scalpel') return lineStart(plan.incisionLine, 'planned-incision');
+  if (tool === 'dural_scissors') return lineStart(plan.duralSeam, 'dural-seam');
   if (tool === 'cranial_drill') {
     const port = plan.burrPorts?.[0], axis = port && finite(port.axisRas, 3) ? unitOf(port.axisRas) : null;
     if (!port || !axis || !finite(port.centerRasMm, 3)) return null;
@@ -172,13 +163,6 @@ export function openingTarget(plan: OpeningPlan | null | undefined, tool: string
     if (!path || path.length < 2 || !axis || !path.every(p => finite(p, 3))) return null;
     // The foot trails the travel: the flat is the course's backward direction at the start; the cutter waits 20 mm out, up the burr hole.
     return {kind: 'kerf-course', point: [...path[0]] as Vec3, axis: arr(axis), flat: arr(v3(path[0]).sub(v3(path[1]))), standoffMm: 20};
-  }
-  const grip = tool === 'bone_flap_holder' ? plan.boneGrip : tool === 'membrane_forceps' || tool === 'tumor_forceps' ? plan.flapGrip : null;
-  if (grip && finite(grip.pointRasMm, 3) && finite(grip.outwardRas, 3)) {
-    const down = unitOf(grip.outwardRas.map(v => -v));
-    const hinge = 'hingeAxisRas' in grip && finite(grip.hingeAxisRas, 3) ? grip.hingeAxisRas : null;
-    if (down) return {kind: tool === 'bone_flap_holder' ? 'bone-grip' : 'flap-grip', point: [...grip.pointRasMm] as Vec3, axis: arr(down),
-      flat: hinge ? [...hinge] as Vec3 : arr(perpendicular(down)), standoffMm: bringLimits.standoffMm};
   }
   return null;
 }

@@ -215,7 +215,7 @@ def test_snapshot_counts_preserve_full_original_membership_and_bpw(monkeypatch):
         _original_target_proof=True, points=lambda ids: np.array([np.unravel_index(i, (2, 2, 2)) for i in ids]))
     source = SimpleNamespace(_cranial_stages='actual-contract', _cranial_access='actual-opening')
     snapshot = {'actions': [], 'checkpoint': {'state': {'removed': [0, 1, 2, 3], 'elapsedSeconds': 4.}}}
-    goal, ledger, outside = planning._snapshot_quantities(scene, snapshot, source, [])
+    goal, ledger, outside = planning._snapshot_quantities(scene, snapshot, source)
     assert goal['originalTargetCells'] == 4 and goal['removedOriginalTargetCells'] == 2
     assert goal['creditedOriginalTargetCells'] == 1 and goal['originalTargetVolumeMm3'] == .5
     assert goal['residualOriginalTargetMm3'] == .25 and goal['originalTargetTreatmentFraction'] == .25

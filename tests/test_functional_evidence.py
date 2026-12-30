@@ -1,17 +1,18 @@
 """Analytical integrity/unknownness controls; no patient or training claims."""
 from dataclasses import replace
-from io import BytesIO
 import json
 from zipfile import ZipFile, ZIP_DEFLATED
 
 import numpy as np
 import pytest
 
+from test_generated_critical_consumers import install_generated_vessel_mask
+
 from resectionlab.core import CaseData, SourceRef, array_digest
 from resectionlab.functional_evidence import FunctionalEvidence, anatomy_identity, population_prior_sensitivity
 from resectionlab.geometry import AccessWindow
 from resectionlab.imaging import ImagingError, load_case, save_case
-from resectionlab.native_refinement import inspect_native_refinement, run_native_refinement, recheck_native_replay
+from resectionlab.native_refinement import inspect_native_refinement
 from resectionlab.native_resection import NATIVE_GENERIC_TOOLS
 from resectionlab.native_simulation import make_native_patient_simulator
 from resectionlab.worlds import WorldGeneratorConfig
@@ -130,17 +131,18 @@ def test_native_factory_carries_evidence_coverage_and_hidden_world_without_actor
         make_native_patient_simulator(case, world_generator=WorldGeneratorConfig(), **native_options())
 
 
-def test_facade_hard_exclusion_blocks_identical_complete_tool_route():
+def test_facade_hard_exclusion_blocks_identical_complete_tool_route(monkeypatch):
     case = analytic_case()
     clear = inspect_native_refinement(case, **native_options())
     assert clear["legalNonStopActions"] > 0
     forbidden = np.ones(case.mri.shape, bool)
+    fingerprint = install_generated_vessel_mask(monkeypatch, case, forbidden)
     blocked = inspect_native_refinement(case, hard_exclusion=forbidden,
-        hard_exclusion_provenance="analytic_known_obstacle", **native_options())
+        hard_exclusion_provenance=fingerprint, **native_options())
     assert blocked["legalNonStopActions"] == 0
     assert blocked["reasons"]
     assert blocked["route_binding"]["evidence_and_constraints"]["hard_exclusion"]["mask_hash"] == array_digest(forbidden)
-    with pytest.raises(ValueError, match="both"):
+    with pytest.raises(ValueError, match="provenance differs from canonical critical evidence"):
         inspect_native_refinement(case, hard_exclusion=forbidden, **native_options())
 
 
@@ -169,22 +171,21 @@ def test_corrupted_evidence_manifest_rejected_even_with_valid_outer_bundle(tmp_p
         load_case(path)
 
 
-def test_functional_checkpoint_replay_and_resume_bind_frozen_uncertainty(tmp_path):
+def test_native_route_binding_preserves_and_invalidates_changed_uncertainty():
     case = analytic_case()
     case = case.revised(functional_evidence=evidence_for(case))
     options = {**native_options(), "max_steps": 1}
-    report = run_native_refinement(case, tmp_path, budget_seconds=1., seed=11, **options)
-    assert report["gradient_steps"] > 0
-    replay = report["replay"]
-    assert replay["evidence_and_constraints"]["functional_evidence"]["evidence_hash"] == case.functional_evidence.fingerprint
-    assert replay["metrics"]["functional_evidence_available"] == {"motor": True, "language": True}
-    assert recheck_native_replay(case, replay, **options)["route_binding"] == replay["route_binding"]
-    same = run_native_refinement(case, tmp_path, budget_seconds=1., seed=11, resume=True, **options)
-    assert same["route_binding"] == report["route_binding"]
+    binding = inspect_native_refinement(case, **options)["route_binding"]
+    constraints = binding["evidence_and_constraints"]
+    assert constraints["functional_evidence"]["evidence_hash"] == case.functional_evidence.fingerprint
+    assert constraints["world_generator_hash"] == case.functional_evidence.uncertainty.fingerprint
+    assert inspect_native_refinement(case, **options)["route_binding"] == binding
     changed = case.revised(functional_evidence=replace(case.functional_evidence,
         uncertainty=WorldGeneratorConfig(translation_scale_mm=(1., 1., 1.))))
-    with pytest.raises(ValueError, match="Resume route or settings changed"):
-        run_native_refinement(changed, tmp_path, budget_seconds=1., seed=11, resume=True, **options)
+    new_binding = inspect_native_refinement(changed, **options)["route_binding"]
+    assert new_binding["binding_hash"] != binding["binding_hash"]
+    with pytest.raises(ValueError, match="Uncertainty differs"):
+        inspect_native_refinement(changed, world_generator=case.functional_evidence.uncertainty, **options)
 
 
 def test_zero_perturbation_coverage_does_not_become_known_empty():
@@ -197,7 +198,7 @@ def test_zero_perturbation_coverage_does_not_become_known_empty():
 
 # Reuse the real importer with an analytical source fixture; this is not a
 # population-training episode or a patient-source substitute.
-from test_prior_proposals import registered_fixture
+from test_prior_proposals import registered_fixture  # noqa: F401 - pytest fixture
 from resectionlab.prior_proposals import import_registered_prior_proposals
 
 

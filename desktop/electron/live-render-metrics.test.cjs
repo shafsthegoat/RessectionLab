@@ -9,6 +9,7 @@ test('admission counts span episodes, expose missing episodes and fail a timed l
   const session = {runKind: 'timed', ends: [end('first', 3, 2), end('second', 5, 0)],
     gates: [{id:'input-latency',status:'PASS'}, {id:'frames',status:'PASS'}],
     gatesWithoutProbe: [{id:'input-latency',status:'NOT MEASURED'}]};
+  session.ends[1].summary.inputAdmissionRevision = 3;
   measureInputAdmission(session);
   measureInputAdmission(session);
   assert.equal(session.inputAdmission.acceptedBehind, 8);
@@ -311,17 +312,45 @@ test('ten timed Resets use fixed warm-up, per-PID simultaneous totals, every bas
   const rest = i => ({'gpu/1':200,'sidecar/2':800,'main/3':100,'renderer/4':100+i});
   const footprints = [{at:0,sumMiB:1200,processes:rest(0)}];
   const resetCycles=Array.from({length:11},(_,i)=>({warmUp:i===0,afterReset:{baselineDigest:'same'},baselineDrawn:true,
-    resetToVisibleMs:2000,restSamples:Array.from({length:6},()=>rest(i*10))}));
+    resetToVisibleMs:2000,restSamples:Array.from({length:6},(_,k)=>({at:i*60+k,processes:rest(i*10)}))}));
   const read=()=>m.sessionFootprint({footprints,resetCycles},[]).resets;
   assert.equal(read().growthMiB,100);
   assert.equal(read().within,true);
   resetCycles[8].resetToVisibleMs=2000.001;
   assert.equal(read().within,false);
   resetCycles[8].resetToVisibleMs=1900;
-  resetCycles[10].restSamples=Array(6).fill(rest(101));
+  resetCycles[10].restSamples=Array(6).fill({at:0,processes:rest(101)});
   assert.equal(read().within,false);
-  delete resetCycles[9].restSamples[0]['gpu/1'];
+  delete resetCycles[9].restSamples[0].processes['gpu/1'];
   assert.equal(read().ready,false);
+});
+
+test('more than one warm-up counts only as declared, and growth in it is not growth after it', () => {
+  const rest = i => ({'gpu/1':200,'sidecar/2':800,'main/3':100,'renderer/4':100+i});
+  const cycles=Array.from({length:13},(_,i)=>({warmUp:i<3,afterReset:{baselineDigest:'same'},baselineDrawn:true,resetToVisibleMs:900,
+    restSamples:Array.from({length:6},(_,k)=>({at:i*60+k,processes:rest(i<3?i*200:400+i)}))}));
+  const read=declared=>m.sessionFootprint({footprints:[{at:0,sumMiB:1200,processes:rest(0)}],resetCycles:cycles,...declared},[]).resets;
+  assert.deepEqual([read({resetWarmUps:3}).ready,read({resetWarmUps:3}).growthMiB,read({resetWarmUps:3}).within],[true,12,true]);
+  assert.equal(read({}).ready,false);
+  assert.equal(read({resetWarmUps:2}).ready,false);
+  cycles.pop();
+  assert.equal(read({resetWarmUps:3}).ready,false);
+});
+
+test('a process that ends within a case is fitted only if it lived long enough, one that stays has to be', () => {
+  const at=i=>i*10000, row=(i,more)=>({at:at(i),processes:{'renderer/1':10,'gpu/2':10,'main/3':10,'sidecar/4':10,...more}});
+  const footprints=Array.from({length:30},(_,i)=>row(i,i<8?{'utility/5':10+i*90}:{}));
+  const seen={'utility/5':{firstAt:0,lastAt:at(7),goneAt:at(8),peakBytes:1}};
+  const read=()=>m.sessionFootprint({footprints,warmUpMs:60000,startEpochMs:0,startedAt:0,processesSeen:seen},[[0,290000]]);
+  assert.deepEqual([read().ready,read().within,read().notJudged],[true,true,[['utility/5']]]);
+  for(let i=25;i<30;i++) footprints[i].processes['utility/6']=5;
+  seen['utility/6']={firstAt:at(25),lastAt:at(29),goneAt:null,peakBytes:1};
+  assert.equal(read().complete,true);
+  assert.equal(read().ready,false);
+  for(let i=8;i<27;i++) footprints[i].processes['utility/5']=10+i*90;
+  for(let i=25;i<30;i++) delete footprints[i].processes['utility/6'];
+  delete seen['utility/6']; Object.assign(seen['utility/5'],{lastAt:at(26),goneAt:at(27)});
+  assert.deepEqual([read().ready,read().within],[true,false]);
 });
 
 test('complete sliding p95 windows include interior peaks and never join adjacent cases', () => {
@@ -393,4 +422,21 @@ test('one rejected send fails the input gate even beside a delivered sibling and
   assert.deepEqual(report.lostCommandRows.slice(0,2).map(c => [c.episodeId,c.ordinal,c.reason]),
     [['e',2,'Error: channel closed'],['e',5,'no mailbox sequence']]);
   assert.deepEqual(classifyInputs([key('keydown','Enter',0),key('keyup','Enter',1)]).map(c=>c.kind),['activation','release']);
+});
+
+test('the page preserves both input clocks, refusals and missing event times', () => {
+  const {summarizeEpisode} = require('./live-session-page.cjs');
+  const drawnTool = [{seq: 1, frameSerial: 4}], firstVisible = [{seq: 1, frameSerial: 6}];
+  const commandEvidence = [
+    {seq: 1, eventTimed: true, transport: 'delivered', responseEvidence: {classification: 'applied'}},
+    {seq: 2, eventTimed: false, transport: 'mailbox-refused', responseEvidence: {classification: 'refused'}},
+  ];
+  const run = {log: {sent: [], rates: [], poses: []}, meter: {
+    summary: () => ({commandEvidence, drawnTool, firstVisible}), latencyTrace: () => ({}), native: true,
+  }};
+  assert.equal(summarizeEpisode(run, false).latency, undefined);
+  const read = JSON.parse(JSON.stringify(summarizeEpisode(run, true))).latency;
+  assert.deepEqual(read.drawnTool, drawnTool);
+  assert.deepEqual(read.firstVisible, firstVisible);
+  assert.deepEqual(read.commands, commandEvidence);
 });

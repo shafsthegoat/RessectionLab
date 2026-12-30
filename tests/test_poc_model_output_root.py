@@ -1,5 +1,4 @@
 """Output-boundary controls; no inference runtime or patient input is opened."""
-from pathlib import Path
 
 import pytest
 from resectionlab import poc_models

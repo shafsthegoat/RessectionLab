@@ -76,7 +76,13 @@
 // Failure 3 cleared the same held reaction. No rejected trial force is used.
 // A divergence stop of the first attempt was tried and dropped: in B1 attempts above relative residual 1e6 still
 // converge with no retry, and under revision 3 such a stop cannot be exact (the retry is decided on the final iterate).
-// A new world takes the scene's soft ``failureRevision`` (1 to 7; absent: 7) or RESECTIONLAB_NATIVE_FAILURE on creation.
+// Failure 9 extends revision 8's scalp bed to the unloaded elastic scalp. A tangent to the closest sample
+// can turn back and forth across a seam between two samples of the same plane, even without a change of cover.
+// Use the box face on that plane and retain support on the other axes of a rigid corner.
+// Failure 10 is revision 9 in which elastic tissue that nothing holds comes to rest as held tissue does: on a two-state flicker of
+// its contacts (HELD_FLICKER_MM, soft_rest.hpp), or once it stands still as a whole (``held_still``). A flap that was let go
+// lay on its bed with a chip in its hinge that went on changing what it bears on, and was solved in every tick from then on.
+// A new world takes the scene's soft ``failureRevision`` (1 to 10; absent: 7) or RESECTIONLAB_NATIVE_FAILURE on creation.
 //
 // FREE SOFT 2 (Soft archive 16). RESECTIONLAB_NATIVE_FREE_SOFT=2 on a new linear solver-1/contact-1 world.
 // A resolved free component stays in this region with the same elements and Prony state. Its (gid,anchor)
@@ -192,13 +198,18 @@
 // PUBLICATION. ``sourcePialBoundaryV1`` keyed by vertex (U32 rows of 4: vertex id, then the f32 bits of the current
 // voxel position) for registered pial vertices embedded in active pieces whose position changed; ``deformation``
 // keyed by source cell (F64 rows of 3: the RAS displacement of the cell centre) for cells whose displacement changed.
-// A key whose value returns to rest is erased.
+// A key whose value returns to rest is erased. A region that declares ``drawnElements`` (two cells per element) also
+// publishes its own field, so that what is drawn beside a cut follows the tissue it belongs to: ``softPiecesV1`` (U32
+// rows of 25: the element's lattice place, ten bits an axis; its eight node slots; its 512 retained samples) and
+// ``softNodesV1`` (U32 rows of 3: the f32 bits of the RAS displacement of a node that is off its place). Their keys are
+// the stable slots with the region's index above bit 24.
 #pragma once
 
 #include <array>
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -213,12 +224,14 @@ namespace resectionlab::physics {
 
 constexpr const char* FIELD_PIAL = "sourcePialBoundaryV1";
 constexpr const char* FIELD_DEFORMATION = "deformation";
+constexpr const char* FIELD_SOFT_NODES = "softNodesV1";
+constexpr const char* FIELD_SOFT_PIECES = "softPiecesV1";
 
 struct SoftParameters {
     std::uint32_t lawRevision = 1;  // 1: S5, 2: consistent rotations, 3: material tears, 4: layer contact
     std::uint32_t contactRevision = 1;
     std::uint32_t solverRevision = 1;  // S8 (linear law only): 1: S5's contact rounds, 2: inexact deciding rounds, 3: lagged Cholesky, 4: synchronous Cholesky
-    std::uint32_t failureRevision = 7; // new worlds; 1: historical, 2: atomic, 3: cold restart before arrest, 4: 3 with a converged flicker settle as rest and the held field's reaction after a stop, 5: 3 with the held field's reaction after a stop, 6: 5 with sheets that rest below 0.1 micrometre, 7: 6 with recovering tissue kept in the cover
+    std::uint32_t failureRevision = 7; // new worlds; 1: historical, 2: atomic, 3: cold restart before arrest, 4: 3 with a converged flicker settle as rest and the held field's reaction after a stop, 5: 3 with the held field's reaction after a stop, 6: 5 with sheets that rest below 0.1 micrometre, 7: 6 with recovering tissue kept in the cover, 8: 7 with independent rigid corner faces on loaded elastic layers, at rest once their tissue as a whole stands still
     std::uint32_t sheetRevision = 1;   // 2: condensed elastic bricks and persistent anatomy faces for dura and scalp
     // S16 (Soft model archive 19): 2 couples the regions named brain and dura through the pia-arachnoid complex on
     // intact interface cells, a persistent compliant bilateral spring per area replacing the dura's unilateral rows
@@ -247,6 +260,25 @@ struct HoldSpring {
     Vec3 rest;                     // the held material point (rest frame)
     Vec3 target;                   // where it is pulled (world RAS mm)
     double stiffness = 0.;         // N/mm
+    int limit = -1;                // the HoldLimit it belongs to (derived every tick, never archived), -1: none
+    // Within a step, once a limit is passed: along ``axis`` (opens) or across it (slides) it is this load and no spring.
+    bool slides = false, opens = false;
+    Vec3 axis{}, load{};
+};
+
+// What springs that belong together (a pair of jaws, grasp.hpp) can pass on by clamping and friction: N ``along`` the
+// closing direction ``axis`` and ``across`` it, N mm about it (``twist``) and across it (``tilt``), about the middle of the
+// patch. The step passes on no more (soft_slide.hpp). Not in the paired block solve (couplingRevision 3).
+struct HoldLimit {
+    Vec3 axis;
+    double along = 0., across = 0., twist = 0., tilt = 0.;
+};
+
+struct HoldSlide {
+    int limit = -1;
+    Vec3 force, moment;            // N and N mm on the tissue that holding without the limits would have taken
+    int solves = 0;                // of the step, beyond the first
+    std::vector<std::pair<std::int64_t, Vec3>> back;   // the holds that slid and how far their targets went back, mm
 };
 
 struct DirichletRow {
@@ -361,6 +393,7 @@ struct RegionReport {
     double couplingResidualN = 0., couplingForceN = 0., couplingTravelMm = 0., couplingMs = 0.;
     bool couplingWake = false;
     std::vector<Reaction> holds, loads, dirichlet;
+    std::vector<HoldSlide> slides;
     std::vector<double> contactForces;   // N along the normal, per contact row
     std::int32_t activeContacts = 0;
     int pressureNodes = 0;   // distinct free nodes in the revision 4 contact patches
@@ -392,7 +425,7 @@ public:
     static constexpr std::uint32_t VERSION = 20;  // 20: S18 joint coupling, 19: S16 brain-dura coupling (inside 18), 18: atomic step and counters around the constitutive archive, 17: declared sheet law, 16: free deformable components
     // 15: synchronous small-region factor, 14: factor-preconditioned CG  // 13: mesh contact, 12: linear law with a declared solver revision (S8), 11: regional constitutive law and Gauss-point stress history, 10: explicit law revision   // 9: resting rows adopted from the rest field (S5), 8: immersed fraction (S5), 7: rest under acting rows (S5), 6: released ties, 5: immersion, settle and rest (no gravity parameter), 4: decided regions and install ticks, 3: automatic tool regions, 2: recent solutions
 
-    explicit Soft(std::shared_ptr<const Scene> scene);
+    explicit Soft(std::shared_ptr<const Scene> scene, const MaterialGrid* grid = nullptr);
     ~Soft() override;
 
     std::string name() const override { return "soft"; }
@@ -444,6 +477,7 @@ public:
     // Elevation: release the tied faces of the region's cells whose centres lie in ``box`` (archived).
     void release_ties(int region, const OrientedBox& box);
     bool tie_released(int region, std::int64_t cell) const;
+    const std::set<std::int64_t>& released_ties(int region) const;
     bool submerged(int region) const;
     void settle(World& world, int region);
 
@@ -457,6 +491,7 @@ public:
     // --- loads and constraints ---
     void set_load(int region, const PointLoad& load);
     void set_hold(int region, const HoldSpring& hold);
+    void set_hold_limit(int region, int id, const HoldLimit& limit);   // for this tick
     void set_dirichlet(int region, const DirichletRow& row);
     bool remove(int region, std::int64_t id);   // a load, hold or Dirichlet row
     void set_contacts(int region, const std::vector<ContactRow>& rows);
@@ -467,19 +502,49 @@ public:
     std::pair<int, int> contact_support(int region, Vec3 rest) const;
     // Read-only post-step audit, independent of the contact candidate list.
     double tool_penetration(const World& world) const;
+    // Contiguous RAS triples, in mm. Return displacements or displaced points, in input order.
+    void map_points(int region, const double* rest, double* result, std::size_t count, bool positions) const;
     std::vector<Vec3> displacement_at(int region, const std::vector<Vec3>& rest) const;   // zero outside
     std::vector<Vec3> velocity_at(int region, const std::vector<Vec3>& rest) const;       // mm/s, zero outside
     std::vector<Vec3> deformed(int region, const std::vector<Vec3>& rest) const;
+    // The moving cover follows held tissue (soft_mesh.hpp HELD TISSUE). Declared by the scene (stay.hpp), not state.
+    void follow_held(bool on);
+    bool at_rest(int region) const;
+    // The hold spring set under ``id`` (nullptr: none).
+    const HoldSpring* hold(int region, std::int64_t id) const;
+    // The active elements that can hold material within ``radius`` of ``point`` where the tissue now is (ascending; an
+    // element is inside the box of its displaced corners, so none is missed).
+    std::vector<std::int64_t> elements_near(int region, Vec3 point, double radius) const;
     void deform_into(int region, const Vec3* rest, Vec3* moved, std::size_t count) const;
+    // ``points`` of one element, moved with each piece that the element is cut into.
+    void spread(int region, std::vector<Vec3>& points) const;
     // The rest point whose deformed position is ``world`` (fixed-point iteration, at most ``iterations``); returns
     // false in ``ok`` where it does not converge to ``tolerance`` mm or leaves the active pieces.
     std::vector<Vec3> rest_of(int region, const std::vector<Vec3>& world, std::vector<std::uint8_t>* ok,
                               int iterations = 32, double tolerance = 1e-9) const;
     // S8: with ``only`` (ascending element ids), the strain of the other pieces is left at zero (gid and anchor set).
-    std::vector<ElementStrain> strains(int region, const std::vector<std::int64_t>* only = nullptr) const;
+    // With a selection, return just the loaded pieces and their original
+    // indices, so an indenter still checks the right side of a split element.
+    struct StrainPiece {
+        std::size_t index;
+        std::array<std::int32_t, 8> nodes;
+    };
+    std::vector<ElementStrain> strains(int region, const std::vector<std::int64_t>* only = nullptr,
+                                       std::vector<StrainPiece>* selection = nullptr) const;
     bool contains_sample(int region, std::size_t piece, int x, int y, int z) const;
     // One simultaneous advance of every connected over-threshold zone, on the solved material.
     std::vector<std::pair<std::int64_t, int>> tear_front(int region, const MaterialGrid& grid) const;
+    // NECKS that this tick's strain parts, as samples (cell, sub). A cut leaves odd samples joining its two sides, and one of them
+    // welds the elements it joins as whole tissue would. A plane of samples in an element, or the faces two elements meet at, of
+    // which cuts have left a quarter or less, bears the element's whole pull: it parts where the pull on what is left passes the
+    // region's ``tensileTearStrain``. Thicker sections and tissue that no cut has touched are left to the other laws.
+    // ``slanting`` (``necksTear`` 2) also finds a neck between the two sides of a cut that runs at a slant to the lattice.
+    std::vector<std::pair<std::int64_t, int>> necks(int region, const MaterialGrid& grid, bool slanting = false) const;
+    // SEPARATION (attach.hpp): the cell faces where each connected over-threshold zone parts this tick. ``clamped``
+    // (ascending cells) stand between closed jaws: a face between two of them does not open, and a zone whose peak lies
+    // nearer to a cell of ``others`` (what other tools press on) is not theirs to part.
+    std::vector<CellFace> part_front(int region, const MaterialGrid& grid, const std::vector<std::int64_t>& clamped,
+                                     const std::vector<std::int64_t>& others) const;
     // Source cells (unsorted) of the active elements whose rest centre lies within ``reach`` plus the element's largest
     // nodal displacement of a segment: every deformed point of an element moves by at most that (a convex combination
     // of its nodes), so this holds every cell with a point within ``reach`` - cell reach (S4, the cutting family's
@@ -488,6 +553,11 @@ public:
                     std::vector<std::int64_t>& out) const;
     const RegionReport& report(int region) const;
     void trace_contacts(bool enabled);
+    // A check of every reader of the field (soft_prepare.hpp ``weigh``): lookups in cells with a section, those outside the
+    // sheet's own material, and the farthest of these (voxels). Off by default, never state.
+    struct Reads { std::int64_t count, outside, cell; double worst; };
+    void watch_reads(bool on);
+    Reads reads() const;
     const ContactTrace& contact_trace(int region) const;
     // The region's nodal displacements in canonical order (S5: the contact family's row reuse compares them).
     const std::vector<double>& field(int region) const;
@@ -516,6 +586,7 @@ public:
 
 private:
     std::shared_ptr<const Scene> scene_;
+    const MaterialGrid* grid_;   // of the same world
     bool nonlinear_ = false;
     bool freeSoft_ = false;
     SoftParameters params_;

@@ -43,7 +43,8 @@
 // its last advance are stopped where they stand and at most 128 before every dynamic body is. A stopped body stands
 // still for the rest of the tick (velocity and spin zero, no gravity kick, no re-scan or position projection against
 // static obstacles; a moving body that strikes it frees it), so the fallback keeps the no-penetration guarantee and a
-// wedged body keeps its overlap (counted in ``stalls``; the tick never fails and never does unbounded work). A body rotating in multi-point contact
+// wedged body keeps its overlap (counted in ``stalls``; the tick never fails and never does unbounded work). One that jaws
+// of grip revision 2 draw along goes on in the next substep if a loose piece had stopped it. A body rotating in multi-point contact
 // on a voxel staircase otherwise advances by ever smaller conservative steps. SLEEP: a dynamic body is quiet in a tick
 // when it ends it slower than 1e-6 mm/s, or when static obstacles pushed it and it moved less than 1e-3 mm over the
 // tick (centre plus rotation times its radius); quiet for 0.05 s it sleeps. A sleeping body wakes when an edit leaves
@@ -53,7 +54,9 @@
 
 #include "grid.hpp"
 
+#include <functional>
 #include <map>
+#include <memory>
 #include <set>
 
 namespace resectionlab::physics {
@@ -84,6 +87,7 @@ struct RigidBody {
     double quietSeconds = 0.;
     bool asleep = false, gridSupport = false, softSupport = false;
     std::vector<CellBits> cells;     // retained masks at detachment, ascending source ids
+    std::optional<std::array<double,36>> held;   // within a substep: velocity and spin per impulse and moment, its grips included
 
     Vec3 omega() const;
     // Fraction of a round pad's closing stroke to first purchase on this voxel body.
@@ -108,11 +112,39 @@ struct Hinge {
     Vec3 forceN, torqueNm;                 // tick mean on child, torque about the pivot
 };
 
+// What jaws can pass on: ``along`` their closing direction and ``across`` it, N (or N mm of a moment about it and across it).
+struct GripLimit {
+    double along = 0., across = 0.;
+    Vec3 cut(Vec3 v, Vec3 n, double scale) const;
+    bool settle(Vec3& j, std::array<double,2>& s, Vec3 n, Vec3 v, double scale) const;
+    void room(Vec3 j, std::array<double,2>& s, Vec3 n, Vec3 v, double scale) const;
+};
+
+// GRIP (grasp.hpp, grip revision 2). Jaws draw a body they hold after their tool: a spring at the patch and one against
+// turning, critically damped, implicit in every substep, cut to what the jaws can pass on where it acts. The body stays
+// dynamic. A piece that is stopped loads what stops it with what the jaws pass on. Set by the grasp family every tick.
+struct GripDrive {
+    Pose relative;                    // the body in the tool's frame
+    Vec3 at, axis;                    // the middle of the patch and the closing direction in the tool's frame
+    double stiffness = 0., torsion = 0.;   // N/mm, N mm/rad
+    GripLimit force, torque;
+    Vec3 onToolN, onToolNmm;          // the impulses passed on in the last step, per second: mean force and moment on the tool
+    Vec3 lagMm, lagRad;               // at its end: from the patch on the body to where the jaws have it, limits or not
+    // of one substep
+    Pose goal;
+    Vec3 closing, arm, pace, speed, spin, impulse, moment;
+    std::array<double,2> s{}, turning{};   // along and across
+    double damping = 0.;
+    Vec3 lag(const RigidBody&) const;
+    Vec3 twist(const RigidBody&) const;
+};
+
 class Soft;
 struct ContactRow;
 class Rigid final : public Family {
 public:
     explicit Rigid(World& world);
+    ~Rigid() override;
     std::string name() const override { return "rigid"; }
     std::uint32_t version() const override { return revision_; }
     std::uint32_t body_soft_revision() const { return bodySoftRevision_; }
@@ -145,7 +177,8 @@ public:
     // source cells to static ownership; clear the grid masks separately for permanent excision.
     void make_body_from_cells(std::uint32_t id, std::vector<std::int64_t> cells,
                               const std::map<std::uint16_t,double>& densities, std::optional<Vec3> position = {},
-                              Vec3 velocity = {}, double restitution = 0., double friction = 0.);
+                              Vec3 velocity = {}, double restitution = 0., double friction = 0., Quat orientation = {},
+                              Vec3 angularVelocity = {});
     void add_hinge(std::uint32_t id, std::uint32_t child, Vec3 pivot, Vec3 axis, std::uint32_t parent = 0,
                    double lower = -1e30, double upper = 1e30, double frictionNm = 0.);
     void remove_hinge(std::uint32_t id);
@@ -158,7 +191,8 @@ public:
     std::int64_t stalls() const { return stalls_; }
     // Work of the last tick (derived, not archived): collision iterations (re-scans), drifts (conservative advances),
     // shape-pair tests and the most iterations of one collision pass.
-    struct Work { std::int64_t iterations = 0, drifts = 0, pairTests = 0, passMax = 0, impulses = 0, corrections = 0, culled = 0; };
+    struct Work { std::int64_t iterations = 0, drifts = 0, pairTests = 0, passMax = 0, impulses = 0, corrections = 0, culled = 0,
+                                lookups = 0, searches = 0; };   // samples of loose tissue looked at (rigid_core.hpp)
     const Work& work() const { return work_; }
     void remove(std::uint32_t id);
     const RigidBody& body(std::uint32_t id) const { return bodies_.at(id); }
@@ -171,7 +205,21 @@ public:
             if (joint.child == id || joint.parent == id) return true;
         return false;
     }
-    // The grip owns a free body's kinematic target until release. Preserve its release velocity.
+    void drive(std::uint32_t id, int slot, const GripDrive& grip);
+    const GripDrive* driven(std::uint32_t id, int slot) const {
+        const auto it = drives_.find({id, slot});
+        return it == drives_.end() ? nullptr : &it->second;
+    }
+    bool stepped() const { return advanced_; }
+    bool touches_tool(int slot, std::uint32_t id) const;
+    // The static cells (ascending) within ``margin`` of a body where it stands, overlapped ones included.
+    std::vector<std::int64_t> cells_touched(std::uint32_t id, double margin, const std::vector<std::int64_t>* among = nullptr) const;
+    // Separation revision 4: is the whole of it outside the grid? Then it is held where it is, out of the field.
+    bool beyond(const RigidBody&) const;
+    // Does a body of the scene's own material cover this point?
+    bool piece_at(Vec3 point) const;
+    bool yields(std::uint32_t id) { return lump(bodies_.at(id)) != nullptr; }
+    // Grip revision 1: the grip owns a free body's kinematic target until release. Preserve its release velocity.
     void set_gripped(std::uint32_t id, bool held) {
         auto& b = bodies_.at(id);
         b.motion = held ? Motion::Kinematic : Motion::Dynamic;
@@ -192,6 +240,7 @@ private:
     bool advanced_ = false, allPairs_ = false, movingPairs_ = false;
     bool freshCavity_ = false;
     bool scanHand_ = false;
+    bool everyBox_ = false;
     struct Pad {
         std::uint32_t body = 0;
         Vec3 point, axis, local;
@@ -207,6 +256,7 @@ private:
     // Within a tick only. Keys in tool order for this same pair of assemblies.
     std::map<std::pair<std::uint32_t,std::size_t>, std::vector<Neighbours>> toolNeighbours_;
     std::map<std::pair<std::uint32_t,std::uint32_t>, std::vector<Neighbours>> bodyNeighbours_;
+    std::map<std::pair<std::uint32_t,std::uint32_t>, std::pair<std::size_t,std::size_t>> limits_;   // the shape pair that last limited two bodies (derived: any pair serves)
     struct GridCover {
         bool valid = false;
         std::uint64_t revision = 0;
@@ -245,6 +295,38 @@ private:
     double deepest_ = 0.;
     std::int64_t stalls_ = 0;
     Work work_;
+    std::map<std::pair<std::uint32_t,int>, GripDrive> drives_;   // this tick's grips (derived, never archived)
+    void pull(RigidBody&, double from, double to, double dt);
+    void settle(RigidBody&, double dt, double h);
+    // How deep jaws that have let a piece go stand in it at the start of the tick, by body, slot and shape pair (derived).
+    std::map<std::pair<std::uint32_t,int>, std::map<std::pair<std::size_t,std::size_t>,double>> dents_;
+    // A piece of soft tissue gives way where it touches (rigid_yield.hpp).
+    struct Yielding;
+    struct Lump;
+    struct Hit;
+    struct Reach;
+    std::unique_ptr<Yielding> yielding_;   // derived
+    std::set<std::uint32_t> lumps_, pressed_;   // this tick's pieces that do; those of them that touched something in this substep
+    const Lump* lump(const RigidBody&);
+    void press_flat(RigidBody&, RigidBody* other, double h);
+    void press_pieces(double h);
+    void bear(RigidBody&, RigidBody* other, std::vector<Hit>&, double total, double h);
+    // Separation revision 4: bone is a wall to such a piece (rigid_core.hpp).
+    bool walls() const { return law_ >= 4; }
+    std::uint32_t law_ = 0;                // the separation revision that ``yielding_`` was made for
+    bool wall(const Lump&, std::uint16_t label) const;
+    void carve(Lump&) const;
+    static void gathered(const std::vector<Hit>&, std::array<double,36>& hold);
+    const Reach& reach(std::pair<std::uint32_t,std::uint32_t> key, std::uint64_t revision, const Pose& relative, double radius,
+                       const std::function<void(std::vector<std::pair<Vec3,double>>&)>& seek);
+    struct Meeting;
+    Meeting meet(RigidBody&, RigidBody* other);
+    void touch(RigidBody&, RigidBody* other, double h);
+    bool touching(RigidBody&, RigidBody&, double band);
+    void stir();
+    bool rests(const RigidBody&) const;
+    void come_to_rest(const std::map<std::uint32_t,Pose>& start, double dt);
+    void lean(RigidBody&, double h);
     std::set<std::uint32_t> frozen_;   // bodies the work budget stopped for the rest of this tick (derived)
     std::vector<RigidImpulse> impulses_;
     World& world_;

@@ -52,6 +52,7 @@ uniform vec2 uResolution;
 uniform vec2 uWindow;
 uniform float uOverlay;
 uniform int uSliceContours;
+uniform int uSourceOnly;
 uniform float uLayerOpacities[128];
 uniform int uSelectedLayer;
 uniform int uClipEnabled;
@@ -172,6 +173,8 @@ void main() {
       color=mix(color,vec3(fusionGray),uFusionOpacity);
     }
   }
+  // The unassisted display: the source image alone. No label, contour, estimate, plan or effect is composed over it.
+  if(uSourceOnly==0) {
   if(uThreeD==0 && uDiagnosticActive==1 && uReplayActive==0) {
     int candidate=diagnosticAt(voxel);
     if(candidate<0) {
@@ -267,6 +270,7 @@ void main() {
     float shaft=capsuleDistance(world,uShaftStart[i],uShaftEnd[i])-uRadii[i].x;
     float tip=capsuleDistance(world,uShaftEnd[i],uTipEnd[i])-uRadii[i].y;
     if(min(shaft,tip)<=0.0) color=mix(color,uRouteColors[i],0.82);
+  }
   }
   if (uThreeD==0) {
     vec2 cross=vec2((uCursor[uAxes.x]-uLow[uAxes.x])/(uHigh[uAxes.x]-uLow[uAxes.x]),(uCursor[uAxes.y]-uLow[uAxes.y])/(uHigh[uAxes.y]-uLow[uAxes.y]));

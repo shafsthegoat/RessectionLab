@@ -1008,13 +1008,20 @@ def prepare_start(source, output, landmarks, *, stepping_revision=None, check=la
 INTACT_HANDS = (('right', 'scalpel'), ('left', 'raney_clip_applier'))
 
 
-def prepare_intact_start(source, output, landmarks, *, stepping_revision=3, check=lambda: None):
+def prepare_intact_start(source, output, landmarks, *, stepping_revision=3, check=lambda: None, position=None,
+                         start_edits=None):
     """Record the positioning and the sandbox opening declarations on an intact source; perform no opening.
 
     The source is a bound case marked ``intact_opening_planned`` (``plan_opening_by_rule.py --intact-from-rule``).
     The start declares ``exposureGateRevision: 1`` (the opening's procedural gates lifted, its physical ones kept), so
     the patch part of the configuration is declared here too, at the registered-pia centre, rather than at a dural
     opening. Both hands end withdrawn with the opening instruments selected.
+
+    ``position`` is a declared patient position (the fields of ``surgical_position.validate_position``). Without it the
+    head is turned until the planned craniotomy is uppermost (``site_up_position``).
+
+    ``start_edits`` is a list of boxes (``surgical_start_edits``): the same start with one more action, which declares
+    scalp, bone and dura taken out before the session. It is saved as a prepared field, never as an intact head.
     """
     from hashlib import sha256
     from shutil import copyfile
@@ -1059,9 +1066,10 @@ def prepare_intact_start(source, output, landmarks, *, stepping_revision=3, chec
     begin = perf_counter()
     live.phase = 'approach'
     try:
-        live.step('Position the head with the selected craniotomy uppermost',
+        live.step('Position the head with the selected craniotomy uppermost' if position is None
+                  else 'Position the head as declared for this start',
                   {'slot': 'right', 'operation': 'position', 'duration': .1,
-                   'position': site_up_position(landmarks['outwardRasUnit'])})
+                   'position': site_up_position(landmarks['outwardRasUnit']) if position is None else position})
         stepping, removal_field, fluid = opening_declarations(configuration)
         stepping['steppingRevision'] = stepping_revision
         for item in (stepping, removal_field, fluid):
@@ -1099,7 +1107,11 @@ def prepare_intact_start(source, output, landmarks, *, stepping_revision=3, chec
     except Exception:
         live.save('last-accepted')
         raise
-    live.save('intact-start')
+    if start_edits is not None:
+        live.step('Declare the prepared field: scalp, bone and dura taken out over the target',
+                  {'slot': 'left', 'operation': 'configure', 'startEdits': {'revision': 1, 'solids': start_edits}})
+    name = 'intact-start' if start_edits is None else 'prepared-field'
+    live.save(name)
     state = live.engine.state
     exposure = live.view['operativeExposureV1']['bodies']
     summary = {
@@ -1127,6 +1139,11 @@ def prepare_intact_start(source, output, landmarks, *, stepping_revision=3, chec
                   for side in ('left', 'right')},
         'effectiveDeclarations': intact_declarations(live.engine),
     }
+    if start_edits is not None:
+        field = state['startEditsV1']
+        summary.update(kind='prepared', stage=field['stage'], label=field['statement'], startFile='prepared-field.ressectionlab',
+                       startEdits=field, openedBy='declaration on the intact start, not an operation')
+        summary['openingPlan'] = {**plan, 'performed': False}
     dump(output / 'prepared-start.json', summary)
     return summary
 
@@ -1150,7 +1167,13 @@ def intact_declarations(engine):
 
 
 def intact_start_command(args, output, landmarks):
-    summary = prepare_intact_start(args.source, output, landmarks)
+    position = None
+    if args.position_declaration is not None:
+        from resectionlab.surgical_position import validate_position
+        position = json.loads(args.position_declaration.read_text())
+        validate_position(position)
+    edits = None if args.start_edits is None else json.loads(args.start_edits.read_text())
+    summary = prepare_intact_start(args.source, output, landmarks, position=position, start_edits=edits)
     print(json.dumps({k: summary[k] for k in ('sceneId', 'position', 'stateId', 'wallSeconds', 'stage')},
                      default=str), flush=True)
 
@@ -1241,6 +1264,10 @@ def main():
     intact.add_argument('source', type=Path)
     intact.add_argument('--landmarks', type=Path, required=True)
     intact.add_argument('--output', type=Path, required=True)
+    intact.add_argument('--position-declaration', type=Path,
+                        help='A declared patient position (JSON) instead of the craniotomy turned uppermost')
+    intact.add_argument('--start-edits', type=Path,
+                        help='Boxes (JSON) of scalp, bone and dura to declare as taken out: saves prepared-field.ressectionlab instead')
     prep.add_argument('--stepping-revision', type=int, choices=(2, 3),
                       help='Override the sandbox stepping revision before either tool is inserted (same clock rate)')
     run.add_argument('--cache', type=Path, help='Persistent verified-cache directory under testcases/outputs for resumed runs')

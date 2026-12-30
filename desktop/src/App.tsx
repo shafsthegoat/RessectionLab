@@ -3,9 +3,10 @@ import {NativeApproachPanel} from './NativeApproachPanel';
 import {NativeRehearsalPlan,useNativeRehearsalPlan} from './NativeRehearsalPlan';
 import {NativeVesselFieldDialog, NativeWallSourceDialog} from './NativeWallSourceDialog';
 import {useSurgical} from "./use-surgical";
-import {isSandboxStart,retryAfterEngineExit,sandboxEntryWorld,sandboxStartInfo,sandboxWorld,sandboxWorldOptions} from "./sandbox";
+import {isSandboxStart,preparedFieldNotice,startEditsOf,retryAfterEngineExit,sandboxEntryWorld,sandboxStartInfo,sandboxWorld,sandboxWorldOptions} from "./sandbox";
 import type {SandboxWorldId} from "./sandbox";
 import {scalpOverviewSettings} from "./SurgeonViewControls";
+import {chosenFieldDisplay,scanCentre,useFieldDisplay} from "./field-display";
 import {caseImageEvidence,caseLayerEvidence,conditionalRehearsalNotice} from './data-case-evidence';
 import {SurgicalPanel} from "./SurgicalPanel";
 import {EnvironmentPreparationPanel} from './EnvironmentPreparationPanel';
@@ -27,7 +28,7 @@ import {RehearsalPanel} from "./RehearsalPanel";
 import type {RehearsalApi} from "./rehearsal-types";
 import {alignmentBannerWarning,scanLabel,vesselDerivedParent,withVesselDerivedSettings,withoutVesselDerivedSettings,withVesselReviewVisibility} from './native-study-state';
 import {useNativeWorkspace} from './use-native-workspace';
-import {NativeSidebar,NativeCorrectionBar,NativeResearch} from './NativeWorkspacePanels';
+import {NativeSidebar,NativeCorrectionBar} from './NativeWorkspacePanels';
 import {isNativeBinding} from './native-anatomy-data';
 import type {NativeAnatomyApi,NativeVesselFieldRequest} from './native-anatomy-data';
 import {useDiagnosticLayer} from "./use-diagnostic-layer";
@@ -59,10 +60,8 @@ import {
   PanelLeftClose,
   Scan,
   ShieldCheck,
-  SlidersHorizontal,
   Shapes,
   Sparkles,
-  Target,
   Waypoints,
   X,
 } from "lucide-react";
@@ -99,7 +98,6 @@ import { hydrateStructuralProposal } from "./structural-proposal-data";
 import { isOperationCancelled, operationMessage } from "./operation-feedback";
 import { routeComparisonPrompt } from "./route-comparison-prompt";
 import { StructuralEvidenceInventory } from "./StructuralEvidenceInventory";
-import { StructuralImportDialog } from "./StructuralImportDialog";
 import { researchSupportGate } from "./case-support";
 import { selectComparisonRoutes } from "./route-selection";
 import type { SelectedRoute } from "./route-selection";
@@ -107,7 +105,6 @@ import type {
   BridgeEvent,
   CasePayload,
   CaseLibraryFolder,
-  CertifiedReplay,
   ResectionApi,
   RouteCandidate,
   StructuralProposalView,
@@ -159,15 +156,11 @@ function Logo() {
 function EvidenceDrawer({
   caseData,
   routes,
-  canImport,
-  onImport,
   priorView,
 }: {
   priorView: PriorLayerView | null;
   caseData: CasePayload | null;
   routes: RouteCandidate[];
-  canImport: boolean;
-  onImport: (variant: "main" | "nocsf") => Promise<void>;
 }) {
   const [advanced, setAdvanced] = useState(false);
   const collection = (caseData?.metadata.source_collection ?? {}) as Record<
@@ -230,10 +223,6 @@ function EvidenceDrawer({
                   </dd>
                 </dl>
               </section>
-              <StructuralImportDialog
-                disabled={!canImport}
-                onImport={onImport}
-              />
               <section className="record-section">
                 <h3>Physical frame</h3>
                 <dl>
@@ -478,7 +467,7 @@ export function RouteComparison({
         <thead>
           <tr>
             <th>Modeled metric</th>
-            {selected.map((route, index) => (
+            {selected.map((route) => (
               <th key={route.route_id}>
                 <span
                   className={`route-letter ${route.comparisonSlot === "B" ? "route-b" : "route-a"}`}
@@ -516,7 +505,7 @@ export function RouteComparison({
         </p>
       </div>
       {selected.map(
-        (route, index) =>
+        (route) =>
           route.geometry.failures.length > 0 && (
             <div className="failure-card" key={route.route_id}>
               <div>
@@ -716,8 +705,6 @@ export default function App() {
   const [episodePending, setEpisodePending] = useState(false);
   const [episodeSelector, setEpisodeSelector] = useState<DevelopmentEpisodeRequest["selector"]>("scripted");
   const episodeGeneration = useRef(0);
-  const [certifiedReplay, setCertifiedReplay] =
-    useState<CertifiedReplay | null>(null);
   const [proposalView, setProposalView] =
     useState<StructuralProposalView | null>(null);
   const [proposalLoadingId, setProposalLoadingId] = useState<string | null>(
@@ -740,18 +727,7 @@ export default function App() {
     setPriorView(null);
   }, []);
   useEffect(() => () => priorRequest.current?.abort(), []);
-  useEffect(()=>{if(native.binding){setEpisodeVisible(false);setCertifiedReplay(null);clearProposal();clearPrior();setRoutes([])}},[native.binding?.collectionId]);
-  const receiveReplay = useCallback(
-    (replay: CertifiedReplay | null) => {
-      if (replay) {
-        setEpisodeVisible(false);
-        clearProposal();
-        clearPrior();
-      }
-      setCertifiedReplay(replay);
-    },
-    [clearProposal, clearPrior],
-  );
+  useEffect(()=>{if(native.binding){setEpisodeVisible(false);clearProposal();clearPrior();setRoutes([])}},[native.binding?.collectionId]);
   useEffect(() => () => proposalRequest.current?.abort(), []);
   const [category, setCategory] = useState<"pareto" | "dominated" | "rejected">(
     "pareto",
@@ -819,8 +795,11 @@ export default function App() {
       ...(api.onStream?{onStream:api.onStream}:{}),
       ...(api.surgicalEpisode&&api.episodeInput&&api.episodeFieldConsumed&&api.onStream?{surgicalEpisode:api.surgicalEpisode,episodeInput:api.episodeInput,episodeFieldConsumed:api.episodeFieldConsumed}:{})}:{}),
   }:null,[api,surgicalBinding?.collectionId,surgicalBinding?.document.snapshot_id,surgicalBinding?native.series:null]);
-  const startInfo = payload ? sandboxStartInfo(payload.metadata) : null;
-  const openingPlan = startInfo?.kind === 'intact' ? (payload!.metadata.integrated_rehearsal as {openingPlan?: import('./sandbox-line').OpeningPlan}).openingPlan ?? null : null;
+  const fieldDisplay = useFieldDisplay();
+  const showOpeningPlan = fieldDisplay === 'assisted' || (!sandbox && !sandboxLaunch.current && workbenchTab === 'rehearsal');
+  const startEdits = startEditsOf(payload?.artifacts);
+  const startInfo = payload ? sandboxStartInfo(payload.metadata, showOpeningPlan, startEdits) : null;
+  const openingPlan = showOpeningPlan && startInfo?.kind === 'intact' ? (payload!.metadata.integrated_rehearsal as {openingPlan?: import('./sandbox-line').OpeningPlan}).openingPlan ?? null : null;
   const surgical = useSurgical(sandboxSource ?? displayedCase, surgicalApi,
     !!sandboxSource || (workbenchTab === "rehearsal" && rehearsalModel==='standard' && !native.binding && (!payload?.artifacts?.nativeStudyReplay||!imaging.selected)),
     !payload?.artifacts?.nativeStudyReplay && !!(payload?.artifacts?.surgical_toolbox as {archivePreviewAvailable?:boolean}|undefined)?.archivePreviewAvailable,!!payload?.artifacts?.nativeStudyReplay,
@@ -842,7 +821,7 @@ export default function App() {
     if(surgical.view&&presentedScene.current!==surgical.view.scene.sceneId){
       presentedScene.current=surgical.view.scene.sceneId;
       const view=surgical.view;
-      setPrimaryViewer(settings=>defaultSurgeonView(view,initialRehearsalPresentation(view.scene.regions,settings),imaging.selected?null:annotationCenterMm));
+      setPrimaryViewer(settings=>defaultSurgeonView(view,initialRehearsalPresentation(view.scene.regions,settings),imaging.selected?null:annotationCenterMm,sandbox&&chosenFieldDisplay()==='unassisted'));
     }
   },[surgical.view?.scene.sceneId]);
   const rehearsal = useRehearsal(!native.binding && !imaging.selected ? viewerCase : null,
@@ -879,7 +858,6 @@ export default function App() {
     setEpisodeVisible(false);
     clearPrior();
     clearProposal();
-    setCertifiedReplay(null);
     setMessage("Source imaging restored · Source annotations preserved");
   };
   const reportError = (failure: unknown) =>
@@ -953,7 +931,6 @@ export default function App() {
         if(sandboxLaunch.current&&isSandboxStart(source.metadata)){
           sandboxLaunch.current=false;setSandbox(true);setWorkbenchTab('rehearsal');setCameraMode('instruments');
         }
-        setCertifiedReplay(null);
         const saved = source.artifacts?.workspace as
           | Record<string, unknown>
           | undefined;
@@ -1104,7 +1081,7 @@ export default function App() {
     resetDisplayToPrimary();
     if (!displayedEpisodeView || displayedEpisodeView.source.caseHash !== activeCaseHash.current) return;
     setEpisodeWorkflow("aspiration");
-    clearPrior(); clearProposal(); setCertifiedReplay(null); setEpisodeVisible(false);
+    clearPrior(); clearProposal();
     setEpisodeVisible(true); setCameraMode("instruments");
     setMessage("Generated episode · recorded tool poses and modeled cavity · no patient admission");
   };
@@ -1116,7 +1093,7 @@ export default function App() {
   const showPassive = () => {
     resetDisplayToPrimary();
     if(!passiveView||passiveView.source.caseHash!==activeCaseHash.current)return;
-    setEpisodeWorkflow('passive');clearPrior();clearProposal();setCertifiedReplay(null);
+    setEpisodeWorkflow('passive');clearPrior();clearProposal();
     setEpisodeVisible(true);setCameraMode('instruments');setPlanningTab('episode');
     setMessage('Generated paired passive episode · discrete retained and access poses · no patient admission');
   };
@@ -1131,7 +1108,7 @@ export default function App() {
   };
   const showContact = () => {
     if (!publicContactView || publicContactView.source.caseHash !== activeCaseHash.current) return;
-    resetDisplayToPrimary(); clearPrior(); clearProposal(); setCertifiedReplay(null);
+    resetDisplayToPrimary(); clearPrior(); clearProposal();
     setEpisodeVisible(true); setCameraMode("instruments");
   };
   const requestContactStep = (step:number) => {
@@ -1140,7 +1117,7 @@ export default function App() {
   };
   const showFamily = () => {
     if (!familyView || familyView.source.caseHash !== activeCaseHash.current) return;
-    setEpisodeWorkflow("contact-family"); resetDisplayToPrimary(); clearPrior(); clearProposal(); setCertifiedReplay(null);
+    setEpisodeWorkflow("contact-family"); resetDisplayToPrimary(); clearPrior(); clearProposal();
     setEpisodeVisible(true); setCameraMode("instruments");
   };
   const requestFamilyStep = (step:number) => {
@@ -1359,7 +1336,7 @@ export default function App() {
     setFrozenCusaRunning(false);
     setFrozenCusaPending(false);
   };
-  const load = (kind: "openCase" | "createSyntheticCase" | "openListedCase", id?: string) =>
+  const load = (kind: "openCase" | "openListedCase", id?: string) =>
     act(async () => {
       if (!api || fileNavigationBlocked) return;
       const generation = ++caseGeneration.current;
@@ -1376,7 +1353,6 @@ export default function App() {
         setPayload(null);
         setCaseData(null);
         setEpisodeVisible(false);
-        setCertifiedReplay(null);
         clearProposal();
         clearPrior();
         setWorkbenchTab('anatomy');
@@ -1405,7 +1381,7 @@ export default function App() {
     setNewPatient('');setNewStudyOpen(false);setWorkbenchTab('data');
   };
   const viewPrior = async (proposalId: string) => {
-    if (!payload || !caseData || !api || episodeVisible || certifiedReplay || controlsBlocked)
+    if (!payload || !caseData || !api || episodeVisible || controlsBlocked)
       return;
     clearPrior();
     clearProposal();
@@ -1445,7 +1421,7 @@ export default function App() {
     }
   };
   const viewProposal = async (evidenceId: string) => {
-    if (!payload || !caseData || !api || episodeVisible || certifiedReplay || controlsBlocked)
+    if (!payload || !caseData || !api || episodeVisible || controlsBlocked)
       return;
     clearPrior();
     clearProposal();
@@ -1489,18 +1465,6 @@ export default function App() {
       }
     }
   };
-  const importStructural = (variant: "main" | "nocsf") =>
-    act(async () => {
-      if (!api?.importStructuralEvidence || !payload) return;
-      const source = await api.importStructuralEvidence({
-        caseHash: payload.caseHash,
-        variant,
-      });
-      if (source && (await installCase(source, api)))
-        setMessage(
-          "Structural proposal added locally · review required · working anatomy unchanged",
-        );
-    });
   const generateNativeAlternatives = () =>
     act(async () => {
       if (!api?.generateNativeRoutes || !payload) return;
@@ -1647,29 +1611,11 @@ export default function App() {
         ? activeContactView.frames[activeContactStep]
         : episodeVisible && episodeWorkflow === "aspiration" && displayedEpisodeView && displayedEpisodeView.source.caseHash === caseData?.caseHash
         ? displayedEpisodeView.frames[displayedEpisodeStep]
-        : certifiedReplay && caseData
-        ? {
-            removedMask: certifiedReplay.mask,
-            step: certifiedReplay.result.step,
-            stepCount: certifiedReplay.result.stepCount,
-            scope: "native-source-grid" as const,
-            caseHash: certifiedReplay.result.caseHash,
-            shape: caseData.shape,
-            affine: certifiedReplay.result.affine,
-            independentlyAccepted: true,
-            removedTargetVolumeMm3:
-              certifiedReplay.result.simulatedRemovedTargetVolumeMm3,
-            removedNormalVolumeMm3:
-              certifiedReplay.result.simulatedRemovedNormalVolumeMm3,
-            residualTargetVolumeMm3:
-              certifiedReplay.result.modeledResidualTargetVolumeMm3,
-          }
         : null,
-    [certifiedReplay, caseData, episodeVisible, displayedEpisodeView, displayedEpisodeStep,episodeWorkflow,activeContactView,activeContactStep],
+    [caseData, episodeVisible, displayedEpisodeView, displayedEpisodeStep,episodeWorkflow,activeContactView,activeContactStep],
   );
   const imageEvidence=caseImageEvidence(payload?.metadata);
   const synthetic = imageEvidence.synthetic;
-  const dataCase=payload?.metadata.data_case as Record<string,unknown>|undefined;
   const syntheticOnAcquired=imageEvidence.onAcquiredHost;
   const geometryOnBaseline=imageEvidence.geometryOnly;
   const conditionalNotice=conditionalRehearsalNotice(payload?.metadata);
@@ -1709,19 +1655,31 @@ export default function App() {
     let live=true;
     api.sandboxWorlds({caseHash:hash}).then(info=>{if(live)setWorldInfo(info?{caseHash:hash,...info}:null);}).catch(()=>{if(live)setWorldInfo(null);});
     return()=>{live=false;};
-  },[payload?.caseHash,api]);
-  // The first view of an intact head is from outside, on the planned opening and both parked instruments: the existing
-  // "External scalp overview" preset, once per world.
+    // An intact head and the prepared field declared on it are one case: the declaration tells them apart.
+  },[payload?.caseHash,startEdits?.digest,api]);
+  // The first view of an intact head is from outside: the existing "External scalp overview" preset, once per world, on the planned
+  // opening and both parked instruments; in the unassisted display on the whole head.
   useEffect(()=>{
     const view=surgical.view,hash=payload?.caseHash;
     if(startInfo?.kind!=='intact'){introViewFor.current=null;return;}
     if(!sandbox||workbenchTab!=='rehearsal'||!view?.operativeExposureV1||!hash||introViewFor.current===hash||!displayedCase)return;
-    const next=scalpOverviewSettings(view,viewerSettings,surgical.previewVolume??surgical.volume??displayedCase);
+    const neutral=chosenFieldDisplay()==='unassisted';
+    const next=scalpOverviewSettings(view,viewerSettings,surgical.previewVolume??surgical.volume??displayedCase,neutral);
     if(!next)return;
     introViewFor.current=hash;
-    setViewerSettings(next.settings);
+    // A microscope framed when the scene opened may look at the planned opening: unassisted, it is framed anew when it is asked for.
+    setViewerSettings(neutral?{...next.settings,microscope:undefined}:next.settings);
     if(next.fit){setCameraMode('anatomy');setCameraFitRequest(request=>request+1);}
   });
+  // A loaded case opens its slices at the centre of the supplied target annotation. The unassisted Sandbox opens them at the centre of the scan.
+  const scanCentredFor=useRef<string|null>(null);
+  useEffect(()=>{
+    const hash=payload?.caseHash;
+    if(!sandbox){scanCentredFor.current=null;return;}
+    if(!hash||!displayedCase||chosenFieldDisplay()!=='unassisted'||scanCentredFor.current===hash)return;
+    scanCentredFor.current=hash;
+    setCursor(scanCentre(displayedCase));
+  },[sandbox,payload?.caseHash,!!displayedCase]);
   const sandboxWorldState = sandbox ? sandboxWorld({hasCase:!!payload,viewingPrepared,studyBound:!!study.binding,opening:openingPrepared,notCached:preparedMissing,openFailed:preparedOpenError,
     savedPackage:!!payload?.artifacts?.surgical_toolbox&&(hasSavedFullCaseBranch(payload.artifacts)||!!savedPracticeEpisode(payload.artifacts))}) : null;
   const sandboxBlocked = sandboxWorldState !== null && sandboxWorldState.kind !== 'ready';
@@ -1741,14 +1699,14 @@ export default function App() {
         const source = await api.sandboxSwitchWorld({caseHash: payload.caseHash, world: entry}).catch(() => null);
         if (source && await installCase(source, api, ++caseGeneration.current, undefined, undefined, !!study.binding)) {
           if (study.binding) setPreparedField(field => field && {...field, caseHash: source.caseHash});
-          resetDisplayToPrimary(); setEpisodeVisible(false); setCertifiedReplay(null); setCameraMode('instruments'); setPreparedMissing(false);
+          resetDisplayToPrimary(); setEpisodeVisible(false); setCameraMode('instruments'); setPreparedMissing(false);
           surgical.sandbox.begin(); setSandbox(true); setWorkbenchTab('rehearsal'); setCasePanel(true); setMessage('');
           return;
         }
         setMessage('The intact head could not be opened. The Sandbox opens the prepared exposure instead.');
       } finally { keepSandboxOnInstall.current = false; }
     }
-    resetDisplayToPrimary(); setEpisodeVisible(false); setCertifiedReplay(null); setCameraMode('instruments');
+    resetDisplayToPrimary(); setEpisodeVisible(false); setCameraMode('instruments');
     setPreparedMissing(false);
     surgical.sandbox.begin();
     setSandbox(true); setWorkbenchTab('rehearsal'); setCasePanel(true);
@@ -1802,7 +1760,7 @@ export default function App() {
     await api?.setSandboxActive?.(false);
     setEndSandboxAsk(false);
     setSandbox(false);
-    resetDisplayToPrimary(); setEpisodeVisible(false); setCertifiedReplay(null); setCameraMode('instruments');
+    resetDisplayToPrimary(); setEpisodeVisible(false); setCameraMode('instruments');
   }
   /** Leave the Sandbox and discard its session: the case is loaded again, so Rehearse starts from the prepared field. */
   async function leaveSandboxDiscarding() {
@@ -1813,7 +1771,7 @@ export default function App() {
     if (canReopen && !reopened && !failure) return; // the unsaved-work prompt was declined: the Sandbox stays
     await api?.setSandboxActive?.(false);
     setEndSandboxAsk(false); setSandbox(false);
-    resetDisplayToPrimary(); setEpisodeVisible(false); setCertifiedReplay(null); setCameraMode('instruments');
+    resetDisplayToPrimary(); setEpisodeVisible(false); setCameraMode('instruments');
     if (reopened && api) await installCase(reopened, api, ++caseGeneration.current, undefined, undefined, !!study.binding);
     else setMessage(failure ? `Left the Sandbox. The case could not be reloaded (${failure}); open it again from Cases.` : 'Left the Sandbox.');
   }
@@ -1902,7 +1860,6 @@ export default function App() {
               if(native.binding && workbenchTab!=='rehearsal')setOperativeKey(operativeIssue?null:routeKey);
               resetDisplayToPrimary();
               setEpisodeVisible(false);
-              setCertifiedReplay(null);
               setCameraMode('instruments');
             } else rehearsal.hide();
             setWorkbenchTab(item.id);
@@ -2225,7 +2182,7 @@ export default function App() {
           inspection={{
             selectedId: proposalView?.evidenceId,
             loadingId: proposalLoadingId ?? undefined,
-            disabled: controlsBlocked || episodeVisible || !!certifiedReplay,
+            disabled: controlsBlocked || episodeVisible,
             onSelect: (id) => void viewProposal(id),
             onClear: restoreSourceView,
             outsideCount: proposalView?.annotationOutsideVoxelCount,
@@ -2234,16 +2191,11 @@ export default function App() {
               : undefined,
           }}
         />
-        {!!payload?.structuralEvidence?.length && certifiedReplay && (
-          <p className="proposal-mode-hint">
-            Return to source view to inspect structural estimates.
-          </p>
-        )}
         <PriorInventory
           items={payload?.priorProposals ?? []}
           selected={priorView}
           loadingId={priorLoadingId}
-          disabled={controlsBlocked || episodeVisible || !!certifiedReplay}
+          disabled={controlsBlocked || episodeVisible}
           onSelect={(id) => void viewPrior(id)}
           onClear={restoreSourceView}
           cursor={cursor}
@@ -2269,13 +2221,6 @@ export default function App() {
           <EvidenceDrawer
             caseData={payload}
             routes={selected}
-            canImport={
-              !!api?.importStructuralEvidence &&
-              engineOperations.has("importStructuralEvidence") &&
-              !controlsBlocked &&
-              !readonly
-            }
-            onImport={importStructural}
             priorView={priorView}
           />
           <div className="local-note">
@@ -2349,18 +2294,6 @@ export default function App() {
         {episodeVisible && episodeWorkflow === "aspiration" && displayedEpisodeView && (
           <div className="modeled-replay-notice" role="status"><span>GENERATED · modeled cavity · {comparison.arm === "search" ? "matched search" : "selected episode"} · frame {displayedEpisodeStep}/{displayedEpisodeView.frames.length-1} · {displayedEpisodeView.episode.replayFrames[displayedEpisodeStep].phase} · no patient admission</span><button className="text-button" onClick={restoreSourceView}>Source view <X size={12}/></button></div>
         )}
-        {certifiedReplay && (
-          <div className="modeled-replay-notice">
-            <span>
-              <span className="layer-swatch" />
-              Modeled removal · native source grid · selection step{" "}
-              {certifiedReplay.result.step}/{certifiedReplay.result.stepCount}
-            </span>
-            <button className="text-button" onClick={restoreSourceView}>
-              Source view <X size={12} />
-            </button>
-          </div>
-        )}
         {episodeVisible && activeContactView && <div className="modeled-replay-notice" role="status"><span>GENERATED · public retained-contact · frame {activeContactStep}/{activeContactView.frames.length-1} · no patient admission</span><button className="text-button" onClick={restoreSourceView}>Source view <X size={12}/></button></div>}
         {episodeVisible&&episodeWorkflow==='passive'&&passiveView&&caseData&&passiveView.source.caseHash===caseData.caseHash&&
           <div className="modeled-replay-notice" role="status"><span>GENERATED · two persistent tool poses · state {passiveStep}/5 · declared {passiveView.frames[passiveStep].elapsedGeneratedSeconds.toFixed(1)} s · no patient admission</span>
@@ -2375,6 +2308,7 @@ export default function App() {
               engineInspection={showEngineRecording}
               approachOverview={linkedOperative}
               surgicalInteraction={!showOperative&&workbenchTab==="rehearsal"?surgical.interaction:undefined}
+              worldNotice={!showOperative&&workbenchTab==="rehearsal"?preparedFieldNotice(startEdits,sandbox):undefined}
               rehearsalState={showOperative||surgical.interaction.view?null:rehearsal.viewerState}
               workspaceSettings={displayedViewerSettings}
               readCamera={native.binding?native.readCamera:undefined}
@@ -2605,8 +2539,6 @@ export default function App() {
               caseData={payload}
               route={routes.find((route) => route.route_id === routeA)}
               busy={controlsBlocked}
-              onReplay={receiveReplay}
-              replayVisible={certifiedReplay !== null}
               onError={reportError}
               routeLabel={
                 routes.find((route) => route.route_id === routeA)

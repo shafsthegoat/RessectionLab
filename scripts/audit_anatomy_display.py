@@ -3,14 +3,12 @@
 Mesh caches and checkpointed receipts are written only below --output.
 """
 import argparse
-import hashlib
 import json
 from pathlib import Path
 import subprocess
 import tempfile
 import time
 from types import SimpleNamespace
-import numpy as np
 from resectionlab.anatomy_geometry import mesh
 from resectionlab.anatomy_qa import layer_quality, mask_quality
 from resectionlab.patient_anatomy import PatientImagingCollection, file_hash

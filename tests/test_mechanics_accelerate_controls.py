@@ -1,5 +1,4 @@
 """Preparation and mocked orchestration only; never invoke a solver."""
-import copy
 import importlib.util
 import json
 from pathlib import Path

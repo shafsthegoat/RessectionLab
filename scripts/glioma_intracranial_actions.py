@@ -2,7 +2,7 @@
 
 from math import cos, radians, sin
 
-from glioma_walkthrough_actions import DOWN, put, retrieve
+from glioma_walkthrough_actions import put, retrieve
 
 
 def _pitch(degrees):

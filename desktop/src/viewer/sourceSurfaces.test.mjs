@@ -836,6 +836,52 @@ test('small gaps in the assumed dura sheet are closed and its outer edge is left
   assert.equal(filled.positions.length, positions.length + 3);
 });
 
+test('a dura held to the engine cells is drawn over every column that holds one and over none that does not', () => {
+  const whole = sheet(19, 8.4), hole = (x, y) => x >= 8 && x <= 11 && y >= 6 && y <= 10;
+  // The surface builder keeps a face only where dura cells are: the sheet has a 4 x 5 column hole (a sinus, a tumour against bone).
+  const open = [], at = (v, a) => Math.round(whole.positions[3 * v + a]);
+  for (let t = 0; t < whole.triangles.length; t += 3) if (![0, 1, 2].some(k => hole(at(whole.triangles[t + k], 0), at(whole.triangles[t + k], 1)))) open.push(...whole.triangles.subarray(t, t + 3));
+  const cells = Int32Array.from({length: whole.positions.length / 3}, (_, v) => id(at(v, 0), at(v, 1), 8));
+  const layers = [{name: 'Dura (assumed)', displayKind: 'dura'}], regions = [{id: 6, name: 'Dura (assumed)', material: 'dura'}];
+  const owner = new Uint16Array(shape.reduce((a, b) => a * b));
+  for (let x = 1; x <= 19; x++) for (let y = 1; y <= 19; y++) if (!hole(x, y)) owner[id(x, y, 8)] = 6;
+  const drawn = (heldByCells) => {
+    const surface = {name: 'dura', layers: ['Dura (assumed)'], body: 'dura', origin: 'assumed', heldByCells, positions: voxelToRas(whole.positions, affine), normals: whole.normals, triangles: Uint32Array.from(open),
+      cells, ownerCells: cells, bodyCode: new Uint8Array(cells.length), bodyEdgeMm: new Float32Array(cells.length).fill(-50)};
+    const scene = new OperativeSourceScene({surfaces: new Map([['dura', surface]]), grid: {shape, affine}, outlines: {}, tracts: [], vessels: null}, layers, [0, 0, 1],
+      () => new THREE.MeshStandardMaterial({side: THREE.DoubleSide}));
+    scene.setOwner(owner, regions);
+    scene.update({scene: {regions, shape, affine}, removed: []});
+    scene.group.updateMatrixWorld(true);
+    const meshes = [];
+    scene.group.traverse(o => { if (o.isMesh && o.visible) meshes.push(o); });
+    const over = (x, y) => new THREE.Raycaster(new THREE.Vector3(...voxelToRas(Float32Array.of(x, y, 19), affine)), new THREE.Vector3(0, 0, -1)).intersectObjects(meshes).length > 0;
+    const rows = [];
+    for (let x = 2; x <= 18; x++) for (let y = 2; y <= 18; y++) rows.push({engine: owner[id(x, y, 8)] === 6, drawn: over(x + .1, y + .2)});
+    scene.dispose();
+    return rows;
+  };
+  const held = drawn(true);
+  assert.ok(held.some(row => !row.engine));
+  assert.equal(held.filter(row => !row.engine && row.drawn).length, 0, 'no membrane where no tool meets one');
+  assert.ok(held.filter(row => row.engine && !row.drawn).length <= 2 * (4 + 5), 'missing only along the hole\'s rim, within one cell');
+  // An asset without the declaration (surface revision 1) keeps its closed gaps.
+  assert.ok(drawn(undefined).filter(row => !row.engine).every(row => row.drawn));
+});
+
+test('the asset says whether its dura is held to the engine cells', async () => {
+  const {loadOperativeSourceSurfaces} = await import('../operative-source-surfaces.ts');
+  const plane = sheet(3), n = plane.positions.length / 3;
+  const values = {positions: plane.positions, normals: plane.normals, triangles: plane.triangles, cells: new Int32Array(n), ownerCells: new Int32Array(n), body: new Uint8Array(n), bodyEdgeMm: new Float32Array(n)};
+  const arrays = Object.fromEntries(Object.entries(values).map(([key, v]) => [key, {data: new Uint8Array(v.buffer), dtype: v.constructor.name.replace('Array', '').toLowerCase(),
+    shape: v.length === n ? [n] : [v.length / 3, 3], byteOrder: 'little', order: 'C', byteLength: v.byteLength, sha256: 'a'.repeat(64)}]));
+  const load = async (sheet) => (await loadOperativeSourceSurfaces({readAsset: async () => { throw Error('inline'); }, operativeSourceSurfaces: async () => ({caseHash: 'h', status: 'available', arrays,
+    header: {workingGrid: {shape, affine}, surfaces: [{name: 'dura', layers: ['Dura'], body: 'dura', arrays: Object.fromEntries(Object.keys(values).map(key => [key, key])), provenance: {origin: 'assumed', sheet}}]}})}, 'h'))
+    .asset.surfaces.get('dura').heldByCells;
+  assert.equal(await load({heldByCellsMm: 1.5, holes: 'open'}), true);
+  assert.equal(await load({holesClosed: 3}), undefined);
+});
+
 test('kerf walls carry their depth for layered cut faces and the scalp wound edge gapes', () => {
   const {positions, normals, triangles} = sheet();
   const loop = Float32Array.from([5, 5, 6.4, 17, 5, 6.4, 17, 17, 6.4, 5, 17, 6.4]);
@@ -1044,4 +1090,34 @@ test('source vessel tubes stand in for a vessel region only where they draw near
     {name: 'Packed', kind: 'vessel', displayKind: 'artery'}];                                                                  // no mask to judge by
   const scene = new OperativeSourceScene(asset, layers, [0, 0, 1], () => new THREE.MeshStandardMaterial());
   assert.deepEqual([...scene.replaced], ['Vessel (angiography)']);
+});
+
+test('a drilled wall keeps its depth-dependent light and the local dose cannot paint adjacent cold bone', async()=>{
+  const {cutFaceFinish, NativeHeatFinish}=await import('./sourceCutFace.ts');
+  const material=new THREE.MeshStandardMaterial(), heat=new NativeHeatFinish();
+  cutFaceFinish(material,'bone');
+  heat.set({origin:[0,0,0], size:[1,1,1], data:Uint8Array.of(0,255)});
+  heat.install(material,true,'heatRest');
+  const shader={uniforms:{},vertexShader:THREE.ShaderLib.standard.vertexShader,fragmentShader:THREE.ShaderLib.standard.fragmentShader};
+  material.onBeforeCompile(shader,null);
+  const s=shader.fragmentShader;
+  assert.equal((s.match(/texture\(uHeat,/g)??[]).length,1,'only the interpolated dose at this surface');
+  assert.match(s,/vCutDepth\/max\(vCutTotal/);
+  assert.ok(s.indexOf('wallLight')>s.indexOf('#include <lights_fragment_end>'));
+  assert.ok(s.indexOf('wallLight')<s.indexOf('if (uHeatOn)'));
+  heat.set(null);material.dispose();
+});
+
+test('only the bony wall attenuates oblique light down the depth of a cut', async()=>{
+  const {cutFaceFinish}=await import('./sourceCutFace.ts');
+  for (const kind of ['bone','dura','scalp']) {
+    const material=new THREE.MeshStandardMaterial();
+    cutFaceFinish(material,kind);
+    const shader={uniforms:{},vertexShader:THREE.ShaderLib.standard.vertexShader,fragmentShader:THREE.ShaderLib.standard.fragmentShader};
+    material.onBeforeCompile(shader,null);
+    const s=shader.fragmentShader;
+    assert.equal(s.includes('exp(-opticalDepth)'),kind==='bone');
+    if(kind==='bone')assert.match(s,/opticalDepth = .*depthRatio.*wallLight/);
+    material.dispose();
+  }
 });

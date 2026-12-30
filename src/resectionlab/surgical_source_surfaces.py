@@ -75,7 +75,11 @@ SURFACES = (
 )
 BODY_CODES = {'scalp': 1, 'bone': 2, 'dura': 3}
 # Operative roles whose cells make up each engine body's layer.
-BODY_LAYER_ROLES = {'scalp': ('skin', 'subcutaneous'), 'bone': ('cortical_bone', 'cancellous_bone'),
+# Tissue outside the skull, and the brain. A role in neither list and not named beside them is refused: an unlisted
+# scalp layer once counted as brain and drew the outer table 2 mm and the arachnoid 8 mm too far out.
+OUTSIDE_SKULL = ('skin', 'subcutaneous', 'extracranial', 'areolar', 'pericranium')
+PARENCHYMA = ('cortex', 'white', 'deep', 'cerebellum', 'brainstem', 'tumour_rim', 'tumour_core')
+BODY_LAYER_ROLES = {'scalp': ('skin', 'subcutaneous', 'areolar', 'pericranium'), 'bone': ('cortical_bone', 'cancellous_bone'),
                     'dura': ('dura',)}
 # Per surface: grid step (mm), Gaussian sigma (mm), Taubin rounds, constraint (mm).
 # Label-derived surfaces use plain (shrinking) Laplacian rounds held by the constraint: Taubin
@@ -97,6 +101,15 @@ FINISH_ROUNDS = 4
 DURA_OFFSET_MM = .1
 DURA_THICKNESS_MM = .6
 DURA_REACH_MM = 12.
+# Surface revision 2: the inner table lies this close to the centre of a dura cell it is drawn for (one 1 mm cell,
+# its half and the label boundary's half).
+DURA_HELD_MM = 1.5
+# Surface revision 4: a hole in the drawn dura is closed if dura cells lie beneath all of it (looked for this far along
+# its normal: twice ``DURA_HELD_MM``, whose test dropped the faces) and it is no longer round than this. Dropped faces left
+# holes of up to 17 mm round in the head this was measured on; 30 mm is a hole about 10 mm wide, more than faces dropped
+# one by one explain, so a larger one stays open to be looked at.
+BENEATH_MM = 3.
+DURA_HOLE_MM = 30.
 # The skin covers the whole head the T1 shows (the overview); other surfaces stay in the working box.
 SKIN_HEAD_MARGIN_MM = 4.
 VESSEL_CLASS = {0: 'unknown', 1: 'artery', 2: 'vein'}
@@ -553,6 +566,28 @@ def _surface(mask, affine, spacing, grid_shape, grid_affine, *, sigma, rounds, c
     return points, faces, normals, dropped
 
 
+def _raised_pia(context, mask, affine, spacing, grid_shape, grid_affine, *, sigma, rounds, constraint, minimum_area_mm2):
+    """Surface revision 4: the pia of the head model's brain together with the cells it left out.
+
+    First the head model's own pia, to see where it runs; then one closed surface of its brain and ``pia_left_out``.
+    The two occupancies are joined by their maximum, so the second takes in two cells of brain round what it adds: at a
+    shared face each would otherwise be half empty and leave a crack. Returns a surface as ``_surface`` and the counts."""
+    source, crop = _field_from_mask(mask, affine, spacing, sigma, grid_shape, grid_affine)
+    points, faces = isosurface(source, grid_affine, .5)
+    inverse = np.linalg.inv(context['affine'])
+    extra, brain, counts = pia_left_out(context, outer_heights(points @ inverse[:3, :3].T + inverse[:3, 3], faces, context['shape']))
+    body = ndimage.binary_dilation(extra, iterations=2) & brain
+    width = float(np.linalg.norm(context['affine'][:3, 0]))
+    added = resample(ndimage.gaussian_filter(body.astype(np.float32), sigma / width), context['affine'], grid_shape, grid_affine, order=1)
+    distance, held = label_distance(body, (width,) * 3), _constraint(mask, affine, spacing, crop)
+    points, faces = isosurface(np.maximum(source, added), grid_affine, .5)
+    points, faces, dropped = drop_small_components(points, faces, minimum_area_mm2=minimum_area_mm2)
+    points = constrained_taubin(points, faces, rounds=rounds, limit=constraint, mu=None, constraint=lambda p: np.minimum(
+        held(p), sample_points(distance, context['affine'], p, cval=None)))
+    points = constrained_taubin(points, faces, rounds=FINISH_ROUNDS)
+    return points, faces, vertex_normals(points, faces), dropped, counts
+
+
 def head_masks(labels):
     """Source masks from the categorical head model, by surface."""
     occupied = ~np.isin(labels, list(OUTSIDE_IDS))
@@ -779,6 +814,106 @@ def vessel_assets(context, paths, *, check=lambda: None):
     return header, arrays
 
 
+def surface_revision(context):
+    from .surgical_brain_surface import PROPERTY
+    return ((context['metadata'].get('surgical_properties') or {}).get(PROPERTY) or {}).get('surfaceRevision', 1)
+
+
+def vein_declaration(context):
+    from .surgical_vein_estimate import PROPERTY
+    return (context['metadata'].get('surgical_properties') or {}).get(PROPERTY)
+
+
+VEIN_SMOOTHING_MM = 1.5
+
+
+def smooth_vein(line, radius, *, step_mm=.5):
+    """One continuous vessel through the read stations: position and radius smoothed along the vein, both ends held.
+
+    The stations were read a scan cell apart, so the line between them turns by 20 to 70 degrees at every one, and the
+    wall, a union of cones, showed each turn as a joint."""
+    ends = np.minimum(np.arange(len(line)), np.arange(len(line))[::-1]) * step_mm
+    share = np.clip(ends / (2. * VEIN_SMOOTHING_MM), 0., 1.)
+    soft = lambda values: ndimage.gaussian_filter1d(values, VEIN_SMOOTHING_MM / step_mm, axis=0, mode='nearest')
+    line = line + share[:, None] * (soft(line) - line)
+    return line, radius + share * (soft(radius) - radius)
+
+
+def add_vein_estimate(context, header, arrays, *, check=lambda: None):
+    """Append the declared vein branches, as tubes where the working grid holds them, to the vessel assets.
+
+    One centreline segment per branch (kind vein), its wall meshed by the tube model used for the other vessels and
+    bound to the nearest declared vein cell (branches share cells where they meet), so a removed cell takes its wall
+    with it. The existing segments, their wall and
+    its bindings are unchanged; only the junction-ball index (the segment count) moves up.
+    """
+    from scipy.spatial import cKDTree
+    from . import vessel_tubes as tubes
+    affine, shape = context['affine'], context['shape']
+    branches = vein_declaration(context)['branches']
+    count = len(arrays['vessels.segmentKind'])
+    before = header['wall']['vertices']
+    wall_segment = arrays['vessels.wallSegment'].copy()
+    wall_segment[wall_segment == count] = count + len(branches)
+    parts = {key: [arrays['vessels.' + key]] for key in (
+        'centrelinePoints', 'centrelineRadii', 'segmentKind', 'segmentInsideBox', 'segmentSupport', 'wallPositions',
+        'wallNormals', 'wallCells')}
+    parts['wallSegment'], parts['wallTriangles'] = [wall_segment], [arrays['vessels.wallTriangles']]
+    offsets = arrays['vessels.centrelineOffsets'].tolist()
+    vertices, rows, added_mm = before, [], 0.
+    held = np.flatnonzero(np.any([np.asarray(context['case'].compartments[row['name']], bool) for row in branches], axis=0))
+    cells = cKDTree(np.column_stack(np.unravel_index(held, shape)) @ affine[:3, :3].T + affine[:3, 3])
+    for index, branch in enumerate(branches):
+        placed = np.asarray(branch['placement']['placedRasMm'], float)
+        radii = np.asarray(branch['diameterMm'], float) / 2.
+        if branch['placement']['joinsSinus']:
+            placed = np.vstack((branch['sinusEntryRasMm'], placed))
+            radii = np.r_[radii[0], radii]
+        arc = np.r_[0., np.cumsum(np.linalg.norm(np.diff(placed, axis=0), axis=1))]
+        at = np.linspace(0., arc[-1], int(np.ceil(arc[-1] / .5)) + 1)
+        line = np.column_stack([np.interp(at, arc, placed[:, a]) for a in range(3)])
+        radius = np.interp(at, arc, radii)
+        if surface_revision(context) >= 4:
+            line, radius = smooth_vein(line, radius)
+        model = tubes.TubeModel(
+            affine=np.asarray(affine, float), shape=tuple(shape), points=line, edges=(np.arange(len(line)),),
+            edge_radii=(radius,), edge_class=('vein',), edge_label=(None,), edge_cells=(np.zeros(0, np.int64),),
+            junctions=np.zeros(0, np.int64), junction_edges=(), junction_radius=np.zeros(0),
+            junction_blend=np.zeros(0), junction_reach=np.zeros(0), receipt={})
+        wall = tubes.mesh(model, check=check)
+        distance, nearest = cells.query(wall.positions)
+        parts['centrelinePoints'].append(line.astype(np.float32))
+        parts['centrelineRadii'].append(radius.astype(np.float32))
+        offsets.append(offsets[-1] + len(line))
+        parts['segmentKind'].append(np.array([2], np.uint8))
+        parts['segmentInsideBox'].append(np.array([1], np.uint8))
+        parts['segmentSupport'].append(np.array([0], np.uint8))
+        parts['wallPositions'].append(wall.positions.astype(np.float32))
+        parts['wallNormals'].append(wall.normals.astype(np.float32))
+        parts['wallTriangles'].append((wall.faces + vertices).astype(np.uint32))
+        parts['wallCells'].append(held[nearest].astype(arrays['vessels.wallCells'].dtype))
+        parts['wallSegment'].append(np.full(len(wall.positions), count + index, np.uint32))
+        vertices += len(wall.positions)
+        added_mm += float(arc[-1])
+        rows.append({'id': branch['id'], 'name': branch['name'], 'segment': count + index, 'lengthMm': round(float(arc[-1]), 1),
+                     'wallVertices': len(wall.positions),
+                     'wallToHeldCellCentreMm': {'median': round(float(np.median(distance)), 2),
+                                                'maximum': round(float(distance.max()), 2)}})
+    arrays = {**arrays, **{'vessels.' + key: np.concatenate(values).astype(arrays['vessels.' + key].dtype)
+                           for key, values in parts.items()},
+              'vessels.centrelineOffsets': np.asarray(offsets, arrays['vessels.centrelineOffsets'].dtype)}
+    header = json.loads(json.dumps(header))
+    cover = header['coverage']
+    cover['segments'] = count + len(branches)
+    cover['centrelineMm'] = round(cover['centrelineMm'] + added_mm, 1)
+    cover['centrelineInsideBoxMm'] = round(cover['centrelineInsideBoxMm'] + added_mm, 1)
+    cover['centrelineMmByKind']['vein'] = round(cover['centrelineMmByKind'].get('vein', 0.) + added_mm, 1)
+    header['wall'].update(vertices=vertices, triangles=len(arrays['vessels.wallTriangles']))
+    header['veinEstimate'] = {'provenance': 'estimated venous anatomy', 'branches': rows,
+                              'method': 'declared centrelines and diameters, drawn where the working grid holds them'}
+    return header, arrays
+
+
 def tract_assets(context, paths, *, limit=TRACT_STREAMLINES, step_mm=TRACT_STEP_MM, seed=20261127):
     import nibabel as nib
     rows, arrays = [], {}
@@ -819,7 +954,8 @@ def build_assets(operative_case, host_paths, *, check=lambda: None, log=lambda m
 
     ``host_paths`` names the sources: ``headLabels`` (categorical head model,
     required), ``t1`` (acquired T1 for the skin; optional), ``tumourLabels`` with
-    ``tumourCodes`` ({'tumour_core': 1, 'tumour_rim': 2}), ``vesselMask`` and
+    ``tumourCodes`` ({'tumour_core': 1, 'tumour_rim': 2}), ``tumourToHost`` (its affine to the host frame) and
+    ``tumourProvenance`` ({'origin': whose mask it is}, 'generated' unless given), ``vesselMask`` and
     ``vesselProbability`` with ``vesselToHost`` (4x4 RAS map into the host),
     ``tracts`` ([{'bundle', 'path', 'toHost'}]) and ``hostStudy`` (to verify the
     host case hash). All sources must share the host RAS world or carry their map.
@@ -913,6 +1049,11 @@ def build_assets(operative_case, host_paths, *, check=lambda: None, log=lambda m
             points, faces, normals, dropped = _surface(mask, label_affine, label_spacing, grid_shape, grid_affine,
                                                        sigma=settings['sigma'], rounds=settings['rounds'],
                                                        constraint=settings['constraint'], minimum_area_mm2=minimum)
+            taken_in = None
+            if name == 'pial' and surface_revision(context) >= 4 and raised_columns(context) is not None:
+                points, faces, normals, dropped, taken_in = _raised_pia(
+                    context, mask, label_affine, label_spacing, grid_shape, grid_affine, sigma=settings['sigma'],
+                    rounds=settings['rounds'], constraint=settings['constraint'], minimum_area_mm2=minimum)
             what = {'skin': 'outer boundary of all head-model tissue (holes filled)',
                     'skullOuter': 'outer table: boundary of bone and the intracranial space together',
                     'skullInner': 'inner table: boundary of the intracranial space (brain, CSF, adjoining vessels)',
@@ -923,6 +1064,9 @@ def build_assets(operative_case, host_paths, *, check=lambda: None, log=lambda m
                                      f'within {settings["constraint"]} mm of the label boundary'),
                           'gridStepMm': settings['step'], 'smoothingRounds': settings['rounds'],
                           'constraintMm': settings['constraint'], 'droppedPieces': dropped}
+            if taken_in is not None:
+                provenance['takenIn'] = {**taken_in, 'why': 'brain raised to the edge read on the scan, and labelled tumour '
+                                                            "the head model's pia ran under"}
             if name.startswith('skull'):
                 provenance['estimate'] = 'skull from a T1 model estimate (SuperSynth), not CT-measured bone'
                 provenance['gapsClosed'] = {'voxels': closing, 'operation': 'binary closing, 2 face steps, holes filled'}
@@ -936,8 +1080,10 @@ def build_assets(operative_case, host_paths, *, check=lambda: None, log=lambda m
     dura_normals = vertex_normals(dura_points, dura_faces) if len(dura_faces) else np.zeros_like(dura_points)
     add('dura', dura_points, dura_faces, dura_normals,
         {**head_source, 'origin': 'assumed', 'smoothingSigmaMm': DEFAULTS['skullInner']['sigma'],
-         'method': (f'one continuous sheet lining the near inner table within {DURA_REACH_MM} mm of the bone and '
-                    f'dural flap footprints, interior holes closed, outer face {DURA_OFFSET_MM} mm inside the '
+         'method': ('one continuous sheet lining the near inner table '
+                    f'{f"within {DURA_REACH_MM} mm of the bone and dural flap footprints" if surface_revision(context) == 1 else "of the whole vault"}, '
+                    f'{"interior holes closed" if surface_revision(context) == 1 else "only where the engine holds dura cells" + (", small holes closed" if surface_revision(context) >= 4 else "")}, '
+                    f'outer face {DURA_OFFSET_MM} mm inside the '
                     'inner table; no dura is imaged or labelled'),
          'thicknessMm': DURA_THICKNESS_MM, 'thickness': 'assumed membrane thickness (0.5 to 0.8 mm in adults)',
          'sheet': dura_receipt,
@@ -946,6 +1092,9 @@ def build_assets(operative_case, host_paths, *, check=lambda: None, log=lambda m
 
     if host_paths.get('tumourLabels'):
         tumour, tumour_affine, tumour_spacing = _load_nifti(host_paths['tumourLabels'], np.int32)
+        if host_paths.get('tumourToHost') is not None:
+            tumour_affine = np.asarray(host_paths['tumourToHost'], float) @ tumour_affine
+        tumour_origin = (host_paths.get('tumourProvenance') or {}).get('origin') or 'generated'
         codes = host_paths.get('tumourCodes') or {'tumour_core': 1, 'tumour_rim': 2}
         tumour_sha = sha256_file(host_paths['tumourLabels'])
         for name, members in (('tumourRim', (codes['tumour_core'], codes['tumour_rim'])),
@@ -960,8 +1109,8 @@ def build_assets(operative_case, host_paths, *, check=lambda: None, log=lambda m
                                                        constraint=settings['constraint'], minimum_area_mm2=5.)
             add(name, points, faces, normals,
                 {'source': str(host_paths['tumourLabels']), 'sha256': tumour_sha, 'resolutionMm': tumour_spacing,
-                 'smoothingSigmaMm': settings['sigma'], 'origin': 'generated',
-                 'method': ('generated lesion mask (' + ('core and rim' if name == 'tumourRim' else 'core') +
+                 'smoothingSigmaMm': settings['sigma'], 'origin': tumour_origin,
+                 'method': (f'{tumour_origin} lesion mask (' + ('core and rim' if name == 'tumourRim' else 'core') +
                             '), Gaussian field at level 0.5, Laplacian relaxed and held within '
                             f'{settings["constraint"]} mm of the mask boundary'),
                  'gridStepMm': settings['step'], 'smoothingRounds': settings['rounds'],
@@ -1002,6 +1151,9 @@ def build_assets(operative_case, host_paths, *, check=lambda: None, log=lambda m
     if host_paths.get('vesselMask'):
         log('vessels: extracting centreline tubes')
         vessels, vessel_arrays = vessel_assets(context, host_paths, check=check)
+        if vessels is not None and vein_declaration(context):
+            log('vessels: adding the declared vein estimate')
+            vessels, vessel_arrays = add_vein_estimate(context, vessels, vessel_arrays, check=check)
         arrays.update(vessel_arrays)
     tracts, tract_arrays = tract_assets(context, host_paths)
     arrays.update(tract_arrays)
@@ -1034,7 +1186,7 @@ def build_assets(operative_case, host_paths, *, check=lambda: None, log=lambda m
 
 def _frame_agreement(context, labels, label_affine):
     """Fraction of working brain and bone cells whose head-model label (nearest) is brain or bone."""
-    affine, shape = context['affine'], context['shape']
+    affine = context['affine']
     result = {}
     for key, roles, ids in (('brainAgreement', ('cortex', 'white', 'deep'), BRAIN_IDS),
                             ('boneAgreement', ('cortical_bone', 'cancellous_bone'), BONE_IDS)):
@@ -1078,8 +1230,11 @@ def boundary_loops(faces):
     return loops
 
 
-def fill_interior_holes(points, faces):
-    """Close every boundary loop but the longest with a fan about its centroid; returns points, faces, holes closed."""
+def fill_interior_holes(points, faces, *, longest_mm=np.inf, closes=None):
+    """Close every boundary loop but the longest with a fan about its centroid.
+
+    Left open: a loop over ``longest_mm`` round, and one whose points ``closes`` (when given) refuses.
+    Returns points, faces and the number of holes closed."""
     loops = boundary_loops(faces)
     if len(loops) <= 1:
         return points, faces, 0
@@ -1088,14 +1243,177 @@ def fill_interior_holes(points, faces):
     new_points, new_faces = [points], [faces]
     count = len(points)
     for index, loop in enumerate(loops):
-        if index == outer:
+        if index == outer or perimeter[index] > longest_mm or (closes is not None and not closes(points[loop])):
             continue
         new_points.append(points[loop].mean(axis=0, keepdims=True))
         # A boundary edge a→b of a kept triangle; the hole is closed by b→a→centre.
         ring = np.asarray(loop + loop[:1])
         new_faces.append(np.column_stack([ring[1:], ring[:-1], np.full(len(loop), count)]))
         count += 1
-    return np.vstack(new_points), np.vstack(new_faces).astype(np.int64), len(loops) - 1
+    return np.vstack(new_points), np.vstack(new_faces).astype(np.int64), count - len(points)
+
+
+# Surface revision 3, the lift of the pia onto the raised brain: it fades out this deep below the brain top; each round is
+# smoothed over half a cell across the axis; a pia this far under the cells before the lift lines a sulcus.
+LIFT_FADE_MM = 15.
+LIFT_SMOOTHING_CELLS = .5
+LIFT_ROUNDS = 12
+SULCUS_MM = 1.5
+
+
+def raised_columns(context):
+    """(i, j, top brain cell before, cells added) of every column where revision 3 or later raised the brain, or None."""
+    record = (context['metadata'].get('surgical_properties') or {}).get('surfaceEstimateV1') or {}
+    rows = ((record.get('brainSurface') or {}).get('raisedColumns') or {}).get('columns')
+    return np.asarray(rows, int).reshape(-1, 4) if rows and surface_revision(context) >= 3 else None
+
+
+def pia_left_out(context, pia):
+    """(cells the head model's pia leaves out and should hold, all brain cells, counts); ``pia`` is its height per column.
+
+    These are the cells revision 3 or later raised, except where the pia dipped over ``SULCUS_MM`` under the column before
+    (a sulcus of the scan's own pia), and all brain standing over the pia in a column where labelled tumour does."""
+    rows, shape = raised_columns(context), context['shape']
+    spacing = float(np.linalg.norm(context['affine'][:3, 0]))
+    height, depth = np.arange(shape[2]), np.nan_to_num(pia, nan=np.inf)
+    brain = _role_mask(context, PARENCHYMA) & ~model_cortex(context)
+    before = np.full(shape[:2], np.inf)
+    before[rows[:, 0], rows[:, 1]] = rows[:, 2]
+    tumour = (_role_mask(context, ('tumour_rim', 'tumour_core')) & (height > depth[:, :, None] + .5)).any(axis=2)
+    raised = np.isfinite(before)
+    sulcus = raised & ~tumour & ((np.where(raised, before, 0.) + .5 - depth) * spacing > SULCUS_MM)
+    cells = brain & (((height > before[:, :, None]) & ~sulcus[:, :, None]) | ((height > depth[:, :, None]) & tumour[:, :, None]))
+    return cells, brain, {'cells': int(cells.sum()), 'raisedColumns': int((raised & ~sulcus).sum()),
+                          'tumourColumns': int(tumour.sum()), 'sulcusColumnsLeftOut': np.argwhere(sulcus).tolist(),
+                          'sulcusMm': SULCUS_MM}
+
+
+def model_cortex(context):
+    """The cells ``cells_under_pia`` gave to cortex: a model estimate, never part of what the pia is extracted from."""
+    record = ((context['metadata'].get('surgical_properties') or {}).get('surfaceEstimateV1') or {}).get('cortexUnderPia') or {}
+    cells = np.zeros(context['shape'], bool)
+    cells.flat[np.asarray(record.get('cells') or [], np.int64)] = True
+    return cells
+
+
+def cells_under_pia(context, points, faces):
+    """Free cells between the top brain cell of a column and the registered pia over it (flat indices).
+
+    A smooth pia stands over empty corners of the 1 mm cells there: a tool would meet nothing where brain is drawn."""
+    inverse = np.linalg.inv(context['affine'])
+    pia = outer_heights(points @ inverse[:3, :3].T + inverse[:3, 3], faces, context['shape'])
+    brain, cells = _role_mask(context, PARENCHYMA), []
+    for i, j in np.argwhere(np.isfinite(pia) & brain.any(axis=2)):
+        column = context['labels'][i, j]
+        for k in range(int(np.flatnonzero(brain[i, j])[-1]) + 1, min(int(np.floor(pia[i, j])), context['shape'][2] - 1) + 1):
+            if column[k]:
+                break
+            cells.append(np.ravel_multi_index((i, j, k), context['shape']))
+    return np.asarray(cells, np.int64)
+
+
+def outer_heights(points, faces, shape):
+    """The highest point of the mesh on every column's centre line, in cells along k (NaN where there is none)."""
+    corners = points[faces]
+    low, high = np.ceil(corners[:, :, :2].min(axis=1)).astype(int), np.floor(corners[:, :, :2].max(axis=1)).astype(int)
+    a, b, c = corners[:, 0], corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0]
+    area = b[:, 0] * c[:, 1] - b[:, 1] * c[:, 0]
+    some = np.all(high >= low, axis=1) & (np.abs(area) > 1e-9)
+    heights = np.full(shape[:2], -np.inf)
+    for di in range(int((high - low)[some, 0].max(initial=-1)) + 1):
+        for dj in range(int((high - low)[some, 1].max(initial=-1)) + 1):
+            m = np.flatnonzero(some & (low[:, 0] + di <= high[:, 0]) & (low[:, 1] + dj <= high[:, 1]))
+            i, j = low[m, 0] + di, low[m, 1] + dj
+            x, y = i - a[m, 0], j - a[m, 1]
+            u = (x * c[m, 1] - y * c[m, 0]) / area[m]
+            v = (y * b[m, 0] - x * b[m, 1]) / area[m]
+            on = (u >= -1e-6) & (v >= -1e-6) & (u + v <= 1 + 1e-6) & (i >= 0) & (j >= 0) & (i < shape[0]) & (j < shape[1])
+            np.maximum.at(heights, (i[on], j[on]), (a[m, 2] + u * b[m, 2] + v * c[m, 2])[on])
+    return np.where(np.isfinite(heights), heights, np.nan)
+
+
+def fit_raised_pia(context, points, faces):
+    """Revision 3 only: the registered pia moved along the grid's outward axis onto the brain cells that revision raised.
+
+    ``points`` lie on the brain as it was before. In a crown column the pia goes to the face of the top brain cell. Where
+    it dipped more than ``SULCUS_MM`` under the cells before, the scan's own pia shows a sulcus the grid fills: it rises
+    only by the cells added there and the sulcus stays open. Where labelled tumour stands above the pia there is no sulcus:
+    the head model's pia ran under the tumour, whose cells then held no tissue or tissue nothing was drawn round, and it
+    goes over the tumour, raised column or not. Beside these columns it comes down where it would stand over empty cells.
+    The move depends on the column and fades with depth, so the sheet cannot pass through itself."""
+    rows = raised_columns(context) if surface_revision(context) == 3 else None
+    if rows is None:
+        return points, None
+    affine, shape = context['affine'], context['shape']
+    spacing = float(np.linalg.norm(affine[:3, 0]))
+    inverse = np.linalg.inv(affine)
+    start = points @ inverse[:3, :3].T + inverse[:3, 3]
+    raised, before = np.zeros(shape[:2]), np.zeros(shape[:2])
+    raised[rows[:, 0], rows[:, 1]], before[rows[:, 0], rows[:, 1]] = rows[:, 3], rows[:, 2]
+    brain = working_grid_masks(context)['pial']
+    target = np.where(brain.any(axis=2), shape[2] - .5 - np.argmax(brain[:, :, ::-1], axis=2), np.nan)
+    pia = outer_heights(start, faces, shape)
+    tumour = (_role_mask(context, ('tumour_rim', 'tumour_core')) & (np.arange(shape[2]) > pia[:, :, None] + .5)).any(axis=2)
+    before = np.where(tumour, np.nan_to_num(target) - .5 - raised, before)
+    short = before + .5 - pia
+    over = (raised > 0) | tumour
+    crown = tumour | (over & (short * spacing <= SULCUS_MM))
+    # The full lift holds from the pia's own height up, also where that lies deep under the tumour.
+    before = np.where(crown, np.fmin(before, pia), before)
+    before = before[tuple(ndimage.distance_transform_edt(~over, return_distances=False, return_indices=True))]
+    beside = ndimage.binary_dilation(over, iterations=2) & ~crown
+    smooth = lambda field: ndimage.gaussian_filter(field, LIFT_SMOOTHING_CELLS)
+    column = lambda field: ndimage.map_coordinates(field, start[:, :2].T, order=1)
+    share = np.clip(1. - (column(before) - start[:, 2]) * spacing / LIFT_FADE_MM, 0., 1.)
+    amount, moved = smooth(np.where(crown, raised + np.nan_to_num(short), raised)), start
+    for left in range(LIFT_ROUNDS, -1, -1):
+        moved = start.copy()
+        moved[:, 2] += column(amount) * share
+        rest = np.nan_to_num(target - outer_heights(moved, faces, shape))
+        if left:
+            amount += smooth(np.clip(np.where(crown, rest, np.where(beside, np.minimum(rest, 0.), 0.)), -2., 2.))
+    off = np.abs(rest[crown]) * spacing
+    return moved @ affine[:3, :3].T + affine[:3, 3], {
+        'why': 'raised with the brain edge read on the scan (surfaceEstimateV1)', 'columns': int((raised > 0).sum()),
+        'tumourColumns': int(tumour.sum()), 'crownColumns': int(crown.sum()), 'sulcusColumns': int((over & ~crown).sum()), 'sulcusMm': SULCUS_MM,
+        'fadeMm': LIFT_FADE_MM, 'crownsOverHalfCell': int((off > .5 * spacing).sum()),
+        'crownOffsetMm': {f'p{q}': round(float(np.percentile(off, q)), 3) for q in (50, 95)} if len(off) else None}
+
+
+def _inner_table_on_grid(context, points, faces):
+    """The inner table's vertices moved onto the working grid as ``register_asset`` will move them."""
+    mask = working_grid_masks(context)['skullInner']
+    if mask.all() or not mask.any():
+        return points
+    spacing = float(np.linalg.norm(context['affine'][:3, 0]))
+    field = ndimage.gaussian_filter(label_distance(mask, (spacing,) * 3), REGISTRATION_SMOOTHING_MM / spacing)
+    distance = lambda p: sample_points(field, context['affine'], p, cval=None)
+    inverse = np.linalg.inv(context['affine'])
+    ijk = points @ inverse[:3, :3].T + inverse[:3, 3]
+    movable = (np.all((ijk >= 1) & (ijk <= np.array(context['shape']) - 2), axis=1)
+               & (np.abs(distance(points)) <= REGISTRATION_REACH_MM))
+    return register_points(points, faces, distance, movable=movable)[0]
+
+
+def cells_beneath(mask, affine, loop):
+    """Whether cells of ``mask`` lie under or over the whole of a hole in a sheet, given the hole's edge in order (RAS mm).
+
+    The hole is sampled every half cell or closer. Each sample looks along the hole's normal, ``BENEATH_MM`` both ways."""
+    centre, edge = loop.mean(axis=0), np.roll(loop, -1, axis=0)
+    normal = np.cross(loop - centre, edge - centre).sum(axis=0)
+    if not np.linalg.norm(normal) > 1e-9:
+        return False
+    normal /= np.linalg.norm(normal)
+    spacing = float(np.linalg.norm(affine[:3, 0]))
+    n = int(np.ceil(2.5 * np.linalg.norm(loop - centre, axis=1).max() / spacing)) + 1
+    a, b = [w.ravel() for w in np.meshgrid(np.linspace(0., 1., n + 1), np.linspace(0., 1., n + 1))]
+    inside = (centre + a[:, None, None] * ((1. - b)[:, None, None] * loop + b[:, None, None] * edge - centre)).reshape(-1, 3)
+    steps = np.arange(-BENEATH_MM, BENEATH_MM + .01, .25 * spacing)
+    line = inside[:, None] + steps[None, :, None] * normal
+    inverse = np.linalg.inv(affine)
+    ijk = np.rint(line @ inverse[:3, :3].T + inverse[:3, 3]).astype(int)
+    within = np.all((ijk >= 0) & (ijk < mask.shape), axis=2)
+    return bool((mask[tuple(np.moveaxis(np.where(within[..., None], ijk, 0), 2, 0))] & within).any(axis=1).all())
 
 
 def _dural_sheet(context, points, faces, normals):
@@ -1106,11 +1424,29 @@ def _dural_sheet(context, points, faces, normals):
     with every interior hole closed, relaxed a few rounds and moved ``DURA_OFFSET_MM`` inward. Its
     flap is split by the dura body's footprint outline (``bodyEdgeMm``), the same outline the engine's
     dura body was cut along.
+
+    Under surface revision 2 (``surfaceEstimateV1``) the sheet is held to the engine's material: a face is kept only
+    where every corner, once on the working grid, lies within ``DURA_HELD_MM`` of a dura cell, and holes stay open. It then lines the whole near
+    vault, so its edge does not mark the planned opening and an opening made elsewhere finds it drawn. From revision 4 the
+    cells are closed over the brain (``close_dura``), so a hole up to ``DURA_HOLE_MM`` round with dura cells
+    beneath all of it is closed: it is faces this test dropped. Any other hole stays open.
     """
+    held = None
+    if surface_revision(context) >= 2:
+        cells = np.argwhere(_role_mask(context, ('dura',)))
+        if len(cells) and len(points):
+            from scipy.spatial import cKDTree
+            centres = cells @ context['affine'][:3, :3].T + context['affine'][:3, 3]
+            # Tested where the inner table will be drawn: the source table can lie over 1.5 mm from the cells it
+            # stands for (under the sinus roof), and testing it there left held dura undrawn.
+            drawn = _inner_table_on_grid(context, points, faces)
+            held = cKDTree(centres).query(drawn, distance_upper_bound=DURA_HELD_MM)[0] <= DURA_HELD_MM
+        else:
+            held = np.zeros(len(points), bool)
     empty = np.zeros((0, 3)), np.zeros((0, 3), np.int64), {}
     if not len(faces):
         return empty
-    affine, shape = context['affine'], context['shape']
+    affine = context['affine']
     region = context['bodies']['dura']['mask'] | context['bodies']['bone']['mask']
     if not region.any():
         return empty
@@ -1127,6 +1463,8 @@ def _dural_sheet(context, points, faces, normals):
     k = np.nonzero(region.any(axis=(0, 1)))[0]
     depth = (ijk[:, 2] >= k.min() - 20. / spacing) & (ijk[:, 2] <= k.max() + 10. / spacing)
     keep = within & facing & depth
+    if held is not None:
+        keep = facing & held
     chosen = faces[keep[faces].all(axis=1)]
     if not len(chosen):
         return empty
@@ -1145,13 +1483,21 @@ def _dural_sheet(context, points, faces, normals):
     used[sheet_faces.ravel()] = True
     index = np.cumsum(used) - 1
     sheet, sheet_faces = sheet[used], index[sheet_faces]
-    sheet, sheet_faces, closed = fill_interior_holes(sheet, sheet_faces)
+    closed = 0
+    if held is None:
+        sheet, sheet_faces, closed = fill_interior_holes(sheet, sheet_faces)
+    elif surface_revision(context) >= 4:
+        dura = _role_mask(context, ('dura',))
+        sheet, sheet_faces, closed = fill_interior_holes(
+            sheet, sheet_faces, longest_mm=DURA_HOLE_MM, closes=lambda loop: cells_beneath(dura, context['affine'], loop))
     # Relax the closures and the selection's jagged rim into the sheet (the rim stays pinned).
     sheet = constrained_taubin(sheet, sheet_faces, rounds=6)
     sheet_normals = vertex_normals(sheet, sheet_faces)
     sheet = sheet - DURA_OFFSET_MM * sheet_normals
     receipt = {'holesClosed': int(closed), 'boundaryLoops': len(boundary_loops(sheet_faces)),
-               'reachMm': DURA_REACH_MM, 'offsetMm': DURA_OFFSET_MM, 'thicknessMm': DURA_THICKNESS_MM}
+               'reachMm': DURA_REACH_MM if held is None else 'the whole near vault', 'offsetMm': DURA_OFFSET_MM, 'thicknessMm': DURA_THICKNESS_MM,
+               **({} if held is None else {'heldByCellsMm': DURA_HELD_MM, 'holes': 'open: the engine holds no dura there' if surface_revision(context) < 4 else
+                                       f'closed up to {DURA_HOLE_MM:g} mm round where dura cells lie beneath all of it; any other stays open'})}
     return sheet, sheet_faces, receipt
 
 
@@ -1171,13 +1517,33 @@ REGISTRATION_REACH_MM = 6.
 REGISTRATION_SMOOTHING_MM = 1.
 # The assumed dura is one cell thick on the oblique grid: its terraces need a wider shell.
 REGISTRATION_SMOOTHING_BY_SURFACE_MM = {'dura': 2.}
+# Surface revision 4 holds the sheets over the brain closer to their cells, and measures the dura against the whole
+# space inside the skull, which it lines. Against dura and brain cells alone its one-cell roof over the sinus smoothed
+# away, and the sheet sank 2 mm, under the vessel it covers.
+CLOSE_TOLERANCE_MM = .1
+CLOSE_SHEETS = ('skin', 'skullOuter', 'skullInner', 'dura')
+PIA_IN_DURA_MM = .2
 # White matter and the generated tumour stay at least this far inside the working-grid brain: the pia
 # is registered within the tolerance of that boundary, so this keeps them under the drawn pia (no pale
 # patch of white matter or tumour through the pia where the ribbon is thin).
 WHITE_INSET_MM = 1.
 UNDER_PIA = ('white', 'tumourRim', 'tumourCore')
-_NOT_PARENCHYMA = frozenset({'skin', 'subcutaneous', 'extracranial', 'cortical_bone', 'cancellous_bone', 'dura',
-                             'vein', 'artery', 'angiography_vessel'})
+_NEITHER = ('cortical_bone', 'cancellous_bone', 'dura', 'vein', 'artery', 'angiography_vessel')
+
+
+def _reached_from_outside(void, outside, inside):
+    """Empty cells that tissue outside the skull reaches through empty space before tissue inside it does.
+
+    A plane under the scalp, a bore or a cavity can join the space round the brain through a gap in the bone, so
+    connected pieces do not tell the two apart; the shorter way through the empty cells does."""
+    ours, theirs, free = outside.copy(), inside.copy(), void.copy()
+    while True:
+        grown, met = ndimage.binary_dilation(ours) & free, ndimage.binary_dilation(theirs) & free
+        if not grown.any() and not met.any():
+            return ours & void
+        ours |= grown & ~met
+        theirs |= met
+        free &= ~(grown | met)
 
 
 def working_grid_masks(context):
@@ -1187,17 +1553,22 @@ def working_grid_masks(context):
         ids = [i for name in names for i in roles.get(name, [])]
         return np.isin(labels, ids) if ids else np.zeros(labels.shape, bool)
     bone = of(('cortical_bone', 'cancellous_bone'))
-    soft = of(('skin', 'subcutaneous', 'extracranial'))
+    unknown = sorted(set(roles) - {*OUTSIDE_SKULL, *PARENCHYMA, *_NEITHER})
+    if unknown:
+        raise ValueError(f'SOURCE_SURFACES_UNKNOWN_ROLE: say on which side of the skull {", ".join(unknown)} lies')
+    soft = of(OUTSIDE_SKULL)
     head = labels > 0
-    parenchyma = of([name for name in roles if name not in _NOT_PARENCHYMA])
+    parenchyma = of(PARENCHYMA)
     # Outside air: the empty components touching the skin. The working grid crops the head, so the
     # intracranial space is everything that is neither bone, extracranial tissue nor outside air.
     empty, _ = ndimage.label(~head)
     touching = np.unique(empty[ndimage.binary_dilation(of(('skin',))) & ~head])
     air = np.isin(empty, touching[touching > 0])
+    if surface_revision(context) >= 2:      # starts of revision 1 keep the rule they were built with
+        air |= _reached_from_outside(~head & ~air, soft, head & ~soft & ~bone)
     intracranial = ~(bone | soft | air)
     return {'skin': head | ndimage.binary_fill_holes(head), 'skullOuter': intracranial | bone, 'skullInner': intracranial,
-            'dura': of(('dura',)) | parenchyma,
+            'dura': intracranial if surface_revision(context) >= 4 else of(('dura',)) | parenchyma,
             'pial': parenchyma, 'white': of(('white', 'deep')), 'tumourRim': of(('tumour_rim', 'tumour_core')),
             'tumourCore': of(('tumour_core',))}
 
@@ -1265,6 +1636,21 @@ ARACHNOID_GAP_MM = .6
 ARACHNOID_MARGIN_MM = 15.
 
 
+def keep_pia_under_dura(context, points, faces, movable):
+    """Surface revision 4: bring the pia out of the dura and bone cells over it, to within ``PIA_IN_DURA_MM``.
+
+    The world holds no brain in those cells, so a pia drawn in them stands over nothing a tool would meet."""
+    affine = context['affine']
+    over = _role_mask(context, ('dura', 'cortical_bone', 'cancellous_bone'))
+    distance = label_distance(over, (float(np.linalg.norm(affine[:3, 0])),) * 3)
+    inside = lambda p: np.maximum(-sample_points(distance, affine, p, cval=None), 0.)
+    before = inside(points)
+    points, receipt = register_points(points, faces, inside, tolerance=PIA_IN_DURA_MM, rounds=10, movable=movable)
+    after = inside(points)
+    return points, {'limitMm': PIA_IN_DURA_MM, 'movedVertices': receipt['movedVertices'],
+                    'verticesOverHalfMm': [int((d > .5).sum()) for d in (before, after)]}
+
+
 def _arachnoid(context, parenchyma, arrays, rows, tolerance):
     """The assumed arachnoid: the smooth envelope of the working-grid brain under and around the
     craniotomy, kept where the registered pia lies more than ``ARACHNOID_GAP_MM`` beneath it."""
@@ -1278,7 +1664,6 @@ def _arachnoid(context, parenchyma, arrays, rows, tolerance):
         return None
     columns = ndimage.binary_dilation(footprint.any(axis=2), iterations=int(round(ARACHNOID_MARGIN_MM / spacing)))
     ii, jj = np.nonzero(columns)
-    k = np.nonzero(parenchyma[ii.min():ii.max() + 1, jj.min():jj.max() + 1].any(axis=(0, 1)))[0]
     crop = (slice(max(ii.min() - 2, 0), ii.max() + 3), slice(max(jj.min() - 2, 0), jj.max() + 3), slice(0, shape[2]))
     field = ndimage.gaussian_filter(label_distance(parenchyma, (spacing,) * 3), REGISTRATION_SMOOTHING_MM / spacing)[crop]
     local = affine.copy()
@@ -1400,13 +1785,15 @@ def register_asset(asset, operative_case, *, tolerance=REGISTRATION_TOLERANCE_MM
     header = json.loads(json.dumps(asset['header']))
     rows = {row['name']: row for row in header['surfaces']}
     near_of = {}
+    close = surface_revision(context) >= 4
     for name, mask in masks.items():
         if name not in rows or not mask.any():
             continue
         key = 'surface.' + name
         points = arrays[key + '.positions'].astype(np.float64)
         faces = arrays[key + '.triangles'].astype(np.int64)
-        smoothing = REGISTRATION_SMOOTHING_BY_SURFACE_MM.get(name, REGISTRATION_SMOOTHING_MM)
+        smoothing = REGISTRATION_SMOOTHING_MM if close else REGISTRATION_SMOOTHING_BY_SURFACE_MM.get(name, REGISTRATION_SMOOTHING_MM)
+        held = min(tolerance, CLOSE_TOLERANCE_MM) if close and name in CLOSE_SHEETS else tolerance
         field = ndimage.gaussian_filter(label_distance(mask, (spacing,) * 3), smoothing / spacing)
         distance = lambda p, field=field: sample_points(field, affine, p, cval=None)
         if name == 'pial':
@@ -1415,7 +1802,13 @@ def register_asset(asset, operative_case, *, tolerance=REGISTRATION_TOLERANCE_MM
             distance = lambda p, field=field: np.maximum(sample_points(field, affine, p, cval=None), -tolerance)
         ijk = points @ inverse[:3, :3].T + inverse[:3, 3]
         movable = np.all((ijk >= 1) & (ijk <= np.array(shape) - 2), axis=1) & (np.abs(distance(points)) <= REGISTRATION_REACH_MM)
-        points, receipt = register_points(points, faces, distance, tolerance=tolerance, movable=movable)
+        points, receipt = register_points(points, faces, distance, tolerance=held, movable=movable)
+        if name == 'pial':
+            points, lifted = fit_raised_pia(context, points, faces)
+            if lifted is not None:
+                receipt['lifted'] = lifted
+            if close:
+                points, receipt['underDura'] = keep_pia_under_dura(context, points, faces, movable)
         if name in UNDER_PIA and masks['pial'].any():
             brain = ndimage.gaussian_filter(label_distance(masks['pial'], (spacing,) * 3), REGISTRATION_SMOOTHING_MM / spacing)
             # One-sided: only a vertex less than the inset inside the brain moves (inward).
@@ -1452,7 +1845,8 @@ def register_asset(asset, operative_case, *, tolerance=REGISTRATION_TOLERANCE_MM
         rows[name]['vertices'], rows[name]['triangles'] = int(len(points)), int(len(faces))
         rows[name]['workingGridRegistration'] = {**receipt, 'mask': {
             'skin': 'all head-model cells, holes filled', 'skullOuter': 'bone and the intracranial space',
-            'skullInner': 'intracranial space (inside the closed bone)', 'dura': 'dura and brain parenchyma cells',
+            'skullInner': 'intracranial space (inside the closed bone)',
+            'dura': 'intracranial space (inside the closed bone)' if close else 'dura and brain parenchyma cells',
             'pial': 'brain parenchyma cells', 'white': 'white matter and deep grey cells',
             'tumourRim': 'tumour rim and core cells', 'tumourCore': 'tumour core cells'}[name]}
         log(f'{name}: {receipt}')

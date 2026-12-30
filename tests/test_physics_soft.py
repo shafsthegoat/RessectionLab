@@ -37,7 +37,7 @@ E_GREY = 866.
 
 def coupon(size=(8, 8, 8), *, spacing=1., cells_per_element=2, young=E_GREY, nu=.495, prony=(), margin=4,
            extra_labels=None, sliding=(), pial=None, gravity=None, alpha=None, region_name='brain',
-           tools=(), hands=None):
+           tools=(), hands=None, law=None):
     """A world whose label 1 fills a block of ``size`` cells (aligned to elements of 1, 2 and 4 cells) starting at
     ``margin``; RAS = (voxel + .5 - margin) * spacing, so the block spans [0, size * spacing] mm. Returns (world, soft)."""
     shape = tuple(int(n) + 2 * margin for n in size)
@@ -56,6 +56,7 @@ def coupon(size=(8, 8, 8), *, spacing=1., cells_per_element=2, young=E_GREY, nu=
     soft = {'regions': [{'name': region_name, 'labels': [1], 'youngPa': [float(young)], 'poissonRatio': nu,
                          'prony': [list(p) for p in prony], 'cellsPerElement': cells_per_element,
                          'slidingLabels': list(sliding)}]}
+    soft['regions'][0].update(law or {})
     if alpha is not None:
         soft['regions'][0].update(materialLaw='ogden-1', ogdenAlpha=[alpha])
     if pial is not None:
@@ -538,7 +539,7 @@ def test_incremental_edits_equal_full_rebuild_and_fresh_restore(monkeypatch, see
     shape = tuple(x + 8 for x in size)
 
     def make(reference, workers):
-        monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', 'soft-full-rebuild' if reference else '')
+        monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', 'soft-full-rebuild,soft-repeat-ranges,soft-reproject-fields,soft-cover-cells' if reference else '')
 
         def floor(labels):
             labels[4:16, 4:12, 3] = 2
@@ -552,6 +553,10 @@ def test_incremental_edits_equal_full_rebuild_and_fresh_restore(monkeypatch, see
         return world
 
     worlds = [make(False, 4), make(True, 1)]
+    # Repeated elements, split samples on both sides of a cut, a face,
+    # removed material and points outside the interpolated domain.
+    query = np.array([[x, y, z] for x in (-2., 3.5, 5.375, 5.5, 5.625, 7., 8., 15.)
+                      for y, z in ((4., 4.), (5., 5.), (5.125, 5.125), (5., 5.))])
     cells = np.arange(np.prod(shape)).reshape(shape)
     for step in range(129):
         if step == 40:
@@ -594,7 +599,9 @@ def test_incremental_edits_equal_full_rebuild_and_fresh_restore(monkeypatch, see
         rows = _published_soft(baseline, step, step == 0)
         if step == 0:
             assert all(rows[k][1] for k in ('sourcePialBoundaryV1', 'deformation'))
+        displacement = baseline.soft.displacement_at('brain', query).tobytes()
         for w in worlds[1:]:
+            assert w.soft.displacement_at('brain', query).tobytes() == displacement, step
             assert w.snapshot() == baseline.snapshot(), step
             assert w.digest() == baseline.digest(), step
             assert _published_soft(w, step, step == 0) == rows, step
@@ -603,9 +610,10 @@ def test_incremental_edits_equal_full_rebuild_and_fresh_restore(monkeypatch, see
     print(f'[U2c] {seed=} {edge=} final {baseline.digest()}')
 
 
-def _threaded_run(workers, permute):
+def _threaded_run(workers, permute, waves=False):
     """A 16^3-element block (several multigrid levels, many row chunks) with a clamped base, a hold, a contact row and
-    Prony history, cut through by a slab mid-run; returns the digest, displacements and the last reports."""
+    Prony history, cut through by a slab mid-run; returns the digest, displacements and the last reports. ``waves``
+    replaces the hold and the row by a wavy plate of 361 rows whose sides change over several contact rounds a tick."""
     size = (16, 16, 16)
     world, soft = coupon(size, nu=.495, prony=PRONY, cells_per_element=1)
     soft.set_parameters({'workers': workers, 'permuteTasks': permute})
@@ -613,14 +621,124 @@ def _threaded_run(workers, permute):
     c, h = face_box(size, 2, 0)
     soft.set_dirichlet('brain', 1, c, h, (0., 0., 0.))
     soft.set_contacts('brain', np.array([[4., 4., 16.]]), np.array([[0., 0., -1.]]), [-.05], [.05])
+    if waves:
+        x, y = (g.ravel() for g in np.meshgrid(np.arange(1.25, 15., .75), np.arange(1.25, 15., .75), indexing='ij'))
     reports = []
     for i in range(12):
-        soft.set_hold('brain', 2, (8., 8., 16.), (8., 8. + .1 * i, 16. + .15 * i), .01)
+        if waves:
+            soft.set_contacts('brain', np.stack([x, y, np.full(len(x), 16.)], 1), np.tile([0., 0., -1.], (len(x), 1)),
+                              .05 * np.sin(.9 * x + .7 * i) * np.cos(.8 * y - .4 * i) - .02 * i, np.full(len(x), .05))
+        else:
+            soft.set_hold('brain', 2, (8., 8., 16.), (8., 8. + .1 * i, 16. + .15 * i), .01)
         if i == 6:
             _slab(world, 6.5, half_y=5., centre_y=8.)
         world.tick()
         reports.append(soft.report('brain'))
     return world.digest(), soft.nodes('brain')['u'], reports
+
+
+def test_dense_contact_rank_assembly_preserves_each_tick(monkeypatch):
+    """Overlapping rows on shared fine nodes and coarse pieces, before and after a slit."""
+    def run(reference, workers, permute):
+        monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', reference)
+        size = (8, 8, 8)
+        world, soft = coupon(size, nu=.495, cells_per_element=1)
+        soft.set_parameters({'workers': workers, 'permuteTasks': permute})
+        declare_all(soft, size)
+        centre, half = face_box(size, 2, 0)
+        soft.set_dirichlet('brain', 1, centre, half, (0., 0., 0.))
+        points = np.array([(x / 2, y / 2, 8.) for x in range(1, 16) for y in range(1, 16)])
+        normals = np.array([(.6, 0., -.8), (0., -.6, -.8), (0., 0., -1.)] * 75)
+        soft.set_contacts('brain', points, normals, np.full(len(points), -.05), np.full(len(points), .001))
+        result = []
+        for step in range(5):
+            soft.set_hold('brain', 2, (5., 5., 8.), (5., 5. + .02 * step, 8.), .01)
+            if step == 2:
+                _slab(world, 2.5, half_y=2., centre_y=4.)
+            world.tick()
+            report = soft.report('brain')
+            if step == 0:
+                assert report['activeContacts'] >= 96 and report['levels'] >= 2
+            if step == 2:
+                assert report['splitElements'] > 0
+            result.append((world.digest(), world.snapshot(), soft.nodes('brain')['u'].tobytes(),
+                           report['roundIterations'], report['residual'], report['activeContacts']))
+        return result
+
+    expected = run('soft-serial-ranks', 4, False)
+    assert run('soft-repeat-rank-bases', 4, True) == expected
+    for workers, permute in ((1, False), (2, False), (4, True)):
+        assert run('', workers, permute) == expected
+
+
+def test_contact_changes_replay_shared_rows_in_order(monkeypatch):
+    """Check every pressure decision, including rejected sets, across a cut and a restore."""
+    def run(paths, workers):
+        monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', paths)
+        size = (8, 8, 8)
+        world, soft = coupon(size, cells_per_element=1, prony=PRONY)
+        soft.set_parameters({'workers': workers, 'permuteTasks': workers > 1})
+        declare_all(soft, size)
+        soft.set_dirichlet('brain', 1, *face_box(size, 2, 0), (0., 0., 0.))
+        # 529 rows span four full projection chunks and one partial chunk.
+        points = np.array([(x / 3, y / 3, 8.) for x in range(1, 24) for y in range(1, 24)])
+        normals = np.array([[0., 0., -1.]] * len(points))
+        soft.trace_contacts(True)
+        results = []
+        entered = released = 0
+        for i, depth in enumerate((.08, .12, .04, .10, .01, .06)):
+            if i == 2:
+                _slab(world, 3.5, half_y=2.)
+            if i == 4:
+                world.restore(world.snapshot())
+                soft.trace_contacts(True)
+            soft.set_contacts('brain', points, normals, .01 * points[:, 1] - depth, np.full(len(points), .02))
+            soft.set_hold('brain', 2, (4., 4., 8.), (4., 4., 8. + .02 * i), .05)
+            world.tick()
+            r = soft.report('brain')
+            assert r['levels'] >= 3 and r['converged']
+            rounds = soft.contact_trace('brain')['rounds']
+            entered += sum(s['added'] for s in rounds)
+            released += sum(s['removed'] for s in rounds)
+            results.append((world.snapshot(), tuple(r['contactForces']),
+                            [(s['activeRows'], s['changedRows'], s['cgSteps'], s['residual']) for s in rounds]))
+        assert entered and released
+        return results
+
+    expected = run('soft-full-contact-assembly,soft-serial-gaps,soft-repeat-ranges', 1)
+    assert run('', 1) == expected
+    assert run('', 4) == expected
+
+
+def test_pcg_ignores_converged_pieces_only_until_the_next_solve(monkeypatch):
+    """Alternate the load across a complete slit, then press both sides and release one."""
+    def run(reference, workers):
+        monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', reference)
+        size = (12, 8, 8)
+        world, soft = coupon(size, cells_per_element=1)
+        soft.set_parameters({'workers': workers, 'permuteTasks': workers > 1})
+        declare_all(soft, size)
+        for side in (0, 1):
+            centre, half = face_box(size, 0, side)
+            soft.set_dirichlet('brain', side + 1, centre, half, (0., 0., 0.))
+        _slab(world, 4.)
+        points = np.array([[2., 2., 8.], [7., 3., 8.]])
+        normals = np.array([[0., 0., -1.], [0., .6, -.8]])
+        answers = []
+        for gaps in ((-.05, 1.), (1., -.1), (-.02, -.04), (-.01, 1.)):
+            soft.set_contacts('brain', points, normals, list(gaps), [.01, .05])
+            world.tick()
+            r = soft.report('brain')
+            assert r['converged'] and r['levels'] >= 3
+            answers.append((world.snapshot(), r['roundIterations'], r['totalIterations'],
+                            r['residual'], tuple(r['contactForces'])))
+        assert answers[0][-1][0] > 0. and answers[0][-1][1] == 0.
+        assert answers[1][-1][0] == 0. and answers[1][-1][1] > 0.
+        return answers
+
+    reference = run('soft-all-components,soft-single-blocks,soft-dense-projection,soft-column-solve', 1)
+    for workers in (1, 2, 4, 6, 8):
+        assert run('', workers) == reference
 
 
 def test_worker_count_and_task_order_do_not_change_the_bytes(monkeypatch):
@@ -630,7 +748,7 @@ def test_worker_count_and_task_order_do_not_change_the_bytes(monkeypatch):
     assert reports[-1]['levels'] >= 3 and reports[-1]['splitElements'] > 0
     assert max(r['iterations'] for r in reports[2:]) < 60          # multigrid: tens of iterations, not hundreds
     assert reports[-1]['historyUsed'] >= 2                        # the warm start uses the recent solutions
-    for reference in ('', 'soft-full-rebuild', 'soft-cycle-passes,pool-locked-dispatch',
+    for reference in ('', 'soft-full-rebuild', 'soft-separate-history', 'soft-cycle-passes,pool-locked-dispatch',
                       'soft-scalar-kernels,soft-search-single-piece,pool-per-task-completion'):
         monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', reference)
         for workers, permute in ((1, False), (2, False), (4, True), (3, True), (4, False)):
@@ -640,6 +758,56 @@ def test_worker_count_and_task_order_do_not_change_the_bytes(monkeypatch):
             assert other_digest == digest and np.array_equal(other_u, u), (reference, workers, permute)
             for key in ('initialResidual', 'residual', 'roundIterations', 'converged', 'activeContacts'):
                 assert [r[key] for r in other_reports] == [r[key] for r in reports], (key, reference, workers, permute)
+
+
+def test_contact_rounds_that_redo_only_changed_rows_equal_whole_rebuilds(monkeypatch):
+    monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', 'soft-round-rebuild')
+    digest, u, reports = _threaded_run(4, False, waves=True)
+    assert all(r['converged'] for r in reports) and reports[-1]['levels'] >= 4 and reports[-1]['splitElements'] > 0
+    assert min(r['rounds'] for r in reports) >= 4 and min(r['activeContacts'] for r in reports) >= 20
+    for reference, workers, permute in (('', 1, False), ('', 4, False), ('', 3, True), ('soft-cycle-passes', 2, False)):
+        monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', reference)
+        other_digest, other_u, other_reports = _threaded_run(workers, permute, waves=True)
+        assert other_digest == digest and np.array_equal(other_u, u), (reference, workers, permute)
+        for key in ('roundIterations', 'residual', 'activeContacts'):
+            assert [r[key] for r in other_reports] == [r[key] for r in reports], (key, reference, workers, permute)
+
+
+def test_independent_pcg_components_stop_and_wake_with_identical_histories(monkeypatch):
+    """A complete cut leaves two clamped regions with different loads and convergence times."""
+    def run(paths, workers, reverse):
+        monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', paths)
+        size = (12, 8, 8)
+        world, soft = coupon(size, cells_per_element=1, nu=.495)
+        soft.set_parameters({'workers': workers, 'permuteTasks': reverse})
+        declare_all(soft, size)
+        for side in (0, 1):
+            centre, half = face_box(size, 0, side)
+            soft.set_dirichlet('brain', side + 1, centre, half, (0., 0., 0.))
+        _slab(world, 4.)
+        history = []
+        simultaneous = False
+        for step in range(8):
+            if step == 4:
+                world.restore(world.snapshot())
+            # First the right side alone. Wake the left during relaxation,
+            # then load the other side again after the mid-run restore.
+            soft.set_load('brain', 3, (10., 4., 5.), (0., 0., -1e-4 if step < 3 or step > 5 else 0.))
+            if step >= 2:
+                soft.set_load('brain', 4, (2., 4., 5.), (0., 3e-5 if step < 6 else 0., 0.))
+            world.tick()
+            r = soft.report('brain')
+            assert r['converged'] and r['levels'] > 1
+            simultaneous |= r['totalIterations'] > sum(r['roundIterations'])
+            history.append((world.snapshot(), r['roundIterations'], r['totalIterations'],
+                            r['initialResidual'], r['residual'], r['activeContacts']))
+        assert simultaneous
+        return history
+
+    reference = run('soft-all-components,soft-dense-projection,soft-single-blocks', 1, False)
+    assert run('soft-dense-projection', 4, False) == reference
+    assert run('', 4, True) == reference
+    assert run('', 1, False) == reference
 
 
 def test_mass_is_off_without_a_declared_density_and_gravity_is_the_worlds():
@@ -713,6 +881,74 @@ def test_publication_of_deformation_and_pial_rows():
     world.publish(pub, 3, False)
     fields = {d['name']: d for d in pub.take()}
     assert list(fields['sourcePialBoundaryV1']['deleted']) == [3, 10] and len(fields['sourcePialBoundaryV1']['keys']) == 0
+
+
+def _drawn(fields, region, points):
+    """The displacement (mm) that a reader of ``softPiecesV1`` and ``softNodesV1`` finds at rest points inside a retained sample (voxels)."""
+    pieces = dict(zip(fields['softPiecesV1']['keys'].tolist(), np.asarray(fields['softPiecesV1']['rows'], np.uint32).reshape(-1, 25)))
+    nodes = dict(zip(fields['softNodesV1']['keys'].tolist(), np.asarray(fields['softNodesV1']['rows'], np.uint32).reshape(-1, 3).view(np.float32)))
+    out = []
+    for p in points:
+        sample = np.floor((np.asarray(p) + .5) * 4).astype(int)
+        e, at = sample // 8, sample % 8
+        bit = int((at[0] * 8 + at[1]) * 8 + at[2])
+        mine = [row for key, row in pieces.items() if key >> 24 == region and int(row[0]) == e[0] | e[1] << 10 | e[2] << 20
+                and int(row[9 + bit // 32]) >> bit % 32 & 1]
+        assert len(mine) == 1, 'a retained sample belongs to one piece'
+        t = (np.asarray(p) + .5) / 2 - e
+        weight = [np.prod([t[a] if c >> 2 - a & 1 else 1 - t[a] for a in range(3)]) for c in range(8)]
+        out.append(sum(w * nodes.get(int(n), np.zeros(3)) for w, n in zip(weight, mine[0][1:9])))
+    return np.array(out)
+
+
+def test_a_region_that_declares_it_publishes_its_pieces_and_nodes_and_both_lips_of_a_cut_are_read_apart():
+    shape, affine = (16, 16, 16), np.eye(4)
+    affine[:3, 3] = -3.5
+    labels = np.zeros(shape, np.uint16)
+    labels[4:12, 4:12, 4:12] = 1
+    material = {'subSamplesPerAxis': 4, 'bandMm': 2., 'pialDistanceQuantumMm': 0., 'law': 'none'}
+    region = {'name': 'brain', 'labels': [1], 'youngPa': [E_GREY], 'poissonRatio': .495, 'cellsPerElement': 2}
+    digests = []
+    for declared in (False, True):
+        world = native.World(native.Scene(labels, affine, [{'id': 1, 'material': 'soft_tissue'}], [], material,
+                                          {'regions': [{**region, **({'drawnElements': True} if declared else {})}]}))
+        soft, pub, held = world.soft, native.Publication(), {}
+        declare_all(soft, (8, 8, 8))
+        soft.set_dirichlet('brain', 1, *face_box((8, 8, 8), 2, 0), (0., 0., 0.))
+        # an incision one sample wide, half way through one row of elements, down to 2 mm above the floor
+        world.grid.clear_solid({'kind': 'box', 'centre': [4.875, 4., 6.], 'half': [.13, 9., 4.], 'axes': EYE}, None)
+        soft.set_hold('brain', 2, (6.5, 4., 7.), (7.5, 4., 7.), .05)
+        for step in range(4):
+            tick(world)
+            world.publish(pub, step, step == 0)
+            for d in pub.take():
+                if d['name'] not in ('softNodesV1', 'softPiecesV1'):
+                    continue
+                rows = {} if d['full'] else dict(zip(held[d['name']]['keys'].tolist(), held[d['name']]['rows']))
+                rows.update(zip(d['keys'].tolist(), np.asarray(d['rows'], np.uint32).reshape(-1, d['width'])))
+                for key in d['deleted'].tolist():
+                    rows.pop(key)
+                keys = np.array(sorted(rows), int)
+                held[d['name']] = {'keys': keys, 'rows': np.array([rows[k] for k in keys], np.uint32)}
+        digests.append(world.digest())
+        if not declared:
+            assert not held, 'a region that does not ask for it publishes no such field'
+            continue
+        # voxels; the kerf is the sample from 8.25 to 8.5
+        points = np.array([[8.1, y, z] for y in (4.2, 7.6, 11.1) for z in (8.1, 11.4)] + [[8.6, y, z] for y in (4.2, 7.6, 11.1) for z in (8.1, 11.4)])
+        drawn, engine = _drawn(held, 0, points), soft.displacement_at('brain', points - 3.5)
+        assert np.allclose(drawn, engine, rtol=0, atol=1e-6)
+        assert (drawn[6:, 0] - drawn[:6, 0]).min() > .02, 'the lips stand apart as far as the world has them'
+        # A saved world is drawn before its first tick, by a new world and by one that holds nodes already.
+        saved, fresh = world.snapshot(), native.World(native.Scene(labels, affine, [{'id': 1, 'material': 'soft_tissue'}], [], material,
+                                                                   {'regions': [{**region, 'drawnElements': True}]}))
+        for reader in (fresh, world):
+            reader.restore(saved)
+            pub = native.Publication()
+            reader.publish(pub, 9, True)
+            assert np.allclose(_drawn({d['name']: d for d in pub.take()}, 0, points), engine, rtol=0, atol=1e-6)
+            assert reader.digest() == digests[1]
+    assert digests[0] == digests[1], 'what is published for the drawing is not state'
 
 
 def test_soft_publication_reference_on_shared_pia_and_skipped_samples(monkeypatch):
@@ -1137,6 +1373,31 @@ def test_tensile_tear_without_tool_is_a_single_plane_and_unloads_after_split():
     world.restore(before)
     tick(world, 2)
     assert world.digest() == digest
+
+
+def test_an_elastic_layer_with_a_viscosity_comes_back_in_its_own_time():
+    """``viscositySeconds``: a strip that is let go keeps v / (v + dt) of its bend each tick, and it bends as far under a held pull."""
+    size, tip = (16, 4, 2), np.array([[15.5, 2., 1.]])
+    bend = {}
+    for viscosity in (0., .05, .1):
+        world, soft = coupon(size, young=4.4e6, nu=.45, law=dict(viscositySeconds=viscosity, tensileTearStrain=0.))
+        declare_all(soft, size)
+        soft.set_dirichlet('brain', 1, *face_box(size, 0, 0), (0., 0., 0.))
+        soft.set_hold('brain', 2, (15.5, 2., 1.), (15.5, 2., 21.), .0002)
+        rows = []
+        for step in range(130):
+            if step == 120:
+                soft.remove('brain', 2)
+            world.tick()
+            rows.append(soft.displacement_at('brain', tip)[0, 2])
+        bend[viscosity] = np.array(rows)
+    assert bend[0.][119] > .3
+    for viscosity in (.05, .1):
+        z = bend[viscosity]
+        assert z[0] < .5 * bend[0.][0]
+        assert z[119] == pytest.approx(bend[0.][119], rel=.01)
+        assert z[121:125] / z[120:124] == pytest.approx([viscosity / (viscosity + .025)] * 4, rel=.05)
+    assert abs(bend[0.][120]) < .05 * bend[0.][119]
 
 
 def test_reduced_gauge_necks_and_tears_at_the_local_material_limit():
@@ -1574,6 +1835,39 @@ def test_sheet_revision_reproduces_cantilever_and_affine_patch(layer):
     np.testing.assert_allclose(s.nodes(layer)['u'], rest @ grad.T, atol=1e-9)
 
 
+@pytest.mark.parametrize('cells_per_element', [1, 2])
+def test_anatomy_neighbours_follow_edits_and_restore(monkeypatch, cells_per_element):
+    def floor(labels):
+        labels[1:-1, 1:-1, 3] = 2
+        labels[3:6, 9, 3] = 0
+
+    def run(paths, workers):
+        monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', paths)
+        world, soft = coupon((8, 8, 2), cells_per_element=cells_per_element, young=70e6, nu=.45,
+                             region_name='scalp', extra_labels=floor, gravity=(0., 0., -9.81))
+        soft.set_parameters({'workers': workers, 'permuteTasks': workers > 1})
+        soft.declare('scalp', (4., 4., 1.), (5., 5., 2.))
+        soft.set_density('scalp', [1040.])
+        out = []
+        for j, dx in enumerate((0., .125, .25, .5, .125, -.125, -.5, .25, 0.)):
+            if j == 1:
+                saved = world.snapshot()
+            if j == 2:
+                world.grid.clear_solid(dict(kind='capsule', a=[1., 1., -.125], b=[5., 6., -.125], radius=.32), ['bone'])
+            if j == 3:
+                world.grid.set_owner((6 * 16 + 10) * 10 + 3, 17)
+            if j == 6:
+                world.restore(saved)
+            soft.set_dirichlet('scalp', 1, (4., 4., 1.), (5., 5., 2.), (dx, -.125, -.01))
+            world.tick()
+            r = soft.report('scalp')
+            assert r['converged'] and r['anatomyRows'] > 0
+            out.append((world.digest(), r['anatomyRows'], r['anatomyActive'], r['anatomyForceN']))
+        return out
+
+    assert run('', 4) == run('soft-direct-neighbours', 1)
+
+
 @pytest.mark.parametrize('sheet', [1, 2])
 def test_anatomy_box_search_matches_full_rings_outside_the_image(monkeypatch, sheet):
     # Shift the entire fixed sheet past a trimmed bone surface and beyond
@@ -1601,7 +1895,7 @@ def test_anatomy_box_search_matches_full_rings_outside_the_image(monkeypatch, sh
         assert out[2][1] > 0 and out[4][1] > 0
         return out
 
-    assert run('') == run('soft-anatomy-boxes') == run('soft-anatomy-rings')
+    assert run('') == run('soft-anatomy-blind') == run('soft-anatomy-boxes') == run('soft-anatomy-rings')
 
 
 @pytest.mark.parametrize('sheet', [1, 2])
@@ -1868,8 +2162,8 @@ def test_failure_policy_declaration_enters_the_digest_only_when_declared_and_is_
     scene, world = _policy_world(3)
     assert world.soft.parameters['failureRevision'] == 1   # the environment overrides the scene on creation
     with pytest.raises(ValueError, match='failure revision'):
-        _policy_world(8)
-    monkeypatch.setenv('RESECTIONLAB_NATIVE_FAILURE', '8')
+        _policy_world(11)
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_FAILURE', '11')
     with pytest.raises(ValueError, match='failure revision'):
         native.World(scene)
 
@@ -2034,7 +2328,9 @@ def test_regions_solved_at_the_same_time_give_the_bytes_of_one_after_another(mon
         return out
 
     expected = run('soft-serial-regions,soft-serial-anatomy', 1)
-    for paths, workers, reverse in (('', 2, False), ('', 4, True), ('', 6, False), ('soft-serial-regions', 4, False)):
+    for paths, workers, reverse in (('', 2, False), ('', 4, True), ('', 6, False), ('soft-size-order', 4, True),
+                                    ('soft-size-lanes', 4, False), ('soft-size-lanes,soft-single-blocks', 6, True),
+                                    ('soft-serial-regions', 4, False)):
         assert run(paths, workers, reverse) == expected
 
 

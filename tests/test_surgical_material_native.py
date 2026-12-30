@@ -329,8 +329,7 @@ def test_cube_cache_refreshes_a_relocated_gather_after_an_edit(monkeypatch):
     monkeypatch.setattr(mechanics, 'cut_transport_enabled', lambda engine: True)
     transport = _cut_transport_over(engine, owners, 0)
     monkeypatch.setattr(mechanics, 'cut_transport', lambda engine: transport)
-    mirror = native._mirror(native.module(), engine, frame, boundary.table(engine))
-    mirror.cube_cache(native.module()).clear()
+    monkeypatch.setattr(native, '_mirrors', {})
     warm = native.polytopes(engine, end, end, reach, sources=owners)
     assert len(warm)
 
@@ -347,9 +346,8 @@ def test_cube_cache_refreshes_a_relocated_gather_after_an_edit(monkeypatch):
         assert np.array_equal(getattr(resident, name), getattr(fresh, name)), name
         assert np.array_equal(getattr(resident, name), getattr(python, name)), name
 
-    for mirror in native._mirrors.values():
-        if mirror.cubes is not None:
-            mirror.cubes.clear()
+    cubes, = (m.cubes for m in native._mirrors.values() if m.cubes is not None)
+    cubes.clear()
     with monkeypatch.context() as reference_only:
         reference_only.setattr(reference_paths, 'REFERENCE_PATHS',
                                reference_paths.REFERENCE_PATHS | {'material-cube-corner-reuse'})
@@ -367,6 +365,8 @@ def test_cube_cache_repeats_direct_gathers_over_carves_displacements_and_forks(m
         pytest.skip('binary without CubeCache')
     engine = engine_v3()
     end = plunge(engine, [-8., 60., 84.8], 6)
+    # Count only this scene's gathers, regardless of the field backend or earlier tests.
+    monkeypatch.setattr(native, '_mirrors', {})
     labels = engine.scene.labels.ravel()
     near = sorted(int(c) for c in engine.cells(end - 4. * AXIS, end + 2. * AXIS, 3.) if labels[int(c)])
     current = {}
@@ -412,7 +412,8 @@ def test_cube_cache_repeats_direct_gathers_over_carves_displacements_and_forks(m
             for name in FIELDS:
                 assert np.array_equal(getattr(got, name), getattr(want, name)), name
     monkeypatch.setattr(rf, '_pairs', original)
-    sizes = next(m for m in native._mirrors.values() if m.cubes is not None).cubes.sizes()
+    cubes, = (m.cubes for m in native._mirrors.values() if m.cubes is not None)
+    sizes = cubes.sizes()
     assert sizes['reused'] > 0 and sizes['built'] > 0 and sizes['mapped'] > sizes['built']
     after = native.counters()
     assert after['cubeStampBumps'] > counts['cubeStampBumps'] and after['residentHits'] > counts['residentHits']

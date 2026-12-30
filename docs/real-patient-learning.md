@@ -1,13 +1,27 @@
-# Real-patient learning helpers
+# Recorded spatial planning studies and cohort checks
 
-The current runnable development experiment is
-`scripts/run_real_patient_learning.py`, following
-`CORE_IDEA_VALIDATION_STEERING.md`. It uses only TRAIN PAT05 and the existing
-annotation-assisted 64³ spatial actor, unchanged geometric objective and at most
-three decisions including STOP. Two REINFORCE updates use two complete episodes
-each; initial and fixed-latest policies are compared with three random episodes
-and greedy search through the same horizon. Initial/latest readouts are on the
-training anatomy, not an independent patient or checkpoint-selection set.
+The [PAT05 study](../artifacts/pat05-real-geometric-learning-v1/RESULT.md)
+used TRAIN anatomy, a supplied target, a 64³ spatial actor, three decisions
+including STOP and two REINFORCE updates of two complete episodes each.
+The initial and fixed-latest readouts used the same training anatomy. The
+[historical runner](../scripts/run_real_patient_learning.py) rejects execution.
+See [source admission](artifact-reproducibility.md#retired-training-entry-points)
+for current tests.
+
+## Interpreting the inputs
+
+The annotation-assisted comparison exposes the source target to both search
+and the policy. A scan-only experiment must withhold the annotation from both
+the observation and proposal generation. Some axis proposals use it to choose
+endpoints, so simply hiding the image channel would leak the target. A fixed
+grid needs a physical affine and a crop chosen from permitted inputs.
+
+Full-head T1 intensity alone cannot establish working brain support or cortical
+access. Support gaps remain preparation failures. Missing functional or vessel
+evidence stays unknown. Actions on an acquired anatomy remain simulated
+experience.
+
+## What the scores mean
 
 The actor ranks certified geometric proposals. Generating those proposals
 already requires native tool previews; this is not direct path generation from
@@ -28,42 +42,19 @@ costs. Functional evidence is unavailable in this task. Independent complete-too
 replay and separately recomputed reward/accounting are required for every accepted
 episode; neither establishes cutting or retraction fidelity.
 
-The next controlled diagnostic keeps the BC8 weights and Adam state fixed at
-initialization in both branches. Each receives eight additional updates and six
-examples per update: the original three teacher states repeated twice, or the
-original three plus three states visited by the frozen learned policy. The common
-initial state appears twice in the augmented data; six examples therefore contain
-at most five unique states. Additional labels use only the permitted nominal
-objective at each live pre-action state, and collection cannot change the
-behavior policy or its actual simulated trajectory. Terminal states are excluded.
+The [visited-state imitation study](../artifacts/pat05-real-visited-imitation-v1/RESULT.md)
+compared additional examples on the original teacher trajectory with examples
+on states visited by a fixed policy. The two branches started from the same
+BC8 weights and optimizer state. Six samples contained at most five distinct
+states because the initial state appeared twice. This was a bounded application
+of [dataset aggregation](https://proceedings.mlr.press/v15/ross11a.html) with
+a geometric planner as the teacher. The [five-case TRAIN comparison](../artifacts/remaining-training-frozen-spatial-float64-v1/RESULT.md)
+retained PAT16 and PAT20 in the denominator even though 19 and 125 supplied
+target cells, respectively, fell outside support. See the [access and proposal
+diagnosis](frozen-transfer-access-diagnosis.md) for the three prepared cases. These five cases cannot measure
+held-out population generalization.
 
-This is a small application of the dataset-aggregation idea in
-[Ross, Gordon and Bagnell (2011)](https://proceedings.mlr.press/v15/ross11a.html):
-request expert labels at states reached by the learner to address the shift from
-expert trajectories. Here the labeler is a geometric greedy planner, not a
-surgeon; one bounded iteration does not inherit a clinical or generalization
-guarantee. The matched control separates added state coverage from merely
-performing more optimizer updates. It remains imitation learning, not RL.
-
-The next frozen-policy comparison uses TRAIN PAT16/20/22/25/28, retaining all
-five in its denominator. It applies the PAT05 annotation-centroid/source-axis
-access rule prospectively, with the same six-millimetre aperture, tools, reward,
-64³ crop and three-decision horizon. The fixed model is the completed visited-
-state imitation checkpoint; no optimizer or patient adaptation runs. Each
-patient receives a serial CPU comparison against the same greedy baseline.
-Source identity, provisional support, roundoff-only grid reconciliation and
-actual observation/proposal coverage must be recorded before accepting results.
-Target cells outside support remain preparation failures; no label clipping or
-support expansion is allowed. Positive-target and zero-target complete outcomes
-are both retained. The five cases are development TRAIN anatomy, not a held-out
-population-generalization test. SELECT and unopened patients remain untouched.
-This is the next step toward population training, not a claim that such training
-has already occurred.
-
-The module-level cohort and batch helpers below are bookkeeping components.
-They open no images, run no optimizer, and do not alter geometry, observations,
-reward or patient roles. The executed single-patient experiments above use them;
-population training still requires a valid common decision problem.
+## Search and cohort helpers
 
 `observed_search.observed_beam_search(task, max_calls=..., beam_width=...,
 seconds=..., policy=None, objective_source=...)` uses the task's observed-only
@@ -122,12 +113,7 @@ pretraining.
 
 `validate_on_policy_batch(episodes, parameter_hash=...)` accepts complete,
 finite-reward TRAIN episodes with one recorded behavior hash and reports per-case
-contributions. The rollout caller must measure unchanged weights before/after;
-this helper validates the supplied records. Pass the complete trajectories to
-the existing `reinforce_loss`, whose actor term sums within an episode and then
-averages episodes. No per-step normalization, hidden length weighting, stale
-off-policy reuse, optimizer changes, or new architecture are introduced here.
-
-The legacy screen wrapper delegates to this search helper and preserves its
-`ScreenLimit` timeout interface. That deferred procedural runner is not required
-by the standalone helper tests and is not a real-patient training path.
+contributions. It checks supplied records only. The caller must establish
+whether the policy weights stayed fixed. The spatial loss API accepts the
+explicit generated-development context only. Inspect cohort and batch behavior
+with [the metadata checks](../tests/test_real_patient_learning.py).
