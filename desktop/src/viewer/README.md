@@ -7,6 +7,8 @@ One WebGL2 context shares original MRI and annotation textures across the 3D sce
 
 The [live operator](../../../docs/desktop-workflow.md) reads the nearest rendered hand triangle through `operative-instrument-probe` and compares it to the surface at the same pixel. `operativeInstrument.test.mjs` checks the ball, clipping and hidden hands. `electron/sandbox-operator.test.cjs` checks contact, jaw end visibility and occlusion in a hidden window.
 
+The [Hands overlay](handOverlay.ts) maps the [printed work area](../../../docs/desktop-workflow.md#hands-in-sandbox) with the selected pen’s [frozen desk transform](../desk-mapping.mjs). The corners lie at the calibrated centre's x ± 100 and y ± 75 mm, with desk z = 0. The rectangle never writes depth or participates in picking. [Geometry checks](handOverlay.test.mjs) cover focus preview, pen selection, orbit, scale and visibility.
+
 The hand card reports the force borne by a [drawn stay](stays.ts) before it is parked. Match an in-hand line to one inserted tool of the same kind and tip position in that frame. A missing match has no reading. Only a zero in the field means no load. The placed tool continues to use its POSE reading. [Geometry checks](stays.test.mjs) and [card checks](../../tests/sandbox-drawn.test.mjs) cover the transition.
 
 After scalp reflection, cursor picks, shaft depth and visibility probes include the drawn underside, stationary bed and their two cut edges. A ray reaches the skull through a gap in the triangles. These surfaces give the point on the drawn sheet without inferring a source cell or material identity. [Scalp bed tests](scalpBed.test.mjs) check lifting, clipping at the incision and clearing.

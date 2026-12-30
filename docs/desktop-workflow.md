@@ -164,6 +164,18 @@ The translucent hands show estimates. A faint target appears when the selected
 instrument falls more than 1 mm behind its request. The solid tool shows the
 engine result. Hide hands over tool tips keeps the working ends visible.
 
+After the four work-area touches pass, a pale rectangle in the Hands 3D view
+shows the 200 × 150 mm paper surface between the white crosses. The edge is
+solid in front of anatomy and dashed behind it. At 3:1 it spans 66.7 × 50 mm
+in the scene. Until a pen anchors, the rectangle previews the desk around
+the microscope focus. With two anchored pens, **Tab** selects whose mapping
+to show. Each pen keeps its own registration until released.
+
+For example, anchoring a tip 60 mm above the paper at 3:1 puts the plane
+20 mm behind the tool tip along the viewing direction at that instant.
+The plane is a visual guide only. It does not change reach, block a tool,
+or move tissue. Height and tilt have no separate controls.
+
 Assign a tool to each pen for this session. **Choose** uses the wrist currently
 nearest that pen. **Bring** requests the usual checked approach. Put the pen tip
 flat on the desk just beyond the far edge of the work rectangle to park it.

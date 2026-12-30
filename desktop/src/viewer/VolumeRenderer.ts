@@ -4393,7 +4393,8 @@ export class VolumeRenderer {
         const episode=renderedView?.episodeDisplay;
         const loads=this.posePacket && this.posePacket.loopId===episode?.episodeId &&
           this.posePacket.quantum>=(episode.poseRevision??0)?this.posePacket.forces:episode?.hands;
-        this.trackedHands.draw(this.camera,this.controls.target,this.surgicalSlots,operating,loads);
+        this.trackedHands.draw(this.camera,this.controls.target,this.surgicalSlots,operating,loads,
+          this.surgicalInteraction?.selectedSlot);
         if(this.trackedHands.enabled && operating && this.surgicalGhost && this.surgicalInteraction){
           const requested=this.trackedHands.ghost(this.surgicalInteraction.selectedSlot,this.surgicalSlots);
           this.surgicalGhost.visible=!!requested;

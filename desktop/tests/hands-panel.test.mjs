@@ -88,6 +88,7 @@ test('calibrated pens, scale and overlay settings remain visible with the record
   assert.match(ready.markup,/Pen A · IDs 0–4 · RMS 0.80 mm · Untracked.*Pen B · IDs 10–14 · RMS 0.90 mm · left hand/);
   assert.match(ready.markup,/Left pedal.*<kbd>C<\/kbd>.*Middle pedal.*<kbd>G<\/kbd>.*Right pedal.*<kbd>Space<\/kbd>.*<kbd>X<\/kbd> extract/);
   assert.match(ready.markup,/<kbd>C<\/kbd> \+ <kbd>Space<\/kbd>.*right hand to orbit.*zoom/);
+  assert.match(ready.markup,/200 × 150 mm desk area.*until a pen anchors it.*Tab.*Dashed edges/);
   assert.match(ready.markup,/far tray.*beyond the far crosses.*bare left thumb and index finger.*forceps/);
   assert.match(ready.markup,/Blue.*Below 0.005 N.*Amber.*0.005 N to below 0.1 N.*Red.*0.1 N or more.*No ring · Unknown/);
   const scale=ready.controls('select')[1];

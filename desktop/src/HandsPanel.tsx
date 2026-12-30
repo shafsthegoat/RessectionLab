@@ -223,6 +223,7 @@ export function HandsSettings({frame,onControl,hideAtTip,onHideAtTip,instruments
         Right pedal · Hold <kbd>Space</kbd> to apply.<br/>
         <kbd>X</kbd> extract · <kbd>Tab</kbd> switch selected hand.</p>
       <p className="surgical-note">Hold <kbd>C</kbd> + <kbd>Space</kbd> and move the pen in your right hand to orbit. Push or pull to zoom.</p>
+      <p className="surgical-note">The pale rectangle shows the 200 × 150 mm desk area. It previews at focus until a pen anchors it. With two pens, Tab selects the anchor. Dashed edges sit behind anatomy.</p>
       <p className="surgical-note">Park a pen on the far tray with the tip on the desk beyond the far crosses. Pinch with your bare left thumb and index finger to close forceps. Spread them to open.</p>
       <p className="surgical-note">Simulator tip load · display bands<br/>
         <span style={{color:'#80c8ef'}}>Blue</span> · Below 0.005 N<br/>

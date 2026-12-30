@@ -12,6 +12,51 @@ type Registration = {slot:HandSlot; desk?:ReturnType<typeof deskMapping>; target
 type Drawn = Map<string,{group:THREE.Group;instrument?:string}>;
 const sides = ['left','right'] as const;
 
+/** The four white crosses on the paper, in desk millimetres. Keep the paper
+ * at z=0 even if the mean of the four tip measurements is slightly above it. */
+function workArea(){
+  const group=new THREE.Group();
+  group.name='Printed work area (200 × 150 mm)';
+  group.matrixAutoUpdate=false;
+  group.visible=false;
+  const sheet=new THREE.PlaneGeometry(1,1);
+  const edges=new THREE.EdgesGeometry(sheet);
+  const common={transparent:true,depthWrite:false,toneMapped:false};
+  // Keep the outline legible where the desk passes behind opaque anatomy.
+  // The nearer part is a little brighter and has a continuous edge.
+  const fill=new THREE.Mesh(sheet,new THREE.MeshBasicMaterial({...common,color:0xf0f4f6,
+    side:THREE.DoubleSide,opacity:.15}));
+  fill.material.forceSinglePass=true;
+  const behind=new THREE.Mesh(sheet,fill.material.clone());
+  behind.material.depthFunc=THREE.GreaterDepth;
+  behind.material.opacity=.045;
+  const rim=new THREE.LineSegments(edges,new THREE.LineBasicMaterial({...common,color:0xffffff,opacity:.8}));
+  const hidden=new THREE.LineSegments(edges,new THREE.LineDashedMaterial({...common,color:0xe5ebef,
+    depthFunc:THREE.GreaterDepth,opacity:.48,dashSize:.035,gapSize:.025}));
+  hidden.computeLineDistances();
+  const parts=[fill,behind,rim,hidden];
+  for(const part of parts){
+    part.renderOrder=part.geometry===sheet?58:59;
+    part.raycast=()=>{};
+    group.add(part);
+  }
+  const origin=new THREE.Vector3(),x=new THREE.Vector3(),y=new THREE.Vector3(),normal=new THREE.Vector3();
+  function place(desk:ReturnType<typeof deskMapping>,[cx,cy]:Point3){
+    origin.set(...desk.point([cx,cy,0]));
+    x.set(...desk.point([cx+100,cy,0])).sub(origin).multiplyScalar(2);
+    y.set(...desk.point([cx,cy+75,0])).sub(origin).multiplyScalar(2);
+    normal.crossVectors(x,y).normalize();
+    group.matrix.makeBasis(x,y,normal).setPosition(origin);
+    group.matrixWorldNeedsUpdate=true;
+    group.visible=true;
+  }
+  function dispose(){
+    sheet.dispose();edges.dispose();
+    for(const part of parts)part.material.dispose();
+  }
+  return {group,place,dispose};
+}
+
 // Display bands in simulator newtons. No ring for an unknown reading.
 export function loadColour(n?:number) {
   return n==null || !Number.isFinite(n) || n<0 ? null : n<.005 ? 0x80c8ef : n<.1 ? 0xf9c462 : 0xff695f;
@@ -39,6 +84,7 @@ function skeleton(side:HandSlot) {
 /** Physical desk positions only. A landmark never changes the realized instrument. */
 export class HandOverlay {
   readonly group = new THREE.Group();
+  readonly board=workArea();
   readonly hands={left:skeleton('left'),right:skeleton('right')};
   frame:HandsFrame|null=null;
   // Timestamp only if both skeletons contributed geometry to this submission.
@@ -51,6 +97,7 @@ export class HandOverlay {
   constructor(){
     this.group.name='Tracked hands';
     this.group.visible=false;
+    this.group.add(this.board.group);
     for(const side of sides)this.group.add(this.hands[side].bones,this.hands[side].joints,this.hands[side].ring);
   }
 
@@ -60,7 +107,7 @@ export class HandOverlay {
       const state=win.document.documentElement.dataset.handsMode;
       this.enabled=!!state;
       this.hideAtTip=state!=='show';
-      if(!state) { this.frame=null; this.registers={}; this.group.visible=false; }
+      if(!state) { this.frame=null; this.registers={}; this.group.visible=this.board.group.visible=false; }
       invalidate();
     };
     mode();
@@ -68,7 +115,7 @@ export class HandOverlay {
     win.addEventListener('sandbox-hands',event=>{
       if(!this.enabled)return;
       this.frame=(event as CustomEvent<HandsFrame|null>).detail;
-      if(!this.frame)this.registers={};
+      if(!this.frame){this.registers={};this.board.group.visible=false;}
       invalidate();
     },options);
     win.addEventListener('sandbox-hand-registration',event=>{
@@ -76,6 +123,7 @@ export class HandOverlay {
       const detail=(event as CustomEvent<Registration>).detail;
       if(!detail.desk)delete this.registers[detail.slot];
       else this.registers[detail.slot]=detail;
+      invalidate();
     },options);
   }
 
@@ -86,8 +134,10 @@ export class HandOverlay {
       tip.position.distanceToSquared(projected.set(...request.position))>1 ? request : null;
   }
 
-  draw(camera:THREE.PerspectiveCamera, target:THREE.Vector3, drawn:Drawn, active:boolean, loads?:Record<string,{reactionN?:number}>) {
+  draw(camera:THREE.PerspectiveCamera, target:THREE.Vector3, drawn:Drawn, active:boolean,
+       loads?:Record<string,{reactionN?:number}>, selected?:string) {
     this.bothHandsEpochMs=null;
+    this.board.group.visible=false;
     const frame=this.frame;
     this.group.visible=this.enabled && active;
     if(!this.group.visible)return;
@@ -111,7 +161,8 @@ export class HandOverlay {
         }
       }
     }
-    if(!frame || Date.now()-frame.epochMs>120){
+    const age=frame?Date.now()-frame.epochMs:Infinity;
+    if(!frame || age< -1 || age>120){
       this.group.visible=sides.some(side=>this.hands[side].ring.visible);
       return;
     }
@@ -121,6 +172,14 @@ export class HandOverlay {
     const fallback=neutral && deskMapping({position:neutral,quaternion:unit,scale:frame.scale},
       {position:target.toArray(),quaternion:unit},
       {position:camera.position.toArray(),target:target.toArray(),up:camera.up.toArray()});
+    if(neutral && fallback && !frame.error && frame.calibration.state==='passed' &&
+        (frame.calibration.step==='volume'||frame.calibration.step==='check')){
+      // Takes can be independently clutched. Show one physical pen's exact
+      // transform, never an average of two takes or a bare wrist's pinch.
+      const preferred=selected==='left'?'left':'right';
+      const pen=(slot:HandSlot)=>frame.pens[slot] && this.registers[slot]?.desk;
+      this.board.place(pen(preferred)??pen(preferred==='left'?'right':'left')??fallback,neutral);
+    }
     for(const {slot,landmarks,confidence} of frame.hands){
       const transform=this.registers[slot]?.desk??fallback;
       if(!transform)continue;
@@ -161,6 +220,7 @@ export class HandOverlay {
   }
   dispose(){
     this.events.abort();this.group.removeFromParent();
+    this.board.dispose();
     for(const {bones,joints,material,ring} of Object.values(this.hands)){
       ring.geometry.dispose();ring.material.dispose();
       for(const mesh of [bones,joints]){mesh.dispose();mesh.geometry.dispose();}
