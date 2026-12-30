@@ -402,6 +402,22 @@ of 0.400 / 4.062 / 3.813 / 0.398 ms. Mean complete ticks were 108.49 /
 saving is repeatable. The whole-session effect is confounded. See
 local `testcases/outputs/sandbox-20261220/{candidate,heat-diff.log,sessions-a.log}`.
 
+##### Contact and multigrid replay checks
+
+The [soft tissue tests](../../tests/test_physics_soft.py) compare the
+per-tick archive, contact forces, iteration counts and residuals as the
+load crosses a slit. Run `-k "converged_pieces or dense_contact_rank or
+worker_count_and_task_order"` for the targeted checks.
+
+Use these comma-separated names in `RESECTIONLAB_REFERENCE_PATHS` to
+select the earlier computations independently.
+
+| Name | Earlier computation |
+| --- | --- |
+| `soft-all-components` | Visit every disconnected component even after its own conjugate gradient recurrence stops. Paired and rigid projections always keep the joint solve. |
+| `soft-single-blocks` | Schedule each group of balanced sparse rows separately. |
+| `soft-dense-projection` | Multiply all entries of the trilinear interpolation matrix, including exact zeros, in the coarse element projection. |
+
 ##### Held cut contact diagnosis (S15, December 20)
 
 Four-worker replay of `4c1647b9` with

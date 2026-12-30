@@ -472,6 +472,9 @@ Soft::Soft(std::shared_ptr<const Scene> scene, const MaterialGrid* grid)
         impl_->separatePasses = names.find(",soft-cycle-passes,") != std::string::npos;
         impl_->scalarKernels = names.find(",soft-scalar-kernels,") != std::string::npos;
         impl_->serialRanks = names.find(",soft-serial-ranks,") != std::string::npos;
+        impl_->singleBlocks = names.find(",soft-single-blocks,") != std::string::npos;
+        impl_->allComponents = names.find(",soft-all-components,") != std::string::npos;
+        impl_->denseProjection = names.find(",soft-dense-projection,") != std::string::npos;
         impl_->singleGramSchmidt = names.find(",soft-single-gram-schmidt,") != std::string::npos;
         impl_->publicationMap = names.find(",soft-publication-map,") != std::string::npos;
         impl_->wakeRows = names.find(",soft-wake-rows,") != std::string::npos;

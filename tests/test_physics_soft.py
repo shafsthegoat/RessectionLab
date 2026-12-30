@@ -656,6 +656,37 @@ def test_dense_contact_rank_assembly_preserves_each_tick(monkeypatch):
         assert run('', workers, permute) == expected
 
 
+def test_pcg_ignores_converged_pieces_only_until_the_next_solve(monkeypatch):
+    """Alternate the load across a complete slit, then press both sides and release one."""
+    def run(reference, workers):
+        monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', reference)
+        size = (12, 8, 8)
+        world, soft = coupon(size, cells_per_element=1)
+        soft.set_parameters({'workers': workers, 'permuteTasks': workers > 1})
+        declare_all(soft, size)
+        for side in (0, 1):
+            centre, half = face_box(size, 0, side)
+            soft.set_dirichlet('brain', side + 1, centre, half, (0., 0., 0.))
+        _slab(world, 4.)
+        points = np.array([[2., 2., 8.], [7., 3., 8.]])
+        normals = np.array([[0., 0., -1.], [0., .6, -.8]])
+        answers = []
+        for gaps in ((-.05, 1.), (1., -.1), (-.02, -.04), (-.01, 1.)):
+            soft.set_contacts('brain', points, normals, list(gaps), [.01, .05])
+            world.tick()
+            r = soft.report('brain')
+            assert r['converged'] and r['levels'] >= 3
+            answers.append((world.snapshot(), r['roundIterations'], r['totalIterations'],
+                            r['residual'], tuple(r['contactForces'])))
+        assert answers[0][-1][0] > 0. and answers[0][-1][1] == 0.
+        assert answers[1][-1][0] == 0. and answers[1][-1][1] > 0.
+        return answers
+
+    reference = run('soft-all-components,soft-single-blocks,soft-dense-projection', 1)
+    for workers in (1, 2, 4):
+        assert run('', workers) == reference
+
+
 def test_worker_count_and_task_order_do_not_change_the_bytes(monkeypatch):
     monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', '')
     digest, u, reports = _threaded_run(4, False)
