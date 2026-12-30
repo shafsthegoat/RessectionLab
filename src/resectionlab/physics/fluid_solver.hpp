@@ -22,7 +22,10 @@ std::int32_t Fluid::node(const MaterialGrid& grid, std::int64_t cell, Quanta* he
     System& s = *sys_;
     const Geometry& geo = *geo_;
     const auto ijk = grid.index(cell);
-    if (!held) {
+    // Only the initial inventory passes a precomputed head. A wet cell
+    // discovered during expansion still needs its own saved head.
+    const bool initial = held != nullptr;
+    if (!initial) {
         const auto known = s.find(cell, ijk);
         if (known >= 0) return known;
     }
@@ -65,7 +68,7 @@ std::int32_t Fluid::node(const MaterialGrid& grid, std::int64_t cell, Quanta* he
     s.open.push_back(open);
     s.floor.push_back(floor);
     s.ceil.push_back(ceil);
-    if (held) {
+    if (initial) {
         s.warm.push_back(head);
     } else {
         const auto kept = std::lower_bound(heads_.begin(), heads_.end(), std::make_pair(cell, -INF));

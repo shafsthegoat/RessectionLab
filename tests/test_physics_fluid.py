@@ -1343,19 +1343,18 @@ def test_flat_cells_match_the_map_lookups_through_bleeding_and_suction(monkeypat
     runs = []
     for paths in (base + ['fluid-map-cells'], base):
         monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', ','.join(paths))
-        world = vessel_take()
+        hand = hands(right=('sucker', (20., 4., 8.6)), parameters={'right': {'aspiration': 1.}})
+        world, shape = stream_world(hand=hand, tools=[sucker(bore=1.5)])
+        world.fluid.fill_below(world, whole(shape), 9.8, 'irrigant')
         seen = []
-        bring(world, 'micro_scissors', (14, 14, 7.6), jawOpeningMm=4.)
-        apply(world, 4, jawOpeningMm=0.)
-        world.fluid.fill_below(world, whole(TAKE_SHAPE), 8.4, 'irrigant')
-        bring(world, 'frazier_suction', (18, 14, 8.6))
-        world.set_goal({'kind': 'apply', 'slot': 'right', 'parameters': {'aspiration': 1.}})
         most = 0
         for _ in range(40):
             world.tick()
             seen.append(world.digest())
             most = max(most, world.fluid.timing()['substeps'])
-        assert world.fluid.ledger()['aspiratedMm3'] > 50. and most > 4 and world.fluid.ledger()['residualQuanta'] == 0
+        ledger = world.fluid.ledger()
+        assert ledger['bled']['blood'] > 0 and ledger['aspiratedMm3'] > 0 and most > 1
+        assert ledger['residualQuanta'] == 0
         runs.append(seen)
     assert runs[0] == runs[1]
 

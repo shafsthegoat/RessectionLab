@@ -2102,6 +2102,7 @@ def test_credit_retry_timing_row_names_the_wall_it_sends():
     pub = _Publication.__new__(_Publication)
     pub.owner = SimpleNamespace(_measure_latency=True, episode_id='e')
     pub.timings, pub.outstanding, pub.unit_window, pub.occupancy = [], set(), 1, [0, 0]
+    pub.pose_lane, pub.removal_credit = False, False
     pub.pose_row, pub.pose_resync, pub.units_sent = None, False, 0
     pub.envelope_bytes, pub.window = 0, {'bytes': 0}
     pub.publisher = SimpleNamespace(coalesced_frames=1, current={stream.WALL: (41, b'')}, ack=lambda revision: True)
