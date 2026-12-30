@@ -1,4 +1,4 @@
-"""Hand landmarks are display estimates. Only observed pen cubes give tool poses."""
+"""Estimated hand landmarks and wrist association for measured pen poses."""
 
 import json
 from pathlib import Path
@@ -10,6 +10,7 @@ import time
 import cv2 as cv
 import numpy as np
 
+from .calibrate import on_tray
 from .filters import OneEuro
 
 
@@ -151,7 +152,18 @@ class Hands:
         self.backend.close()
 
 
-def held_pens(hands, pens):
+def resting_pen(pen, center):
+    if center is None:
+        return False
+    if on_tray(pen["position"], center):
+        return True
+    # A flat pen can still be the closest marker to a wrist. Its local
+    # tip axis is +Z. Use the same vertical component as hands-position.ts.
+    x, y = pen["quaternion"][:2]
+    return pen["position"][2] <= 10 and abs(1 - 2 * (x*x + y*y)) < .35
+
+
+def held_pens(hands, pens, center=None):
     """Assign a visible pen only to its nearest observed wrist in the desk plane.
 
     Distorted relative depth from one camera is unsuitable for comparing
@@ -160,12 +172,17 @@ def held_pens(hands, pens):
     wrists = {h["slot"]: np.asarray(h["landmarks"][0][:2]) for h in hands if h["confidence"] >= .5}
     if not wrists:
         return {}
-    by_hand = {}
+    by_hand, parked = {}, {}
     for pen in pens.values():
         tip = np.asarray(pen["position"][:2])
         distances = sorted((np.linalg.norm(wrist - tip), slot) for slot, wrist in wrists.items())
         distance, slot = distances[0]
         if distance > 200 or (len(distances) > 1 and distances[1][0] - distance < 10):
             continue
-        by_hand.setdefault(slot, []).append(pen)
+        group = parked if resting_pen(pen, center) else by_hand
+        group.setdefault(slot, []).append(pen)
+    # Report an otherwise idle wrist's resting pen so the adapter sends
+    # END immediately. Never let a parked marker mask a lifted one.
+    for slot, resting in parked.items():
+        by_hand.setdefault(slot, resting)
     return {slot: candidates[0] for slot, candidates in by_hand.items() if len(candidates) == 1}

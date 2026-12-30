@@ -1,7 +1,9 @@
 import * as THREE from 'three';
 import {deskMapping} from '../desk-mapping.mjs';
 import type {HandSlot,HandsFrame} from '../hands-protocol';
-import type {SurgicalPose} from '../surgical-types';
+import type {SurgicalPose,SurgicalView} from '../surgical-types';
+import {stationState,type StationState,type Pen} from '../hands-routing.ts';
+import {HandsTray,floatingInstrument} from './handsTray.ts';
 import type {Point3} from './coordinates';
 
 const up = new THREE.Vector3(0,1,0);
@@ -85,6 +87,11 @@ function skeleton(side:HandSlot) {
 export class HandOverlay {
   readonly group = new THREE.Group();
   readonly board=workArea();
+  readonly tray=new HandsTray();
+  station?:StationState;
+  private resting=new Map<Pen,ReturnType<typeof floatingInstrument>&{id:string}>();
+  private recent:Partial<Record<HandSlot,{at:number;opacity:number}>>={};
+  private anchors:Partial<Record<HandSlot,Registration['desk']>>={};
   readonly hands={left:skeleton('left'),right:skeleton('right')};
   frame:HandsFrame|null=null;
   // Timestamp only if both skeletons contributed geometry to this submission.
@@ -97,34 +104,92 @@ export class HandOverlay {
   constructor(){
     this.group.name='Tracked hands';
     this.group.visible=false;
-    this.group.add(this.board.group);
+    this.group.add(this.board.group,this.tray.group);
     for(const side of sides)this.group.add(this.hands[side].bones,this.hands[side].joints,this.hands[side].ring);
   }
 
-  bind(win:Window, invalidate:()=>void) {
+  bind(win:Window, invalidate:()=>void, pane?:()=>HTMLElement|undefined) {
     const options={signal:this.events.signal};
     const mode=()=>{
       const state=win.document.documentElement.dataset.handsMode;
       this.enabled=!!state;
       this.hideAtTip=state!=='show';
-      if(!state) { this.frame=null; this.registers={}; this.group.visible=this.board.group.visible=false; }
+      if(!state) { this.frame=null; this.registers={}; this.resetDisplay(); this.group.visible=false; }
       invalidate();
     };
     mode();
     win.addEventListener('sandbox-hands-mode',mode,options);
+    const update=()=>{
+      this.station=stationState(win);
+      if(!this.station){this.resetDisplay();}
+      invalidate();
+    };
+    update();
+    win.addEventListener('hands-station',update,options);
+    const pointAtTray=(event:PointerEvent)=>{
+      const click=event.type==='pointerdown';
+      const field=pane?.();
+      if(!this.enabled||!this.station?.tray||!this.tray.group.visible||!field||
+        (click&&event.button!==0)||!field.contains(event.target as Node))return;
+      if(click){event.stopImmediatePropagation();event.preventDefault();}
+      if(!this.lastCamera)return;
+      const r=field.getBoundingClientRect(),ray=new THREE.Raycaster();
+      ray.setFromCamera(new THREE.Vector2(2*(event.clientX-r.left)/r.width-1,1-2*(event.clientY-r.top)/r.height),this.lastCamera);
+      const id=this.tray.pick(ray);
+      if(click){
+        if(id)win.dispatchEvent(new CustomEvent('hands-tray-pick',{detail:id}));
+      }else if(id!==this.station.hover)win.dispatchEvent(new CustomEvent('hands-tray-hover',{detail:id}));
+    };
+    win.addEventListener('pointerdown',pointAtTray,{...options,capture:true});
+    win.addEventListener('pointermove',pointAtTray,{...options,passive:true});
     win.addEventListener('sandbox-hands',event=>{
       if(!this.enabled)return;
-      this.frame=(event as CustomEvent<HandsFrame|null>).detail;
-      if(!this.frame){this.registers={};this.board.group.visible=false;}
+      const next=(event as CustomEvent<HandsFrame|null>).detail;
+      if(!next||next.camera!==this.frame?.camera||next.scale!==this.frame?.scale||next.calibration.state!=='passed'){
+        this.registers={};this.resetDisplay();
+      }
+      this.frame=next;
       invalidate();
     },options);
     win.addEventListener('sandbox-hand-registration',event=>{
       if(!this.enabled)return;
       const detail=(event as CustomEvent<Registration>).detail;
       if(!detail.desk)delete this.registers[detail.slot];
-      else this.registers[detail.slot]=detail;
+      else {
+        this.registers[detail.slot]=detail;
+        if(this.station?.mounts[detail.slot] && this.station.mounts[detail.slot]?.carrier!=='bare-hand')this.anchors[detail.slot]=detail.desk;
+      }
       invalidate();
     },options);
+  }
+
+  private lastCamera?:THREE.PerspectiveCamera;
+  private resetDisplay(){
+    this.anchors={};this.recent={};
+    this.tray.group.visible=this.board.group.visible=false;
+    for(const item of this.resting.values())item.dispose();
+    this.resting.clear();
+  }
+
+  private showResting(view?:SurgicalView){
+    for(const pen of ['A','B'] as const){
+      const saved=this.station?.resting[pen];
+      let item=this.resting.get(pen);
+      if(item && (!saved||saved.instrument!==item.id)){
+        item.dispose();this.resting.delete(pen);item=undefined;
+      }
+      if(!saved||!view)continue;
+      if(!item){
+        const tool=view.catalog.find(t=>t.id===saved.instrument);
+        if(!tool)continue;
+        const assembly=view.nativeWorldV1?.assembliesV1?.find(row=>row.instrument===tool.id);
+        item={id:tool.id,...floatingInstrument(assembly?{...tool,assembly}:tool)};
+        this.resting.set(pen,item);
+        this.group.add(item.group);
+      }
+      item.group.position.set(...saved.position);
+      item.group.quaternion.set(...saved.quaternion);
+    }
   }
 
   ghost(slot:string, drawn:Drawn) {
@@ -135,17 +200,26 @@ export class HandOverlay {
   }
 
   draw(camera:THREE.PerspectiveCamera, target:THREE.Vector3, drawn:Drawn, active:boolean,
-       loads?:Record<string,{reactionN?:number}>, selected?:string) {
+       loads?:Record<string,{reactionN?:number}>, selected?:string, view?:SurgicalView) {
     this.bothHandsEpochMs=null;
     this.board.group.visible=false;
+    this.tray.group.visible=false;
+    this.lastCamera=camera;
     const frame=this.frame;
     this.group.visible=this.enabled && active;
     if(!this.group.visible)return;
     camera.updateMatrixWorld();
+    if(this.resting.size || this.station?.resting.A || this.station?.resting.B)this.showResting(view);
     const tips:THREE.Vector3[]=[];
     for(const side of sides){
       const {joints,bones}=this.hands[side];
-      joints.visible=bones.visible=false;
+      // Fade a briefly missed mesh at its last position. Display only, never
+      // fed back into input, grip confidence or completed-frame measurements.
+      const last=this.recent[side];
+      const elapsed=last?Date.now()-last.at:Infinity;
+      if(frame && last && elapsed<230 && frame.calibration.state==='passed'){
+        this.hands[side].material.opacity=last.opacity*Math.min(1,(230-elapsed)/110);
+      }else joints.visible=bones.visible=false;
       const tip=drawn.get(side)?.group;
       const ring=this.hands[side].ring;
       ring.visible=false;
@@ -162,14 +236,17 @@ export class HandOverlay {
       }
     }
     const age=frame?Date.now()-frame.epochMs:Infinity;
-    if(!frame || age< -1 || age>120){
+    if(!frame || age< -1 || age>1200){
       this.group.visible=sides.some(side=>this.hands[side].ring.visible);
       return;
     }
     // Without a pen, register the measured work area around the microscope focus.
     const neutral=frame.calibration.center;
     const unit:[number,number,number,number]=[0,0,0,1];
-    const fallback=neutral && deskMapping({position:neutral,quaternion:unit,scale:frame.scale},
+    const trayOpen=this.station?.tray && !!view;
+    const height=2*camera.position.distanceTo(target)*Math.tan(camera.fov*Math.PI/360);
+    const scale=trayOpen?Math.max(200/camera.aspect,150)/(.92*height):frame.scale;
+    const fallback=neutral && deskMapping({position:neutral,quaternion:unit,scale},
       {position:target.toArray(),quaternion:unit},
       {position:camera.position.toArray(),target:target.toArray(),up:camera.up.toArray()});
     if(neutral && fallback && !frame.error && frame.calibration.state==='passed' &&
@@ -177,17 +254,32 @@ export class HandOverlay {
       // Takes can be independently clutched. Show one physical pen's exact
       // transform, never an average of two takes or a bare wrist's pinch.
       const preferred=selected==='left'?'left':'right';
-      const pen=(slot:HandSlot)=>frame.pens[slot] && this.registers[slot]?.desk;
-      this.board.place(pen(preferred)??pen(preferred==='left'?'right':'left')??fallback,neutral);
+      const pen=(slot:HandSlot)=>this.station?.mounts[slot]?.carrier==='bare-hand'?undefined:this.station?.mounts[slot]?
+        this.registers[slot]?.desk??this.anchors[slot]:frame.pens[slot] && this.registers[slot]?.desk;
+      if(trayOpen){
+        const catalog=view.catalog.map(tool=>{
+          const assembly=view.nativeWorldV1?.assembliesV1?.find(row=>row.instrument===tool.id);
+          return assembly?{...tool,assembly}:tool;
+        });
+        this.tray.draw(catalog,fallback,neutral,this.station?.hover);
+      }else this.board.place(pen(preferred)??pen(preferred==='left'?'right':'left')??fallback,neutral);
+    }
+    if(age>120){
+      this.group.visible=this.board.group.visible||this.tray.group.visible||!!this.resting.size||
+        sides.some(side=>this.hands[side].ring.visible||this.hands[side].joints.visible);
+      return;
     }
     for(const {slot,landmarks,confidence} of frame.hands){
-      const transform=this.registers[slot]?.desk??fallback;
+      const transform=trayOpen?fallback:this.registers[slot]?.desk??(this.station?.mounts[slot]?this.anchors[slot]:null)??fallback;
       if(!transform)continue;
       const {joints,bones,points,material}=this.hands[slot];
-      material.opacity=.12+.27*confidence;
+      const opacity=.12+.27*confidence,previous=this.recent[slot];
+      const dt=previous?frame.epochMs-previous.at:Infinity;
+      material.opacity=previous&&dt>=0&&dt<120?opacity+(previous.opacity-opacity)*Math.exp(-dt/80):opacity;
+      this.recent[slot]={at:frame.epochMs,opacity:material.opacity};
       let count=0,links=0;
       const clear=(p:THREE.Vector3,q?:THREE.Vector3)=>{
-        if(!this.hideAtTip)return true;
+        if(!this.hideAtTip||trayOpen)return true;
         const a=projected.copy(p).project(camera), b=q?axis.copy(q).project(camera):a;
         const dx=(b.x-a.x)*camera.aspect,dy=b.y-a.y;
         return tips.every(t=>{
@@ -197,7 +289,8 @@ export class HandOverlay {
         });
       };
       for(let i=0;i<21;i++){
-        const p=points[i].set(...transform.point(landmarks[i] as Point3));
+        const [x,y,z]=landmarks[i];
+        const p=points[i].set(...transform.point([x,y,trayOpen?0:z]));
         if(clear(p)){
           scratch.position.copy(p);scratch.scale.setScalar(1);scratch.quaternion.identity();
           scratch.updateMatrix();joints.setMatrixAt(count++,scratch.matrix);
@@ -216,11 +309,11 @@ export class HandOverlay {
       joints.visible=count>0;bones.visible=links>0;
       joints.instanceMatrix.needsUpdate=bones.instanceMatrix.needsUpdate=true;
     }
-    if(sides.every(side=>this.hands[side].joints.visible))this.bothHandsEpochMs=frame.epochMs;
+    if(sides.every(side=>this.hands[side].joints.visible&&frame.hands.some(h=>h.slot===side)))this.bothHandsEpochMs=frame.epochMs;
   }
   dispose(){
     this.events.abort();this.group.removeFromParent();
-    this.board.dispose();
+    this.resetDisplay();this.tray.dispose();this.board.dispose();
     for(const {bones,joints,material,ring} of Object.values(this.hands)){
       ring.geometry.dispose();ring.material.dispose();
       for(const mesh of [bones,joints]){mesh.dispose();mesh.geometry.dispose();}

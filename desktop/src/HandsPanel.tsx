@@ -2,8 +2,8 @@ import {useEffect,useLayoutEffect,useRef,useState} from 'react';
 import type {Dispatch,SetStateAction} from 'react';
 import type {CalibrationStep,HandsControl,HandsFrame} from './hands-protocol';
 import type {SurgicalController} from './use-surgical';
-import {toolGroups,toolChangeText} from './sandbox';
-import {pressCapture,pressStamp} from './press-stamp';
+import {HandsOperating} from './HandsOperating';
+import {penSlot} from './hands-operation';
 import './HandsPanel.css';
 
 const steps: CalibrationStep[] = ['camera','intrinsics','desk','tips','volume','check'];
@@ -61,86 +61,20 @@ function calibrationAge(date: string) {
 
 type Pen = 'A'|'B';
 export type PenAssignments = Partial<Record<Pen,string>>;
-type PenTools = {
+export type PenTools = {
   c: SurgicalController;
   assignments: PenAssignments;
   onAssign: Dispatch<SetStateAction<PenAssignments>>;
 };
-
-const penSlot=(frame:HandsFrame,pen:Pen)=>(['left','right'] as const).find(slot=>frame.pens[slot]?.pen===pen);
-type InstrumentControls = PenTools & {
-  latest:()=>HandsFrame|null;
-  report:(message:string)=>void;
-};
-
-function penControls(pen:Pen,frame:HandsFrame,{c,assignments,onAssign,latest,report}:InstrumentControls) {
-  const slot=penSlot(frame,pen);
-  const {sandbox}=c;
-  const catalog=c.view?.catalog??[];
-  const assigned=assignments[pen]??'';
-  const tool=catalog.find(tool=>tool.id===assigned);
-  const hand=slot && sandbox.handState(slot);
-  const change=slot && sandbox.toolChanges[slot];
-  const mounted=hand && catalog.find(tool=>tool.id===hand.instrument);
-  const running=sandbox.status.run==='running' && !sandbox.pausing && !sandbox.ending && !sandbox.resetting;
-  const blocked=!running || sandbox.mode!=='operate' || c.pending || !!c.preview || frame.replaying ||
-    !slot || !hand || sandbox.handBusy(slot) || !!change?.stage;
-  const same=!!tool && tool.id===hand?.instrument;
-  const canBring=same && !hand?.held && !hand?.grip;
-  const execute=(action:'choose'|'bring',inputAt:number)=>{
-    // The inspector refreshes at 4 Hz. Never redirect a click to a different
-    // hand if the pen changed wrists or disappeared before the press ended.
-    const now=latest();
-    const age=now && Date.now()-now.epochMs;
-    if(!now || !slot || penSlot(now,pen)!==slot || now.replaying ||
-       now.calibration.step!=='check' || now.calibration.state!=='passed' || age===null || age< -1 || age>120){
-      report(`Pen ${pen} tracking changed. Check the hand and try again.`);
-      return;
-    }
-    if(blocked || !tool || sandbox.handBusy(slot))return;
-    const actual=sandbox.handState(slot);
-    if(!actual || (action==='choose' && actual.instrument===tool.id) ||
-       (action==='bring' && (actual.instrument!==tool.id || actual.held || actual.grip)))return;
-    report('');
-    c.selectSlot(slot);
-    if(action==='choose')void sandbox.chooseTool(slot,tool.id,inputAt);
-    else void sandbox.bring(slot,null,inputAt);
-    if(typeof document!=='undefined')document.querySelector<HTMLElement>('[aria-label="Manipulation pad"]')?.focus({preventScroll:true});
-  };
-  return <div className="hands-pen-tools" role="group" aria-label={`Pen ${pen} controls`} {...pressCapture}>
-    <select aria-label={`Instrument for pen ${pen}`} value={tool?.id??''} disabled={!catalog.length || frame.replaying}
-      onChange={event=>{
-        const id=event.currentTarget.value;
-        onAssign(previous=>({...previous,[pen]:id}));
-        report('');
-      }}>
-      <option value="">Choose an instrument</option>
-      {toolGroups(catalog).map(group=><optgroup label={group.category} key={group.category}>
-        {group.tools.map(tool=><option key={tool.id} value={tool.id}>{tool.name}</option>)}
-      </optgroup>)}
-    </select>
-    <div className="surgical-actions">
-      <button type="button" aria-label={`Choose instrument for pen ${pen}`} disabled={blocked || !tool || same}
-        onClick={event=>execute('choose',pressStamp(event))}>Choose</button>
-      <button type="button" aria-label={`Bring pen ${pen} to the working point`} disabled={blocked || !canBring}
-        onClick={event=>execute('bring',pressStamp(event))}>Bring</button>
-    </div>
-    {slot && <p className="surgical-note">
-      {change?.stage?toolChangeText[change.stage]:change?.message??(mounted?`Mounted · ${mounted.name}`:'Empty hand')}
-      {same && (hand?.held || hand?.grip) && ' · Release before bringing'}
-    </p>}
-  </div>;
-}
 
 type Settings = {
   frame: HandsFrame;
   onControl: (command:HandsControl)=>void;
   hideAtTip: boolean;
   onHideAtTip: (hide:boolean)=>void;
-  instruments?: InstrumentControls;
 };
 
-export function HandsSettings({frame,onControl,hideAtTip,onHideAtTip,instruments}:Settings) {
+export function HandsSettings({frame,onControl,hideAtTip,onHideAtTip}:Settings) {
   const {calibration:c, camera, cameras, recording, replaying} = frame;
   const step = c.step;
   const index = steps.indexOf(step);
@@ -189,18 +123,14 @@ export function HandsSettings({frame,onControl,hideAtTip,onHideAtTip,instruments
     </details>
     {saved && <p className="surgical-note">{saved}</p>}
     {camera && <div className="hands-readings">
-      {checked && instruments && <p className="surgical-note">Choose equips the tracked hand. Bring moves its instrument to the working point.</p>}
       {(['A','B'] as const).map(pen=>{
         const residual = c.tipMm?.[pen];
         const slot = penSlot(frame,pen);
         return <div key={pen}>
           <p>Pen {pen} · IDs {pen==='A'?'0–4':'10–14'} · {residual===undefined?'Uncalibrated':`RMS ${residual.toFixed(2)} mm`}
             {checked && (slot ? ` · ${slot} hand` : ' · Untracked')}</p>
-          {checked && instruments && penControls(pen,frame,instruments)}
         </div>;
       })}
-      {checked && instruments && instruments.c.sandbox.status.run!=='running' && <p className="surgical-note">Resume Sandbox to change tools.</p>}
-      {checked && instruments && instruments.c.sandbox.mode!=='operate' && <p className="surgical-note">Select Operate to use pen controls.</p>}
     </div>}
     <label>Motion scale
       <select disabled={!checked || locked} value={frame.scale}
@@ -224,7 +154,7 @@ export function HandsSettings({frame,onControl,hideAtTip,onHideAtTip,instruments
         <kbd>X</kbd> extract · <kbd>Tab</kbd> switch selected hand.</p>
       <p className="surgical-note">Hold <kbd>C</kbd> + <kbd>Space</kbd> and move the pen in your right hand to orbit. Push or pull to zoom.</p>
       <p className="surgical-note">The pale rectangle shows the 200 × 150 mm desk area. It previews at focus until a pen anchors it. With two pens, Tab selects the anchor. Dashed edges sit behind anatomy.</p>
-      <p className="surgical-note">Park a pen on the far tray with the tip on the desk beyond the far crosses. Pinch with your bare left thumb and index finger to close forceps. Spread them to open.</p>
+      <p className="surgical-note">Lay a pen flat or rest its tip on the far tray beyond the far crosses to stop moving the tool. Pinch with your bare left thumb and index finger to close forceps. Spread them to open.</p>
       <p className="surgical-note">Simulator tip load · display bands<br/>
         <span style={{color:'#80c8ef'}}>Blue</span> · Below 0.005 N<br/>
         <span style={{color:'#f9c462'}}>Amber</span> · 0.005 N to below 0.1 N<br/>
@@ -237,7 +167,6 @@ export function HandsSettings({frame,onControl,hideAtTip,onHideAtTip,instruments
 export function HandsPanel({available,onControl,...tools}:PenTools & {available:boolean;onControl?:Settings['onControl']}) {
   const [frame,setFrame] = useState<HandsFrame|null>(null);
   const current = useRef<HandsFrame|null>(null);
-  const [problem,setProblem] = useState('');
   const [hideAtTip,setHideAtTip] = useState(true);
   useEffect(()=>subscribeHands(window,setFrame,current),[]);
   useLayoutEffect(()=>()=>{
@@ -248,13 +177,21 @@ export function HandsPanel({available,onControl,...tools}:PenTools & {available:
     document.documentElement.dataset.handsMode = hideAtTip ? 'hide' : 'show';
     window.dispatchEvent(new CustomEvent('sandbox-hands-mode',{detail:{enabled:true,hideAtTip}}));
   },[hideAtTip]);
+  const checked=frame?.calibration.step==='check' && frame.calibration.state==='passed';
+  const settings=frame && onControl && <HandsSettings frame={frame} onControl={onControl}
+    hideAtTip={hideAtTip} onHideAtTip={setHideAtTip}/>;
   return <section className="surgical-panel hands-panel" aria-label="Hand tracking">
     {!available || !onControl
       ? <p role="status">Restart the desktop with <code>--hands --hand-sources DIR</code> and connect the tracker to the same directory.</p>
       : !frame
       ? <p role="status">Tracker disconnected. Start the tracker with <code>--sockets DIR</code> using the desktop’s hand sources directory.</p>
-      : <HandsSettings frame={frame} onControl={onControl} hideAtTip={hideAtTip} onHideAtTip={setHideAtTip}
-          instruments={{...tools,latest:()=>current.current,report:setProblem}}/>}
-    {frame && problem && <p role="status" className="surgical-warning">{problem}</p>}
+      : !checked ? settings
+      : <>
+        <HandsOperating {...tools} frame={frame} latest={()=>current.current}/>
+        <details className="hands-setup" open={frame.recording||frame.replaying||!!frame.error||undefined}>
+          <summary>Camera &amp; calibration <span>{frame.fps.toFixed(1)} fps</span></summary>
+          {settings}
+        </details>
+      </>}
   </section>;
 }

@@ -1715,14 +1715,24 @@ Version 2 uses the same connection, clock, sequence and ownership rules. Use
 
 | Row | Optional fields |
 | --- | --- |
-| Neutral take | `speedMmPerSecond` (5 by default, or 15), `steeringRevision` (2 enables 60), `frame` (`"ras"` by default, or `"desk"`), `scale` (desk only, 1 through 5, default 3) |
+| Neutral take | `speedMmPerSecond` (5 by default, or 15), `steeringRevision` (2 enables 60), `frame` (`"ras"` by default, or `"desk"`), `scale` (desk only, 1 through 5, default 3), `pen` (live desk only, "A" or "B") |
 | Inactive sample | `action` (`"take"`, `"release"` or `"extract"`), from a deliberate key or pedal press only |
 
 A successful version 2 take returns `{seq,status:"anchored",anchor:{position,quaternion},view:{position,target,up}}`.
 These are the drawn tool and camera in RAS+ mm, with xyzw rotation and a
 unitless up direction. Other replies contain only `seq` and `status`. A
 neutral take anchors the input. The separate take action attempts a grip.
-Neither can change tools.
+Neither can change tools. The renderer admits a marked take only after the
+[Hands picker](desktop-workflow.md#pick-up-and-set-down-instruments) has confirmed a
+matching native instrument, slot and marker. Opening the picker ends tool
+motion. The physical pen tag stays in the wire log and is omitted from replay
+input. Unmarked legacy and replay takes still use the original slot rules.
+
+A deliberate open-to-pinch gesture over a tray model can request an inactive
+placement on the page. Bare input uses the same acquisition clock, pose guards
+and receipt path, with no power, jaw or action requests. The renderer releases
+on open fingers, tracking loss, clutch or loss of focus. A display-only
+floating copy after a wrist changes tools carries no contact or force state.
 
 For desk input use board millimetres with x right, y away and z up. The page
 freezes screen right, screen up and the direction toward the viewer at the

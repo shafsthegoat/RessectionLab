@@ -94,7 +94,7 @@ export function SandboxFault({c,onLeave,onRestartEngine}:{c:SurgicalController;o
 
 /** The Sandbox's own controls: status, Pause/Resume and Reset, Operate/Navigate, the two hands with their tool tray and the
  * steering pad. Everything else the panel shows (exposure label, tool settings, view controls) is the Rehearse panel's own. */
-export function SandboxControls({c,blocked,params,onLeave,onRestartEngine,world=null}:{world?:SandboxWorldControl|null;c:SurgicalController;blocked:boolean;params:Record<string,number>;onLeave?:()=>void;onRestartEngine?:()=>void}) {
+export function SandboxControls({c,blocked,params,handsOnly=false,onLeave,onRestartEngine,world=null}:{handsOnly?:boolean;world?:SandboxWorldControl|null;c:SurgicalController;blocked:boolean;params:Record<string,number>;onLeave?:()=>void;onRestartEngine?:()=>void}) {
   const sandbox=c.sandbox,view=c.view,status=sandbox.status;
   const [confirming,setConfirming]=useState(false);
   // The inspector is shared with the other tabs. Open at the hands and tray even after a long settings panel.
@@ -154,6 +154,7 @@ export function SandboxControls({c,blocked,params,onLeave,onRestartEngine,world=
       const action=sandboxHotkey(event);
       // A question waits for its own answer: no key moves, changes or releases a tool behind it.
       if(!action||asking)return;
+      if(handsOnly && ['inspect','bring','toolNext','toolPrevious'].includes(action))return;
       if(action==='stay'){event.preventDefault();return;}
       if(action==='hand'){
         if(!view||working||slots.length<2)return;
@@ -269,15 +270,15 @@ export function SandboxControls({c,blocked,params,onLeave,onRestartEngine,world=
   const tag=felt.said===undefined?depthTag(cue,words.text,tagForces,felt.on):touchTag(cue,words,felt,tagForces?handForceText(tagForces,null,felt.said):null);
   const stale=view.episodeDisplay?.stale??[];
   const pendingSlots=view.episodeDisplay?.slotGeometryPending??[];
-  return <section ref={controls} className="sandbox-controls" aria-label="Sandbox controls" data-sandbox-run={status.run} data-sandbox-mode={sandbox.mode}
+  return <section ref={controls} className="sandbox-controls" aria-label={handsOnly?'Hands controls':'Sandbox controls'} data-sandbox-run={status.run} data-sandbox-mode={sandbox.mode}
     data-sandbox-baseline={sandbox.baselineRetained?'retained':'missing'} data-sim-seconds={sandbox.clockS??undefined}
     // A button pressed with the mouse does not take the keyboard from the field: what either hand holds stays held.
     onMouseDown={event=>{if((event.target as Element).closest?.('button'))event.preventDefault();}} {...pressCapture}
     data-episode-id={c.episode?.episodeId}>
     <div className="sandbox-top">
-    <p role="status" className="sandbox-status"><strong>{status.text}</strong>{status.clock&&<> · {status.clock}</>}
-      <span className="surgical-note sandbox-model"> · Research model · uncalibrated{view.nativeWorldV1?.scalpModulusMpa&&` · Scalp stiffness ${view.nativeWorldV1.scalpModulusMpa} MPa, an assumed generic value`}</span>
-      {sandbox.native&&releaseNote&&<> · {releaseNote}</>}</p>
+    <p role="status" className="sandbox-status"><strong>{status.text}</strong>{!handsOnly&&status.clock&&<> · {status.clock}</>}
+      <span className="surgical-note sandbox-model"> · Research model · uncalibrated{!handsOnly&&view.nativeWorldV1?.scalpModulusMpa&&` · Scalp stiffness ${view.nativeWorldV1.scalpModulusMpa} MPa, an assumed generic value`}</span>
+      {!handsOnly&&sandbox.native&&releaseNote&&<> · {releaseNote}</>}</p>
     {unavailable&&<p role="alert" className="surgical-warning">{unavailable}</p>}
     <SandboxFault c={c} onLeave={onLeave} onRestartEngine={onRestartEngine}/>
     <div className="sandbox-actions">
@@ -289,14 +290,14 @@ export function SandboxControls({c,blocked,params,onLeave,onRestartEngine,world=
         title={sandbox.baselineRetained?'Return to this world\'s start':'This session retained no prepared start'}>
         <RotateCcw size={14} aria-hidden="true"/><span>Reset</span>
       </button>
-      <button type="button" className="sandbox-inspect" aria-pressed={inspecting} aria-label="Inspect cut" disabled={working||!(running||paused)} onClick={()=>inspectCut()}
+      {!handsOnly&&<button type="button" className="sandbox-inspect" aria-pressed={inspecting} aria-label="Inspect cut" disabled={working||!(running||paused)} onClick={()=>inspectCut()}
       title={inspecting?'Return to the working view (I)':'Move the view to the latest cut so its floor shows (I); again to return'}>
-      <ScanSearch size={14} aria-hidden="true"/><span>Inspect cut</span><kbd>I</kbd></button>
+      <ScanSearch size={14} aria-hidden="true"/><span>Inspect cut</span><kbd>I</kbd></button>}
     </div>
-    {confirming&&<p role="alert" className="sandbox-confirm"><span>Reset discards everything done in this Sandbox session.</span>
+    {confirming&&<p role="alert" className="sandbox-confirm"><span>{handsOnly?'Reset discards everything done in this Hands session.':'Reset discards everything done in this Sandbox session.'}</span>
       <button type="button" aria-label="Confirm reset" onClick={()=>{setConfirming(false);void sandbox.reset();}}>Reset</button>
       <button type="button" autoFocus onClick={()=>setConfirming(false)}>Keep working</button></p>}
-    <div className="surgical-slots sandbox-hands">
+    {!handsOnly&&<div className="surgical-slots sandbox-hands">
     {inspecting&&cutLine&&<p role="status" className="surgical-note sandbox-cut-line" aria-label="Cut in view">{cutLineText(cutLine,labelled)}</p>}
     {inspectHidden&&<p role="status" className="surgical-note" aria-label="Inspect cut">{inspectHidden==='none'?'No cut to inspect yet.':'The cut\'s floor is hidden by the narrow opening from every near-axis view. Look from another side.'}</p>}
     {slots.map(slot=>{
@@ -386,21 +387,23 @@ export function SandboxControls({c,blocked,params,onLeave,onRestartEngine,world=
           :line.kind==='injury'?<small key={line.text} className="sandbox-reason sandbox-injury" role="status" aria-label={`${handName(slot)} injury`}>{line.text}</small>
           :<small key="effect" className={'sandbox-effect is-'+line.tone} data-said={sandbox.handNote(slot)?.at} role="status" aria-label={`${handName(slot)} last effect`} title={/mm³: /.test(line.text)?`${line.text} Region names are the model's labels of the tissue.`:line.text}>{line.text}</small>)}
       </div>;
-    })}</div>
+    })}</div>}
     </div>
-    <ToolTray c={c} slot={c.slot} mounted={mounted} disabled={!!trayBlock||working||!!unavailable} reason={trayBlock}/>
+    {!handsOnly&&<ToolTray c={c} slot={c.slot} mounted={mounted} disabled={!!trayBlock||working||!!unavailable} reason={trayBlock}/>}
     <div role="group" aria-label="Input mode" className="practice-mode sandbox-mode">
       <button type="button" aria-pressed={operate} onClick={e=>sandbox.setMode('operate',pressStamp(e))} title="Steer the selected instrument (M toggles)">
         <MousePointer2 size={13} aria-hidden="true"/> Operate</button>
       <button type="button" aria-pressed={!operate} onClick={e=>sandbox.setMode('navigate',pressStamp(e))} title="Drag moves the camera; no tool input is sent (M toggles)">
         <Move3d size={13} aria-hidden="true"/> Navigate</button>
     </div>
-    {world&&<WorldSwitch world={world} working={working} asking={askingWorld} setAsking={setAskingWorld}/>}
+    {!handsOnly&&world&&<WorldSwitch world={world} working={working} asking={askingWorld} setAsking={setAskingWorld}/>}
     {sandbox.mode==='navigate'&&<p className="surgical-note">Navigate: drag orbits the camera. Press M or choose Operate to steer.</p>}
     {mounted?!inspecting&&<DepthChip cue={tag} tip={nativeId&&!pushedBack?null:depth.tip}/>/* the inspection hides the instruments, and the tag is the tool's */
-      :<p className="surgical-note">Choose an instrument from the tray for the empty {c.slot} hand.</p>}
+      :!handsOnly&&<p className="surgical-note">Choose an instrument from the tray for the empty {c.slot} hand.</p>}
     {/* One input layer for both hands, never remounted on Tab or a tool change: the other hand keeps what it holds. */}
-    <LiveManipulation c={c} blocked={blocked} params={params} armed={steering}/>
+    <div hidden={handsOnly} style={handsOnly?undefined:{display:'contents'}}>
+      <LiveManipulation c={c} blocked={blocked} params={params} armed={steering}/>
+    </div>
     {!!stale.length&&<details className="surgical-note" aria-label="Stale episode fields">
       <summary>Some views show the starting field</summary><p>{stale.map(field=>episodeStaleFields[field]).join(' · ')}</p></details>}
     {!!pendingSlots.length&&<p className="surgical-note" role="status">Instrument view is catching up · {pendingSlots.map(slot=>`${slot} hand`).join(', ')}</p>}

@@ -84,7 +84,7 @@ test('board follows mode and registration events and disappears on loss or inval
   const draw=(active=true)=>overlay.draw(camera,new Vector3(),new Map(),active);
   const push=detail=>win.dispatchEvent(new CustomEvent('sandbox-hands',{detail}));
   const pass=calibrated();
-  for(const frame of [null,{...pass,epochMs:pass.epochMs-121},{...pass,error:'lost'},
+  for(const frame of [null,{...pass,epochMs:pass.epochMs-1201},{...pass,error:'lost'},
     ...[{state:'failed'},{state:'busy'},{step:'desk'},{center:undefined}].map(c=>
       ({...pass,calibration:{...pass.calibration,...c}}))]){
     push(frame);draw();assert(!board.visible);
@@ -149,5 +149,63 @@ test('load rings follow reported forces on the actual tool even when the camera 
   }
   draw(undefined);assert(!ring.visible);
   tool.userData.parked=true;draw(1);assert(!ring.visible);
+  overlay.dispose();
+});
+
+test('a short dropout fades only the missing hand and keeps the paper in place without counting a new observation',t=>{
+  let now=1000;
+  t.mock.method(Date,'now',()=>now);
+  const overlay=new HandOverlay(),camera=new PerspectiveCamera(),focus=new Vector3();
+  camera.position.z=300;
+  overlay.enabled=true;
+  const hands=['left','right'].map(slot=>({slot,confidence:.9,landmarks:Array.from({length:21},(_,i)=>[90+i,95,6])}));
+  const draw=()=>overlay.draw(camera,focus,new Map(),true);
+  overlay.frame={...calibrated(),hands};
+  draw();
+  const full=overlay.hands.left.material.opacity;
+  assert.equal(overlay.bothHandsEpochMs,1000);
+  now+=145;
+  draw();
+  assert(overlay.board.group.visible&&overlay.hands.left.joints.visible);
+  assert(overlay.hands.left.material.opacity<full);
+  assert.equal(overlay.bothHandsEpochMs,null);
+  overlay.frame={...calibrated(),hands:hands.slice(1)};
+  draw();
+  assert.equal(overlay.bothHandsEpochMs,null);
+  now+=90;
+  draw();
+  assert(!overlay.hands.left.joints.visible&&overlay.hands.right.joints.visible);
+  assert(overlay.board.group.visible);
+  overlay.dispose();
+});
+
+test('the tray receives the field click, a set-down marker persists, and closing clears both meshes',async()=>{
+  const {publishStation,emptyStation}=await import('../hands-routing.ts');
+  const win=new EventTarget(),overlay=new HandOverlay(),camera=new PerspectiveCamera(),focus=new Vector3();
+  win.document={documentElement:{dataset:{handsMode:'show'}}};
+  const pane={contains:()=>true,getBoundingClientRect:()=>({width:520,height:440,left:10,top:10})};
+  overlay.bind(win,()=>{},()=>pane);
+  win.dispatchEvent(new CustomEvent('sandbox-hands',{detail:calibrated()}));
+  const station=emptyStation(),catalog=[{id:'scalpel',name:'Scalpel',geometry:'blade',radiusMm:1,parameters:{}}];
+  station.tray=true;
+  station.resting.A={instrument:'scalpel',position:[1,2,3],quaternion:[0,0,0,1]};
+  publishStation(win,station);
+  camera.position.z=250;
+  const draw=()=>overlay.draw(camera,focus,new Map(),true,undefined,'left',{catalog});
+  draw();
+  assert(overlay.tray.group.visible&&!overlay.board.group.visible);
+  const selected=[];
+  win.addEventListener('hands-tray-pick',e=>selected.push(e.detail));
+  const click=()=>win.dispatchEvent(Object.assign(new Event('pointerdown',{cancelable:true}),{clientX:270,clientY:230,button:0}));
+  assert.equal(click(),false);
+  assert.deepEqual(selected,['scalpel']);
+  station.tray=false;
+  draw();
+  assert(overlay.board.group.visible&&!overlay.tray.group.visible);
+  const copy=overlay.group.children.find(c=>c.position.equals(new Vector3(1,2,3)));
+  assert(copy);
+  assert.equal(click(),true);
+  publishStation(win);
+  assert.equal(copy.parent,null);
   overlay.dispose();
 });

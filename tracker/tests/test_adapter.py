@@ -228,3 +228,24 @@ def test_visible_tray_pen_ends_immediately_without_reanchoring_on_the_tray(strea
     for position in ([220, 155, 12], [220.1, 156, 12], [20, 156, 12.1]):
         adapter.frame(100, {"left": dict(pen(name="B"), position=position)}, 100, center=center)
         assert rows[-1]["kind"] != "end"
+
+
+def test_desk_rest_ends_power_even_if_the_marker_is_still_by_a_wrist(stream):
+    adapter, rows = stream
+    center = [0, 0, 0]
+    lifted = dict(pen(), position=[0, 0, 22])
+    flat = dict(pen(), position=[0, 0, 6],
+                quaternion=Rotation.from_euler("x", 90, degrees=True).as_quat().tolist())
+    adapter.frame(0, {"right": lifted}, 0, center=center)
+    assert rows[0]["pen"] == "A"
+    adapter.apply("right", True, 1)
+    adapter.frame(20, {"right": lifted}, 20, center=center)
+    assert rows[-1]["active"]
+    adapter.frame(40, {"right": flat}, 40, center=center)
+    adapter.frame(60, {"right": flat}, 60, center=center)
+    assert rows[-1]["kind"] == "end" and rows[-1]["epochMs"] == 40
+    assert all("pen" not in row for row in rows[1:])
+    adapter.frame(80, {"right": lifted}, 80, center=center)
+    assert rows[-1]["pen"] == "A" and not rows[-1]["active"]
+    adapter.frame(100, {"right": pen(name="B")}, 100, center=center)
+    assert rows[-1]["pen"] == "B" and not rows[-1]["active"]

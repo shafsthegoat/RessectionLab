@@ -126,10 +126,10 @@ async function exercise(win) {
     await delay(900);
     await capture((hands?'hands-':'sandbox-')+w);
     if(hands){
-      await js(`{const el=document.querySelector('.hands-keys');el.open=true;el.scrollIntoView({block:'end'});}`);
+      await js(`{const el=document.querySelector('.hands-keys');el.closest('.hands-setup').open=true;el.open=true;el.scrollIntoView({block:'end'});}`);
       await delay(300);
       await capture('keys-'+w);
-      await js(`{document.querySelector('.hands-keys').open=false;document.querySelector('#case-evidence-panel').scrollTo(0,0);}`);
+      await js(`{document.querySelector('.hands-keys').open=false;document.querySelector('.hands-setup').open=false;document.querySelector('#case-evidence-panel').scrollTo(0,0);}`);
     }
   }
   if (tracker && meter) await delay(5000);

@@ -25,6 +25,7 @@ function validRow(r, replay = false) {
   const allowed = replay ? [...keys, 'slot', 'source', 'tMs'] : [...keys];
   if (r.v === 2 && r.kind === 'take') {
     allowed.push('speedMmPerSecond', 'frame', 'scale', 'steeringRevision');
+    if (!replay && r.frame === 'desk' && (r.pen === 'A' || r.pen === 'B')) allowed.push('pen');
     if ((r.steeringRevision !== undefined && r.steeringRevision !== 2) ||
         (r.speedMmPerSecond !== undefined && ![5,15].includes(r.speedMmPerSecond) &&
           !(r.steeringRevision === 2 && r.speedMmPerSecond === 60)) ||

@@ -1,0 +1,40 @@
+.hands-operating {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+.hands-operating header, .hands-marker > div:first-child, .hands-operating .hands-picker {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.hands-operating h2 { font-size: 14px; margin: 0; }
+.hands-marker { display: grid; gap: 5px; min-width: 0; }
+.hands-marker > div:first-child span, .hands-operating header span, .hands-setup summary span {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+.hands-setup summary span { float: right; }
+.hands-marker button, .hands-operating .hands-open-tray { min-height: 31px; min-width: 0; }
+.hands-operating .hands-picker { width: 100%; text-align: left; }
+.hands-picker span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hands-picker svg { flex-shrink: 0; }
+.hands-place { display: flex; gap: 6px; }
+.hands-place > button { flex: 1 1 auto; }
+.hands-operating .hands-open-tray { display: flex; gap: 7px; align-items: center; justify-content: center; }
+.hands-operating .hands-place > button:first-child, .hands-operating .hands-open-tray[aria-pressed=true],
+.hands-operating .hands-picker[aria-expanded=true] { color: var(--teal); border-color: color-mix(in srgb,var(--teal) 42%, transparent); }
+.hands-operating > p { min-height: 3em; margin: 0; }
+.hands-operating .hands-marker .hands-select {
+  min-height: 21px;
+  padding: 0 4px;
+  font-size: 12px;
+  background: transparent;
+  border-color: transparent;
+}
+.hands-operating .hands-marker .hands-select[aria-pressed=true] { color: var(--teal); }
+.hands-operating .hands-marker .hands-select:hover { border-color: var(--line); }
+.sandbox-controls[aria-label="Hands controls"] .sandbox-status { min-height: 2lh; }

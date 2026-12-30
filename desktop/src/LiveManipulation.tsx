@@ -1,3 +1,6 @@
+import {acceptsTake,stationState} from './hands-routing.ts';
+import {restingPen} from './hands-position.ts';
+import type {HandsFrame} from './hands-protocol';
 import {bindHandsKeys} from './hands-input';
 import {HandStream, directTake, gapMs, validSample, type HandSample} from './hand-stream';
 import {validCameraState} from './viewer/workspaceSettings';
@@ -566,6 +569,7 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
   }
 
   function keyDown(event: KeyboardEvent) {
+    if(stationState(window)?.tray)return;
     if (event.target === event.currentTarget) lineSteering.free = event.altKey;
     if (event.target !== event.currentTarget || event.metaKey || event.ctrlKey || (event.altKey && latest.current.armed === undefined)) return;
     reconcile();
@@ -708,7 +712,8 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
     const control=window.resectionApi?.handsControl;
     const unbindKeys=armed && control && bindHandsKeys(window,control,()=>{
       const {c}=latest.current, slot=c.slot as EpisodeSlot;
-      return {slot,anchored:!!hand(slot).stream?.desk,
+      const stream=hand(slot).stream;
+      return {slot,anchored:!!stream?.desk && stream.take.source!=='bare-hand' && !stationState(window)?.tray,
         held:handHolds(c.sandbox.handState(slot),c.view?.episodeDisplay?.hands[slot],heldWhat(c.view,slot))};
     },()=>stopAll(performance.now()));
     const state = live.current, element = pad.current;
@@ -747,7 +752,7 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
         Math.hypot(x - press.origin[0], y - press.origin[1]) <= endpointMaxPixels;
     };
     const wheel = (event: WheelEvent) => {
-      if(unbindKeys && unbindKeys.frozen()){event.preventDefault();event.stopImmediatePropagation();return;}
+      if(stationState(window)?.tray || (unbindKeys && unbindKeys.frozen())){event.preventDefault();event.stopImmediatePropagation();return;}
       if (!event.deltaY || event.ctrlKey || event.metaKey || !directlyOnSurface(event) || (event.buttons & 2)) return;
       if (latest.current.blocked && latest.current.c.pendingCommand !== 'liveLoop') return;
       event.preventDefault();
@@ -776,7 +781,7 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
       if (s.rebase || s.wheelAt - s.sentAt >= 16) updateInput(s, s.wheelAt, 0, s.rebase);
     };
     const pointerDown = (event: PointerEvent) => {
-      if(unbindKeys && unbindKeys.frozen()){event.preventDefault();event.stopImmediatePropagation();return;}
+      if(stationState(window)?.tray || (unbindKeys && unbindKeys.frozen())){event.preventDefault();event.stopImmediatePropagation();return;}
       if (event.button !== 0 || !event.isPrimary || !directlyOnSurface(event)) return;
       // OrbitControls also listens on the pane. Claim the primary gesture in
       // capture phase while steering is armed. The other mouse buttons stay with the camera.
@@ -881,13 +886,18 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
     if(control && armed) {
       const limits=new Map<string,number|null>();
       window.addEventListener('sandbox-hands', event=>{
-        if(!(event as CustomEvent).detail || !document.documentElement.dataset.handsMode){
+        const frame=(event as CustomEvent<HandsFrame|null>).detail;
+        if(!frame || !document.documentElement.dataset.handsMode){
           limits.clear(); return;
         }
         const {c}=latest.current;
         for(const slot of ['left','right'] as const){
           const actual=c.sandbox.handState(slot);
-          const forceps=actual?.inserted && c.view?.catalog.some(t=>t.id===actual.instrument && t.geometry==='forceps');
+          const station=stationState(window);
+          const marker=frame.pens[slot],center=frame.calibration.center;
+          const freePinch=!station||(!station.tray && station.mounts.left?.carrier!=='bare-hand' &&
+            marker && center && marker.pen===station.mounts[slot]?.carrier && !restingPen(marker,center));
+          const forceps=freePinch && actual?.inserted && c.view?.catalog.some(t=>t.id===actual.instrument && t.geometry==='forceps');
           const maxMm=forceps ? c.view?.nativeWorldV1?.assembliesV1?.find(t=>t.instrument===actual.instrument)?.maxAperture || null : null;
           if(limits.get(slot)!==maxMm){
             control({kind:'jaw',slot,maxMm});
@@ -927,6 +937,11 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
       if (now-inputAt > gapMs || (stream && row.kind !== 'take' && inputAt-stream.at > gapMs)) {
         if (stream?.take.source === source) interruptStream(s,inputAt);
         return receipt('gap');
+      }
+      const take=row.kind==='take'?row:stream?.take;
+      if(take && !acceptsTake(stationState(window),take,toolOf(slot))){
+        if(stream?.take.source===source)interruptStream(s,inputAt);
+        return receipt('not-armed');
       }
       const here = accepted(s), displayed = drawn[slot];
       if (closed(slot) || !here || blocked || c.pending) {
@@ -1013,6 +1028,16 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
       surface.addEventListener('keyup', keyUp, options);
       surface.addEventListener('dblclick', doubleClick, options);
     }
+    window.addEventListener('hands-station',()=>{
+      // A new calibrated session has its own local gesture sequence.
+      if(!stationState(window))for(const s of hands())s.sequences.delete('bare-hand');
+    },{signal:listen.signal});
+    // Set-down must also cancel the native move. The controller's input-end
+    // notification below only drops local ownership of an existing command.
+    document.addEventListener('hands-park',event=>{
+      const slot=(event as CustomEvent).detail?.slot;
+      for(const s of hands())if(!slot||s.slot===slot)endSteering(s,performance.now());
+    },{signal:listen.signal});
     // The controller took a hand (or both) for a tool change, a Bring or a command of its own: what is held or pending is put down.
     document.addEventListener('sandbox-hand-input-end', event => {
       const {slot: name, moves} = (event as CustomEvent<{slot?: string | null; moves?: boolean} | undefined>).detail ?? {};

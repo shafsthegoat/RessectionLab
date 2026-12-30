@@ -9,6 +9,7 @@ export type HandSample = SurgicalPose & {
   kind: 'take'|'sample'|'end'; active: boolean; jawOpeningMm: number|null;
   action?: 'take'|'release'|'extract';
   frame?: 'ras'|'desk'; scale?: number;
+  pen?: 'A'|'B';
   // Only a v2 take can explicitly select the faster native steering law.
   mapping?: 'absolute'|'incremental'|'return'|'direct'; speedMmPerSecond?: 5|15|60; steeringRevision?: 2; jawMotionRevision?: 1|2;
   poseSampleRevision?: 1|2;
@@ -21,6 +22,8 @@ export const directTake = (row: HandSample) => row.kind === 'take' && (row.v ===
 export function validSample(row: HandSample, generatedComparison = false) {
   if (!row || (row.v !== 1 && row.v !== 2) || !['left','right'].includes(row.slot) || typeof row.source !== 'string' || !row.source ||
       !Number.isSafeInteger(row.seq) || row.seq < 1 || !Number.isFinite(row.inputAt) || !Number.isFinite(row.tMs) || row.tMs < 0) return false;
+  if (row.pen !== undefined && (row.v!==2 || row.kind!=='take' || row.frame!=='desk' ||
+      (row.pen!=='A' && row.pen!=='B'))) return false;
   if (row.steeringRevision !== undefined &&
       (row.v !== 2 || row.kind !== 'take' || row.steeringRevision !== 2)) return false;
   if (row.v === 2 && row.kind === 'take') {

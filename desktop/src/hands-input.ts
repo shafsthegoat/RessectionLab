@@ -21,6 +21,7 @@ export function bindHandsKeys(win:Window, send:(command:HandsControl)=>void,
   }
   function freeze() {
     clutch=true;
+    win.dispatchEvent(new CustomEvent('hands-frozen',{detail:true}));
     releasing=false;
     camera=new HandsCamera();
     releaseApply();
@@ -34,6 +35,7 @@ export function bindHandsKeys(win:Window, send:(command:HandsControl)=>void,
   function resume() {
     if (!enabled || !connected || !win.document.hasFocus() || heldC || heldSpace || !camera.drawn(win.document))return;
     releasing=clutch=false;
+    win.dispatchEvent(new CustomEvent('hands-frozen',{detail:false}));
     send({kind:'clutch',enabled:false});
   }
   win.document.addEventListener('anatomy-frame',()=>{ if(releasing)resume(); },options);

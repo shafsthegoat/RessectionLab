@@ -12,7 +12,5 @@
 .hands-panel details > :not(summary) { margin-top: 6px; }
 .hands-panel .hands-readings { font-variant-numeric: tabular-nums; }
 .hands-panel .hands-readings > div { margin-top: 8px; }
-.hands-panel .hands-pen-tools { display: grid; grid-template-columns: minmax(0,1fr); gap: 4px; margin-top: 4px; }
-.hands-panel .hands-pen-tools select { max-width: 100%; width: 100%; }
 .hands-panel .surgical-actions button { flex: 1 1 auto; text-align: center; }
 .hands-panel kbd { color: var(--teal); font: inherit; }

@@ -156,8 +156,10 @@ supply the second camera when launching the tracker. Pick the first in Hands
 and keep the board in both views during calibration.
 The [sustained session guide](../tracker/README.md#sustained-session-and-scores)
 covers paired timing runs, opt-in recording and engine-derived scores.
-Choose the intended hand and instrument, Bring it into view and start with
-power off. At 3:1, 30 mm across the desk requests 10 mm across the view.
+After the tip check, **Hands** shows the two pens and a 3D tool tray.
+**Camera & calibration** holds tracking readings, motion scale, recording,
+replay and key bindings. The Sandbox rail item keeps its own settings.
+New tools start with power off. At 3:1, 30 mm across the desk requests 10 mm across the view.
 The tracker defaults to the original 15 mm/s command cap. For the opt-in
 60 mm/s law, see [version 2 takes](episode-stream-contract.md#two-local-hand-sources).
 The translucent hands show estimates. A faint target appears when the selected
@@ -176,13 +178,36 @@ For example, anchoring a tip 60 mm above the paper at 3:1 puts the plane
 The plane is a visual guide only. It does not change reach, block a tool,
 or move tissue. Height and tilt have no separate controls.
 
-Assign a tool to each pen for this session. **Choose** uses the wrist currently
-nearest that pen. **Bring** requests the usual checked approach. Put the pen tip
-flat on the desk just beyond the far edge of the work rectangle to park it.
-With the bare left hand, pinch thumb and index finger for 80 ms to close the
-forceps and spread them for 150 ms to open. The left forceps take precedence.
+#### Pick up and set down instruments
 
-**Keys, pedals and load** shows the pedal bindings C, G and Space from left
+1. Hold A over the middle of the paper with the tip raised and angled toward
+   the desk. Keep the cube and wrist visible. Click **Equip Scalpel** on Pen A.
+   The same action works on Pen B. You can also choose before lifting the pen.
+   **Lift pen into view** waits for that marker. **Cancel** clears the request.
+2. For another tool, click that pen’s instrument name or **Choose a tool**.
+   Click a model in the 3D tray, or use the arrow keys and Enter. The tray
+   stops tool input while open. Placement uses the pen angle and visible
+   surface, including on an intact head with no prior working point.
+   **Place here** moves the assigned instrument to the current pen.
+   If the engine refuses placement, lift clear of tissue and other tools
+   and retry. Release any mechanical hold first.
+3. To leave a tool floating, lay the pen flat or rest its tip just past the
+   far crosses. The instrument stays at the last accepted pose. Lift the
+   marker in the same hand to resume from a fresh neutral position. Choose
+   **Set down** to keep it disconnected until **Place here**. If another
+   instrument takes over that wrist, the old pen’s floating copy is visual only.
+4. With a free hand, open **3D tool tray**. Spread thumb and index finger
+   over a model and pinch for 80 ms. Keep pinching to move it and open to
+   let go. The gesture moves an unpowered tool. Depth from one camera is
+   an estimate. Use the marked pen for precise work and for powered actions.
+   Stop recording before a bare pickup. A bare left pinch outside the tray
+   controls the mounted forceps opening while its pen is tracked.
+
+The selected pen receives pedal actions. Click its hand label or use **Tab** to
+switch. Briefly missing hand shapes fade out. The calibrated paper can remain
+visible through a short image gap. Neither holds an input active.
+
+**Camera & calibration → Keys, pedals and load** shows the pedal bindings C, G and Space from left
 to right. Hold C first, then Space, and move the right pen to orbit the
 microscope. Lift or lower to change magnification. Release both to resume.
 Tip rings show simulated reaction force in newtons. Blue is below 0.005,

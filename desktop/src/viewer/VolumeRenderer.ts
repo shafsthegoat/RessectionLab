@@ -2822,7 +2822,7 @@ export class VolumeRenderer {
     if(!this.trackedHands && typeof window!=='undefined' && window.resectionApi?.handsAvailable){
       this.trackedHands=new HandOverlay();
       this.scene.add(this.trackedHands.group);
-      this.trackedHands.bind(window,()=>this.requestRender(false));
+      this.trackedHands.bind(window,()=>this.requestRender(false),()=>this.panes?.anatomy);
     }
     // Pose editing is independent of the accepted tissue/effect state. Keep its
     // geometry resident while the ghost and recorded tools move by transforms.
@@ -4394,7 +4394,7 @@ export class VolumeRenderer {
         const loads=this.posePacket && this.posePacket.loopId===episode?.episodeId &&
           this.posePacket.quantum>=(episode.poseRevision??0)?this.posePacket.forces:episode?.hands;
         this.trackedHands.draw(this.camera,this.controls.target,this.surgicalSlots,operating,loads,
-          this.surgicalInteraction?.selectedSlot);
+          this.surgicalInteraction?.selectedSlot,renderedView??undefined);
         if(this.trackedHands.enabled && operating && this.surgicalGhost && this.surgicalInteraction){
           const requested=this.trackedHands.ghost(this.surgicalInteraction.selectedSlot,this.surgicalSlots);
           this.surgicalGhost.visible=!!requested;

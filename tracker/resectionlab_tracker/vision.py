@@ -34,7 +34,7 @@ class Vision:
                 poses = self.pens.detect(epoch_ms, gray, setup.k, setup.distortion, setup.to_desk)
                 hands = self.hands.process(epoch_ms, bgr, setup)
                 costs["primary"] = getattr(self.hands, "inference_ms", None)
-                pens = held_pens(hands, self.pens.tips(epoch_ms, poses, setup.offsets))
+                pens = held_pens(hands, self.pens.tips(epoch_ms, poses, setup.offsets), setup.status.get("center"))
             else:
                 try:
                     if setup.step in ("intrinsics", "desk"):
@@ -125,7 +125,7 @@ class StereoVision(Vision):
                     raise
                 setup.finish("Stereo solve failed. Check both cameras and retry."
                              if isinstance(exc, cv.error) else str(exc), failed=True)
-        return {"hands": hands, "pens": held_pens(hands, tips), "calibration": setup.status,
+        return {"hands": hands, "pens": held_pens(hands, tips, setup.status.get("center")), "calibration": setup.status,
                 "stereo": info, "tips": tips, "handInferenceMs": costs}
 
     def close(self):

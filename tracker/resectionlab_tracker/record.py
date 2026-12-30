@@ -32,7 +32,11 @@ class Recording:
     def append(self, slot, row):
         # A key-up on one hand can precede arrival of an older camera sample
         # for the other. Keep one acquisition window in order before flushing.
-        line = json.dumps(dict(row, slot=slot, source=f"tracker-{slot}"), allow_nan=False)
+        # Physical identity arbitrates live ownership only. The wire log keeps
+        # it, while replay uses the accepted slot without requiring that pen.
+        accepted = dict(row, slot=slot, source=f"tracker-{slot}")
+        accepted.pop("pen", None)
+        line = json.dumps(accepted, allow_nan=False)
         at = row["epochMs"]
         heappush(self.queue, (at, self.count, line))
         self.count += 1

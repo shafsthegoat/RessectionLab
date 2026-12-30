@@ -165,3 +165,15 @@ def test_hold_rms_uses_one_fixed_window_and_the_declared_scale():
     for broken in (rows[:100], rows[:5] + rows[7:], [rows[0], dict(rows[1], active=True), *rows[2:]]):
         assert static_hold(broken)["rmsMm"] is None
     assert static_hold(rows, "left")["withinOneMm"] is None
+
+
+def test_physical_pen_is_only_needed_for_the_live_take(tmp_path):
+    import json
+    record = Recording(tmp_path)
+    take = dict(row(1, 1000, "take"), pen="B")
+    record.emitted("left", take)
+    record.append("left", take)
+    record.append("left", row(2, 1020, "end"))
+    record.close()
+    assert json.loads(record.path.with_suffix(".wire").read_text())["pen"] == "B"
+    assert "pen" not in read_rows(record.path)[0]

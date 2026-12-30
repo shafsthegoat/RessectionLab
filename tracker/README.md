@@ -163,8 +163,15 @@ camera input. Display rate and motion-to-photon timing require their own checks.
 ## Pedals and pinch
 
 Map the three pedals to C, G and Space. Use the [Hands controls](../docs/desktop-workflow.md#hands-in-sandbox)
-to assign instruments. The tray starts 75 mm beyond centre, within 100 mm
-either side and 12 mm above the desk. A bare left pinch uses the distance
+to assign instruments. To [leave a tool in place](../docs/desktop-workflow.md#pick-up-and-set-down-instruments),
+lay the pen flat. A tip at most 10 mm above the desk and a shaft within
+about 20° of horizontal count as resting. The far rest area starts 75 mm
+beyond centre, within 100 mm either side and 12 mm above the desk. A resting
+pen yields to a lifted pen at the same wrist. A marker on a live neutral
+take only identifies the pen. Tool selection stays in the desktop.
+
+Open the **3D tool tray** for unpowered bare-hand pickup. Outside the tray
+the separate forceps control with the bare left hand uses the distance
 between thumb and index tips divided by wrist-to-middle-knuckle length.
 Engage below 0.25 for 80 ms. Release above 0.40 for 150 ms. Tracking loss
 clears gesture history and requires a fresh pinch before any jaw command.

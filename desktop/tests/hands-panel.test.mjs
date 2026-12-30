@@ -6,10 +6,11 @@ import React from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {createServer} from 'vite';
 
-let server, HandsPanel, HandsSettings, subscribeHands;
+let server, HandsPanel, HandsSettings, subscribeHands, OperatingControls;
 before(async()=>{
   server=await createServer({root:fileURLToPath(new URL('../',import.meta.url)),logLevel:'error',
     server:{middlewareMode:true,hmr:false,ws:false},appType:'custom'});
+  ({OperatingControls}=await server.ssrLoadModule('/src/HandsOperating.tsx'));
   ({HandsPanel,HandsSettings,subscribeHands}=await server.ssrLoadModule('/src/HandsPanel.tsx'));
 });
 after(()=>server?.close());
@@ -38,9 +39,9 @@ const frame={
   hands:[],pens:{},scale:3,recording:false,replaying:false,
   calibration:{step:'camera',state:'passed',message:'Camera ready.'},
 };
-function settings(changes={},instruments) {
+function settings(changes={}) {
   const commands=[], hidden=[];
-  const tree=HandsSettings({frame:{...frame,...changes},instruments,onControl:command=>commands.push(command),
+  const tree=HandsSettings({frame:{...frame,...changes},onControl:command=>commands.push(command),
     hideAtTip:true,onHideAtTip:hide=>hidden.push(hide)});
   const nodes=node=>Array.isArray(node) ? node.flatMap(nodes) : React.isValidElement(node)
     ? [node,...nodes(node.props.children)] : [];
@@ -109,62 +110,29 @@ test('calibrated pens, scale and overlay settings remain visible with the record
   assert.deepEqual(replay.commands,[{kind:'replay',enabled:false}]);
 });
 
-test('pen assignments persist by marker and only explicit commands use the observed wrist',t=>{
-  t.mock.method(Date,'now',()=>1000);
-  const calls=[],errors=[];
-  const hand={instrument:'forceps',held:false,grip:false};
-  const c={
-    view:{catalog:[
-      {id:'scalpel',name:'Scalpel',category:'Cutting',effect:'incise'},
-      {id:'forceps',name:'Forceps',category:'Manipulation',effect:'grasp'},
-    ]},
-    selectSlot:slot=>calls.push(['slot',slot]),
-    sandbox:{status:{run:'running'},mode:'operate',toolChanges:{},handBusy:()=>false,
-      handState:()=>hand,chooseTool:(...args)=>calls.push(['choose',...args]),bring:(...args)=>calls.push(['bring',...args])},
-  };
-  let latest={...frame,epochMs:Date.now(),calibration:{step:'check',state:'passed',message:'Passed.'},
-    pens:{left:{pen:'A'},right:{pen:'B'}}};
-  const tools={c,assignments:{B:'forceps'},onAssign:change=>{tools.assignments=change(tools.assignments);},
-    latest:()=>latest,report:message=>errors.push(message)};
-  const render=()=>settings(latest,tools);
-  let panel=render();
-  panel.controls('select').find(p=>p['aria-label']==='Instrument for pen A').onChange({currentTarget:{value:'scalpel'}});
-  assert.deepEqual(tools.assignments,{A:'scalpel',B:'forceps'});
-  assert.deepEqual(calls,[]);
-  const button=(action,pen)=>panel.controls('button').find(p=>p.children===action&&p['aria-label'].includes(`pen ${pen}`));
-  panel=render();
-  assert.equal(button('Choose','A').disabled,false);
-  assert.equal(button('Bring','A').disabled,true);
-  latest={...latest,pens:{left:{pen:'B'},right:{pen:'A'}}};
-  button('Choose','A').onClick({timeStamp:7});
-  assert.deepEqual(calls,[]);
-  assert.match(errors.at(-1),/tracking changed/);
-  panel=render();
-  button('Choose','A').onClick({timeStamp:12});
-  assert.deepEqual(calls,[['slot','right'],['choose','right','scalpel',12]]);
-  hand.instrument='scalpel';
-  panel=render();
-  assert.equal(button('Choose','A').disabled,true);
-  assert.equal(button('Bring','A').disabled,false);
-  button('Bring','A').onClick({timeStamp:17});
-  assert.deepEqual(calls.slice(-2),[['slot','right'],['bring','right',null,17]]);
-  assert.deepEqual(panel.commands,[]);
-  hand.held=true;
-  panel=render();
-  assert.equal(button('Bring','A').disabled,true);
-  latest={...latest,pens:{}};
-  panel=render();
-  assert.equal(button('Choose','A').disabled,true);
-  assert.equal(button('Bring','A').disabled,true);
-  latest={...latest,pens:{right:{pen:'A'}},replaying:true};
-  panel=render();
-  assert.ok(button('Choose','A').disabled && button('Bring','A').disabled);
-  latest={...latest,epochMs:879,replaying:false};
-  hand.held=false;
-  panel=render();
-  button('Bring','A').onClick({timeStamp:23});
-  assert.equal(calls.length,4);
-  assert.match(errors.at(-1),/tracking changed/);
+test('Hands puts direct placement and per-marker tray selection above tracking details',()=>{
+  const calls=[];
+  const props={frame:{...frame,calibration:{step:'check',state:'passed',center:[0,0,0]}},
+    c:{view:{catalog:[{id:'scalpel',name:'Scalpel',effect:'incise'},{id:'forceps',name:'Forceps',effect:'grasp'}]},
+      sandbox:{native:true,mode:'operate',status:{run:'running'},toolChanges:{}}},
+    assignments:{B:'forceps'},op:{resting:()=>false,pending:{},waiting:{},failed:{},state:{mounts:{},resting:{}},
+      choose:(...args)=>calls.push(args),tray:(...args)=>calls.push(args)}};
+  const tree=OperatingControls(props);
+  const markup=renderToStaticMarkup(tree);
+  assert.match(markup,/Pen A.*Equip Scalpel.*Pen B.*Forceps.*Place here.*3D tool tray/);
+  assert.doesNotMatch(markup,/Bring|<select|Sandbox|settings/);
+  const buttons=n=>Array.isArray(n)?n.flatMap(buttons):!n?.props?[]:n.type==='button'?[n.props]:buttons(n.props.children);
+  const button=label=>buttons(tree).find(p=>p['aria-label']===label);
+  button('Place Scalpel in pen A').onClick();
+  button('Change instrument for pen B').onClick();
+  button('Place Forceps in pen B').onClick();
+  assert.deepEqual(calls,[['A','scalpel'],[true,'B'],['B','forceps']]);
+  props.frame.replaying=true;
+  assert.ok(buttons(OperatingControls(props)).every(p=>p.disabled));
+  props.frame.replaying=false;
+  props.op.waiting.B='forceps';
+  props.op.state.mounts.left={carrier:'A',instrument:'scalpel'};
+  assert.match(renderToStaticMarkup(OperatingControls(props)),/Set down.*Lift pen into view.*Cancel/);
 });
 
 test('the inspector samples the newest frame and drops pending readings on disconnect and unmount',()=>{

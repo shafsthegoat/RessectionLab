@@ -7,7 +7,7 @@ from typing import Callable
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from .calibrate import on_tray
+from .hands import resting_pen
 from .pinch import Pinch
 
 SLOTS = ("left", "right")
@@ -152,8 +152,9 @@ class Adapter:
 
     def _take(self, slot, pen, pose, at):
         h = self.hands[slot]
+        marker = {"pen": pen} if pen in ("A", "B") else {}
         status = self._emit(slot, "take", at, **pose.fields(), frame="desk",
-                            scale=self.scale, **self.steering, active=False, jawOpeningMm=None)
+                            scale=self.scale, **marker, **self.steering, active=False, jawOpeningMm=None)
         if status == "anchored":
             h.pen = pen
             h.measured = h.sent = pose
@@ -194,7 +195,7 @@ class Adapter:
         pending = []
         for slot, h in self.hands.items():
             pen = pens.get(slot)
-            if pen and on_tray(pen["position"], center):
+            if pen and resting_pen(pen, center):
                 self._end(slot, epoch_ms)
                 continue
             if slot == "left" and jaw_slot == "left":

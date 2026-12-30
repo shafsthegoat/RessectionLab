@@ -80,3 +80,13 @@ def test_facade_blocks_steering_until_check_and_after_reset(tmp_path, monkeypatc
     v.calibrate("intrinsics")
     assert not v.process(60, image)["pens"]
     v.close()
+
+
+def test_a_resting_pen_by_the_wrist_does_not_mask_the_pen_in_use():
+    hands = [{"slot": "right", "confidence": .95, "landmarks": [[0, 0, 0]]}]
+    flat = dict(pen="A", position=[5, 0, 4], quaternion=[.70710678, 0, 0, .70710678])
+    lifted = dict(pen="B", position=[36, 22, 58], quaternion=[1, 0, 0, 0])
+    center = [0, 0, 0]
+    for rest in [flat, dict(flat, position=[0, 80, 8], quaternion=[1, 0, 0, 0])]:
+        assert held_pens(hands, {"A": rest}, center) == {"right": rest}
+        assert held_pens(hands, {"A": rest, "B": lifted}, center) == {"right": lifted}
