@@ -159,45 +159,5 @@ async function runHands({js,bringAt,releaseAll,takeHand,holdKey,trayExchange,adv
   return {origin:record.origin,rows:rows.length,commands:record.commands.length,stopped:record.stopped,
     anchors:record.receipts.filter(r=>r.status==='anchored').length,watchdogs:record.receipts.filter(r=>r.status==='watchdog').length};
 }
-// Only the active Sandbox window may receive source samples or answer a
-// receipt. No device or socket object is exposed to the page.
-async function bindHandSources({directory, window, ipcMain, allowedUrl, automationHidden}) {
-  const {openHandSources} = require('./sandbox-hand-sources.cjs');
-  const {assertSender} = require('./security.cjs');
-  const pending = new Map(), contents = window.webContents;
-  let next = 0, closed = false;
-  function ack(event, id, status) {
-    try { assertSender(event,window,allowedUrl); } catch { return; }
-    if (typeof status === 'string') pending.get(id)?.(status);
-  }
-  const deliver = row => {
-    if (closed || contents.isDestroyed() || contents.getURL() !== allowedUrl) return 'unavailable';
-    if (!automationHidden && !window.isFocused() && row.kind !== 'end') return 'not-focused';
-    return new Promise(resolve => {
-      const id = ++next;
-      const timer = setTimeout(() => finish('no-receipt'), 300);
-      function finish(status) { clearTimeout(timer); pending.delete(id); resolve(status); }
-      pending.set(id,finish);
-      try { contents.send('research:hand-sample',id,row); } catch { finish('no-receipt'); }
-    });
-  };
-  ipcMain.on('research:hand-receipt',ack);
-  let sources;
-  try { sources = await openHandSources(directory, deliver); }
-  catch (error) { ipcMain.off('research:hand-receipt',ack); throw error; }
-  function close() {
-    if (closed) return;
-    closed = true;
-    ipcMain.off('research:hand-receipt',ack);
-    for (const finish of pending.values()) finish('unavailable');
-    void sources.close();
-  }
-  if (contents.isDestroyed()) { close(); return; }
-  window.on('blur',sources.interrupt);
-  contents.on('did-start-loading',sources.interrupt);
-  contents.on('render-process-gone',sources.interrupt);
-  contents.once('destroyed',close);
-  return close;
-}
 
-module.exports = {play,runHands,bindHandSources};
+module.exports = {play,runHands};

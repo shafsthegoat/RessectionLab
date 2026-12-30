@@ -718,7 +718,7 @@ async function createWindow() {
   await window.loadURL(allowedUrl);
   if (handSources && !closingWindow.isDestroyed()) {
     const directory = cliValue('--hand-sources');
-    await require('./sandbox-hand-stream.cjs').bindHandSources({
+    await require('./sandbox-hand-sources.cjs').bindHandSources({
       directory, window:closingWindow, ipcMain, allowedUrl, automationHidden,
     });
     log('Listening for left and right hand samples in ' + directory);

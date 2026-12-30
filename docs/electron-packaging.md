@@ -494,7 +494,8 @@ notarization remain unchanged.
 ## Runtime staging
 
 [`runtime-files.cjs`](../desktop/electron/runtime-files.cjs) stages the modules required by the main process,
-preload and sidecar. The hand file player, generated trials and scripted
+preload and sidecar. The installed runtime includes the Sandbox hand source sockets and their IPC binding.
+The hand file player, generated trials and scripted
 opening driver stay in the development checkout.
 Run `node --test desktop/electron/runtime-files.test.cjs` from the repository root to check the staged dependencies.
 
