@@ -169,7 +169,7 @@ struct Level {
     std::vector<std::int32_t> comp;
     std::int32_t ncomp = 0;
     // pattern
-    std::vector<std::size_t> splitRows;
+    std::vector<std::size_t> splitRows, originalRows;
     std::vector<std::int32_t> mPtr, mPiece;             // per node: the pieces holding it (ascending)
     std::vector<std::int32_t> ptr, col, slot, diagSlot;  // BSR rows, columns, per piece 64 block indices
     std::vector<std::int32_t> colorPieces;              // pieces grouped by element colour
@@ -201,8 +201,8 @@ struct Level {
 // Run the fixed chunks of a level: on the pool for large levels, in order on this thread for small ones (the same
 // chunks and the same arithmetic either way).
 template <class F>
-void run_level(const Level& L, Pool& pool, std::size_t tasks, F&& f) {
-    if (L.N < PARALLEL_NODES) {
+void run_level(const Level& L, Pool& pool, std::size_t tasks, F&& f, std::size_t minimum = PARALLEL_NODES) {
+    if (L.N < minimum) {
         for (std::size_t t = 0; t < tasks; ++t) f(t);
         return;
     }
@@ -399,17 +399,22 @@ struct Solver::Impl {
             }
             L.ptr[n + 1] = static_cast<std::int32_t>(L.col.size());
         }
-        // At intermediate sizes, balance the number of blocks instead of
-        // handing a worker one short final row chunk. Whole rows remain
-        // independent. Leave dot products and their partials unchanged.
-        L.splitRows.clear();
-        if (L.col.size() >= 1920 && L.col.size() < 32768) {
-            const std::size_t jobs = std::max<std::size_t>(8, 4 * ((L.col.size() + 4095) / 4096));
+        // Form independent whole-row ranges by block count. Twelve ranges
+        // cover either four or six workers evenly. Keep more than one wave
+        // on large meshes for work stealing when some components finish.
+        const auto partition = [&](std::vector<std::size_t>& cuts, std::size_t jobs) {
             for (std::size_t i = 0; i < jobs; ++i) {
                 const auto cut = static_cast<std::int32_t>(i * L.col.size() / jobs);
-                L.splitRows.push_back(std::lower_bound(L.ptr.begin(), L.ptr.end(), cut) - L.ptr.begin());
+                cuts.push_back(std::lower_bound(L.ptr.begin(), L.ptr.end(), cut) - L.ptr.begin());
             }
-            L.splitRows.push_back(N);
+            cuts.push_back(N);
+        };
+        L.splitRows.clear();
+        L.originalRows.clear();
+        if (L.col.size() >= 1920) {
+            partition(L.splitRows, 12 * ntasks(L.col.size(), 12 * 2400));
+            if (L.col.size() < 32768)
+                partition(L.originalRows, std::max<std::size_t>(8, 4 * ntasks(L.col.size(), 4096)));
         }
         L.val.assign(L.col.size() * 9, 0.);
         L.dinv.assign(N, M3{});
@@ -613,10 +618,13 @@ struct Solver::Impl {
     template <class T, class Emit>
     void product_of(const Level& L, const T* val, const double* b, const std::vector<double>& x, bool use,
                     std::size_t chunk, bool split, Pool& pool, Emit& emit, const std::uint8_t* active) const {
-        const bool balanced = split && !values.separatePasses && !L.splitRows.empty();
+        const auto& cuts = values.singleBlocks ? L.originalRows : L.splitRows;
+        const bool balanced = split && !values.separatePasses && !cuts.empty();
+        const std::size_t group = !balanced || values.singleBlocks ? 1 :
+                                  pool.workers() <= 4 ? 3 : pool.workers() <= 6 ? 2 : 1;
         const auto rows = [&](std::size_t t) {
-            const std::size_t end = balanced ? L.splitRows[t + 1] : std::min(L.N, (t + 1) * chunk);
-            for (std::size_t n = balanced ? L.splitRows[t] : t * chunk; n < end; ++n) {
+            const std::size_t end = balanced ? cuts[(t + 1) * group] : std::min(L.N, (t + 1) * chunk);
+            for (std::size_t n = balanced ? cuts[t * group] : t * chunk; n < end; ++n) {
                 if (active && !active[L.comp[n]]) continue;
                 double s0 = 0., s1 = 0., s2 = 0.;
                 auto k = L.ptr[n];
@@ -649,16 +657,8 @@ struct Solver::Impl {
                 emit(n, s0, s1, s2);
             }
         };
-        const auto tasks = balanced ? L.splitRows.size() - 1 : ntasks(L.N, chunk);
-        if (balanced && !values.singleBlocks && tasks >= 2u * pool.workers() && tasks % 2 == 0) {
-            // Adjacent blocks need one queue claim. Keep the original rows
-            // and their order within a block, including on a reverse walk.
-            const auto reverse = pool.permuted() ? 1u : 0u;
-            pool.run(tasks / 2, [&](std::size_t t) {
-                rows(2 * t + reverse);
-                rows(2 * t + 1 - reverse);
-            });
-        } else if (split) pool.run(tasks, rows);
+        const auto tasks = balanced ? (cuts.size() - 1) / group : ntasks(L.N, chunk);
+        if (split) pool.run(tasks, rows);
         else run_level(L, pool, tasks, rows);
     }
 
@@ -800,9 +800,14 @@ struct Solver::Impl {
         // The terminal level uses a dense solve and has no smoother.
         const bool seedCoarse = firstReady && l + 2 < levels.size();
         const double theta = (C.hi + C.lo) / 2.;
-        run_level(C, pool, ntasks(C.N, NODE_CHUNK), [&](std::size_t t) {
-            const std::size_t end = std::min(C.N, (t + 1) * NODE_CHUNK);
-            for (std::size_t c = t * NODE_CHUNK; c < end; ++c) {
+        // Each transfer gathers several neighbours per node. Split these
+        // earlier than vector updates, never changing a dot product chunk.
+        const bool original = values.reference || values.separatePasses || values.singleBlocks;
+        const std::size_t width = original ? NODE_CHUNK : 96;
+        const std::size_t minimum = original ? PARALLEL_NODES : 170;
+        run_level(C, pool, ntasks(C.N, width), [&](std::size_t t) {
+            const std::size_t end = std::min(C.N, (t + 1) * width);
+            for (std::size_t c = t * width; c < end; ++c) {
                 if (active && !active[C.comp[c]]) continue;
                 double s0 = 0., s1 = 0., s2 = 0.;
                 for (auto k = L.rPtr[c]; k < L.rPtr[c + 1]; ++k) {
@@ -813,12 +818,12 @@ struct Solver::Impl {
                 C.b[3 * c] = s0; C.b[3 * c + 1] = s1; C.b[3 * c + 2] = s2;
                 if (seedCoarse) first_increment(C, c, s0, s1, s2, theta);
             }
-        });
+        }, minimum);
         vcycle(l + 1, pool, seedCoarse, nullptr, active);
         const bool masked = l == 0 && !freeMask.empty();
-        run_level(L, pool, ntasks(L.N, NODE_CHUNK), [&](std::size_t t) {
-            const std::size_t end = std::min(L.N, (t + 1) * NODE_CHUNK);
-            for (std::size_t n = t * NODE_CHUNK; n < end; ++n) {
+        run_level(L, pool, ntasks(L.N, width), [&](std::size_t t) {
+            const std::size_t end = std::min(L.N, (t + 1) * width);
+            for (std::size_t n = t * width; n < end; ++n) {
                 if (active && !active[L.comp[n]]) continue;
                 double s0 = 0., s1 = 0., s2 = 0.;
                 for (auto k = L.pPtr[n]; k < L.pPtr[n + 1]; ++k) {
@@ -831,7 +836,7 @@ struct Solver::Impl {
                 }
                 L.x[3 * n] += s0; L.x[3 * n + 1] += s1; L.x[3 * n + 2] += s2;
             }
-        });
+        }, minimum);
         smooth(L, L.x, false, pool, false, rz, active);
     }
 

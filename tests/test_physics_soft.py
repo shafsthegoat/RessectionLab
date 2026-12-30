@@ -722,7 +722,7 @@ def test_pcg_ignores_converged_pieces_only_until_the_next_solve(monkeypatch):
         return answers
 
     reference = run('soft-all-components,soft-single-blocks,soft-dense-projection,soft-column-solve', 1)
-    for workers in (1, 2, 4):
+    for workers in (1, 2, 4, 6, 8):
         assert run('', workers) == reference
 
 
@@ -2171,7 +2171,7 @@ def test_regions_solved_at_the_same_time_give_the_bytes_of_one_after_another(mon
 
     expected = run('soft-serial-regions,soft-serial-anatomy', 1)
     for paths, workers, reverse in (('', 2, False), ('', 4, True), ('', 6, False), ('soft-size-lanes', 4, False),
-                                    ('soft-serial-regions', 4, False)):
+                                    ('soft-size-lanes,soft-single-blocks', 6, True), ('soft-serial-regions', 4, False)):
         assert run(paths, workers, reverse) == expected
 
 

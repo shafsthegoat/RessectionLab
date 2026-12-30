@@ -718,7 +718,15 @@
     std::unique_ptr<Pool> pool = std::make_unique<Pool>(4);
     // Regions solved at the same time (soft.cpp): the largest on up to four threads, the others in turn on two.
     std::unique_ptr<Pool> launch = std::make_unique<Pool>(1), large = std::make_unique<Pool>(1), small = std::make_unique<Pool>(1);
-    Pool& lane(const Region& R) const { return R.lane ? *R.lane : *pool; }
+    // The region tasks initially have exclusive pools. Once either task
+    // has finished all its regions, the survivor can use the full pool
+    // from its next synchronous operation. Never move a running job.
+    std::atomic<bool> oneLaneDone{false};
+    Pool& lane(const Region& R) const {
+        if (!R.lane || (R.lane->workers() < pool->workers() && oneLaneDone.load(std::memory_order_acquire)))
+            return *pool;
+        return *R.lane;
+    }
     double sigmaMin = 0.;   // the smallest singular value of the voxel-to-RAS map (mm per voxel)
     using OpenFaces = std::set<std::pair<std::int64_t,std::int64_t>>;
     OpenFaces released;  // (dura cell, brain cell), permanently open in model 20

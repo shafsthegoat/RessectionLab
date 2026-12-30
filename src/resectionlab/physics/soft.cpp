@@ -1,6 +1,7 @@
 #include "soft.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -1094,12 +1095,15 @@ void Soft::after_hands(World& world, double dt) {
             };
             std::stable_sort(busy.begin(), busy.end(), [&](auto* a, auto* b) { return work(a) > work(b); });
             std::exception_ptr failed[2];
+            impl_->oneLaneDone.store(false, std::memory_order_relaxed);
             for (auto* R : busy) R->lane = (R == busy[0] ? impl_->large : impl_->small).get();
             impl_->launch->run(2, [&](std::size_t t) {
                 try {
                     if (!t) solve(*busy[0]);
                     else for (std::size_t i = 1; i < busy.size(); ++i) solve(*busy[i]);
                 } catch (...) { failed[t] = std::current_exception(); }
+                // From here only the other lane can submit another job.
+                if (!impl_->sizeLanes) impl_->oneLaneDone.store(true, std::memory_order_release);
             });
             for (auto* R : busy) {
                 R->lane = nullptr;

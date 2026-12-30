@@ -457,12 +457,12 @@ select the earlier computations independently.
 | `soft-repeat-ranges` | Search the mesh's sorted element ids at every sample, even within a batch of points in one element. Split pieces and shape weights are always resolved individually. |
 | `soft-serial-gaps` | Interpolate each row's normal displacement serially. Pressure decisions, line-search reductions and reaction sums always use the original order. |
 | `soft-all-components` | Visit every disconnected component even after its own conjugate gradient recurrence stops. Paired and rigid projections always keep the joint solve. |
-| `soft-single-blocks` | Schedule each group of balanced sparse rows separately. |
+| `soft-single-blocks` | Restore the original sparse row partitions and the original multigrid transfer chunks. |
 | `soft-separate-history` | Apply each warm start correction and then compute the next dot product in a separate pass. Both paths use two passes of modified Gram-Schmidt and the same ordered 256-node partial sums. |
 | `soft-dense-projection` | Multiply all entries of the trilinear interpolation matrix, including exact zeros, in the coarse element projection. |
 | `soft-column-solve` | Read Cholesky columns directly during back substitution. The fast path mirrors large terminal factors into the unused upper triangle and skips trailing structural zeros when that leaves the result unchanged. |
 | `soft-full-contact-assembly` | Restore all contact blocks and assemble the full coarse hierarchy on every pressure round. |
-| `soft-size-lanes` | Give the larger worker pool to the region with the most elements. |
+| `soft-size-lanes` | Give the larger worker pool to the region with the most elements and keep both pools fixed until both finish. |
 
 The incremental assembly lives for one linearization. Adding, moving
 or removing a constraint invalidates its eight fine node rows and the
@@ -473,8 +473,11 @@ and factor paths that require provisional assemblies keep the full path.
 
 Independent regions use the previous number of shared CG passes and the
 current node count to choose between the existing worker pools. Each
-region also uses its own pool during a contact line search. Restoring
-without a previous solve report only affects scheduling.
+region also uses its own pool during a contact line search. When one lane
+finishes, the other can use the full pool starting at the next operation.
+Sparse products group adjacent whole rows by the number of 3 × 3 blocks,
+in multiples of twelve ranges for even dispatch on four or six workers.
+Restoring without a previous solve report only affects scheduling.
 
 ##### Held cut contact diagnosis (S15, December 20)
 
