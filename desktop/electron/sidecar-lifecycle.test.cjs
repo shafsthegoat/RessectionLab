@@ -8,7 +8,7 @@ const {spawn} = require('node:child_process');
 const {once} = require('node:events');
 const {Sidecar} = require('./sidecar.cjs');
 
-test('Hands chooses blade balance independently of steering and respects an explicit reference run', () => {
+test('the sidecar leaves blade balance to the profile and forwards an explicit reference choice', () => {
   class Probe extends Sidecar { start() {} }
   const initial = process.argv;
   const saved = process.env.RESECTIONLAB_NATIVE_EDGE_BALANCE;
@@ -18,12 +18,14 @@ test('Hands chooses blade balance independently of steering and respects an expl
   };
   try {
     delete process.env.RESECTIONLAB_NATIVE_EDGE_BALANCE;
-    assert.equal(launch('--sandbox','--edge-balance-2'), undefined);
+    assert.equal(launch('--sandbox'), undefined);
     assert.equal(launch('--hands','--steering-2'), undefined);
-    assert.equal(launch('--hands','--edge-balance-2'), '2');
+    assert.equal(launch('--hands'), undefined);
+    assert.equal(launch('--hands','--profile=research'), undefined);
     assert.equal(process.env.RESECTIONLAB_NATIVE_EDGE_BALANCE, undefined);
     process.env.RESECTIONLAB_NATIVE_EDGE_BALANCE = '1';
-    assert.equal(launch('--hands','--edge-balance-2'), '1');
+    assert.equal(launch('--hands'), '1');
+    assert.equal(launch('--sandbox','--profile=rehearse'), '1');
   } finally {
     process.argv = initial;
     if (saved === undefined) delete process.env.RESECTIONLAB_NATIVE_EDGE_BALANCE;

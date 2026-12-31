@@ -30,7 +30,7 @@ and tract coverage remain UNKNOWN.
 
 [Phase 0](../episode-stream-contract.md#two-local-hand-sources) · On December 30 the 49.93 Hz socket check moved the drawn right tool 10.00 mm screen-right for 30 mm on the desk at 3:1. Private receipts are in `qc/hands-in-sandbox-20261230/phase0/drive1/` on the [local drive](../local-storage-ledger.md).
 
-[Sandbox profiles](../desktop-workflow.md#sandbox-profiles) · The header identifies the running profile. Native recordings keep its full settings. The direct blade solver remains an explicit choice.
+[Sandbox profiles](../desktop-workflow.md#sandbox-profiles) · The header identifies the running profile. Native recordings keep its full settings. Hands defaults to Rehearse with direct blade balance 2. Research and the explicit `RESECTIONLAB_NATIVE_EDGE_BALANCE=1` override retain the original blade.
 
 [Prepared-exposure latency](../rehearsal-performance/35-realtime-rehearsal.md#display-latency) · The native depth reader now checks the submitted camera, scene and tool before displaying a measurement. Independent poses and first-removal credit remain opt-in. Neither these options nor deferring the depth query met the 100 ms clocks. Even the quiet wide run measured 165.9 ms for motion and 154.6 ms for physical change at p95.
 
@@ -42,7 +42,7 @@ and tract coverage remain UNKNOWN.
 
 [Disengagement](../rehearsal-performance/35-realtime-rehearsal.md#disengagement-under-debt) · With 80 ticks of controlled debt, admission 6 began a lift or withdrawal at the next boundary even when the other hand had pending work. A short lift can leave residual pressure. The card reads the drawn tool and reports a refused command until the next successful placement. The hand skeleton is hidden by default while operating.
 
-[Intact scalp](../rehearsal-performance/35-realtime-rehearsal.md#intact-scalp-execution) · With opt-in edge balance 2, admission 6 and tracked steering 2, three quiet H1 runs at both window sizes held 39.8–40.2 Hz, 16.49–17.92 ms tick p95, at least 30 completed frames/s and zero backlog. Motion and physical change still took 160–171 and 189–199 ms at p95 over the full exercise. Sheet 2 alone missed the tick budget. The original blade contact is still available.
+[Intact scalp](../rehearsal-performance/35-realtime-rehearsal.md#intact-scalp-execution) · With the current Hands defaults of edge balance 2, admission 6 and tracked steering 2, three quiet H1 runs at both window sizes held 39.8–40.2 Hz, 16.49–17.92 ms tick p95, at least 30 completed frames/s and zero backlog. Motion and physical change still took 160–171 and 189–199 ms at p95 over the full exercise. Sheet 2 alone missed the tick budget. The original blade contact is still available.
 
 [Scalp strokes](../rehearsal-performance/35-realtime-rehearsal.md#ten-cuts-with-one-mounted-scalpel) · The direct blade solve and steering revision 2 gave 0.49 mm p95 along-path error on a 10 mm draw interrupted for 170 ms. In separate ten-cut runs at both sizes, one surface placement and one fixed depth adjustment gave ten connected openings and ten clean lifts. Physics held 39.7–40.4 Hz with at most one tick of debt. The longer runs missed the display target at 27.6 and 25.3 completed frames/s. The large-window timing is indicative. These are synthetic socket inputs. A physical repeat remains open.
 

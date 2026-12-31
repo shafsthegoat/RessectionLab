@@ -79,11 +79,10 @@ if __name__ == '__main__':
     steering = parser.add_mutually_exclusive_group()
     steering.add_argument('--steering-1', action='store_true')
     steering.add_argument('--steering-2', action='store_true')
-    parser.add_argument('--edge-balance-2', action='store_true')
     parser.add_argument('--audit-hands', action='store_true', help='Record sidebar states and extra diagnostic captures')
     args = parser.parse_args()
     try:
-        extras = [k for k in ('--steering-1', '--steering-2', '--edge-balance-2', '--audit-hands') if getattr(args, k[2:].replace('-', '_'))]
+        extras = [k for k in ('--steering-1', '--steering-2', '--audit-hands') if getattr(args, k[2:].replace('-', '_'))]
         if extras and args.workload == 'P1':
             parser.error('Pen options apply only to H1')
         if args.profile:

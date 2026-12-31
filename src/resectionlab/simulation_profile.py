@@ -52,7 +52,12 @@ _CHOICES = {
     FLUID: (None,),
 }
 RESEARCH = MappingProxyType({key: options[0] for key, options in _CHOICES.items()})
-REHEARSE = MappingProxyType({**RESEARCH, NATIVE + 'INPUT_ADMISSION': '6', NATIVE + 'STEERING': '2'})
+REHEARSE = MappingProxyType({
+    **RESEARCH,
+    NATIVE + 'INPUT_ADMISSION': '6',
+    NATIVE + 'STEERING': '2',
+    NATIVE + 'EDGE_BALANCE': '2',
+})
 PROFILES = MappingProxyType({'research': RESEARCH, 'rehearse': REHEARSE})
 
 

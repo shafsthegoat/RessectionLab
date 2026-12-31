@@ -13,7 +13,7 @@ instruments in a prepared exposure.
 | [Pen response](#pen-response) | At 30 desk mm/s the selected filter lagged by 21.9 ms. Two archived intervals gave 0.297 and 0.463 patient mm RMS. Whether the pens were stationary is UNKNOWN. |
 | [Single pen](#single-pen-and-surface-placement) | With the case ready, the saved fit to first mount took under 3 s. Opening the head took about 75 s. Six sites reached contact during a short draw. |
 | [Scalp cost](#scalp-overrun-diagnosis) | [Blade balance 2](#intact-scalp-execution) met the H1 execution limits. [Ten cuts](#ten-cuts-with-one-mounted-scalpel) connected and lifted at each size. Longer runs still lost frame rate. |
-| [Recorded profiles](#recorded-profiles) | Research retains the existing defaults. Rehearse selects admission 6 and steering 2. The changed blade balance requires an explicit choice. |
+| [Recorded profiles](#recorded-profiles) | Research retains the existing defaults. Hands starts in Rehearse with admission 6, steering 2 and direct blade balance 2. |
 | [Prepared display](#display-latency) | Both [100 ms clocks](#final-display-measurements) missed. [Stage timings](#where-the-display-time-went) separate instrument changes, ordinary motion and physical effects. |
 | [Drawing and contact](36-surface-agreement.md) | All sufficiently sampled camera classes passed. Sparse coverage and two sweeps without contact leave both openings unverified. |
 | [Comparing reach](37-prepared-reach.md) | The preselected pair retained its order. Across 25 headings, vessel size reversed the order for 30 of 300 pairs on the original start and 26 of 300 on the later one. |
@@ -37,7 +37,8 @@ P1=testcases/outputs/sandbox-20261213/world/ptnt9458-corridor-1/cusa-standoff.re
 ```
 
 For the original H1d/e settings, set
-`RESECTIONLAB_NATIVE_INPUT_ADMISSION=5` and pass `--steering-1`. Current
+`RESECTIONLAB_NATIVE_INPUT_ADMISSION=5` and `RESECTIONLAB_NATIVE_EDGE_BALANCE=1`
+and pass `--steering-1`. Current
 Hands takes request revision 2 steering. The tracker and the synthetic
 driver declare the law on each neutral take.
 
@@ -493,7 +494,7 @@ other paths.
 
 ### Same freehand stroke, original and direct balance
 
-The direct solve (`05/after`, `--edge-balance-2`) kept steering 2 and the
+The direct solve (`05/after`, blade balance 2) kept steering 2 and the
 same synthetic desk motion, tilt, clock and deliberate 170 ms gap. It
 also covered all twenty intervals. The main opening accounted for
 2,939 of 2,947 newly empty grid samples. There were six much smaller
@@ -739,8 +740,8 @@ The direct solver met the intact H1 limits without shrinking the cover
 or introducing a new scalp section. The current 3 mm cover is sized for
 two four-tick intervals of travel at 15 mm/s. Keeping it preserves that
 margin. No cut-only or membrane model was added. The original blade
-balance remains available and the direct result requires explicit
-selection. The ten-incision exercise has its own, longer timing record.
+balance remains available through Research or an explicit override.
+The ten-incision exercise has its own, longer timing record.
 
 ### Rechecking the original scenes
 
@@ -809,10 +810,28 @@ same scene can have different sheet revisions. The historical checksum
 alone could not distinguish them. A second checksum binds the scene and
 the effective settings. The old physical checksum remains in snapshots.
 
-Rehearse adds admission 6 for [disengagement](#disengagement-under-debt)
-and steering 2 for [declared fast takes](#pen-response). The edge solver
-changes a physical result and stays opt-in. Sheet 2 missed the scalp
-budget. Failure 7 was already the default. The carried pool still lacks
+Rehearse adds admission 6 for [disengagement](#disengagement-under-debt),
+steering 2 for [declared fast takes](#pen-response) and
+[direct blade balance 2](#intact-scalp-execution). A `--hands` launch
+selects this profile by default. The blade revision can change contact
+and removal. Research retains balance 1. To use that original solver
+with the faster controls, set `RESECTIONLAB_NATIVE_EDGE_BALANCE=1`.
+The override appears in the running profile and recording. Replay
+uses the saved values even for earlier Rehearse recordings that used
+balance 1 implicitly.
+
+Two default H1 launches (`05/hMini2` and `hMini3`) specified no profile,
+blade or steering option. Both recorded Rehearse with balance 2 and no
+overrides. Both matched the starting bytes of `direct6` and the profiled
+scene of `headers2`. All 2,237 and 2,243 ticks replayed to the saved
+digests. On a busy machine the first completed with a 20.75 ms tick p95
+and two ticks of peak debt. The second reached 50.89 ms and 124 ticks of
+debt. Two moves were refused and the pen lost ownership before the
+stationary hold. Both withdrawals completed. Neither run qualified for
+the [quiet-machine comparison](#intact-scalp-execution).
+
+Sheet 2 missed the scalp budget. Failure 7 was already the default.
+The carried pool still lacks
 [qualification](32-steady-pools-and-dry-wounds-f7.md). Independent poses
 and first-removal credit both [missed the display clocks](#display-latency)
 and remain opt-in.
@@ -892,7 +911,7 @@ angles without changing that limit.
 ## Display latency
 
 Run the two [fixed workloads](#reproduce-the-two-workloads) in alternating
-off/on and on/off order. Use `--edge-balance-2` for H1. Keep P1's
+off/on and on/off order. Use the default Hands profile for H1. Keep P1's
 declared package, placements, five holds and recording settings intact.
 The first pair changes `RESECTIONLAB_SANDBOX_POSE_LANE` from 0 to 1.
 The second tests `RESECTIONLAB_NATIVE_REMOVAL_CREDIT` on the independent

@@ -50,11 +50,11 @@ desktop meter for the original 15 mm/s steering. Alternatively set
 `RESECTIONLAB_REFERENCE_PATHS=native-steering-1` on both processes.
 Undeclared older takes retain their original steering.
 
-Launch the Hands desktop with `--edge-balance-2` to opt new scenes into
-the [direct blade solver](../docs/rehearsal-performance/29-opening-the-skull-from-the-intact-head-b1.md).
+New Hands scenes use the [Rehearse profile](../docs/desktop-workflow.md#sandbox-profiles)
+and its [direct blade solver](../docs/rehearsal-performance/29-opening-the-skull-from-the-intact-head-b1.md).
 It can change how a loaded edge settles and how much tissue it removes.
-The scene records `edgeBalanceRevision` on sharp instruments. Omit the
-flag or set `RESECTIONLAB_NATIVE_EDGE_BALANCE=1` for the original solver.
+The scene records `edgeBalanceRevision` on sharp instruments. Set
+`RESECTIONLAB_NATIVE_EDGE_BALANCE=1` on the desktop for the original solver.
 Native replay reads the saved scene. For tracker input replay, start with
 the same solver used for the recording.
 
@@ -368,7 +368,8 @@ intact start. Use a trusted local package and new private folders on the
 `PACKAGE` to the exposure, `OUT` to the existing private tracker folder
 containing the model, and `RUN` to a new absolute path in
 `qc/hands-in-sandbox-20261230/phase5/`. Close other desktop instances first.
-Both runs opt into blade balance revision 2 so their scenes match.
+Both Hands launches use blade balance revision 2 by default. Use the
+same profile and any blade override on both runs.
 To measure original steering, use `--steering-1` on both desktop launches
 and `--steering-revision 1` on the tracker.
 
@@ -379,7 +380,7 @@ and `--steering-revision 1` on the tracker.
    ```sh
    mkdir "$RUN"
    desktop/node_modules/.bin/electron desktop/electron/measure-hands.cjs \
-     --case "$PACKAGE" --hands --steering-2 --edge-balance-2 --measure-dir "$RUN/base"
+     --case "$PACKAGE" --hands --steering-2 --measure-dir "$RUN/base"
    node desktop/electron/measure-hands.cjs --report "$RUN/base"
    ```
 
@@ -394,7 +395,7 @@ and `--steering-revision 1` on the tracker.
      --measurements "$RUN/camera.jsonl" > "$RUN/tracker.log" 2>&1 &
    TRACKER=$!
    desktop/node_modules/.bin/electron desktop/electron/measure-hands.cjs \
-     --case "$PACKAGE" --hands --steering-2 --edge-balance-2 --hand-sources "$SOCKETS" \
+     --case "$PACKAGE" --hands --steering-2 --hand-sources "$SOCKETS" \
      --measure-dir "$RUN/live"
    kill "$TRACKER"
    wait "$TRACKER"

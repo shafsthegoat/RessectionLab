@@ -82,21 +82,61 @@ def test_research_is_the_existing_start_key_and_covers_every_native_choice():
     assert research.native('REMOVAL_CREDIT') == research.values[profiles.POSE_LANE] == '0'
 
 
-def test_rehearse_changes_only_the_qualified_delivery_choices_and_reports_all_overrides():
+def test_rehearse_selects_fast_steering_disengagement_and_direct_blade_balance():
     profile = profiles.resolve('rehearse', environ={})
     assert {k: v for k, v in profile.values.items() if v != profiles.RESEARCH[k]} == {
-        N + 'INPUT_ADMISSION': '6', N + 'STEERING': '2'}
+        N + 'INPUT_ADMISSION': '6', N + 'STEERING': '2', N + 'EDGE_BALANCE': '2'}
+    assert profile.overrides == {}
+    assert profiles.resolve('research', environ={}).native('EDGE_BALANCE') == '1'
     env = {N + 'INPUT_ADMISSION': '5', N + 'SCALP_LAW': '3', N + 'EDGE_BALANCE': '1',
            profiles.FLUID: 'solve=0,steady=1'}
     explicit = profiles.resolve(environ={**env, profiles.SELECTOR: 'rehearse', 'RESECTIONLAB_REFERENCE_PATHS': 'test'})
     assert explicit.name == 'rehearse' and explicit.native('FAILURE') == '8'
     assert explicit.overrides == env
+    assert explicit.native('EDGE_BALANCE') == '1'
     assert profiles.resolve(environ={**env, N + 'FAILURE': '7'}).native('FAILURE') == '7'
     assert profiles.recorded(json.loads(json.dumps(explicit.declaration()))) == explicit
     with pytest.raises(TypeError):
         explicit.values[N + 'FAILURE'] = '1'
     env[N + 'SCALP_LAW'] = '1'
     assert explicit.native('SCALP_LAW') == '3'
+
+
+def test_recorded_rehearse_keeps_the_previously_implicit_original_blade(monkeypatch):
+    # Before the default changed, a take could use edge balance 1 without
+    # an override. The name alone must never reselect a newer physical law.
+    old = dict(name='rehearse', values={**profiles.RESEARCH, N + 'INPUT_ADMISSION': '6', N + 'STEERING': '2'})
+    declaration = dict(schema=profiles.SCHEMA, overrides={}, **old)
+    monkeypatch.setenv(N + 'EDGE_BALANCE', '2')
+    restored = profiles.recorded(declaration)
+    assert restored.declaration() == declaration
+    assert restored.native('EDGE_BALANCE') == '1'
+    assert restored.scene_input() != profiles.resolve('rehearse').scene_input()
+    args = ('case', 'state', 40., None, None)
+    assert restored.start_key(*args) != profiles.resolve('rehearse', environ={}).start_key(*args)
+    inputs = (*([None] * 8), old)
+    saved = dict(simulationProfile=declaration, profiledSceneDigest='saved')
+    assert profiles.replay_inputs(inputs, saved) == inputs
+    with restored.activate():
+        assert physics_world.revision_of('EDGE_BALANCE') == 1
+
+
+def test_operative_scalpel_uses_the_resolved_profile_for_its_scene_declaration():
+    from types import SimpleNamespace
+    from resectionlab.surgical_tool_profiles import PROFILE_INDEX
+
+    params = dict(operativeToolProfileV1=PROFILE_INDEX['scalpel'], jawOpeningMm=0.)
+    engine = SimpleNamespace(_operative=True, parameters=lambda _: params)
+
+    def build(name, **env):
+        with profiles.resolve(name, environ=env).activate():
+            return physics_world._instrument_input(engine, 'scalpel', {'effect': 'incise'})
+
+    original = build('research')
+    assert 'edgeBalanceRevision' not in original
+    assert build('rehearse') == {**original, 'edgeBalanceRevision': 2}
+    assert build('rehearse', RESECTIONLAB_NATIVE_EDGE_BALANCE='1') == original
+    assert build('research') == original
 
 
 @pytest.mark.parametrize('env', [
@@ -192,10 +232,15 @@ def test_profile_survives_continuation_and_resets_do_not_reuse_another_profile(t
 
 
 @needs_native
-def test_rehearse_recording_replays_from_its_declaration_in_a_clean_or_conflicting_process(thermal, tmp_path, monkeypatch):
+@pytest.mark.parametrize('blade', [None, '1'], ids=['default-blade', 'original-blade'])
+def test_rehearse_recording_replays_from_its_declaration_in_a_clean_or_conflicting_process(thermal, tmp_path, monkeypatch, blade):
     open_session, child = thermal
     session, identity = open_session('s')
     monkeypatch.setenv(profiles.SELECTOR, 'rehearse')
+    if blade is None:
+        monkeypatch.delenv(N + 'EDGE_BALANCE', raising=False)
+    else:
+        monkeypatch.setenv(N + 'EDGE_BALANCE', blade)
     monkeypatch.setenv(N + 'PROJECTION', '3')
     monkeypatch.setenv(physics_episode.RECORD, str(tmp_path / 'records'))
     event = visit(session, identity, child(session), 'recorded')
@@ -203,6 +248,8 @@ def test_rehearse_recording_replays_from_its_declaration_in_a_clean_or_conflicti
     meta = json.loads((folder / 'recording.json').read_text())
     assert meta['simulationProfile'] == event['nativeWorld']['simulationProfile']
     assert meta['simulationProfile']['name'] == 'rehearse'
+    assert meta['simulationProfile']['values'][N + 'EDGE_BALANCE'] == (blade or '2')
+    assert meta['simulationProfile']['overrides'].get(N + 'EDGE_BALANCE') == blade
     assert meta['inputAdmissionRevision'] == 6
     assert meta['delivery'] == dict(unitWindow=0, removalCredit=False, poseLaneVersion=0)
     assert meta['profiledSceneDigest'] == event['nativeWorld']['profiledSceneDigest']
@@ -213,6 +260,7 @@ def test_rehearse_recording_replays_from_its_declaration_in_a_clean_or_conflicti
         profiles.replay_scene(native, inputs, {**meta, 'profiledSceneDigest': 'wrong'})
     ambient = {k: v for k, v in os.environ.items() if not k.startswith(('RESECTIONLAB_', 'RESSECTIONLAB_'))}
     for changes in ({}, {profiles.SELECTOR: 'invalid', N + 'SHEET': 'invalid', N + 'FAILURE': 'invalid',
+                         N + 'EDGE_BALANCE': '2' if blade else '1',
                          N + 'PROJECTION': '5', N + 'INPUT_ADMISSION': '2', profiles.FLUID: 'solve=0'}):
         code = """import sys
 from pathlib import Path

@@ -148,12 +148,19 @@ The [local storage ledger](local-storage-ledger.md) locates the frozen sources, 
 ### Sandbox profiles
 
 Add `--profile research` or `--profile rehearse` to the desktop launch.
-**Research** keeps the existing Sandbox defaults. **Rehearse** uses the same
-tissue laws and adds [prompt disengagement](rehearsal-performance/35-realtime-rehearsal.md#disengagement-under-debt)
-and [faster tracked steering](rehearsal-performance/35-realtime-rehearsal.md#pen-response)
-on takes that declare it. Slower takes keep their limit. A `--hands` launch
-defaults to Rehearse. Other launches default to Research. The profile
-does not change the separate **Rehearse** workflow for saved practice.
+**Research** keeps the original Sandbox settings, including blade balance 1.
+**Rehearse** is the default for `--hands`. It selects
+[prompt disengagement](rehearsal-performance/35-realtime-rehearsal.md#disengagement-under-debt),
+[faster steering](rehearsal-performance/35-realtime-rehearsal.md#pen-response) on takes that declare it,
+and [direct blade balance 2](rehearsal-performance/35-realtime-rehearsal.md#recorded-profiles).
+The direct solve can change how a loaded blade settles and how much it cuts.
+Slower takes keep their limit. Other launches default to Research. The
+separate **Rehearse** workflow for saved practice is unchanged.
+
+To keep the Hands controls with the original blade, set
+`RESECTIONLAB_NATIVE_EDGE_BALANCE=1` when launching the desktop.
+**Tools & settings** lists the override. Recorded episodes retain the
+blade revision they started with, including earlier Rehearse sessions.
 
 The header shows the running episode's profile. Individual environment
 settings take precedence. See **Source and model details** in Sandbox or
@@ -179,9 +186,8 @@ For a first scalpel pass, [pick up the pen and draw freehand](#pick-up-and-set-d
 calibration, scale, recording, replay and key bindings. The Sandbox rail item keeps its own settings.
 New tools start with power off. At 3:1, 30 mm across the desk requests 10 mm across the view.
 New tracker takes use 60 mm/s steering. Select `--steering-revision 1` for
-15 mm/s. The optional desktop flag `--edge-balance-2` selects a different
-blade solver for new scenes that can change
-how the edge settles against tissue. See [launch options](../tracker/README.md#install-and-run)
+15 mm/s. The [Sandbox profile](#sandbox-profiles) selects blade balance
+independently of pen speed. See [launch options](../tracker/README.md#install-and-run)
 and [version 2 takes](episode-stream-contract.md#two-local-hand-sources).
 **Show tracking** displays estimated hands in yellow on the right and cyan
 on the left. During setup a hollow ring marks a measured tip and an open

@@ -402,6 +402,10 @@ retains each take's speed. Reference paths are independent of [launch profiles](
 `profiledSceneDigest` also binds the name and sorted values in the ninth
 scene input. Replay checks both digests and the two copies of the profile.
 Older scenes restore their archived laws without consulting live switches.
+New Rehearse scenes use `RESECTIONLAB_NATIVE_EDGE_BALANCE=2` by default.
+The recorded sharp instruments carry `edgeBalanceRevision: 2`. Research
+keeps the original blade. A recorded Rehearse profile with balance 1
+and no override still restores balance 1.
 
 ### 6. Requested views
 
@@ -1914,8 +1918,8 @@ fresh neutral take.
 For a marked pen under faster steering the [tracker](../tracker/README.md#install-and-run)
 sends the current capture once, with its original timestamp. Its motion cap
 is 3 desk mm and 15° per 20 ms, prorated up to two periods. The page still
-checks the acquisition gap and jump independently. `--edge-balance-2` on
-a Hands launch independently selects the direct blade solver in new scenes.
+checks the acquisition gap and jump independently. The [recorded scene](#5-instruments-at-start)
+determines blade balance independently of steering.
 
 **Steering on new Hands takes.** The tracker selects revision 2 by default.
 Use `--steering-revision 1` for a new take with the original law.

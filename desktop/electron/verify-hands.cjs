@@ -234,7 +234,9 @@ async function checkSlice({win,js,send,capture,write,pose,view,wrist,before,Vect
   }
   assert(confirmed && drawnCut(cut),'Missing native removal or drawn wall');
   assert(result.rotationDeg>2,'Freehand rotation was lost');
-  if(fast && process.argv.includes('--edge-balance-2'))
+  const balance=await js('window.__resectionlabEpisode.log.started.nativeWorld.simulationProfile.values.RESECTIONLAB_NATIVE_EDGE_BALANCE');
+  assert(['1','2'].includes(balance),'Missing recorded blade balance');
+  if(fast && balance==='2')
     assert(alongErrorP95Mm<1,'Blade fell behind during the stroke');
   assert(Math.abs(result.across-10)<.7 && result.maxCrossTrack<.6 && result.lift<4,'Check slice travel and lift');
 }

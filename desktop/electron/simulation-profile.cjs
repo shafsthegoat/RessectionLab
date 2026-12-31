@@ -19,6 +19,5 @@ function applyLaunchProfile(env, args=process.argv) {
   const {name,steering}=launchProfile(args,env);
   env.RESECTIONLAB_SIMULATION_PROFILE=name;
   if (steering) env.RESECTIONLAB_NATIVE_STEERING=steering;
-  if (args.includes('--hands')&&args.includes('--edge-balance-2')) env.RESECTIONLAB_NATIVE_EDGE_BALANCE??='2';
 }
 module.exports={launchProfile,applyLaunchProfile};

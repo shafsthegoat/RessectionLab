@@ -22,6 +22,14 @@ test('unambiguous names only, separate from renderer CPU profiling',()=>{
   assert.throws(()=>launchProfile([],{RESECTIONLAB_NATIVE_STEERING:'3'}));
 });
 
+test('the retired Hands blade flag cannot inject an override into either profile',()=>{
+  for(const name of ['research','rehearse']){
+    const env={};
+    applyLaunchProfile(env,['--hands','--profile',name,'--edge-balance-2']);
+    assert.deepEqual(env,{RESECTIONLAB_SIMULATION_PROFILE:name});
+  }
+});
+
 test('ordinary Sandbox accepts the same declared takes with named and implicit Research',()=>{
   for(const [args,env] of [[[],{}],[['--sandbox','--profile','research'],{}],[[],{RESECTIONLAB_SIMULATION_PROFILE:'research'}]]) {
     for(const [source,expected] of [[{},{}],[{speedMmPerSecond:5},{speedMmPerSecond:5}],
@@ -36,7 +44,7 @@ test('ordinary Sandbox accepts the same declared takes with named and implicit R
 
 test('explicit overrides win and a profile never accelerates a slower take',()=>{
   const env={RESECTIONLAB_NATIVE_STEERING:'1',RESECTIONLAB_NATIVE_EDGE_BALANCE:'1',RESECTIONLAB_NATIVE_INPUT_ADMISSION:'5'};
-  const args=['--hands','--profile=rehearse','--steering-2','--edge-balance-2'];
+  const args=['--hands','--profile=rehearse','--steering-2'];
   applyLaunchProfile(env,args);
   assert.equal(handsSteering(args,'',env),1);
   assert.equal(env.RESECTIONLAB_NATIVE_INPUT_ADMISSION,'5');
