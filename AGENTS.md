@@ -24,6 +24,12 @@ constraints and evaluation. It is a research prototype, not a medical device.
   LPS sources convert once). See [viewer contracts](desktop/src/viewer/README.md).
 - Do not reopen guarded legacy planning/training paths when reproducing earlier work.
   See [retired training entry points](docs/artifact-reproducibility.md#retired-training-entry-points).
+- **Never reduce visual fidelity unless the owner explicitly approves the specific
+  reduction.** This applies to every change, including performance work,
+  contact fixes, motion, fallback paths and previews. Preserve smooth,
+  detailed anatomy. Never expose the simulation grid as blocky tissue.
+  Compare with the last visually accepted result, including when the current
+  build has already regressed. Fix or remove a regression before shipping.
 - For visible desktop changes, follow the
   [UI principles and review checklist](desktop/src/README.md#desktop-ui-principles)
   and inspect the real app at 1440 × 900 and 1050 × 720.

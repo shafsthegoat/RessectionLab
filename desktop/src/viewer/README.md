@@ -3,6 +3,30 @@
 Repository upkeep follows the [maintenance policy](../../../CONTRIBUTING.md): keep current-use material,
 retire obsolete code/docs/artifacts, and archive useful history outside the tracked tree.
 
+## Visual fidelity
+
+Preserve the last visually accepted anatomy in every view. Only the owner's
+explicit approval permits a specific reduction. Apply the
+[desktop review checklist](../README.md#reviewing-a-visible-change) even
+when the change concerns latency, picking, contact or memory.
+
+- Keep smooth silhouettes, continuous shading, fine vessels, tissue
+  detail, material boundaries, depth cues and openings. Never replace
+  visible anatomy with box faces, stair steps, tiled highlights or seams
+  from the simulation grid. Check scalp, bone, dura, flaps, vessels,
+  cortex, tumour and cut walls wherever affected.
+- Keep the source images, physical samples and removal masks authoritative.
+  Preserve real gaps and occlusion. Smoothing must not bridge a cut, hide
+  a stop, invent tissue or move the contact model. Test the displayed
+  surfaces and ray picks together with the
+  [material comparison](../../../docs/rehearsal-performance/36-surface-agreement.md).
+- Compare the same views in the hidden app before and after movement,
+  cutting and revisiting an opening. For a timing change replay the
+  [same recorded units](../../electron/replay-unit-stream.cjs). Inspect
+  the actual frames. Correct a regression before accepting the change.
+
+## Rendering contracts
+
 One WebGL2 context shares original MRI and annotation textures across the 3D scene and three linked MRI views. Source arrays use NumPy XYZ C order (Z fastest); texture dimensions reverse this order. Source affine transforms are retained, including oblique spacing. LPS inputs convert once to the RAS display frame. Cursor positions and complete instrument dimensions are millimeters.
 
 The [live operator](../../../docs/desktop-workflow.md) reads the nearest rendered hand triangle through `operative-instrument-probe` and compares it to the surface at the same pixel. `operativeInstrument.test.mjs` checks the ball, clipping and hidden hands. `electron/sandbox-operator.test.cjs` checks contact, jaw end visibility and occlusion in a hidden window.

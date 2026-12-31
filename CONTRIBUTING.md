@@ -51,6 +51,12 @@ contents and collaborator access limits; maintain that ledger when assets change
 
 ## Desktop interface changes
 
+Preserve visual fidelity. Only the owner can approve a specific reduction, and
+that approval must be explicit. A faster benchmark, a passing geometry test
+or a request to improve responsiveness does not grant permission. If a
+change makes the picture worse, correct it or leave that change out. Keep
+the last visually accepted comparison available for review.
+
 Use the [desktop UI principles and review checklist](desktop/src/README.md#desktop-ui-principles)
 when changing a visible workflow. In the change description, identify the task
 that gets easier and where the action fits in the existing workspace. For a

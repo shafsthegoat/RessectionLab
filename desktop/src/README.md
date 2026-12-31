@@ -19,9 +19,15 @@ The Medivis reference that shaped this workspace was its desktop planning view. 
 
 ### Reviewing a visible change
 
+**Never regress visual fidelity without the owner's explicit approval for that
+specific change.** This includes motion, loading, temporary previews and
+performance fallbacks. Judge each against its last accepted appearance.
+An already degraded build cannot establish a new quality baseline.
+
 1. Name the task that gets easier. For each new always-visible control, explain why the existing toolbar, row or disclosure cannot serve it. Remove any duplicate action or explanation introduced by the change.
-2. Exercise the affected task in the actual Electron app using the hidden verifier. Inspect a normal desktop window and the compact 1050 × 720 layout. Check the affected keyboard path, visible focus, readable labels and reachable controls. For a library or loading change, exercise the relevant empty, busy or failure state too.
-3. Compare before and after at the same window size. For imaging changes, use the same acquired study, series, camera, cursor and visible layers. Inspect settled image pixels in the 3D pane and each linked slice. Exercise the changed control and its return path. Keep local captures under `testcases/` and describe the user-visible difference in review.
+2. Exercise the affected task in the actual Electron app using the hidden verifier. Inspect both 1440 × 900 and 1050 × 720. Check the affected keyboard path, visible focus, readable labels and reachable controls. For a library or loading change, exercise the relevant empty, busy or failure state too.
+3. Compare full-resolution before and after captures at the same size and pixel ratio. For imaging changes, hold study, series, camera, magnification, lighting, cursor, visible layers and simulation state fixed. Inspect the 3D pane and linked slices at native pixels. Check the affected interaction in motion, after settling and on return.
+4. For anatomy, inspect the overview and a working close-up. Follow the [viewer quality checks](viewer/README.md#visual-fidelity) for changed surfaces. A pixel count, thumbnail, timing or contact score alone cannot establish visual quality. Keep captures private and out of Git. Record the comparison and any remaining differences in the change description.
 
 See the [desktop workflow](../../docs/desktop-workflow.md#open-and-inspect-a-study) for the user-facing sequence and the [viewer contracts](viewer/README.md) for rendering and coordinate conventions.
 
