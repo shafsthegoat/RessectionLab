@@ -121,8 +121,32 @@ function setup(t){
   };
   feed();
   t.after(()=>{op.dispose();assert.equal(stationState(win),undefined);});
-  return {op,win,feed,assignments,requests,hands,cancels,samples};
+  return {op,win,feed,assignments,requests,hands,cancels,samples,c};
 }
+
+test('a lost pen can withdraw only its own resident scalpel, with steering stopped first',async t=>{
+  const {op,c,feed,requests,hands}=setup(t);
+  const actions=[];
+  c.runEpisodeControl=goal=>{
+    assert.equal(op.state.mounts.right,undefined);
+    actions.push(goal);
+  };
+  feed({right:nib});
+  op.choose('A','scalpel');
+  assert.equal(op.bladeSlot('A'),undefined);
+  requests[0].finish();await Promise.resolve();
+  feed();
+  assert.equal(op.bladeSlot('A'),'right');
+  op.withdraw('B');
+  hands.right.held=true;
+  op.withdraw('A');
+  assert.deepEqual(actions,[]);
+  hands.right.held=false;
+  op.withdraw('A');
+  assert.deepEqual(actions,[{kind:'withdraw',slot:'right'}]);
+  hands.right.inserted=false;
+  assert.equal(op.bladeSlot('A'),undefined);
+});
 
 test('a tray click waits for its marker and survives a single occluded frame, but an old completion cannot reclaim a parked pen',async t=>{
   const {op,win,feed,assignments,requests,cancels}=setup(t);
@@ -219,6 +243,87 @@ test('choosing both tools before lifting either pen keeps both requests independ
   assert.equal(op.state.mounts.right.carrier,'B');
   op.park('A');
   assert.equal(op.state.mounts.right.carrier,'B');
+});
+
+test('Reposition during a missed marker or a wrist switch never queues a delayed placement',async t=>{
+  const {op,win,feed,requests}=setup(t);
+  feed({right:nib});
+  op.choose('A','scalpel');
+  requests[0].finish();await Promise.resolve();
+  const mounted=op.state.mounts.right;
+  const stopped=[];
+  win.document.addEventListener('hands-park',e=>stopped.push(e.detail.slot));
+  for(const pens of [{},{left:nib},{right:{...nib,pen:'B'}}]){
+    feed(pens);
+    op.choose('A','scalpel');
+    assert.equal(op.state.mounts.right,mounted);
+    assert.deepEqual(op.waiting,{});
+    assert.match(op.message,/stays connected.*right hand/);
+    feed({right:nib});
+    assert.equal(requests.length,1);
+  }
+  assert.deepEqual(stopped,['right','right','right']);
+  op.choose('A','scalpel');
+  assert.equal(requests.length,2);
+  // A failed request with no proof that the tool stayed put never restores input.
+  requests[1].finish(false);await Promise.resolve();
+  assert.equal(op.failed.A,'right');
+  assert.deepEqual(op.state.mounts,{});
+});
+
+for(const blocked of ['tissue','simulation behind'])test('blocked Reposition on '+blocked+' keeps the same pen but ends its input',async()=>{
+  const b=await bench({handsMode:true,right:'scalpel',inserted:false});
+  let op;
+  try{
+    const receipts=[];
+    window.addEventListener('sandbox-hand-receipt',e=>receipts.push(e.detail.status));
+    let obstruction=false;
+    document.addEventListener('operative-surface-probe',event=>{
+      if(obstruction)event.detail.reply({distance:249});
+    });
+    op=await b.operation({latest:()=>frame({right:nib}),assign(){}});
+    op.choose('A','scalpel');await b.settle();
+    const place=b.goals('right','place').at(-1);
+    b.pose({right:{inserted:true,...place.pose}});
+    b.end('right','place');await b.settle();
+    const mounted=op.state.mounts.right;
+    const drawn={...place.pose,instrument:'scalpel',inserted:true,visible:true};
+    send(document,'anatomy-frame',{engineFrame:{slots:{right:drawn}}});
+    const sample=(seq,extra)=>send(window,'sandbox-hand-sample',{v:2,source:'camera',slot:'right',seq,
+      inputAt:performance.now(),tMs:seq*20,active:false,jawOpeningMm:null,...extra});
+    const take={...nib,kind:'take',frame:'desk',scale:3};
+    const move={kind:'sample',position:[116,83,30],quaternion:nib.quaternion};
+    sample(1,take);sample(2,move);await b.settle();
+    assert.deepEqual(receipts,['anchored','steered']);
+    obstruction=blocked==='tissue';
+    op.choose('A','scalpel');
+    sample(3,take);
+    assert.equal(receipts.at(-1),'not-armed');
+    await b.settle();
+    if(!obstruction){
+      await b.refuse('right');
+      b.end('right','withdraw','refused','refused');
+    }
+    await b.settle();
+    assert.equal(op.state.mounts.right,mounted);
+    assert.deepEqual(op.failed,{});
+    assert.match(op.message,obstruction?/stays connected.*cross the tissue/:/stays connected.*wait for real time/);
+    assert.equal(b.goals('right','withdraw').length,obstruction?0:1);
+    assert.equal(b.goals('right','place').length,1);
+    sample(4,move);sample(5,{...take,pen:'B'});sample(6,take);
+    assert.deepEqual(receipts.slice(-3),['not-owner','not-armed','anchored']);
+    assert.equal(b.goals('right','move').length,1,'no motion on recovery or neutral take');
+    sample(7,move);await b.settle();
+    assert.equal(receipts.at(-1),'steered');
+    assert.equal(b.goals('right','move').length,2);
+    assert(!b.goals('right','move').at(-1).apply);
+    // Set down is explicit. The same refusal must not mount an unowned pen.
+    op.park('A');
+    obstruction=true;
+    op.choose('A','scalpel');await b.settle();
+    assert.deepEqual(op.state.mounts,{});
+    assert.equal(op.failed.A,'right');
+  }finally{op?.dispose();b.close();}
 });
 
 test('cut feedback requires a mounted scalpel and a positive removal from this episode',async t=>{

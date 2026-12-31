@@ -142,6 +142,8 @@ export function HandsSettings({frame,onControl,hideAtTip,onHideAtTip}:Settings) 
       </p>}
       {!checked && check && <p className="hands-readings">{check}</p>}
       {camera && <div className="surgical-actions">
+        {busy && c.touch?.pen==='B' && <button type="button" disabled={playing}
+          onClick={()=>onControl({kind:'singlePen'})}>Use Pen A only</button>}
         {c.touch && <button type="button" disabled={playing}
           onClick={()=>onControl({kind:'calibrate',step:'tips'})}>Redo pen {c.touch.pen}</button>}
         {c.touch && !frame.fps && <button type="button" disabled={playing}
@@ -206,7 +208,7 @@ export function HandsSettings({frame,onControl,hideAtTip,onHideAtTip}:Settings) 
 export function HandsPanel({available,onControl,...tools}:PenTools & {available:boolean;onControl?:Settings['onControl']}) {
   const [frame,setFrame] = useState<HandsFrame|null>(null);
   const current = useRef<HandsFrame|null>(null);
-  const [hideAtTip,setHideAtTip] = useState(false);
+  const [hideAtTip,setHideAtTip] = useState(true);
   useEffect(()=>subscribeHands(window,setFrame,current),[]);
   useLayoutEffect(()=>()=>{
     delete document.documentElement.dataset.handsMode;
@@ -225,12 +227,6 @@ export function HandsPanel({available,onControl,...tools}:PenTools & {available:
       : !frame
       ? <p role="status">Tracker disconnected. Start the tracker with <code>--sockets DIR</code> using the desktop’s hand sources directory.</p>
       : !checked ? settings
-      : <>
-        <HandsOperating {...tools} frame={frame} latest={()=>current.current}/>
-        <details className="hands-setup" open={frame.recording||frame.replaying||!!frame.error||undefined}>
-          <summary>Camera &amp; calibration <span>{frame.fps.toFixed(1)} fps</span></summary>
-          {settings}
-        </details>
-      </>}
+      : <HandsOperating {...tools} frame={frame} settings={settings} latest={()=>current.current}/>}
   </section>;
 }

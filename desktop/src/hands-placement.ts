@@ -13,6 +13,8 @@ interface PlacementPort {
   send(goal: EpisodeGoal): Promise<GoalResult>;
   progress(stage: ToolChangeStage): void;
   surface(origin: number[], axis: number[]): SurfaceHit | null;
+  /** The original tool is definitely still in place. A timeout or a missing POSE cannot establish this. */
+  unchanged?(reason: string): void;
 }
 
 const gap = (a: number[], b: number[]) => Math.hypot(...a.map((v, i) => v - b[i]));
@@ -31,23 +33,27 @@ export async function placeHandsTool(port: PlacementPort, slot: EpisodeSlot, ins
   const needsExchange = (hand: AcceptedSlotPose) => hand.instrument !== instrument || port.hasJaws;
   // A tip in an empty pocket below the surface can still be behind tissue. The ray is an
   // additional veto only. The native place guard checks the full instrument in the current world.
-  const obstruction = () => {
+  const obstruction = (beforeWithdrawal = false) => {
     const frame = port.pose();
     const hand = frame?.slots[slot];
     if (!hand) return 'The hand state is not available yet.';
     if (hand.held || hand.grip || port.holding()) return held;
+    const blocked = (reason: string) => {
+      if (beforeWithdrawal && hand.inserted && hand.instrument === instrument) port.unchanged?.(reason);
+      return reason;
+    };
     // Either exchange at the old position or placement at the new position can pick
     // up a parked hold (physics_episode.TAKE_BACK_MM). Leave that to the Sandbox tray.
     if (frame.left?.some(tool => gap(tool.position, pose.position) <= 3 ||
         (needsExchange(hand) && gap(tool.position, hand.position) <= 3)) ||
-        (!frame.left && Object.values(frame.slots).some(s => s.placed))) return 'Move clear of the instrument left in the field.';
+        (!frame.left && Object.values(frame.slots).some(s => s.placed))) return blocked('Move clear of the instrument left in the field.');
     const back = 250;
     const hit = port.surface(pose.position.map((v, i) => v - axis[i] * back), axis);
-    if (hit && hit.distance <= back) return 'The tool would cross the tissue surface. Lift the tip into free space.';
+    if (hit && hit.distance <= back) return blocked('The tool would cross the tissue surface. Lift the tip into free space.');
     return null;
   };
   if (port.stopped()) return stopped;
-  const blocked = obstruction();
+  const blocked = obstruction(true);
   if (blocked) return blocked;
   const read = () => port.pose()?.slots[slot];
   // A goal event can precede its POSE. Wait for both before using the next guard,
@@ -60,6 +66,13 @@ export async function placeHandsTool(port: PlacementPort, slot: EpisodeSlot, ins
     port.progress(stage);
     const answer = await port.send(goal);
     if (!answer.ok) {
+      if (answer.reason === 'SIMULATION_BEHIND') {
+        const reason = 'Simulation behind. Lift clear, wait for real time and retry.';
+        // Admission refused the command before it entered the world. After a
+        // successful withdrawal the old tool cannot be reclaimed this way.
+        if (goal.kind === 'withdraw' && before.instrument === instrument) port.unchanged?.(reason);
+        return reason;
+      }
       if (answer.reason?.startsWith('PLACE_OCCUPIED:'))
         return `The tool would overlap ${plainReason(answer.reason)}. Lift the tip into free space.`;
       return `Tool placement stopped while ${stage} (${plainReason(answer.reason ?? answer.status)}).`;

@@ -23,7 +23,11 @@ test('right and left landmarks have distinct bright strokes with a dark edge and
     assert.deepEqual(ray.intersectObject(scene),[]);
     hand.hide();
     assert.ok(hand.parts.every(part=>!part.visible));
-    const resources=new Set([bones,joints,bones.geometry,material,ring.geometry,ring.material]);
+    const resources=new Set([bones,joints]);
+    scene.traverse(mesh=>{
+      if(mesh.geometry)resources.add(mesh.geometry);
+      if(mesh.material)resources.add(mesh.material);
+    });
     const disposed=[];
     for(const res of resources)res.addEventListener('dispose',()=>disposed.push(res));
     hand.dispose();

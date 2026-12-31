@@ -73,7 +73,10 @@ def test_facade_blocks_steering_until_check_and_after_reset(tmp_path, monkeypatc
     v.setup.step = "check"
     v.setup.finish("Checked")
     v.setup.offsets = {"A": [0., 0., 100.]}
-    v.pens.detect = lambda *args: {"A": Pose(np.eye(3), np.array([45., 0., -100.]))}
+    # Only A passed. A visible but unverified B must neither steer nor
+    # compete for the same wrist.
+    v.pens.detect = lambda *args: {"A": Pose(np.eye(3), np.array([45., 0., -100.])),
+                                   "B": Pose(np.eye(3), np.array([50., 0., -100.]))}
     frame = v.process(40, image)
     assert frame["hands"] == [hand]
     assert frame["pens"]["left"]["position"] == [45., 0., 0.]

@@ -722,9 +722,12 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
     const oldTabIndex = viewport?.getAttribute('tabindex') ?? null;
     const oldLabel = viewport?.getAttribute('aria-label') ?? null;
     const oldDescription = viewport?.getAttribute('aria-describedby') ?? null;
+    const describeViewport=()=>viewport?.setAttribute('aria-label',stationState(window)
+      ? 'Tracked pen controls. Drag to orbit. Scroll to zoom.'
+      : 'Operative instrument controls. Primary drag moves the tip. Shift tilts. Q and E roll. Wheel changes depth. Right-drag pans the camera. Shift with right-drag orbits the camera.');
     if (viewport) {
       viewport.tabIndex = 0;
-      viewport.setAttribute('aria-label', 'Operative instrument controls. Primary drag moves the tip. Shift tilts. Q and E roll. Wheel changes depth. Right-drag pans the camera. Shift with right-drag orbits the camera.');
+      describeViewport();
       viewport.setAttribute('aria-describedby', [oldDescription, 'manipulation-pad-help'].filter(Boolean).join(' '));
       viewport.dataset.operativeSteering = '';
     }
@@ -752,9 +755,10 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
         Math.hypot(x - press.origin[0], y - press.origin[1]) <= endpointMaxPixels;
     };
     const wheel = (event: WheelEvent) => {
-      // While editing, leave navigation to the viewer's camera controls.
+      // In Hands the pen owns the instrument. Inspecting the field must
+      // never turn a wheel or drag into a new cutting command.
       const station=stationState(window);
-      if(station?.editingPlane)return;
+      if(station?.editingPlane || (station && !station.tray && event.currentTarget===viewport))return;
       if(station?.tray || (unbindKeys && unbindKeys.frozen())){event.preventDefault();event.stopImmediatePropagation();return;}
       if (!event.deltaY || event.ctrlKey || event.metaKey || !directlyOnSurface(event) || (event.buttons & 2)) return;
       if (latest.current.blocked && latest.current.c.pendingCommand !== 'liveLoop') return;
@@ -784,9 +788,10 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
       if (s.rebase || s.wheelAt - s.sentAt >= 16) updateInput(s, s.wheelAt, 0, s.rebase);
     };
     const pointerDown = (event: PointerEvent) => {
-      // While editing, leave navigation to the viewer's camera controls.
+      // In Hands the pen owns the instrument. Inspecting the field must
+      // never turn a wheel or drag into a new cutting command.
       const station=stationState(window);
-      if(station?.editingPlane)return;
+      if(station?.editingPlane || (station && !station.tray && event.currentTarget===viewport))return;
       if(station?.tray || (unbindKeys && unbindKeys.frozen())){event.preventDefault();event.stopImmediatePropagation();return;}
       if (event.button !== 0 || !event.isPrimary || !directlyOnSurface(event)) return;
       // OrbitControls also listens on the pane. Claim the primary gesture in
@@ -1061,6 +1066,7 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
       surface.addEventListener('dblclick', doubleClick, options);
     }
     window.addEventListener('hands-station',()=>{
+      describeViewport();
       // A new calibrated session has its own local gesture sequence.
       if(!stationState(window))for(const s of hands())s.sequences.delete('bare-hand');
     },{signal:listen.signal});

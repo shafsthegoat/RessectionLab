@@ -110,17 +110,26 @@ test('calibrated pens, scale and overlay settings remain visible with the record
   assert.deepEqual(replay.commands,[{kind:'replay',enabled:false}]);
 });
 
+test('Pen B calibration offers a one-pen session only after A',()=>{
+  const check=pen=>settings({calibration:{state:'busy',step:'tips',message:'Check',touch:{pen,index:1,cached:true,progress:0}}});
+  assert.doesNotMatch(check('A').markup,/Use Pen A only/);
+  const second=check('B');
+  second.button('Use Pen A only').onClick();
+  assert.deepEqual(second.commands,[{kind:'singlePen'}]);
+});
+
 test('Hands puts direct placement and per-marker tray selection above tracking details',()=>{
   const calls=[];
   const props={frame:{...frame,calibration:{step:'check',state:'passed',center:[0,0,0]}},
     c:{view:{catalog:[{id:'scalpel',name:'Scalpel',effect:'incise'},{id:'forceps',name:'Forceps',effect:'grasp'}]},
       sandbox:{native:true,mode:'operate',status:{run:'running'},toolChanges:{}}},
-    assignments:{B:'forceps'},op:{resting:()=>false,pending:{},waiting:{},failed:{},state:{mounts:{},resting:{}},
+    assignments:{B:'forceps'},op:{resting:()=>false,bladeSlot:()=>undefined,pending:{},waiting:{},failed:{},state:{mounts:{},resting:{}},
       choose:(...args)=>calls.push(args),tray:(...args)=>calls.push(args)}};
   const tree=OperatingControls(props);
   const markup=renderToStaticMarkup(tree);
   assert.match(markup,/Pen A.*Equip Scalpel.*Pen B.*Forceps.*Place here.*3D tool tray/);
-  assert.doesNotMatch(markup,/Bring|<select|Sandbox|settings/);
+  assert.doesNotMatch(markup,/Bring|<select|Sandbox/);
+  assert.match(markup,/<details class="hands-setup"><summary>Tools &amp; settings/);
   assert.match(markup,/3D tool tray.*Work plane/);
   const buttons=n=>Array.isArray(n)?n.flatMap(buttons):!n?.props?[]:n.type==='button'?[n.props]:buttons(n.props.children);
   const button=label=>buttons(tree).find(p=>p['aria-label']===label);
@@ -128,6 +137,9 @@ test('Hands puts direct placement and per-marker tray selection above tracking d
   button('Change instrument for pen B').onClick();
   button('Place Forceps in pen B').onClick();
   assert.deepEqual(calls,[['A','scalpel'],[true,'B'],['B','forceps']]);
+  props.frame.calibration.tipMm={A:.8};
+  assert.doesNotMatch(renderToStaticMarkup(OperatingControls(props)),/Pen B/);
+  delete props.frame.calibration.tipMm;
   props.frame.replaying=true;
   assert.ok(buttons(OperatingControls(props)).every(p=>p.disabled));
   props.frame.replaying=false;
@@ -140,19 +152,35 @@ test('Hands puts direct placement and per-marker tray selection above tracking d
   props.assignments.A='scalpel';
   const armed=renderToStaticMarkup(OperatingControls(props));
   assert.match(armed,/Following · right.*Reposition.*Set down/);
-  assert.match(armed,/The scalpel follows the pen.*even with Space released/);
+  assert.match(armed,/Draw along the blade edge.*even with Space released/);
   assert.doesNotMatch(armed,/cut simulated tissue/);
   props.op.cutAt={right:performance.now()};
   assert.match(renderToStaticMarkup(OperatingControls(props)),/Pen A cut simulated tissue/);
   props.op.cutAt.right-=4500;
   assert.doesNotMatch(renderToStaticMarkup(OperatingControls(props)),/cut simulated tissue/);
+  delete props.op.waiting.B;
+  props.op.visibleAt={right:performance.now()};
+  props.frame.calibration.tipMm={A:.8};
+  const mounted=renderToStaticMarkup(OperatingControls(props));
+  assert.match(mounted,/Scalpel.*Pen A.*Following · right/);
+  assert.doesNotMatch(mounted,/Choose a tool|Pen B|hands-picker|type="checkbox" checked/);
+  props.frame.pens={};
+  assert.equal(renderToStaticMarkup(OperatingControls(props)),mounted);
+  props.op.visibleAt.right-=300;
+  assert.match(renderToStaticMarkup(OperatingControls(props)),/Show wrist \+ pen/);
+  props.op.state.mounts={};
+  const parked=renderToStaticMarkup(OperatingControls(props));
+  assert.match(parked,/<h2>Scalpel<\/h2>.*Place here/);
+  assert.doesNotMatch(parked,/type="checkbox" checked/);
+  props.c.episode={inputBehind:'Simulation behind · 1.2 s'};
+  assert.match(renderToStaticMarkup(OperatingControls(props)),/Simulation behind · 1.2 s.*Stop drawing.*Lift straight up/);
 });
 
 test('the work plane editor supplies six labelled axes, units and an explicit return path',()=>{
   const offsets={x:6,y:-2,depth:12,tilt:15,roll:-30,turn:90};
   const props={frame:{...frame,calibration:{step:'check',state:'passed',center:[0,0,0]}},
     c:{sandbox:{native:true,mode:'operate',status:{run:'running'},toolChanges:{}}},
-    assignments:{},op:{resting:()=>false,pending:{},waiting:{},failed:{},
+    assignments:{},op:{resting:()=>false,bladeSlot:()=>undefined,pending:{},waiting:{},failed:{},
       state:{area:{offsets},mounts:{},resting:{},editingPlane:true}}};
   const markup=renderToStaticMarkup(OperatingControls(props));
   assert.equal(markup.match(/type="range"/g).length,6);

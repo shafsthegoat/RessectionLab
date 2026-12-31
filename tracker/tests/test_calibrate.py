@@ -140,6 +140,33 @@ def test_calibration_walkthrough_saves_evidence_and_rechecks_on_reopen(tmp_path)
     assert reopened.load("pen-B") is None and reopened.load("pen-A")
 
 
+def test_single_pen_requires_current_check_and_preserves_unused_fit(tmp_path):
+    c = calibrated_desk(tmp_path)
+    c.start("tips")
+    for pen in "AB":
+        pivot(c, POINTS[0])
+        touch(c, CHECK)
+    saved_b = c.load("pen-B")
+    c.start("check")
+    with pytest.raises(ValueError, match="Verify Pen A"):
+        c.single_pen()
+    touch(c, CHECK + [0, 0, 1.6])
+    assert c.touch.pen == "B" and c.touch.cached
+    c.single_pen()
+    assert c.passed and c.status["checkMm"] == pytest.approx(1.6)
+    assert set(c.status["tipMm"]) == set(c.offsets) == {"A"}
+    assert "touch" not in c.status and c.status["center"] == [122.5, 87.5, 0.]
+    assert set(c.load("check")["errorsMm"]) == set(c.load("tips")["offsetsMm"]) == {"A"}
+    assert c.load("pen-B") == saved_b
+    with pytest.raises(ValueError):
+        c.single_pen()
+    c.start("check")
+    for pen in "AB":
+        assert c.touch.pen == pen and c.touch.cached
+        touch(c, CHECK)
+    assert c.passed and set(c.offsets) == {"A", "B"}
+
+
 def test_incomplete_cached_calibration_never_skips_intrinsics(tmp_path):
     c = Calibration(tmp_path, "abc", SIZE)
     saved = c.identity | dict(state="passed", matrix=K.tolist(), distortion=[0]*5, rmsPx=.05, views=40)
@@ -271,6 +298,22 @@ def test_large_check_error_has_feedback_and_never_alters_the_first_touch():
     for i in range(1,13):
         error = t.observe(650+i*50, pose_at("A", CHECK))
     assert error == pytest.approx(0, abs=1e-6)
+
+
+def test_stationary_far_pen_cannot_consume_checks_or_rearm_a_miss():
+    t = PenTouches("B", saved=np.tile(TIPS["B"], (12, 1)))
+    far = pose_at("B", CHECK + [180, -45, 10])
+    for i in range(35):
+        t.observe(i*33, far)
+    assert t.phase == "place" and not t.progress and not t.check_misses
+    for i in range(13):
+        t.observe(1200+i*50, pose_at("B", CHECK + [0, 0, 3]))
+    assert t.check_misses == 1
+    for i in range(20):
+        t.observe(1900+i*50, far)
+    for i in range(20):
+        assert t.observe(2900+i*50, pose_at("B", CHECK)) is None
+    assert t.phase == "retry" and t.check_misses == 1
 
 
 def test_one_bad_rotation_cannot_supply_a_pivot():

@@ -7,6 +7,7 @@ import socket
 import time
 
 from .adapter import Adapter, LOSS_MS, SLOTS
+from .hands import resting_pen
 from .measurements import Measurements
 from .preview import Preview
 from .record import Recording
@@ -79,6 +80,8 @@ def validate(command):
         fields.add("name")
     elif kind == "calibrate" and command.get("step") in ("intrinsics", "desk", "tips", "volume", "check"):
         fields.add("step")
+    elif kind == "singlePen":
+        pass
     elif kind == "scale" and type(command.get("scale")) in (int, float) and 1 <= command["scale"] <= 5:
         fields.add("scale")
     elif kind in ("record", "replay", "clutch", "apply") and type(command.get("enabled")) is bool:
@@ -202,6 +205,12 @@ class Service:
             self.pens = {}
             self.vision.calibrate(cmd["step"])
             self.calibration = self.vision.calibration
+        elif kind == "singlePen":
+            if not self.vision:
+                raise ValueError("Choose a camera first")
+            self.vision.setup.single_pen()
+            self.calibration = self.vision.calibration
+            self.preview.close()
         elif kind == "scale":
             if self.replay:
                 raise ValueError("Finish replay before changing scale")
@@ -229,7 +238,7 @@ class Service:
                 self.adapter.action(cmd["slot"], cmd["action"], now)
         self.error = None
 
-    def _process(self, at, bgr):
+    def _process(self, at, bgr, publish=None):
         start = time.perf_counter()
         result = self.vision.process(at, bgr)
         if self.replay or self.writers.recording:
@@ -252,8 +261,19 @@ class Service:
             else:
                 recording.frame(at, bgr)
         now = epoch_ms()
+        # Deliver the measured cursor with its acquisition timestamp before the tool
+        # socket has to wait for an engine receipt. Prioritize loss handling
+        # if either active stream is missing. Recheck age after telemetry I/O.
+        center = self.calibration.get("center")
+        published = (publish is not None and self.pens and not self.replay and 0 <= now - at <= LOSS_MS
+                     and all(h.sent is None or (self.pens.get(slot, {}).get("pen") == h.pen
+                             and not resting_pen(self.pens[slot], center))
+                             for slot, h in self.adapter.hands.items()))
+        if published:
+            publish(self.status(at))
+            now = epoch_ms()
         if not self.replay:
-            self.adapter.frame(at, self.pens, now, hands=self.hands, center=self.calibration.get("center"))
+            self.adapter.frame(at, self.pens, now, hands=self.hands, center=center)
         # Drain only after the adapter has received the desktop receipts.
         if self.writers.round_trips is not None:
             result["socketRoundTripMs"], self.writers.round_trips = self.writers.round_trips, []
@@ -262,8 +282,8 @@ class Service:
         if now - at > LOSS_MS:
             self.hands, self.pens = [], {}
             self.fps = self.last_frame = 0
-            return now
-        return at
+            return self.status(now)
+        return None if published else self.status(at)
 
     def status(self, now):
         self.last_status = now
@@ -276,9 +296,9 @@ class Service:
                     recording=self.writers.recording is not None, replaying=self.replay is not None,
                     **({"error": self.error} if self.error else {}))
 
-    def tick(self):
+    def tick(self, publish=None):
         try:
-            return self._tick()
+            return self._tick(publish)
         except Exception as exc:
             try:
                 self._stop(epoch_ms())
@@ -288,7 +308,7 @@ class Service:
             self.calibration = dict(step="camera", state="failed", message=self.error)
             return self.status(epoch_ms())
 
-    def _tick(self):
+    def _tick(self, publish):
         now = epoch_ms()
         if self.replay:
             try:
@@ -305,7 +325,7 @@ class Service:
         frame = source.latest() if source else None
         now = epoch_ms()
         if frame and -1 <= now - frame[0] <= 120:
-            return self.status(self._process(*frame))
+            return self._process(*frame, publish=publish)
         # A waiting frame gets its own freshness and gap checks in frame().
         # Only use the last capture's absolute deadline in camera silence.
         self.adapter.expire(now)
@@ -334,7 +354,7 @@ class Service:
                     self.last_status = 0
                 if len(pending) > 4096:
                     return
-            status = self.tick()
+            status = self.tick(lambda frame: peer.sendall(encode(frame)))
             if status:
                 peer.sendall(encode(status))
 

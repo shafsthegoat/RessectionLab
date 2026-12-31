@@ -202,6 +202,12 @@ test('load rings follow reported forces on the actual tool even when the camera 
     assert.equal(ring.material.color.getHex(),colour);
     assert.deepEqual(ring.position.toArray(),[2,3,4]);
   }
+  const distant=ring.scale.x;
+  camera.position.z=10;draw(.1);
+  assert(Math.abs(ring.scale.x-distant/16)<1e-9,'The ring keeps a constant screen radius under close zoom');
+  camera.position.z=2;draw(.1);
+  assert(!ring.visible);
+  camera.position.z=100;
   draw(undefined);assert(!ring.visible);
   tool.userData.parked=true;draw(1);assert(!ring.visible);
   overlay.dispose();
@@ -231,6 +237,122 @@ test('a short dropout fades only the missing hand and keeps the paper in place w
   draw();
   assert(!overlay.hands.left.joints.visible&&overlay.hands.right.joints.visible);
   assert(overlay.board.group.visible);
+  overlay.frame={...calibrated(),hands};draw();
+  const {left,right}=overlay.hands;
+  assert(left.material.opacity>0&&left.material.opacity<.4);
+  assert(left.material.opacity<right.material.opacity);
+  for(let i=0;i<8;i++){
+    now+=33;
+    overlay.frame={...calibrated(),hands};draw();
+  }
+  assert(left.material.opacity>.88);
+  overlay.dispose();
+});
+
+test('a lost tip leaves only a fading arc, with no carryover on transfer, set-down, plane change or expiry',t=>{
+  let now=200;
+  t.mock.method(Date,'now',()=>now);
+  const overlay=new HandOverlay(),camera=new PerspectiveCamera(),focus=new Vector3();
+  overlay.enabled=true;
+  camera.position.z=200;
+  const pen={pen:'A',position:[117,101,33],quaternion:[0,0,0,1]};
+  const draw=(pens={},hands=[])=>{
+    overlay.frame={...calibrated(),pens,hands};
+    overlay.draw(camera,focus,new Map(),true);
+  };
+  const wrist=slot=>({slot,confidence:.95,landmarks:Array.from({length:21},(_,i)=>[115+i,102,41])});
+  const {left,right}=overlay.hands;
+  draw({right:pen},[wrist('right')]);
+  assert(right.cursor.visible&&!right.trace.visible);
+  const seen=right.cursor.position.clone();
+  now+=30;
+  draw();
+  assert(!right.cursor.visible&&right.trace.visible);
+  close(right.trace.position,seen);
+  assert(right.trace.geometry.parameters.thetaLength<2*Math.PI);
+  const start=right.trace.material.opacity;
+  assert(start>0 && start<1);
+  assert.equal(right.trace.children[0].material.opacity,start);
+  now+=100;
+  camera.position.x=60;camera.lookAt(focus);
+  draw();
+  assert(right.trace.visible&&right.trace.material.opacity<start);
+  close(right.trace.position,seen);
+  assert.equal(overlay.bothHandsEpochMs,null);
+
+  now+=5;
+  draw({left:pen},[wrist('left')]);
+  assert(left.cursor.visible&&!right.trace.visible);
+  assert(left.joints.visible&&!right.joints.visible&&!right.bones.visible);
+  now+=20;
+  draw({left:{...pen,position:[118,190,3]}});
+  assert(!left.cursor.visible&&!left.trace.visible);
+  draw({left:pen});
+  now+=10;
+  const area=registerDesk(overlay.frame,undefined,{camera:{position:[0,0,200],target:[0,0,0],up:[0,1,0]}},()=>null);
+  overlay.station={area,resting:{},mounts:{}};
+  draw();
+  assert(!left.trace.visible);
+  draw({left:pen});
+  now+=125;
+  overlay.draw(camera,focus,new Map(),true);
+  assert(!left.cursor.visible&&left.trace.visible);
+  now+=105;
+  overlay.draw(camera,focus,new Map(),true);
+  assert(!left.trace.visible);
+  overlay.dispose();
+});
+
+test('a marked scalpel shows one blade and its load, with optional tracking overlays',()=>{
+  const overlay=new HandOverlay(),camera=new PerspectiveCamera(60,1,.1,500),focus=new Vector3();
+  camera.position.z=100;overlay.enabled=true;
+  const tool=new Group(),drawn=new Map([['right',{group:tool}]]);
+  const frame=calibrated();
+  const pen={pen:'A',position:[122,92,21],quaternion:[0,0,0,1]};
+  frame.pens.right=pen;
+  // A long finger crosses through the tip. Keep the endpoints and the
+  // segment for the shader to mask locally rather than dropping the finger.
+  frame.hands=[{slot:'right',confidence:1,landmarks:Array.from({length:21},(_,i)=>[i?160:70,92,20])}];
+  const area=registerDesk(frame,undefined,{camera:{position:[0,0,100],target:[0,0,0],up:[0,1,0]}},()=>null);
+  const mount={carrier:'A',instrument:'scalpel'};
+  const target={...pen,position:[5,0,0]};
+  overlay.station={area,mounts:{right:mount},resting:{}};
+  overlay.registers.right={target};
+  overlay.frame=frame;
+  overlay.draw(camera,focus,drawn,true,{right:{reactionN:.12}});
+  const right=overlay.hands.right;
+  assert(!right.cursor.visible && !right.bones.visible && !overlay.board.group.visible);
+  assert(right.ring.visible && !overlay.bothHandsEpochMs);
+  // A temporary unmount during placement must not flash the tracking layer.
+  frame.calibration.tipMm={A:.8};
+  delete overlay.station.mounts.right;
+  overlay.draw(camera,focus,drawn,true);
+  assert(!right.cursor.visible && !right.bones.visible && !overlay.board.group.visible);
+  assert.equal(overlay.ghost('right',drawn),null);
+  overlay.station.mounts.right=mount;
+  overlay.station.showTracking=true;
+  overlay.draw(camera,focus,drawn,true);
+  assert.equal(right.bones.count,5);
+  assert.deepEqual(right.material.uniforms.tips.value[0].toArray(),[0,0]);
+  assert(right.material.opacity>0&&right.material.opacity<.6);
+  assert(right.cursor.visible);
+  close(right.cursor.position,new Vector3(...area.desk.point(pen.position)));
+  const fills=overlay.board.group.children.filter(c=>c.isMesh&&!overlay.board.guides.includes(c));
+  assert.equal(fills.length,2);
+  assert(fills.every(c=>!c.visible));
+  assert.equal(overlay.ghost('right',drawn),null);
+  mount.instrument='cusa';
+  overlay.hideAtTip=false;
+  overlay.draw(camera,focus,drawn,true);
+  assert(fills.every(c=>c.visible));
+  assert.deepEqual(right.material.uniforms.tips.value[0].toArray(),[4,4]);
+  assert.equal(overlay.ghost('right',drawn),target);
+  target.position[0]=.9;
+  assert.equal(overlay.ghost('right',drawn),target);
+  target.position[0]=.6;
+  assert.equal(overlay.ghost('right',drawn),null);
+  target.position[0]=.95;
+  assert.equal(overlay.ghost('right',drawn),null);
   overlay.dispose();
 });
 

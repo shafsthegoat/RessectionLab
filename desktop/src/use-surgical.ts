@@ -782,7 +782,9 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       onEffects:(effects,receivedAt)=>{
         // The Hands indicator and verifier both require an actual removal reported by the engine.
         if((measure||document.documentElement.dataset.handsMode)&&ownsEpisode(owner)){
-          const removed=effects.filter(e=>(e.removedSubSamples??0)>0||(e.removedCells??0)>0).map(e=>({slot:e.slot,subSamples:e.removedSubSamples??0,cells:e.removedCells??0}));
+          const removed=effects.filter(e=>(e.removedSubSamples??0)>0||(e.removedCells??0)>0).map(e=>({
+            slot:e.slot,revision:e.revision,subSamples:e.removedSubSamples??0,cells:e.removedCells??0,
+          }));
           if(removed.length)liveDetail('surgical-episode-removal',{episodeId:owner.run.id,removed,at:receivedAt});
         }
         if(!ownsEpisode(owner)||current.current.sandbox===false)return;
@@ -1370,7 +1372,8 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     }finally{job.finish();}
   }
   /** Hands owns a specific tracked pose, independent of the pointer, plan and tray return trip. */
-  async function equipHandsTool(slot:EpisodeSlot,instrument:string,destination:SurgicalPose,inputAt?:number):Promise<boolean>{
+  async function equipHandsTool(slot:EpisodeSlot,instrument:string,destination:SurgicalPose,inputAt?:number,
+                                unchanged?:(reason:string)=>void):Promise<boolean>{
     const owner=episode.current;
     const refuse=(message:string)=>{
       setToolChange(slot,{stage:null,to:instrument,message:cardWords(owner?.source.compartments)(message)});
@@ -1394,7 +1397,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     toolBusy.current.add(slot);
     try{
       const message=await placeHandsTool({
-        pose:()=>owner.run.poses.newest,holding:()=>!!heldWhat(current.current.result?.view,slot),stopped,
+        pose:()=>owner.run.poses.newest,holding:()=>!!heldWhat(current.current.result?.view,slot),stopped,unchanged,
         hasJaws:!!(tool.assembly??view?.nativeWorldV1?.assembliesV1?.find(a=>a.instrument===instrument))?.maxAperture,
         surface:surfaceAlong,send:goal=>sendGoalAndWait(owner,goal,stopped,inputAt,job.signal),
         progress:stage=>setToolChange(slot,{stage,to:instrument,message:null}),

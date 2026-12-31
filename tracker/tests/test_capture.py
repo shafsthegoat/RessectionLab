@@ -12,6 +12,8 @@ def camera_device(monkeypatch):
     """Test through Camera's configuration path without discovery or a real input."""
     for name in ("av", "cm", "cv", "dispatch", "RLFrameSink"):
         monkeypatch.setattr(capture, name, Mock(), raising=False)
+    session = capture.av.AVCaptureSession.alloc().init()
+    session.startRunning.side_effect = lambda: capture.RLFrameSink.alloc().init().started.set()
     capture.cm.CMVideoFormatDescriptionGetDimensions.side_effect = lambda desc: desc
     capture.cm.CMFormatDescriptionGetMediaSubType.side_effect = lambda desc: int.from_bytes(desc.codec, "big")
     capture.cm.CMTimeMake.side_effect = lambda n, d: (n, d)

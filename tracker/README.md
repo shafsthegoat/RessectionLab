@@ -93,7 +93,12 @@ and other effects off. See [Continuity Camera](https://support.apple.com/en-us/1
 5. Keep the same grip and tilt. Slide the tip along the arrow to the
    **next crossing**, 35 mm away on the same square. Rest the tip in the
    center of the ring for about 0.6 seconds. This checks the
-   result independently within 2 mm. Repeat with Pen B when prompted.
+   result independently within 2 mm. When prompted for Pen B, choose
+   **Use Pen A only** for a one-pen session or repeat with Pen B. In a
+   one-pen session B cannot compete for the wrist or move a tool. Its saved
+   fit remains available for a later **Repeat tip check**.
+
+For a first exercise, [equip the scalpel and draw freehand](../docs/desktop-workflow.md#pick-up-and-set-down-instruments).
 
 The [live preview](resectionlab_tracker/preview.py) follows processed frames
 up to 60 Hz. Its fixed crop is based on the registered board. A thin open
@@ -106,6 +111,8 @@ If the check misses, keep aiming at the printed crossing. **Last check**
 shows the discrepancy along the desk axes. It can include tracking error.
 
 - One square past the target makes the arrow point back to the ring.
+- A tip over one and a half squares away cannot count as a check or
+  rearm a missed check. Bring the requested pen to the ring.
 - For a small miss, lift the tip about 1 cm and touch the same crossing
   again. A fresh hold requires two successive observations at least 4 mm
   away from the missed contact. Simply waiting cannot clear the miss.
@@ -118,6 +125,10 @@ The [pen detector](resectionlab_tracker/pens.py) searches 1080p frames at
 half size and measures the ink boundaries at full resolution. For a missing
 or narrow face, it also checks a local crop with enhanced contrast. That
 pass requires an exact marker code and refines edges on the original image.
+When half-size detection loses the whole cube, the single-camera tracker
+searches its last location for up to 100 ms. Recovery requires two freshly
+decoded faces in the current image. An obscured or cropped cube may still
+interrupt tracking. Keep the entire cube in frame throughout the stroke.
 A single face cannot supply a mono calibration hold. With two or three
 faces visible the solver can refine the cube pose and side folds together.
 It allows up to 12° about each printed crease and requires a substantial
@@ -133,12 +144,16 @@ inlier samples in 0.6 seconds and 75% agreement are required. Their median
 is the local tip. RMS describes variation during this pivot. The right
 corner is reserved for verification and never enters the fit. The registered
 board geometry supplies the 200 × 150 mm working rectangle.
+For live placement, motion and rest detection, the tool axis points from
+the cube center to the calibrated tip. The tracker tilts the printed frame
+onto this direction, retaining the cube’s roll. This approximates the shaft
+when the mount is off center. The tip check verifies position only.
 [Calibration](resectionlab_tracker/calibrate.py) saves verified pens separately
 under `calibration/<camera-and-resolution-key>/`. A pen saved with
 `desk-middle-square-v3` needs only the right corner after desk registration.
 Older tip fits require both touches once. Valid camera intrinsics are reused.
 Choose **Redo pen A** or **Redo pen B** during that pen's check if its mount or
-tip changed. When already calibrated, open Calibration and **Repeat tip
+tip changed. When already calibrated, open **Tools & settings → Calibration** and **Repeat tip
 check** to reach these controls. Repeat the desk step if the camera moves.
 Use [Hands mode](../docs/desktop-workflow.md#hands-in-sandbox)
 to operate. The panel shows which camera, calibration and hands are available.
@@ -153,6 +168,9 @@ or a lost pen interrupts the stroke. The next valid take uses the same
 The 20 ms sampling grid uses bracketed poses. If an older grid point would
 leave less than 20 ms for delivery, the adapter can send the measured endpoint
 and restart the grid there. It never predicts a future pen position.
+The [service](resectionlab_tracker/service.py) sends fresh pen positions for
+display before waiting on the tool sockets. Missing markers still interrupt
+motion first. The tracker rechecks sample age after display delivery.
 
 ## Stereo calibration and measurement
 

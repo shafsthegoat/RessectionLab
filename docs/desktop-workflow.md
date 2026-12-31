@@ -156,16 +156,20 @@ supply the second camera when launching the tracker. Pick the first in Hands
 and keep the board in both views during calibration.
 The [sustained session guide](../tracker/README.md#sustained-session-and-scores)
 covers paired timing runs, opt-in recording and engine-derived scores.
-After the tip check, **Hands** shows the two pens and a 3D tool tray.
-**Camera & calibration** holds tracking readings, motion scale, recording,
-replay and key bindings. The Sandbox rail item keeps its own settings.
+After the tip check, **Hands** shows the verified pens.
+For a first scalpel pass, [pick up the pen and draw freehand](#pick-up-and-set-down-instruments).
+**Tools & settings** holds the 3D tray, work plane, tracking display, camera,
+calibration, scale, recording, replay and key bindings. The Sandbox rail item keeps its own settings.
 New tools start with power off. At 3:1, 30 mm across the desk requests 10 mm across the view.
 The tracker defaults to the original 15 mm/s command cap. For the opt-in
 60 mm/s law, see [version 2 takes](episode-stream-contract.md#two-local-hand-sources).
-The yellow outline shows the estimated right hand and cyan shows the left.
-A matching hollow ring marks each visible, held pen tip. A faint target appears when the selected
-instrument falls more than 1 mm behind its request. The solid tool shows the
-engine result. **Hide hands over tool tips** is optional.
+**Show tracking** displays estimated hands in yellow on the right and cyan
+on the left. A hollow ring marks each measured tip. A stationary open arc
+fades within 230 ms of a missed observation. The solid tool shows the
+engine result. The marked scalpel has no second target blade. Other tools
+show a faint target when trailing by more than 1 mm. **Hide hands over
+tool tips** is on by default. In Hands, scroll to zoom and drag the field
+to orbit, including in Operate. The registered plane and tool stay put.
 
 During calibration, look for the **middle square** of the taped checkerboard.
 Plant Pen A’s tip on its bottom left corner inside the thin mint ring.
@@ -173,8 +177,9 @@ Keep two cube faces outlined in blue and gently rock the cube from side
 to side, about 2–3 cm in total. Keep the tip on that printed corner.
 When the ring moves, keep your grip and tilt. Slide the tip along the
 arrow to the very next crossing, 35 mm away. Hold it in the center of
-the ring for about 0.6 seconds. Repeat with Pen B. The outer crosses
-already define the work area.
+the ring for about 0.6 seconds. At the Pen B prompt, choose **Use Pen A
+only** for a single scalpel or repeat with Pen B. The outer crosses already
+define the work area.
 
 The live preview follows processed frames up to 60 Hz. The left corner
 locates the tip relative to the cube. The right corner checks it independently
@@ -187,7 +192,7 @@ needs the right corner after desk registration.
 **Redo pen** replaces the current fit if the mount moved. **Hide preview**
 restores the anatomy view.
 
-After both tips pass, the pale rectangle marks the 200 × 150 mm work area
+With tracking visible, the pale rectangle marks the 200 × 150 mm work area
 between the crosses. The outline is solid in front of anatomy and dashed
 behind it. At 3:1 it spans 66.7 × 50 mm. Both pens use the same patient-space
 position and axes, even after tracking loss, switching pens, zoom or orbit.
@@ -201,9 +206,10 @@ disconnects the tools. Lift the pens clear and equip them again.
 
 #### Adjust the work plane
 
-1. Lift the tips clear, release any hold and click **Work plane** beside
-   **3D tool tray** in Hands. Close the tray and stop recording or replay
+1. Lift the tips clear, release any hold and open **Tools & settings → Work plane**
+   in Hands. Close the tray and stop recording or replay
    first. Both instruments stay where you left them during the adjustment.
+   The surface distance label still measures the parked tool.
 2. Click **Deeper** to reach farther into the model without moving the
    paper or camera. Each click moves the plane 1 mm in the patient volume.
    At 3:1, moving the plane 5 mm deeper lets the pen reach the same point
@@ -222,28 +228,43 @@ disconnects the tools. Lift the pens clear and equip them again.
 
 #### Pick up and set down instruments
 
-1. Hold Pen A over the center, tip 3–5 cm above the paper and pointing down.
-   Keep the cube and wrist visible. Click **Equip Scalpel** once. Move slowly
-   in air and look for **Following · right** when using your right hand.
-   Watch the solid blade follow the ring. Lower it to the simulated scalp,
-   then draw along the blade edge. **Contact can cut with Space released**,
-   including on withdrawal. **Pen A cut simulated tissue** appears only after
-   the engine reports removal. Lift clear before moving to another spot.
-   The same action works on Pen B. You can also choose before lifting the pen.
-   **Lift pen into view** waits for that marker. **Cancel** clears the request.
-2. For another tool, click that pen’s instrument name or **Choose a tool**.
+1. Start in **Operate** at 3:1 with the original work plane. Hold Pen A
+   3–5 cm above the center of the paper, pointing down. Show the wrist and
+   two cube faces. Click **Equip Scalpel**. Scroll to zoom. Tracking graphics
+   are off by default in single-pen sessions and when a marked scalpel
+   is mounted. Use **Tools & settings → Show tracking** to display them.
+
+   Move the pen in air first and watch the solid blade. All three directions,
+   tilt and roll are free. The cube's rotation around the pen turns the edge.
+   Lower the tip onto the simulated scalp and draw along the blade edge.
+   Try moving 3 cm on the desk over about three seconds, then lift clear.
+   The paper supports the pen but does not prescribe a depth. Surface shape
+   and the angle of the blade affect how the edge meets the model.
+   **Contact can cut with Space released**, including on withdrawal.
+   **Pen A cut simulated tissue** means the engine reported some removal.
+   Inspect the result before moving to another spot. The same action works
+   on Pen B. **Lift pen into view** waits for the marker. **Cancel** clears
+   the request.
+2. For another tool, use **Tools & settings → 3D tool tray**. With two
+   pens, click that pen’s instrument name or **Choose a tool**.
    Click a model in the 3D tray, or use the arrow keys and Enter. The tray
    stops tool input while open. Placement uses the current tip and angle
    in the fixed desk frame. **Place here** reconnects an assigned instrument.
    **Reposition** places an equipped instrument again at the measured tip.
-   If the engine refuses placement, lift clear of tissue and other tools
-   and retry. Release any mechanical hold first.
+   Release a mechanical hold first. A refused reposition can leave the
+   same pen connected if the engine confirms nothing changed and the wrist
+   is still tracked. Check the message, lift clear of tissue and other
+   tools and retry. If the simulation falls behind, stop drawing, lift or
+   withdraw and let the clock catch up before another placement.
+   **Withdraw** disconnects the pen and asks the engine to retract its
+   scalpel along the shaft, even if tracking is lost. Contact during
+   withdrawal can cut. Check that the blade has cleared before moving on.
 3. To leave a tool floating, lay the pen flat or rest its tip just past the
    far crosses. The instrument stays at the last accepted pose. Lift the
    marker in the same hand near the last position to resume. Choose
    **Set down** to keep it disconnected until **Place here**. If another
    instrument takes over that wrist, the old pen’s floating copy is visual only.
-4. With a free hand, open **3D tool tray**. Spread thumb and index finger
+4. With a free hand, open **Tools & settings → 3D tool tray**. Spread thumb and index finger
    over a model and pinch for 80 ms. Keep pinching to move it and open to
    let go. The gesture moves an unpowered tool. Depth from one camera is
    an estimate. Use the marked pen for precise work and for powered actions.
@@ -254,7 +275,7 @@ The selected pen receives pedal actions. Click its hand label or use **Tab** to
 switch. Briefly missing hand shapes fade out. The calibrated paper can remain
 visible through a short image gap. Neither holds an input active.
 
-**Camera & calibration → Keys, pedals and load** shows the pedal bindings C, G and Space from left
+**Tools & settings → Keys, pedals and load** shows the pedal bindings C, G and Space from left
 to right. Hold C first, then Space, and move the right pen to orbit the
 microscope. Lift or lower to change magnification. Release both to resume.
 The separate outer rings on the solid tools show simulated reaction force in newtons. Blue is below 0.005,

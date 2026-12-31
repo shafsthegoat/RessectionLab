@@ -154,6 +154,14 @@ class PenTouches:
                 return
             self.returning_from = None
         if self.index:
+            # A second cube can sit motionless across the desk while the
+            # operator swaps pens. It is not a check, or a lift after a miss.
+            # Keep an adjacent crossing in range for the overshoot cue.
+            if np.linalg.norm(local - self.offset) > 1.5 * targets.SQUARE_MM:
+                self.reset_hold()
+                self.moved_at = None
+                self.guide("place", "Bring this pen to the right ring. If the cube moved, choose Redo pen.")
+                return
             if self.missed_contact is not None:
                 # Re-arm on a real lift or repositioning. A lost frame or
                 # waiting for a favourable sample cannot clear a miss.

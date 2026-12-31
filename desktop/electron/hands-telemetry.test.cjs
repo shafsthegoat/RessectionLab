@@ -15,6 +15,8 @@ test('status is geometry only, controls have an independent narrow schema',()=>{
   for(const bad of [{action:'take'},{hands:[{...frame().hands[0],landmarks:[]}]},{camera:3},
     {pens:{left:{position:[0,0,0],quaternion:[0,0,0,0],pen:'A'}}},
     {calibration:{...frame().calibration,checkMm:null}}])assert(!validFrame({...frame(),...bad}));
+  assert(validControl({kind:'singlePen'}));
+  assert(!validControl({kind:'singlePen',pen:'B'}));
   assert(validControl({kind:'calibrate',step:'desk'}));
   assert(validControl({kind:'apply',slot:'right',enabled:false}));
   for(const c of [{kind:'bring'},{kind:'scale',scale:6},{kind:'record',enabled:true,path:'/tmp'},

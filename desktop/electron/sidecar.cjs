@@ -133,6 +133,11 @@ class Sidecar extends EventEmitter {
     }
     const command = executable || python;
     const args = executable ? ['--transfer-dir', transferDir] : ['-u', '-m', 'resectionlab.desktop_bridge', '--transfer-dir', transferDir];
+    // A tracked blade can leave a sustained load even after a dropout.
+    // Use the recorded unloading policy so a lift or withdrawal can relieve
+    // it while admission still blocks new work. Respect explicit overrides.
+    if (process.argv.includes('--hands') && process.argv.includes('--hand-sources'))
+      env.RESECTIONLAB_NATIVE_INPUT_ADMISSION ??= '5';
     if (this.rehearsalTiming) args.push('--rehearsal-timing');
     if (this.streamAvailable) args.push('--stream-fd', '3');
     if (runDir) args.push('--run-dir', runDir);

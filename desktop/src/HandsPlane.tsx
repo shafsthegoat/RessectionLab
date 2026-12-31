@@ -46,7 +46,7 @@ export function HandsPlane({op,offsets}:{op:HandsOperation;offsets:PlaneOffsets}
           {nudge(1)}</div>
       </div>;
     })}
-    <p className="surgical-note">Drag the 3D view to check depth. Tools stay put until you click Place here.</p>
+    <p className="surgical-note">Drag to check the angle. The distance label measures the parked tool.</p>
     <footer>
       <button type="button" onClick={()=>op.finishPlane(false)}>Cancel</button>
       <button type="button" onClick={()=>op.finishPlane(true)}>Done</button>

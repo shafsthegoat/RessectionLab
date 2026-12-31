@@ -100,6 +100,33 @@ test('a refused placement reports the engine obstruction and never retries elsew
   assert.equal(right.inserted, false);
 });
 
+test('a refused withdrawal can preserve a mount, a later refusal or unanswered goal cannot', async () => {
+  for (const stage of ['withdraw', 'exchange', 'place', 'timeout']) {
+    const {port, equip, right} = fixture({inserted: true});
+    const same = [], send = port.send;
+    port.unchanged = reason => same.push(reason);
+    port.send = async goal => {
+      if (stage === 'timeout') return {ok: false, status: 'cancelled', reason: 'NO_ANSWER'};
+      if (goal.kind === stage) return {ok: false, status: 'refused', reason: 'SIMULATION_BEHIND'};
+      return send(goal);
+    };
+    const result = await equip(stage === 'withdraw' ? 'scalpel' : 'dissector');
+    if (stage !== 'timeout') assert.match(result, /Simulation behind.*Lift clear.*retry/);
+    assert.deepEqual(same, stage === 'withdraw' ? [result] : []);
+    assert.equal(right.inserted, stage === 'withdraw' || stage === 'timeout');
+  }
+});
+
+test('a missing pose and a held tool never authorize reconnect', async () => {
+  const {port, equip, frame} = fixture({inserted: true});
+  port.unchanged = () => assert.fail('No proof of a free, inserted tool');
+  port.pose = () => null;
+  assert.match(await equip(), /not available/);
+  port.pose = () => frame;
+  port.holding = () => true;
+  assert.match(await equip(), /Release/);
+});
+
 test('loss, pause or a hold acquired during a change stops the sequence before the next goal', async () => {
   for (const hold of [false, true]) {
     const {port, goals, equip} = fixture({inserted: true});

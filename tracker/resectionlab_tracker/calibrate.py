@@ -61,7 +61,7 @@ class Calibration:
         self.step = "camera"
         self.finish("Camera selected. Start intrinsics with the board in view.")
         # Intrinsics belong to a camera and capture mode. A new session always
-        # re-registers the board and verifies both physical tips before use.
+        # re-registers the board and verifies each enabled tip before use.
         self.restore_intrinsics()
 
     def restore_intrinsics(self):
@@ -220,11 +220,22 @@ class Calibration:
         if pen == "A":
             self.begin_pen("B")
             return
+        self._finish_pens()
 
+    def single_pen(self):
+        """Use only the fit verified on this desk. Leave the other pen's saved fit untouched."""
+        if (self.state != "busy" or self.touch is None or self.touch.pen != "B"
+                or set(self.offsets) != {"A"} or set(self.checks) != {"A"}):
+            raise ValueError("Verify Pen A before continuing with one pen.")
+        self._finish_pens()
+
+    def _finish_pens(self):
         # Desk registration already locates all four printed work-area corners.
         self.touch = None
         self.step = "tips"
-        self.finish("Both pen fits saved.", method=METHOD, holdResidualsMm=self.residuals,
+        single = "B" not in self.offsets
+        self.finish("Pen A fit saved." if single else "Both pen fits saved.",
+                    method=METHOD, holdResidualsMm=self.residuals,
                     offsetsMm={p: v.tolist() for p, v in self.offsets.items()})
         self.step = "volume"
         self.summary["center"] = np.mean(targets.VOLUME, axis=0).tolist()
@@ -232,5 +243,6 @@ class Calibration:
                     cornersMm=targets.VOLUME.tolist(), tray=tray_bounds(self.summary["center"]))
         self.step = "check"
         self.summary["checkMm"] = max(self.checks.values())
-        self.finish("Both tips verified within 2 mm. Check motion in free space.",
+        verified = "Only Pen A" if single else "Both tips"
+        self.finish(f"{verified} verified within 2 mm. Check motion in free space.",
                     method=METHOD, targetMm=POINTS[1].tolist(), errorsMm=self.checks)

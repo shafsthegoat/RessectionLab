@@ -38,7 +38,10 @@ async function checkPlane({win,js,send,capture,write,pose,wrist,view,after,Vecto
       if(!button||button.disabled)return false;button.click();return true})()`),selector);
     await delay(70);
   };
-  const open=()=>click('.hands-open-plane');
+  const open=async()=>{
+    if(!await js('document.querySelector(".hands-setup").open'))await js('document.querySelector(".hands-setup > summary").click()');
+    await click('.hands-open-plane');
+  };
   const done=()=>click('.hands-plane footer button:last-child');
   const set=async values=>js(`(()=>{
     for(const [id,value] of Object.entries(${JSON.stringify(values)})){
@@ -135,6 +138,98 @@ async function checkPlane({win,js,send,capture,write,pose,wrist,view,after,Vecto
   }
 }
 
+// The native "removed" field counts only emptied cells. A shallow cut can
+// span many partially opened cells. Require both the right hand's native
+// effects and a drawn wall covering the last effect's revision.
+const readCut = js => js(`(()=>{
+  const f=window.__episodeHarness.lastDrawnFrame;
+  return {...window.penCut,cells:f.removal.cells,wall:f.wallRevision};
+})()`);
+const drawnCut = cut => cut.subSamples>0 && cut.last>0 && cut.wall>=cut.last;
+
+// Synthetic input for the normal Equip Scalpel action. A shallow diagonal
+// with hand wobble and changing yaw, pitch and roll, then a vertical lift.
+const azimuth=Math.PI/12;
+function penRotation(yaw,tilt=.28,roll=0){
+  const c=Math.cos(tilt),s=-Math.sin(tilt);
+  return [c*Math.sin(roll-yaw/2),c*Math.cos(roll-yaw/2),
+    s*Math.sin(roll+yaw/2),s*Math.cos(roll+yaw/2)];
+}
+// test_hands_scalpel.py checks the native material along the entire draw.
+async function checkSlice({win,js,send,capture,write,pose,view,wrist,before,Vector3}){
+  const field='document.querySelector("[data-accepted-tools][data-steer-projection]")';
+  const projection=()=>js(field+'.dataset.steerProjection');
+  const first=await projection();
+  const {x,y}=await js(`(()=>{const r=${field}.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()`);
+  for(let i=0;i<16;i++){
+    await send('Input.dispatchMouseEvent',{type:'mouseWheel',x,y,deltaY:-100,deltaX:0});
+    await delay(30);
+  }
+  await delay(400);
+  const pos=hand=>new Vector3(...hand.position);
+  const ready=await drawnHand(js,'right');
+  assert.notEqual(first,await projection(),'Zoom did not change the view');
+  assert(pos(before).distanceTo(pos(ready))<.01,'Zoom moved the scalpel');
+  const inward=new Vector3(...view.target).sub(pos(view)).normalize();
+  const right=inward.clone().cross(new Vector3(...view.up)).normalize().applyAxisAngle(inward,-azimuth);
+  const top=right.clone().cross(inward);
+  const removal=()=>readCut(js);
+  const feedback=()=>js('document.querySelector(".hands-operating").innerText.includes("Pen A cut simulated tissue")');
+  const air=await removal();
+  assert(air&&!air.cells&&!air.subSamples&&!await feedback());
+  await write('take','anchored');
+  let restarts=0;
+  const rows=[];
+  async function move(axis,step,i){
+    await delay(40);
+    const previous=pose.position.slice();
+    if(axis===0){
+      const along=-15+(i+1)*step,side=.24*Math.sin(i*.41);
+      pose.position[0]=along*Math.cos(azimuth)-side*Math.sin(azimuth);
+      pose.position[1]=along*Math.sin(azimuth)+side*Math.cos(azimuth);
+      pose.position[2]=1+.45*Math.cos(i*.55);
+      // The telemetry frame and the motion socket share both arrays.
+      pose.quaternion.splice(0,4,...penRotation(azimuth+.04*Math.sin(i*.32),.28+.035*Math.sin(i*.27),.055*Math.sin(i*.2)));
+    }else pose.position[axis]+=step;
+    for(const p of wrist)for(let k=0;k<3;k++)p[k]+=pose.position[k]-previous[k];
+    const {status}=await write('sample');
+    if(status==='gap'||status==='not-owner'){
+      restarts++;
+      await delay(33);
+      await write('take','anchored');
+    }else assert(['steered','unchanged'].includes(status),status);
+    const hand=await drawnHand(js,'right');
+    const d=pos(hand).sub(pos(before));
+    const dot=hand.quaternion.reduce((sum,v,j)=>sum+v*before.quaternion[j],0);
+    rows.push({axis,i,status,mm:d.dot(right),drift:d.dot(top),rotationDeg:2*Math.acos(Math.min(1,Math.abs(dot)))*180/Math.PI,removal:await removal()});
+  }
+  for(let i=0;i<35;i++)await move(2,-1,i);
+  // A deliberate 30 mm pass over about three seconds at either steering speed.
+  const steps=72;
+  for(let i=0;i<steps;i++){
+    if(i===steps/2)await delay(170); // one expired take during the draw
+    await move(0,30/steps,i);
+  }
+  const confirmed=await feedback();
+  for(let i=0;i<33;i++)await move(2,1,i);
+  await write('end','ended');
+  await delay(1100);
+  const final=await drawnHand(js,'right'),cut=await removal();
+  const delta=pos(final).sub(pos(before));
+  const result={air,cut,restarts,confirmed,across:delta.dot(right),rotationDeg:Math.max(...rows.map(r=>r.rotationDeg)),maxCrossTrack:Math.max(...rows.map(r=>Math.abs(r.drift))),
+    lift:pos(final).distanceTo(pos(before).addScaledVector(right,10))};
+  console.log(result);
+  fs.writeFileSync(path.join(out,'slice.json'),JSON.stringify({result,rows,before,final,right:right.toArray()},null,2));
+  for(const [w,h] of [[1440,900],[1050,720]]){
+    win.setContentSize(w,h);
+    await delay(450);
+    await capture('slice-'+w);
+  }
+  assert(confirmed && drawnCut(cut),'Missing native removal or drawn wall');
+  assert(result.rotationDeg>2,'Freehand rotation was lost');
+  assert(Math.abs(result.across-10)<.7 && result.maxCrossTrack<.6 && result.lift<4,'Check slice travel and lift');
+}
+
 async function exercise(win) {
   const {Vector3} = await import('three');
   const wc = win.webContents, js = code => wc.executeJavaScript(code);
@@ -195,10 +290,29 @@ async function exercise(win) {
       tracker.end();
       return;
     }
-    await until('document.querySelector(".hands-panel")?.innerText.includes("30.0 fps")');
+    await until('document.querySelector(".hands-panel")?.textContent.includes("30.0 fps")');
     if(process.argv.includes('--pen-follow')){
-      assert(fast,'Use --steering-2 for the marked-pen exercise');
-      const pose={position:[-45,0,36],quaternion:[0,Math.cos(.28),0,-Math.sin(.28)]};
+      const freehand=process.argv.includes('--freehand-cut');
+      assert(freehand||fast,'Use --steering-2 for the registration exercise');
+      await js(`window.penCut={subSamples:0,last:0};document.addEventListener('surgical-episode-removal',e=>{
+        for(const row of e.detail.removed)if(row.slot==='right'){
+          window.penCut.subSamples+=row.subSamples;
+          window.penCut.last=Math.max(window.penCut.last,row.revision);
+        }
+      });true`);
+      if(freehand){
+        const saved=frame.calibration;
+        frame.calibration={step:'tips',state:'busy',message:'Check Pen B.',
+          touch:{pen:'B',index:1,phase:'place',progress:0,cached:true}};
+        const single='[...document.querySelectorAll(".hands-panel button")].find(b=>b.textContent==="Use Pen A only")';
+        await until('!!'+single);
+        await js(single+'.click()');
+        await delay(300);
+        assert(controls.some(c=>c.kind==='singlePen'));
+        frame.calibration={...saved,tipMm:{A:.9}};
+      }
+      const pose={position:freehand?[-15*Math.cos(azimuth),-15*Math.sin(azimuth),36]:[-45,0,36],
+        quaternion:penRotation(freehand?azimuth:0)};
       frame.pens={right:{pen:'A',...pose}};
       // A curled right hand holding the pen. Coordinates are desk mm.
       frame.hands=[frame.hands[1]];
@@ -211,8 +325,27 @@ async function exercise(win) {
       ];
       await delay(500);
       const equip='document.querySelector(\'[aria-label="Place Scalpel in pen A"]\')';
-      await until(equip+'?.disabled===false');
-      await js(equip+'.click()');
+      if(freehand){
+        for(const [w,h] of [[1050,720],[1440,900]]){
+          win.setContentSize(w,h);
+          await delay(450);
+          await capture('ready-'+w);
+        }
+        const start=equip;
+        await until(start+'?.disabled===false');
+        assert.equal(await js('document.querySelector(".hands-legend input").checked'),false);
+        assert(!await js('document.querySelector(\'[aria-label="Pen B"]\')!==null'));
+        await js(start+'.focus()');
+        assert(await js('document.activeElement==='+start));
+        await send('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',text:'\r',windowsVirtualKeyCode:13});
+        await send('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
+        await until('!!document.querySelector(\'[aria-label="Withdraw scalpel for pen A"]\')');
+        assert.equal(await js('document.querySelector(".hands-legend input").checked'),false);
+        assert.equal(await js('document.querySelector(".hands-setup").open'),false);
+      }else{
+        await until(equip+'?.disabled===false');
+        await js(equip+'.click()');
+      }
       await delay(1200);
       const before=await drawnHand(js,'right');
       assert(before?.visible&&before.inserted&&before.instrument==='scalpel',
@@ -223,21 +356,47 @@ async function exercise(win) {
         await delay(450);
         await capture('equipped-'+w);
       }
-      const socket=net.connect(path.join(directory,'right.sock'));
-      const lines=createInterface({input:socket})[Symbol.asyncIterator]();
-      socket.setTimeout(3000,()=>socket.destroy(Error('No reply')));
+      let socket,lines;
       let seq=0;
-      const write=async (kind,expected)=>{
+      const write=async (kind,expected,attempt=0)=>{
         const row={v:2,kind,seq:++seq,epochMs:Date.now()-70,
-          ...kind==='take'&&{frame:'desk',pen:'A',scale:3,steeringRevision:2,speedMmPerSecond:60},
+          ...kind==='take'&&{frame:'desk',pen:'A',scale:3,...(fast?{steeringRevision:2,speedMmPerSecond:60}:{speedMmPerSecond:15})},
           ...kind!=='end'&&{...pose,active:false,jawOpeningMm:null}};
+        if(!socket){
+          socket=net.connect(path.join(directory,'right.sock'));
+          lines=createInterface({input:socket})[Symbol.asyncIterator]();
+          socket.once('timeout',()=>socket.destroy(Error('No reply')));
+        }
+        socket.setTimeout(3000);
         socket.write(JSON.stringify(row)+'\n');
-        const reply=JSON.parse((await lines.next()).value);
+        const next=await lines.next();
+        socket.setTimeout(0); // Captures and withdrawal can take seconds with no pending request.
+        // Like the tracker, abandon this sample on a closed connection.
+        // Only a fresh neutral take on a new connection can resume.
+        if(next.done){
+          socket.destroy();socket=null;
+          console.log('Lost hand socket at',kind,seq);
+        }
+        const reply=next.done?{seq,status:'gap'}:JSON.parse(next.value);
         assert.equal(reply.seq,seq);
+        if(kind==='take' && expected==='anchored' && reply.status==='gap' && attempt<3){
+          await delay(33);
+          return write(kind,expected,attempt+1);
+        }
         if(expected)assert.equal(reply.status,expected,JSON.stringify(reply));
         return reply;
       };
       const {anchor,view}=await write('take','anchored');
+      if(freehand){
+        await checkSlice({win,js,send,capture,write,pose,view,wrist,before,Vector3});
+        frame.pens={};
+        await until('document.querySelector(".hands-operating").innerText.includes("Show wrist + pen")');
+        await js('document.querySelector(\'[aria-label="Withdraw scalpel for pen A"]\').click()');
+        await until('window.__episodeHarness.lastDrawnFrame.slots.right.inserted===false');
+        await write('take','not-armed');
+        socket.end();clearInterval(frames);tracker.end();
+        return;
+      }
       for(let i=0;i<36;i++){
         if(i===15){
           await delay(200);
@@ -264,7 +423,7 @@ async function exercise(win) {
       if(process.argv.includes('--work-plane'))
         await checkPlane({win,js,send,capture,write,pose,wrist,view,after,Vector3});
       if(process.argv.includes('--pen-cut')){
-        const removal=()=>js('window.__episodeHarness.lastDrawnFrame.removal');
+        const removal=()=>readCut(js);
         const air=await removal();
         assert(air && !air.cells && !air.subSamples,'Free motion must leave the intact tissue untouched');
         const feedback='document.querySelector(".hands-operating").innerText.includes("Pen A cut simulated tissue")';
@@ -292,13 +451,12 @@ async function exercise(win) {
         for(let i=0;i<100;i++){
           confirmed ||= await js(feedback);
           cut=await removal();
-          if(confirmed && (cut?.cells>0||cut?.subSamples>0))break;
+          if(confirmed && drawnCut(cut))break;
           await delay(50);
         }
         await capture('cut');
-        console.log({air,cut,restarts,deskHeightMm:pose.position[2],drawn:await drawnHand(js,'right')});
-        // The native field reports cells. Some fields also report sub-samples independently.
-        assert(cut?.cells>0||cut?.subSamples>0,'No visible removal during draw');
+        console.log({air,cut,restarts,confirmed,deskHeightMm:pose.position[2],drawn:await drawnHand(js,'right')});
+        assert(drawnCut(cut),'Missing native removal or drawn wall');
         assert(confirmed,'Missing confirmation for the mounted scalpel');
       }
       socket.end();

@@ -91,6 +91,19 @@ class Pose:
         return Pose(self.rotation.T, -self.rotation.T @ self.position)
 
 
+def tool_axes(offset):
+    """Local tool +Z follows the calibrated center-to-tip line in the cube frame."""
+    length = np.linalg.norm(offset)
+    if not length:
+        return np.eye(3)  # Center-only test fixture.
+    # Rotate the printed frame through the shortest arc, retaining its roll.
+    # For a reversed mount there are infinitely many half turns. Keep X.
+    x, y, z = np.asarray(offset) / length
+    if z < -1 + 1e-12:
+        return np.diag([1., -1., -1.])
+    return Rotation.from_quat([-y, x, 0., 1 + z]).as_matrix()
+
+
 def _fit_creases(faces, obj, image, seed, k, distortion, previous):
     """Jointly refine one camera pose and each visible side's fold angle.
 
@@ -309,11 +322,12 @@ class Pens:
         narrow.errorCorrectionRate = 0.
         self.narrow = cv.aruco.ArucoDetector(DICTIONARY, narrow)
         self.previous = {}
+        self.last_regions = {}
         self.detections = {}
         self.ambiguous = set()
         self.filters = {pen: (OneEuro(1.5), OneEuro(1.5, quaternion=True)) for pen in PEN_IDS}
 
-    def markers(self, gray):
+    def markers(self, gray, epoch_ms=None):
         h, w = gray.shape
         large = min(h,w) >= 1080
         ids, found = [], {}
@@ -340,24 +354,31 @@ class Pens:
                             (cv.TERM_CRITERIA_EPS | cv.TERM_CRITERIA_COUNT, 30, .01))
             found[i] = pts
         if large:
-            for base in PEN_IDS.values():
-                self._nearby_faces(gray, base, keys, found)
+            for pen, base in PEN_IDS.items():
+                last_at, last_region = self.last_regions.get(pen, (-np.inf, None))
+                recent = epoch_ms is not None and 0 < epoch_ms - last_at <= 100
+                self._nearby_faces(gray, base, keys, found, last_region if recent else None)
         return {i: edge_corners(gray, pts) if any(b <= i < b+5 for b in PEN_IDS.values()) else pts
                 for i, pts in found.items()}
 
-    def _nearby_faces(self, gray, base, keys, found):
+    def _nearby_faces(self, gray, base, keys, found, last_region):
         """Resolve a missing or foreshortened side without a full-frame scan."""
         seen = [i for i in found if base <= i < base+5]
-        if not seen:
-            return
-        edges = {i: np.linalg.norm(found[i] - np.roll(found[i], 1, axis=1), axis=2).ravel()
-                 for i in seen}
-        thin = {i for i, e in edges.items() if min(e) < .4 * max(e)}
-        if len(seen) > 1 and not thin:
-            return
-        # Search near the broadest face. Only decoding uses local
-        # contrast enhancement. Measure all edges on the raw image.
-        pts = found[max(seen, key=lambda i: min(edges[i]))].reshape(4,2)
+        if seen:
+            edges = {i: np.linalg.norm(found[i] - np.roll(found[i], 1, axis=1), axis=2).ravel()
+                     for i in seen}
+            thin = {i for i, e in edges.items() if min(e) < .4 * max(e)}
+            if len(seen) > 1 and not thin:
+                return
+            pts = found[max(seen, key=lambda i: min(edges[i]))].reshape(4,2)
+        else:
+            # Half-size decoding can lose both faces in one blurred frame.
+            # Reuse only the search area. Never restore a duplicate identity.
+            if last_region is None or any(base <= i < base+5 for i in keys):
+                return
+            pts = last_region
+            thin = set()
+        # Only decoding uses contrast enhancement. Measure edges on the raw image.
         radius = int(2.4 * np.ptp(pts, axis=0).max())
         x,y = np.rint(pts.mean(axis=0)).astype(int)
         x0,y0 = max(0,x-radius), max(0,y-radius)
@@ -365,6 +386,7 @@ class Pens:
         sharp = cv.addWeighted(crop, 5, cv.blur(crop, (13,13)), -4, 0)
         extra, keys_near, _ = self.narrow.detectMarkers(sharp)
         near = [] if keys_near is None else keys_near.ravel().tolist()
+        recovered = {}
         for i, q in zip(near, extra):
             if not base <= i < base+5 or near.count(i) != 1 or (i in keys and i not in thin):
                 continue
@@ -373,7 +395,9 @@ class Pens:
                 continue
             refined = edge_corners(gray, quad)
             if refined is not quad:
-                found[i] = refined
+                recovered[i] = refined
+        if seen or len(recovered) >= 2:
+            found.update(recovered)
         if len(seen) == 1 and not any(base <= i < base+5 and i not in seen for i in found):
             # Preserve the normal subpixel search for a low-contrast face.
             extra, keys_near, _ = self.detector.detectMarkers(crop)
@@ -383,7 +407,7 @@ class Pens:
                     found[i] = q + np.float32([x0,y0])
 
     def detect(self, epoch_ms, gray, k, distortion, camera_to_desk):
-        detections = self.markers(gray)
+        detections = self.markers(gray, epoch_ms)
         self.detections = detections
         self.ambiguous.clear()
         poses = {}
@@ -399,16 +423,22 @@ class Pens:
                 self.ambiguous.add(pen)
             if pose is not None:
                 self.previous[pen] = epoch_ms, pose
+                base = PEN_IDS[pen]
+                faces = [q.reshape(4, 2) for i, q in detections.items() if base <= i < base + 5]
+                self.last_regions[pen] = epoch_ms, max(faces, key=lambda q: cv.contourArea(q))
                 poses[pen] = camera_to_desk.compose(pose)
         return poses
 
     def tips(self, epoch_ms, poses, offsets):
         result = {}
         for pen, pose in poses.items():
+            if pen not in offsets:
+                continue  # No independent check for this pen on the current desk.
             pos, quat = self.filters[pen]
+            axes = pose.rotation @ tool_axes(offsets[pen])
             result[pen] = {
                 "pen": pen,
                 "position": pos(epoch_ms, pose.apply(offsets[pen])).tolist(),
-                "quaternion": quat(epoch_ms, Rotation.from_matrix(pose.rotation).as_quat()).tolist(),
+                "quaternion": quat(epoch_ms, Rotation.from_matrix(axes).as_quat()).tolist(),
             }
         return result

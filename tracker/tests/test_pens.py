@@ -1,6 +1,7 @@
 import cv2 as cv
 import numpy as np
 import pytest
+from scipy.spatial.transform import Rotation
 
 from resectionlab_tracker.filters import OneEuro
 from resectionlab_tracker.pen_calibration import POINTS, PenTouches
@@ -57,6 +58,26 @@ def test_detect_rendered_cap_and_drop_on_blank_image():
     image.fill(255)
     assert detector.detect(20, image, K, None, to_desk) == {}
     assert not detector.ambiguous
+
+
+@pytest.mark.parametrize("offset", [[0., 0., 130.], [-18., -6., 142.], [-28., 13., 143.], [0., 0., -120.]])
+def test_tool_points_from_cube_to_the_verified_tip_and_keeps_roll(offset):
+    base = Rotation.from_rotvec([2.7, .3, -.2])
+    unit = np.asarray(offset) / np.linalg.norm(offset)
+    pens = Pens()
+    for i, angle in enumerate([0., .7]):
+        turn = Rotation.from_rotvec(angle * (base.as_matrix() @ unit))
+        pose = Pose((turn * base).as_matrix(), np.array([120., 70., 160.]))
+        row = pens.tips(i*200, {"A": pose}, {"A": offset})["A"]
+        tool = Rotation.from_quat(row["quaternion"])
+        np.testing.assert_allclose(row["position"], pose.apply(offset))
+        np.testing.assert_allclose(tool.apply([0, 0, 1]), pose.rotation @ unit, atol=1e-10)
+        if not i:
+            first = tool
+            if not any(offset[:2]):
+                np.testing.assert_allclose(tool.apply([1, 0, 0]), base.apply([1, 0, 0]))
+        else:
+            np.testing.assert_allclose(tool.as_matrix(), (turn * first).as_matrix())
 
 
 def test_large_marker_second_scale_and_duplicates():
@@ -120,6 +141,33 @@ def test_phone_view_blurred_print_recovers_3d_tip(base, pen, narrow, fold):
     tip = [25., -8., 128.] if narrow else [1., -1.5, 130.]
     tolerance = 1.5 if narrow else 1.
     assert np.linalg.norm(pose.apply(tip) - (cv.Rodrigues(r)[0] @ tip + t)) < tolerance
+
+
+def test_brief_coarse_marker_loss_requires_fresh_two_face_measurement():
+    k = np.array([[1504., 0, 977.6], [0, 1499., 527.], [0, 0, 1.]])
+    r, t = np.array([.05, .83, -.3]), np.array([175., 22., 345.])
+    net = folded_net({1: 5.})
+    desk = Pose(np.eye(3), np.zeros(3))
+    pens = Pens()
+    sharp = render_faces(net, [0, 1], 0, r, t, k, 1.6)
+    assert "A" in pens.detect(0, sharp, k, None, desk)
+    # Emulate the half-resolution detector missing both codes. Both must
+    # be decoded again in the current full-resolution image.
+    class Missed:
+        def detectMarkers(self, gray):
+            return [], None, []
+    pens.fast = Missed()
+    t += [-5, 4, 2]
+    tip = [-18., -6., 142.]
+    for at, blur in [(16, 2.), (33, 4.5)]:
+        moved = render_faces(net, [0, 1], 0, r, t, k, blur)
+        pose = pens.detect(at, moved, k, None, desk)["A"]
+        # A desk error below 3 mm maps to under 1 mm at the default 3:1.
+        assert np.linalg.norm(pose.apply(tip) - (cv.Rodrigues(r)[0] @ tip + t)) < 3.
+    assert not pens.detect(50, np.zeros_like(moved), k, None, desk)
+    assert not pens.detect(65, render_faces(net, [0], 0, r, t, k, 2.), k, None, desk)
+    assert not pens.detect(80, render_faces(net, [0, 1], 10, r, t, k, 2.), k, None, desk)
+    assert not pens.detect(140, moved, k, None, desk)
 
 
 def test_full_phone_frames_with_a_folded_cube_can_complete_both_contacts():

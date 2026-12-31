@@ -17,6 +17,7 @@ export interface HandsFrame {
   scale:number; recording:boolean; replaying:boolean; error?:string;
 }
 export type HandsControl =
+  | {kind:'singlePen'}
   | {kind:'camera'; name:string}
   | {kind:'calibrate'; step:Exclude<CalibrationStep,'camera'>}
   | {kind:'scale'; scale:number}

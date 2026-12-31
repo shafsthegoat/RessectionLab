@@ -1308,6 +1308,11 @@ restores revision 3's timing. See `tests/test_physics_world.py -k overdue`.
 
 ### Native admission revision 5
 
+Desktop launches with both `--hands` and `--hand-sources DIR` select
+revision 5 unless the environment explicitly sets an admission revision.
+This allows the existing unloading and cancellation paths during lag.
+The engine still checks new work and records the chosen revision.
+
 `RESECTIONLAB_NATIVE_INPUT_ADMISSION=5` applies a cancellation at the first unrun boundary
 once it is one full tick overdue. It preserves sub-tick sequencing and cannot undo a tick
 already in flight or work committed before a delayed event reached the engine. A withdrawal
@@ -1749,6 +1754,9 @@ Plane offsets are absolute patient millimeters along the initial desk axes.
 Rotations pivot at the center of the paper. Opening the editor parks both
 tools and blocks takes until the editor closes. Neither accepting nor
 canceling an edit reattaches a tool. Recording and replay disable edits.
+A marked scalpel uses the same freehand mapping as other calibrated
+instruments. Hiding the tracking display does not affect the six measured
+degrees of freedom or the motion timeout.
 Legacy unmarked input freezes screen right, up and the direction toward the viewer
 at the take and maps relative to the drawn anchor. End unmarked input before
 moving the camera and take again afterwards.
@@ -1787,6 +1795,9 @@ desk motion at 50 Hz, 3:1 and 15 mm/s. The error must be at most 0.5 mm.
 Add `--steering-2` for the 1:1 check. Its synthetic 20 mm move takes 200 ms.
 The endpoint uses the last GPU-completed frame at the final acquisition.
 The later settled pose is reported separately. Keep the captures and receipt private.
+The [freehand stroke check](agent-index.md#build-and-test) uses an intact
+start and `--hands --pen-follow --freehand-cut`. It exercises the one-pen
+control, zoom, a deliberate tracking gap and measured native removal.
 
 The third local socket, `hands.sock`, has a single tracker peer. The tracker
 sends [status and geometry](../desktop/src/hands-protocol.ts) as JSON Lines
@@ -1797,7 +1808,8 @@ controls on this connection. No camera images, paths, tool choices or
 engine calls cross it. During tip calibration the tracker reports the
 pen, left or right corner index, hold progress, saved-fit flag and guidance phase.
 The first corner is a known pivot. The second corner is an independent
-check. Tracking and tool ownership are separate.
+check. While checking B, `singlePen` completes calibration with verified
+Pen A alone. Tracking and tool ownership are separate.
 
 The [calibration preview](../desktop/electron/hands-preview.cjs) uses a
 separate display-only `view.sock` in the same private directory. It carries

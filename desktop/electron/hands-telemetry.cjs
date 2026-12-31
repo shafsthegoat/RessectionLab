@@ -41,6 +41,7 @@ function validControl(c) {
   if (!object(c)) return false;
   switch(c.kind) {
     case 'camera': return only(c,['kind','name']) && name(c.name);
+    case 'singlePen': return only(c,['kind']);
     case 'calibrate': return only(c,['kind','step']) && steps.includes(c.step);
     case 'scale': return only(c,['kind','scale']) && scale(c.scale);
     case 'jaw': return only(c,['kind','slot','maxMm']) && slots.includes(c.slot) && (c.maxMm===null || (number(c.maxMm)&&c.maxMm>0&&c.maxMm<=12));

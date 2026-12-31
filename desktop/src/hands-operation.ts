@@ -1,6 +1,6 @@
 import {HandsGrip,gripSource} from './hands-grip.ts';
 import {adjustDesk,pickupPose,registerDesk,restingPen,type PlaneOffsets,type WorkArea} from './hands-position.ts';
-import {emptyStation,publishStation,type Pen,type Carrier,type Mounted} from './hands-routing.ts';
+import {emptyStation,publishStation,toolsParked,type Pen,type Carrier,type Mounted} from './hands-routing.ts';
 import {trayHit} from './viewer/handsTray.ts';
 import type {HandSlot,HandsFrame} from './hands-protocol';
 import type {SurgicalController} from './use-surgical';
@@ -51,10 +51,21 @@ export class HandsOperation {
   readonly pending:OwnerMap={};
   readonly cutAt:Partial<Record<HandSlot,number>>={};
   readonly movingAt:Partial<Record<HandSlot,number>>={};
+  // Display only. Never use this grace period for placement or steering.
+  readonly visibleAt:Partial<Record<HandSlot,number>>={};
   readonly waiting:Partial<Record<Pen,string>>={};
   readonly failed:Partial<Record<Carrier,HandSlot>>={};
   target:Pen='A';
-  message='';
+  private notice='';
+  private noticeUntil=Infinity;
+  get message(){return performance.now()<this.noticeUntil?this.notice:'';}
+  private set message(value:string){this.notice=value;this.noticeUntil=Infinity;}
+
+  private retained(pen:Pen,reason:string){
+    this.message='Pen '+pen+' stays connected. '+reason;
+    this.noticeUntil=performance.now()+3000;
+    this.emit();
+  }
 
   constructor(port:Port,place=pickupPose){
     this.port=port;this.place=place;
@@ -139,8 +150,12 @@ export class HandsOperation {
   }
   private release(slot:HandSlot){
     delete this.state.mounts[slot];
-    delete this.movingAt[slot];
     delete this.cutAt[slot];
+    this.stopInput(slot);
+  }
+  private stopInput(slot:HandSlot){
+    delete this.movingAt[slot];
+    delete this.visibleAt[slot];
     this.port.win.document.dispatchEvent(new CustomEvent('hands-park',{detail:{slot}}));
   }
   interrupt(){
@@ -158,6 +173,10 @@ export class HandsOperation {
     this.abort.abort();this.interrupt();
     for(const slot of sides)if(this.state.mounts[slot])this.release(slot);
     publishStation(this.port.win);
+  }
+  showTracking(enabled:boolean){
+    this.state.showTracking=enabled;
+    this.emit();
   }
   tray(open:boolean,pen=this.target){
     if(this.state.editingPlane)return;
@@ -210,6 +229,22 @@ export class HandsOperation {
     return !!this.state.resting[pen] || sides.some(slot=>this.residents[slot]?.carrier===pen &&
       !this.state.mounts[slot] && this.port.controller().sandbox.handState(slot)?.inserted);
   }
+  bladeSlot(pen:Pen){
+    const slot=sides.find(side=>this.residents[side]?.carrier===pen && this.residents[side]?.instrument==='scalpel');
+    if(!slot || this.pending[slot])return;
+    const hand=this.port.controller().sandbox.handState(slot);
+    if(hand?.inserted && hand.instrument==='scalpel')return slot;
+  }
+  withdraw(pen:Pen){
+    // A missing marker must not strand a blade under load. Only the actual
+    // resident tool can withdraw, never a visual copy or a pending pickup.
+    const c=this.port.controller(),slot=this.bladeSlot(pen);
+    if(!slot||this.frozen||toolsParked(this.state)||!operating(c)||c.sandbox.handBusy(slot))return;
+    const hand=c.sandbox.handState(slot);
+    if(!hand||hand.grip||hand.held)return;
+    this.park(pen);
+    c.runEpisodeControl({kind:'withdraw',slot},performance.now());
+  }
   park(pen:Pen){
     const slot=sides.find(side=>this.state.mounts[side]?.carrier===pen);
     const hand=slot&&this.port.controller().sandbox.handState(slot);
@@ -234,6 +269,20 @@ export class HandsOperation {
       this.message='Release the hold before changing tools.';
       this.emit();return;
     }
+    // Reposition is an immediate request. Never drop a working pen to queue
+    // placement at some later pose after a missed marker or a wrist switch.
+    const mounted=slot&&this.state.mounts[slot];
+    if(slot&&mounted?.carrier===pen&&mounted.instrument===id&&hand?.inserted&&hand.instrument===id){
+      this.state.tray=false;this.state.hover=undefined;
+      const frame=this.port.latest(),pose=frame?.pens[slot];
+      if(!usable(frame)||pose?.pen!==pen||restingPen(pose,frame.calibration.center!)||!this.port.win.document.hasFocus()){
+        this.stopInput(slot);
+        return this.retained(pen,'Show the pen in your '+slot+' hand and lift clear to reposition.');
+      }
+      this.seen[pen]=frame.epochMs;
+      void this.equip(slot,mounted,frame,pose.position,pose.quaternion);
+      return;
+    }
     this.park(pen);
     this.target=pen;
     this.state.tray=false;this.state.hover=undefined;
@@ -250,7 +299,8 @@ export class HandsOperation {
     if(!operating(this.port.controller()))return;
     delete this.waiting[pen];
     this.seen[pen]=frame.epochMs;
-    void this.equip(slot,{carrier:pen,instrument:id},frame,pose.position,pose.quaternion);
+    const job:Mounted={carrier:pen,instrument:id};
+    void this.equip(slot,job,frame,pose.position,pose.quaternion);
   }
   private async equip(slot:HandSlot,job:Mounted,frame:HandsFrame,point:Point3,rotation?:[number,number,number,number]){
     const c=this.port.controller(),s=c.sandbox;
@@ -277,17 +327,27 @@ export class HandsOperation {
     this.planeParked=false;
     this.pending[slot]=job;
     this.message='';
+    const reposition=this.state.mounts[slot]===job;
     this.release(slot);
     c.selectSlot(slot);
     this.emit();
-    let ok=false;
-    try{ok=await s.equipHandsTool(slot,instrument,destination,performance.now());}
+    let ok=false,unchanged='';
+    try{ok=await s.equipHandsTool(slot,instrument,destination,performance.now(),reason=>{unchanged=reason;});}
     catch(error){this.message=error instanceof Error?error.message:'Tool placement failed.';}
     if(this.disposed||this.pending[slot]!==job)return;
     delete this.pending[slot];
-    const actual=this.port.controller().sandbox.handState(slot);
+    const current=this.port.controller(),actual=current.sandbox.handState(slot);
     if(copy && (!actual?.inserted||actual.instrument!==copy.pose.instrument||ok))this.state.resting[copy.pen]=copy.pose;
     if(!ok||!actual?.inserted||actual.instrument!==instrument){
+      // Keep only an existing mount after a proven no-change refusal. Input
+      // was cancelled for the entire attempt and needs a new neutral take.
+      const latest=this.port.latest(),pose=latest?.pens[slot];
+      if(unchanged&&reposition&&carrier!==gripSource&&actual?.inserted&&actual.instrument===instrument&&
+          !actual.active&&!actual.held&&!actual.grip&&operating(current)&&this.port.win.document.hasFocus()&&
+          usable(latest)&&pose?.pen===carrier&&!restingPen(pose,latest.calibration.center!)){
+        this.state.mounts[slot]=job;
+        return this.retained(carrier,unchanged);
+      }
       this.failed[carrier]=slot;
       return fail(this.message);
     }
@@ -324,6 +384,9 @@ export class HandsOperation {
       if(this.state.area!==previous)this.emit();
     }
     for(const slot of sides){
+      const pen=frame.pens[slot];
+      if(pen && frame.calibration.center && this.state.mounts[slot]?.carrier===pen.pen &&
+          !restingPen(pen,frame.calibration.center))this.visibleAt[slot]=performance.now();
       const job=this.pending[slot];
       if(!job||job.carrier===gripSource)continue;
       const pose=frame.pens[slot];

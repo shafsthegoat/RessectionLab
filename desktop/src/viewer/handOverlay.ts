@@ -4,7 +4,7 @@ import {registerDesk,restingPen,type WorkArea} from '../hands-position.ts';
 import {skeleton} from './handSkeleton.ts';
 import type {HandSlot,HandsFrame} from '../hands-protocol';
 import type {SurgicalPose,SurgicalView} from '../surgical-types';
-import {stationState,type StationState,type Pen} from '../hands-routing.ts';
+import {markedScalpel,stationState,trackingVisible,type StationState,type Pen} from '../hands-routing.ts';
 import {HandsTray,floatingInstrument} from './handsTray.ts';
 import type {Point3} from './coordinates';
 
@@ -15,6 +15,8 @@ const scratch = new THREE.Object3D();
 type Registration = {slot:HandSlot; desk?:ReturnType<typeof deskMapping>; target?:SurgicalPose};
 type Drawn = Map<string,{group:THREE.Group;instrument?:string}>;
 const sides = ['left','right'] as const;
+const fadeMs=230;
+const remaining=(elapsed:number)=>THREE.MathUtils.clamp((fadeMs-elapsed)/(fadeMs-120),0,1);
 
 // A 50 mm grid and two marks in paper coordinates. The dark border keeps
 // the pivot and the far edge readable over bright tissue and the white rim.
@@ -78,7 +80,8 @@ function workArea(){
   }
   for(const part of guides)part.visible=false;
   const origin=new THREE.Vector3(),x=new THREE.Vector3(),y=new THREE.Vector3(),normal=new THREE.Vector3();
-  function place(desk:ReturnType<typeof deskMapping>,[cx,cy]:Point3,editing=false){
+  function place(desk:ReturnType<typeof deskMapping>,[cx,cy]:Point3,editing=false,scalpel=false){
+    fill.visible=behind.visible=editing||!scalpel;
     if(guides[0].visible!==editing){
       for(const part of guides)part.visible=editing;
       fill.material.opacity=editing ? .22 : .15;
@@ -112,7 +115,9 @@ export class HandOverlay {
   readonly tray=new HandsTray();
   station?:StationState;
   private resting=new Map<Pen,ReturnType<typeof floatingInstrument>&{id:string}>();
-  private recent:Partial<Record<HandSlot,{at:number;opacity:number}>>={};
+  private recent:Partial<Record<HandSlot,{at:number;opacity:number;wrist:Point3}>>={};
+  private sightings:Partial<Record<HandSlot,{at:number;pen:Pen;desk:WorkArea['desk']}>>={};
+  private ghostSlot?:string;
   private preview?:WorkArea;
   readonly hands={left:skeleton('left'),right:skeleton('right')};
   frame:HandsFrame|null=null;
@@ -167,7 +172,8 @@ export class HandOverlay {
     win.addEventListener('sandbox-hands',event=>{
       if(!this.enabled)return;
       const next=(event as CustomEvent<HandsFrame|null>).detail;
-      if(!next||next.camera!==this.frame?.camera||next.scale!==this.frame?.scale||next.calibration.state!=='passed'){
+      if(!next||next.error||next.camera!==this.frame?.camera||next.scale!==this.frame?.scale||
+          next.calibration.date!==this.frame?.calibration.date||next.calibration.state!=='passed'){
         this.registers={};this.resetDisplay();
       }
       this.frame=next;
@@ -176,7 +182,10 @@ export class HandOverlay {
     win.addEventListener('sandbox-hand-registration',event=>{
       if(!this.enabled)return;
       const detail=(event as CustomEvent<Registration>).detail;
-      if(!detail.desk)delete this.registers[detail.slot];
+      if(!detail.desk){
+        delete this.registers[detail.slot];
+        if(this.ghostSlot===detail.slot)this.ghostSlot=undefined;
+      }
       else this.registers[detail.slot]=detail;
       invalidate();
     },options);
@@ -184,7 +193,7 @@ export class HandOverlay {
 
   private lastCamera?:THREE.PerspectiveCamera;
   private resetDisplay(){
-    this.preview=undefined;this.recent={};
+    this.preview=undefined;this.recent={};this.sightings={};this.ghostSlot=undefined;
     for(const hand of Object.values(this.hands))hand.hide();
     this.tray.group.visible=this.board.group.visible=false;
     for(const item of this.resting.values())item.dispose();
@@ -213,10 +222,51 @@ export class HandOverlay {
   }
 
   ghost(slot:string, drawn:Drawn) {
-    const request=this.registers[slot as HandSlot]?.target;
+    const side=slot as HandSlot;
+    const request=this.registers[side]?.target;
     const tip=drawn.get(slot)?.group;
-    return this.enabled && request && tip?.visible && !tip.userData.parked &&
-      tip.position.distanceToSquared(projected.set(...request.position))>1 ? request : null;
+    // A marked scalpel already shows the measured tip. A second blade
+    // flickering in and out as the tracking error crosses 1 mm obscures
+    // the incision. Give other requested tools a smaller exit threshold.
+    const mount=this.station?.mounts?.[side];
+    const markedBlade=mount?.instrument==='scalpel' && mount.carrier!=='bare-hand';
+    const threshold=this.ghostSlot===slot ? .65 : 1;
+    if(trackingVisible(this.frame,this.station) && !markedBlade && this.enabled && request && tip?.visible && !tip.userData.parked &&
+       tip.position.distanceToSquared(projected.set(...request.position))>threshold*threshold){
+      this.ghostSlot=slot;
+      return request;
+    }
+    this.ghostSlot=undefined;
+    return null;
+  }
+
+  private drawCursors(camera:THREE.PerspectiveCamera,frame:HandsFrame,desk:WorkArea['desk'],neutral:Point3,now:number){
+    const fresh=now-frame.epochMs<=120;
+    for(const side of sides){
+      const marker=fresh && frame.pens[side];
+      const {cursor,trace,fadeTrace}=this.hands[side];
+      const last=this.sightings[side];
+      if(marker){
+        if(restingPen(marker,neutral)){delete this.sightings[side];continue;}
+        cursor.position.set(...desk.point(marker.position));
+        this.sightings[side]={at:frame.epochMs,pen:marker.pen,desk};
+      }else{
+        // No extrapolation. Never retain a pen that changed wrists, or
+        // project a previous sighting through a different registration.
+        const other=side==='left'?'right':'left';
+        if(!last || last.desk!==desk || now-last.at>=fadeMs || frame.pens[other]?.pen===last.pen){
+          delete this.sightings[side];continue;
+        }
+        trace.position.copy(cursor.position);
+        fadeTrace(.8*Math.min(1,(fadeMs-(now-last.at))/(fadeMs-60)));
+      }
+      const mark=marker?cursor:trace;
+      const depth=-projected.copy(mark.position).applyMatrix4(camera.matrixWorldInverse).z;
+      if(depth<=0)continue;
+      mark.visible=true;
+      mark.quaternion.copy(camera.quaternion);
+      mark.scale.setScalar(depth*Math.tan(camera.fov*Math.PI/360)*.021);
+    }
   }
 
   draw(camera:THREE.PerspectiveCamera, target:THREE.Vector3, drawn:Drawn, active:boolean,
@@ -229,42 +279,59 @@ export class HandOverlay {
     this.group.visible=this.enabled && active;
     if(!this.group.visible)return;
     camera.updateMatrixWorld();
+    const now=Date.now();
+    const age=frame?now-frame.epochMs:Infinity;
+    const trayOpen=this.station?.tray && !!view;
+    const scalpel=!trayOpen && markedScalpel(this.station);
     if(this.resting.size || this.station?.resting.A || this.station?.resting.B)this.showResting(view);
     const tips:THREE.Vector3[]=[];
     for(const side of sides){
-      const {joints,bones,cursor}=this.hands[side];
-      cursor.visible=false;
+      const {joints,bones,cursor,trace,material}=this.hands[side];
+      cursor.visible=trace.visible=false;
       // Fade a briefly missed mesh at its last position. Display only, never
       // fed back into input, grip confidence or completed-frame measurements.
       const last=this.recent[side];
-      const elapsed=last?Date.now()-last.at:Infinity;
-      if(frame && last && elapsed<230 && frame.calibration.state==='passed'){
-        this.hands[side].material.opacity=last.opacity*Math.min(1,(230-elapsed)/110);
+      const elapsed=last?now-last.at:Infinity;
+      // A new single-hand observation on top of the previous wrist can
+      // change handedness. Do not draw a second, stale skeleton over it.
+      const sole=frame?.hands.length===1 && age<=120 ? frame.hands[0]:undefined;
+      const swapped=last && sole && sole.slot!==side &&
+        Math.hypot(sole.landmarks[0][0]-last.wrist[0],sole.landmarks[0][1]-last.wrist[1])<30;
+      if(frame && last && !swapped && elapsed<fadeMs && frame.calibration.state==='passed'){
+        material.opacity=last.opacity*remaining(elapsed);
       }else joints.visible=bones.visible=false;
       const tip=drawn.get(side)?.group;
       const ring=this.hands[side].ring;
       ring.visible=false;
       if(tip?.visible&&!tip.userData.parked){
-        tips.push(tip.position.clone().project(camera));
+        const depth=-projected.copy(tip.position).applyMatrix4(camera.matrixWorldInverse).z;
+        if(depth<=0)continue;
+        if(this.hideAtTip&&!trayOpen)tips.push(tip.position.clone().project(camera));
         const colour=loadColour(loads?.[side]?.reactionN);
         if(colour!==null){
           ring.visible=true;
           ring.material.color.setHex(colour);
           ring.position.copy(tip.position);ring.quaternion.copy(camera.quaternion);
-          const depth=-projected.copy(tip.position).applyMatrix4(camera.matrixWorldInverse).z;
-          ring.scale.setScalar(Math.max(.3,depth*Math.tan(camera.fov*Math.PI/360)*.032));
+          ring.scale.setScalar(depth*Math.tan(camera.fov*Math.PI/360)*.032);
         }
       }
     }
-    const age=frame?Date.now()-frame.epochMs:Infinity;
-    if(!frame || age< -1 || age>1200){
+    // A marked scalpel needs only the instrument and load in the field.
+    // An explicit display choice wins, except when handling the tray or plane.
+    if(!trackingVisible(frame,this.station)){
+      this.recent={};this.sightings={};
+      for(const hand of Object.values(this.hands))hand.bones.visible=hand.joints.visible=false;
+      return;
+    }
+    for(const side of sides)this.hands[side].setTips(tips);
+    if(!frame || frame.error || age< -1 || age>1200){
+      this.sightings={};
       this.group.visible=sides.some(side=>this.hands[side].ring.visible);
       return;
     }
     // The tray alone follows the camera. Neither wrist owns the desk.
     const neutral=frame.calibration.center;
     const unit:[number,number,number,number]=[0,0,0,1];
-    const trayOpen=this.station?.tray && !!view;
     const current={position:camera.position.toArray(),target:target.toArray(),up:camera.up.toArray()};
     // A preview may draw before the calibrated controls mount. Freeze it too.
     if(!this.station?.area && neutral && !frame.error && this.preview?.scale!==frame.scale){
@@ -283,46 +350,34 @@ export class HandOverlay {
           return assembly?{...tool,assembly}:tool;
         });
         this.tray.draw(catalog,trayDesk,neutral,this.station?.hover);
-      }else this.board.place(desk,neutral,this.station?.editingPlane);
+      }else this.board.place(desk,neutral,this.station?.editingPlane,scalpel);
     }
+    if(desk && neutral && this.board.group.visible)this.drawCursors(camera,frame,desk,neutral,now);
+    else this.sightings={};
     if(age>120){
       this.group.visible=this.board.group.visible||this.tray.group.visible||!!this.resting.size||
         sides.some(side=>this.hands[side].ring.visible||this.hands[side].joints.visible);
       return;
     }
-    // Show the measured pen separately from the engine's solid instrument,
-    // including before pickup. A hollow center keeps contact visible.
-    if(desk && neutral && this.board.group.visible){
-      for(const slot of sides){
-        const marker=frame.pens[slot];
-        if(!marker || restingPen(marker,neutral))continue;
-        const {cursor}=this.hands[slot];
-        cursor.position.set(...desk.point(marker.position));
-        const depth=-projected.copy(cursor.position).applyMatrix4(camera.matrixWorldInverse).z;
-        if(depth<=0)continue;
-        cursor.visible=true;
-        cursor.quaternion.copy(camera.quaternion);
-        cursor.scale.setScalar(depth*Math.tan(camera.fov*Math.PI/360)*.021);
-      }
-    }
     for(const {slot,landmarks,confidence} of frame.hands){
       const transform=trayDesk??desk;
       if(!transform)continue;
       const {joints,bones,points,material}=this.hands[slot];
-      const opacity=.62+.34*confidence,previous=this.recent[slot];
-      const dt=previous?frame.epochMs-previous.at:Infinity;
-      material.opacity=previous&&dt>=0&&dt<120?opacity+(previous.opacity-opacity)*Math.exp(-dt/80):opacity;
-      this.recent[slot]={at:frame.epochMs,opacity:material.opacity};
+      const opacity=(.62+.34*confidence)*(scalpel && this.hideAtTip ? .55 : 1),previous=this.recent[slot];
+      // Restore contrast over a few observations. One isolated detection
+      // after a dropout cannot flash a full-brightness hand onto the field.
+      const dt=previous && frame.epochMs>=previous.at ? frame.epochMs-previous.at : Infinity;
+      const start=(previous?.opacity??0)*remaining(dt);
+      material.opacity=opacity+(start-opacity)*Math.exp(-Math.min(dt,33)/65);
+      this.recent[slot]={at:frame.epochMs,opacity:material.opacity,wrist:landmarks[0]};
       let count=0,links=0;
       const clear=(p:THREE.Vector3,q?:THREE.Vector3)=>{
-        if(!this.hideAtTip||trayOpen)return true;
+        if(!tips.length)return true;
         const a=projected.copy(p).project(camera), b=q?axis.copy(q).project(camera):a;
-        const dx=(b.x-a.x)*camera.aspect,dy=b.y-a.y;
-        return tips.every(t=>{
-          const x=(t.x-a.x)*camera.aspect,y=t.y-a.y;
-          const u=Math.min(1,Math.max(0,(x*dx+y*dy)/(dx*dx+dy*dy||1)));
-          return Math.hypot(x-u*dx,y-u*dy)>.09;
-        });
+        // Omit only geometry entirely inside a tip's blank center. Longer
+        // segments crossing the boundary are feathered per pixel.
+        return tips.every(t=>Math.hypot((t.x-a.x)*camera.aspect,t.y-a.y)>.045 ||
+          Math.hypot((t.x-b.x)*camera.aspect,t.y-b.y)>.045);
       };
       for(let i=0;i<21;i++){
         const [x,y,z]=landmarks[i];

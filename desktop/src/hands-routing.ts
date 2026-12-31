@@ -1,5 +1,5 @@
 import type {HandSample} from './hand-stream';
-import type {HandSlot} from './hands-protocol';
+import type {HandsFrame,HandSlot} from './hands-protocol';
 import type {SurgicalPose} from './surgical-types';
 
 export type Pen='A'|'B';
@@ -8,10 +8,22 @@ export type Mounted={carrier:Carrier; instrument:string};
 export type StationState={
   area?:import('./hands-position').WorkArea;
   editingPlane?:boolean;
+  showTracking?:boolean;
   tray:boolean; hover?:string;
   mounts:Partial<Record<HandSlot,Mounted>>;
   resting:Partial<Record<Pen,SurgicalPose & {instrument:string}>>;
 };
+export function markedScalpel(state?:StationState){
+  return Object.values(state?.mounts??{}).some(tool=>tool?.instrument==='scalpel' && tool.carrier!=='bare-hand');
+}
+export function singlePen(frame:HandsFrame|null){
+  const tips=frame?.calibration.tipMm;
+  return tips?.A!=null && tips.B==null;
+}
+export function trackingVisible(frame:HandsFrame|null,state?:StationState){
+  if(state?.tray||state?.editingPlane)return true;
+  return state?.showTracking??(!singlePen(frame)&&!markedScalpel(state));
+}
 export const emptyStation=():StationState=>({tray:false,mounts:{},resting:{}});
 const stations=new WeakMap<Window,StationState>();
 export const stationState=(win:Window)=>stations.get(win);

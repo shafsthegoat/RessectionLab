@@ -352,6 +352,52 @@ def test_camera_gates_steering_and_discovery_is_cached(tmp_path, monkeypatch):
     assert camera.closed
 
 
+def test_single_pen_command_updates_the_ready_status(tmp_path):
+    tracker = Service(options(tmp_path), lambda: [], None, None)
+    command = dict(kind="singlePen")
+    with pytest.raises(ValueError, match="camera"):
+        tracker.control(command, 1000)
+    with pytest.raises(ValueError, match="Unexpected"):
+        tracker.control(dict(command, pen="B"), 1000)
+    setup = SimpleNamespace(calibration=dict(step="tips", state="busy"))
+    setup.single_pen = lambda: setup.calibration.update(step="check", state="passed", tipMm={"A": .8})
+    tracker.vision = SimpleNamespace(setup=setup, calibration=setup.calibration)
+    tracker.control(command, 1001)
+    assert tracker.ready() and tracker.status(1001)["calibration"]["tipMm"] == {"A": .8}
+    tracker.close()
+
+
+def test_cursor_delivery_precedes_socket_waits_but_not_loss_cancellation(tmp_path, monkeypatch):
+    clock = [1080]
+    monkeypatch.setattr(service, "epoch_ms", lambda: clock[0])
+    tracker = Service(options(tmp_path), lambda: [], None, None)
+    ready = dict(step="check", state="passed", message="Ready")
+    pen = dict(pen="A", position=[0, 0, 20], quaternion=[0, 0, 0, 1])
+    pens = {"right": pen}
+    tracker.camera = SimpleNamespace(name="Desk", latest=lambda: (clock[0] - 80, None))
+    tracker.vision = SimpleNamespace(process=lambda *args: dict(hands=[], pens=pens, calibration=ready))
+    tracker.control(dict(kind="clutch", enabled=False), 990)
+    seen = []
+
+    def send(slot, row):
+        clock[0] += 20
+        seen.append(row["kind"])
+        return "anchored" if row["kind"] == "take" else "unchanged"
+
+    tracker.adapter.send = send
+    assert tracker.tick(lambda frame: seen.append(frame["epochMs"])) is None
+    assert seen == [1000, "take"]
+    pens = {}
+    stopped = tracker.tick(lambda frame: pytest.fail("Await cancellation first"))
+    assert seen[-1] == "sample" and stopped["pens"] == {}
+    # Slow delivery must not cause stale motion on a new observation.
+    pens = {"right": pen}
+    clock[0] += 40
+    tracker.tick(lambda frame: clock.__setitem__(0, clock[0] + 30))
+    assert seen == [1000, "take", "sample", "end"]
+    tracker.close()
+
+
 def test_waiting_frame_gets_freshness_check_before_expiring_camera(tmp_path, monkeypatch):
     clock = [1055]
     monkeypatch.setattr(service, "epoch_ms", lambda: clock[0])

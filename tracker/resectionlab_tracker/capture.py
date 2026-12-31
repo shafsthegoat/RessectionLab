@@ -95,6 +95,10 @@ if sys.platform == "darwin":
     class RLFrameSink(NSObject, protocols=[objc.protocolNamed("AVCaptureVideoDataOutputSampleBufferDelegate")]):
         def captureOutput_didOutputSampleBuffer_fromConnection_(self, output, sample, connection):
             try:
+                if not self.started.is_set():
+                    self.started.set()
+                if not self.configured:
+                    return
                 clock = self.session.synchronizationClock()
                 if clock is None:
                     return
@@ -154,6 +158,26 @@ class Camera(AbstractContextManager):
             if not self.session.canAddOutput_(self.output):
                 raise RuntimeError("Camera output is unavailable")
             self.session.addOutput_(self.output)
+            conn = self.output.connectionWithMediaType_(av.AVMediaTypeVideo)
+            if conn and conn.isVideoMirroringSupported():
+                conn.setAutomaticallyAdjustsVideoMirroring_(False)
+                conn.setVideoMirrored_(False)
+        finally:
+            self.session.commitConfiguration()
+        self.sink = RLFrameSink.alloc().init()
+        self.sink.session, self.sink.frames, self.sink.failure = self.session, LatestFrame(), None
+        self.queue = dispatch.dispatch_queue_create(b"org.resectionlab.frames", None)
+        self.sink.started = threading.Event()
+        self.sink.configured = False
+        self.output.setSampleBufferDelegate_queue_(self.sink, self.queue)
+        try:
+            self.session.startRunning()
+            if not self.session.isRunning():
+                raise RuntimeError(f"Camera failed to start: {name}. Check macOS camera permission.")
+            # Starting a macOS High session can silently replace the selected
+            # input with its 30 Hz counterpart. Select the exact format on
+            # the running session before allowing any samples into the slot.
+            self.sink.started.wait(timeout=2)
             ok, error = device.lockForConfiguration_(None)
             if not ok:
                 raise RuntimeError(str(error))
@@ -164,20 +188,7 @@ class Camera(AbstractContextManager):
                 device.setActiveVideoMaxFrameDuration_(duration)
             finally:
                 device.unlockForConfiguration()
-            conn = self.output.connectionWithMediaType_(av.AVMediaTypeVideo)
-            if conn and conn.isVideoMirroringSupported():
-                conn.setAutomaticallyAdjustsVideoMirroring_(False)
-                conn.setVideoMirrored_(False)
-        finally:
-            self.session.commitConfiguration()
-        self.sink = RLFrameSink.alloc().init()
-        self.sink.session, self.sink.frames, self.sink.failure = self.session, LatestFrame(), None
-        self.queue = dispatch.dispatch_queue_create(b"org.resectionlab.frames", None)
-        self.output.setSampleBufferDelegate_queue_(self.sink, self.queue)
-        try:
-            self.session.startRunning()
-            if not self.session.isRunning():
-                raise RuntimeError(f"Camera failed to start: {name}. Check macOS camera permission.")
+            self.sink.configured = True
             fallback = " (60 fps unavailable)" if fps is None and self.fps == 30 else ""
             print(f"Capture configured at {self.size[0]} × {self.size[1]}, {self.fps} fps{fallback}",
                   file=sys.stderr, flush=True)
