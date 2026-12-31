@@ -177,3 +177,15 @@ def test_physical_pen_is_only_needed_for_the_live_take(tmp_path):
     record.close()
     assert json.loads(record.path.with_suffix(".wire").read_text())["pen"] == "B"
     assert "pen" not in read_rows(record.path)[0]
+
+
+@pytest.mark.parametrize("interval", [20, 33, 90])
+def test_fast_pen_recording_rejects_excess_travel_even_after_a_stall(tmp_path, interval):
+    record = Recording(tmp_path)
+    record.append("right", dict(row(1, 1000, "take"), steeringRevision=2, speedMmPerSecond=60))
+    excess = min(6., interval * .15) + .1
+    record.append("right", dict(row(2, 1000 + interval, "sample"), position=[excess, 0, 0]))
+    record.append("right", row(3, 1100, "end"))
+    record.close()
+    with pytest.raises(ValueError, match="Invalid hand recording"):
+        Replay(tmp_path)

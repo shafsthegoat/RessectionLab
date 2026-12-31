@@ -8,6 +8,29 @@ const {spawn} = require('node:child_process');
 const {once} = require('node:events');
 const {Sidecar} = require('./sidecar.cjs');
 
+test('Hands chooses blade balance independently of steering and respects an explicit reference run', () => {
+  class Probe extends Sidecar { start() {} }
+  const initial = process.argv;
+  const saved = process.env.RESECTIONLAB_NATIVE_EDGE_BALANCE;
+  const launch = (...flags) => {
+    process.argv = [process.execPath, 'main.cjs', ...flags];
+    return new Probe({transferDir:os.tmpdir()}).launch.env.RESECTIONLAB_NATIVE_EDGE_BALANCE;
+  };
+  try {
+    delete process.env.RESECTIONLAB_NATIVE_EDGE_BALANCE;
+    assert.equal(launch('--sandbox','--edge-balance-2'), undefined);
+    assert.equal(launch('--hands','--steering-2'), undefined);
+    assert.equal(launch('--hands','--edge-balance-2'), '2');
+    assert.equal(process.env.RESECTIONLAB_NATIVE_EDGE_BALANCE, undefined);
+    process.env.RESECTIONLAB_NATIVE_EDGE_BALANCE = '1';
+    assert.equal(launch('--hands','--edge-balance-2'), '1');
+  } finally {
+    process.argv = initial;
+    if (saved === undefined) delete process.env.RESECTIONLAB_NATIVE_EDGE_BALANCE;
+    else process.env.RESECTIONLAB_NATIVE_EDGE_BALANCE = saved;
+  }
+});
+
 test('stop waits for actual child exit even when shutdown and SIGTERM are ignored', async () => {
   const transferDir = await fs.mkdtemp(path.join(os.tmpdir(), 'sidecar-exit-test-'));
   const child = spawn(process.execPath, ['-e',

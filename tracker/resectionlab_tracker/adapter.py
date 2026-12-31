@@ -17,6 +17,12 @@ MAX_MM = 3
 MAX_RAD = radians(15)
 
 
+def step_fraction(interval_ms):
+    # At 30 Hz a 3 mm per-frame clamp would throttle the pen to 90 mm/s.
+    # Accumulate at most two periods even after a long camera interval.
+    return min(2., interval_ms / PERIOD_MS)
+
+
 def steering_revision_for_take(requested, speed=None):
     if requested not in (1, 2):
         raise ValueError("Steering revision must be 1 or 2")
@@ -45,12 +51,13 @@ class Pose:
         return Pose(self.position + fraction * (other.position - self.position),
                     Rotation.from_rotvec(fraction * turn) * self.rotation)
 
-    def limited(self, other):
+    def limited(self, other, fraction=1.):
         # Jump limits are checked in desk coordinates before the page divides by scale.
         move = other.position - self.position
         turn = (other.rotation * self.rotation.inv()).as_rotvec()
-        move *= MAX_MM / max(MAX_MM, np.linalg.norm(move))
-        turn *= MAX_RAD / max(MAX_RAD, np.linalg.norm(turn))
+        distance, angle = fraction * MAX_MM, fraction * MAX_RAD
+        move *= distance / max(distance, np.linalg.norm(move))
+        turn *= angle / max(angle, np.linalg.norm(turn))
         return Pose(self.position + move, Rotation.from_rotvec(turn) * self.rotation)
 
     def fields(self):
@@ -246,19 +253,28 @@ class Adapter:
                     h.jaw.append((epoch_ms, opening))
             if epoch_ms <= h.acquired:
                 continue
+            if self.steering.get("steeringRevision") == 2 and h.pen in ("A", "B"):
+                # A synchronous receipt for each older grid point can use up
+                # the lifetime of the endpoint. Send the actual acquisition
+                # once. A short interval earns only its share of the step.
+                if epoch_ms > h.sent_at:
+                    fraction = step_fraction(epoch_ms - h.sent_at)
+                    pending.append((epoch_ms, slot, pose, fraction))
+                h.acquired, h.measured = epoch_ms, pose
+                continue
             # Leave at least one grid period for delivery when possible.
             # If interpolation would spend that time on older points, use
             # this capture directly and resume the grid from there.
             if epoch_ms - h.sent_at >= PERIOD_MS and now - h.next_at > LOSS_MS - PERIOD_MS:
-                pending.append((epoch_ms, slot, pose))
+                pending.append((epoch_ms, slot, pose, 1.))
                 h.next_at = epoch_ms + PERIOD_MS
             while h.next_at <= epoch_ms:
                 if h.next_at > h.sent_at:
                     fraction = (h.next_at - h.acquired) / (epoch_ms - h.acquired)
-                    pending.append((h.next_at, slot, h.measured.interpolate(pose, fraction)))
+                    pending.append((h.next_at, slot, h.measured.interpolate(pose, fraction), 1.))
                 h.next_at += PERIOD_MS
             h.acquired, h.measured = epoch_ms, pose
-        for at, slot, pose in sorted(pending):
+        for at, slot, pose, allowance in sorted(pending):
             h = self.hands[slot]
             if h.sent is not None:
-                self._sample(slot, at, h.sent.limited(pose))
+                self._sample(slot, at, h.sent.limited(pose, allowance))

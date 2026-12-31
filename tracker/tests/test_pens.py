@@ -295,3 +295,21 @@ def test_noisy_and_displaced_prints_retain_the_rigid_pixel_budget(faces):
             errors.append(np.linalg.norm(pose.apply(tip) - (cv.Rodrigues(r)[0] @ tip + t)))
         if not shift:
             assert np.median(errors) < 2.5
+
+
+@pytest.mark.parametrize("hz", [30, 60])
+def test_moving_tip_tracks_translation_and_roll_while_a_resting_tip_stays_quiet(hz):
+    pens = Pens()
+    error, angle, jitter = [], [], []
+    for i in range(hz + 1):
+        t = i / hz
+        roll = Rotation.from_euler("z", 90*t, degrees=True)
+        poses = {"A": Pose(roll.as_matrix(), np.array([60*t, 0., 0.])),
+                 "B": Pose(np.eye(3), np.array([.5*(-1)**i, 0., 0.]))}
+        tips = pens.tips(1000*t, poses, {"A": [0, 0, 100], "B": [0, 0, 100]})
+        error.append(60*t - tips["A"]["position"][0])
+        angle.append(np.rad2deg((roll * Rotation.from_quat(tips["A"]["quaternion"]).inv()).magnitude()))
+        jitter.append(tips["B"]["position"][0])
+    assert min(error) >= 0 and max(error) < 2 and error[-1] < 1
+    assert max(angle) < 3.5 and angle[-1] < 2
+    assert np.std(jitter[hz//2:]) < .1

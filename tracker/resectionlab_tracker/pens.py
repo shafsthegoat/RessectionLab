@@ -325,7 +325,11 @@ class Pens:
         self.last_regions = {}
         self.detections = {}
         self.ambiguous = set()
-        self.filters = {pen: (OneEuro(1.5), OneEuro(1.5, quaternion=True)) for pen in PEN_IDS}
+        # Keep the low cutoff at rest but follow a moving tip promptly.
+        # Quaternion speed is about half the angular speed in rad/s, much
+        # smaller numerically than tip speed in mm/s.
+        self.filters = {pen: (OneEuro(1.5, beta=.15), OneEuro(1.5, beta=8., quaternion=True))
+                        for pen in PEN_IDS}
 
     def markers(self, gray, epoch_ms=None):
         h, w = gray.shape

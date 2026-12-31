@@ -161,8 +161,11 @@ For a first scalpel pass, [pick up the pen and draw freehand](#pick-up-and-set-d
 **Tools & settings** holds the 3D tray, work plane, tracking display, camera,
 calibration, scale, recording, replay and key bindings. The Sandbox rail item keeps its own settings.
 New tools start with power off. At 3:1, 30 mm across the desk requests 10 mm across the view.
-The tracker defaults to the original 15 mm/s command cap. For the opt-in
-60 mm/s law, see [version 2 takes](episode-stream-contract.md#two-local-hand-sources).
+For faster pen response, start the tracker with `--steering-revision 2`
+(60 mm/s instead of 15) and the Hands desktop with `--edge-balance-2`.
+The latter opts new scenes into a different blade solver that can change
+how the edge settles against tissue. See [launch options](../tracker/README.md#install-and-run)
+and [version 2 takes](episode-stream-contract.md#two-local-hand-sources).
 **Show tracking** displays estimated hands in yellow on the right and cyan
 on the left. A hollow ring marks each measured tip. A stationary open arc
 fades within 230 ms of a missed observation. The solid tool shows the

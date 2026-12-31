@@ -1769,6 +1769,12 @@ of the next frame must still be at most 120 ms. No movement or pedal request
 continues on the expired sample. Powered, jaw and action timeouts require a
 fresh neutral take.
 
+For a marked pen under faster steering the [tracker](../tracker/README.md#install-and-run)
+sends the current capture once, with its original timestamp. Its motion cap
+is 3 desk mm and 15° per 20 ms, prorated up to two periods. The page still
+checks the acquisition gap and jump independently. `--edge-balance-2` on
+a Hands launch independently selects the direct blade solver in new scenes.
+
 **Faster steering, opt-in.** Only a version 2 take can declare
 `steeringRevision:2`. That take requests 60 mm/s by default (5 and 15 remain
 valid) and 240°/s. Its jump limit is 4 desk mm and 20° per 20 ms of acquisition

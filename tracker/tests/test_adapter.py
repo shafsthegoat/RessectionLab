@@ -305,3 +305,45 @@ def test_desk_rest_ends_power_even_if_the_marker_is_still_by_a_wrist(stream):
     assert rows[-1]["pen"] == "A" and not rows[-1]["active"]
     adapter.frame(100, {"right": pen(name="B")}, 100, center=center)
     assert rows[-1]["pen"] == "B" and not rows[-1]["active"]
+
+
+def test_fast_pen_sends_only_current_capture_and_replays_with_the_same_spacing(tmp_path, monkeypatch):
+    from resectionlab_tracker.record import Recording
+    from resectionlab_tracker.replay import read_rows
+
+    monkeypatch.delenv("RESECTIONLAB_REFERENCE_PATHS", raising=False)
+    recording = Recording(tmp_path)
+
+    def send(slot, row):
+        recording.append(slot, row)
+        return {"take": "anchored", "sample": "steered", "end": "ended"}[row["kind"]]
+
+    adapter = Adapter(send, steering_revision=2)
+    adapter.clutch(False, 0)
+    # Continuous 120 mm/s, then two jumps. A short exposure interval
+    # cannot spend a full 20 ms step. A stall cannot accumulate >2 steps.
+    times = [1000, 1033, 1066, 1082, 1150]
+    for at, x in zip(times, (0, 3.96, 7.92, 50, 100)):
+        adapter.frame(at, {"right": pen(x, x)}, at + 65)
+    adapter.stop(1220)
+    recording.close()
+    rows = read_rows(recording.path)
+    assert [r["epochMs"] for r in rows[:-1]] == times
+    assert [r["position"][0] for r in rows[:-1]] == pytest.approx([0, 3.96, 7.92, 10.32, 16.32])
+    turns = Rotation.from_quat([r["quaternion"] for r in rows[:-1]])
+    assert np.rad2deg(turns.magnitude()) == pytest.approx([0, 3.96, 7.92, 19.92, 49.92])
+
+
+def test_fast_pen_loss_cancels_immediately_and_reacquisition_is_neutral(stream, monkeypatch):
+    monkeypatch.delenv("RESECTIONLAB_REFERENCE_PATHS", raising=False)
+    original, rows = stream
+    adapter = Adapter(original.send, steering_revision=2)
+    adapter.clutch(False, 0)
+    adapter.frame(1000, {"right": pen()}, 1060)
+    adapter.apply("right", True, 1061)
+    adapter.frame(1065, {"right": pen(3)}, 1125)
+    adapter.frame(1080, {}, 1140)
+    adapter.frame(1097, {"right": pen(4)}, 1157)
+    assert [r["kind"] for r in rows] == ["take", "sample", "sample", "end", "take"]
+    assert rows[1]["active"] and not rows[2]["active"] and not rows[-1]["active"]
+    assert rows[1]["position"] == rows[2]["position"]

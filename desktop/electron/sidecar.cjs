@@ -138,6 +138,11 @@ class Sidecar extends EventEmitter {
     // it while admission still blocks new work. Respect explicit overrides.
     if (process.argv.includes('--hands') && process.argv.includes('--hand-sources'))
       env.RESECTIONLAB_NATIVE_INPUT_ADMISSION ??= '5';
+    // A loaded blade can spend most of a tick iterating the original
+    // balance. Opt new Hands scenes into the direct solve independently
+    // of the pen speed. The instrument declaration travels with the scene.
+    if (process.argv.includes('--hands') && process.argv.includes('--edge-balance-2'))
+      env.RESECTIONLAB_NATIVE_EDGE_BALANCE ??= '2';
     if (this.rehearsalTiming) args.push('--rehearsal-timing');
     if (this.streamAvailable) args.push('--stream-fd', '3');
     if (runDir) args.push('--run-dir', runDir);

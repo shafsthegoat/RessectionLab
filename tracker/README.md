@@ -43,10 +43,19 @@ pnpm --dir desktop start --case "$PACKAGE" --hands --hand-sources "$SOCKETS"
 kill "$TRACKER"
 ```
 
-The first trial uses the original 15 mm/s command cap. Add
-`--steering-revision 2` to request the [faster native law](../docs/episode-stream-contract.md#two-local-hand-sources).
-It is opt-in. Omit the flag or launch both processes with
-`RESECTIONLAB_REFERENCE_PATHS=native-steering-1` to use the original law.
+For a responsive scalpel, use both of these options with the commands above.
+
+- Add `--steering-revision 2` to the tracker for [60 mm/s steering](../docs/episode-stream-contract.md#two-local-hand-sources)
+  and one target per fresh pen capture. Omit it for the original 15 mm/s law
+  or set `RESECTIONLAB_REFERENCE_PATHS=native-steering-1` on both processes.
+- Add `--edge-balance-2` to the Hands desktop launch to select the
+  [direct blade solver](../docs/rehearsal-performance/29-opening-the-skull-from-the-intact-head-b1.md)
+  for new scenes. It reduces the time spent solving sustained contact.
+  It can change how a loaded edge settles and how much tissue it removes.
+  The scene records `edgeBalanceRevision` on sharp instruments. Omit the
+  flag or set `RESECTIONLAB_NATIVE_EDGE_BALANCE=1` for the original solver.
+  Native replay reads the saved scene. For tracker input replay, start with
+  the same solver used for the recording.
 
 For one camera, including wireless iPhone Continuity Camera, the tracker
 requests 1920 × 1080 at 60 fps. If 60 fps is unavailable, the tracker
@@ -165,12 +174,23 @@ compares successive capture times and successive processing times separately.
 A frame older than 100 ms is ineligible. Camera silence, a gap over 100 ms
 or a lost pen interrupts the stroke. The next valid take uses the same
 [registered work area](../docs/desktop-workflow.md#adjust-the-work-plane).
-The 20 ms sampling grid uses bracketed poses. If an older grid point would
-leave less than 20 ms for delivery, the adapter can send the measured endpoint
-and restart the grid there. It never predicts a future pen position.
+With steering revision 2 the tracker sends each marked pen once per fresh
+acquisition. It limits motion to 3 desk mm and 15° per 20 ms, scaled to the
+capture interval up to 40 ms. A slow frame no longer queues several older
+poses, each waiting for a desktop receipt. The original steering and bare
+pinch still use the 20 ms grid with interpolation between captures. Neither
+path predicts future motion. The pen filter responds faster to movement
+while retaining its 1.5 Hz minimum cutoff at rest.
 The [service](resectionlab_tracker/service.py) sends fresh pen positions for
 display before waiting on the tool sockets. Missing markers still interrupt
 motion first. The tracker rechecks sample age after display delivery.
+
+With `--measurements`, check `capture.penAgeAtAdapterMs` in the camera
+summary. It reports the median, p95 and count over 100 ms for frames
+with an associated pen when the clutch is open for motion. The measurement
+ends before waiting for the tool socket. Older logs and sessions without
+these observations report `null`. The separate `processedMs` timestamp
+includes the receipt wait. Camera-to-screen latency still needs a film.
 
 ## Stereo calibration and measurement
 
@@ -321,8 +341,9 @@ intact start. Use a trusted local package and new private folders on the
 `PACKAGE` to the exposure, `OUT` to the existing private tracker folder
 containing the model, and `RUN` to a new absolute path in
 `qc/hands-in-sandbox-20261230/phase5/`. Close other desktop instances first.
-This procedure uses the opt-in revision 2. Omit `--steering-2` from both
-desktop launches and `--steering-revision 2` from the tracker for revision 1.
+Both runs opt into blade balance revision 2 so their scenes match.
+To measure original steering, omit `--steering-2` from both
+desktop launches and `--steering-revision 2` from the tracker.
 
 1. Collect a baseline without the tracker. Let the same start run in the
    same-sized window with the same display settings and workload. Use
@@ -331,7 +352,7 @@ desktop launches and `--steering-revision 2` from the tracker for revision 1.
    ```sh
    mkdir "$RUN"
    desktop/node_modules/.bin/electron desktop/electron/measure-hands.cjs \
-     --case "$PACKAGE" --hands --steering-2 --measure-dir "$RUN/base"
+     --case "$PACKAGE" --hands --steering-2 --edge-balance-2 --measure-dir "$RUN/base"
    node desktop/electron/measure-hands.cjs --report "$RUN/base"
    ```
 
@@ -346,7 +367,7 @@ desktop launches and `--steering-revision 2` from the tracker for revision 1.
      --measurements "$RUN/camera.jsonl" > "$RUN/tracker.log" 2>&1 &
    TRACKER=$!
    desktop/node_modules/.bin/electron desktop/electron/measure-hands.cjs \
-     --case "$PACKAGE" --hands --steering-2 --hand-sources "$SOCKETS" \
+     --case "$PACKAGE" --hands --steering-2 --edge-balance-2 --hand-sources "$SOCKETS" \
      --measure-dir "$RUN/live"
    kill "$TRACKER"
    wait "$TRACKER"

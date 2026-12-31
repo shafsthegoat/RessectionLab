@@ -216,8 +216,12 @@ async function checkSlice({win,js,send,capture,write,pose,view,wrist,before,Vect
   await delay(1100);
   const final=await drawnHand(js,'right'),cut=await removal();
   const delta=pos(final).sub(pos(before));
+  // Compare against the current desk target at each socket receipt, before
+  // allowing the blade to settle. This is spatial error, not optical latency.
+  const errors=rows.filter(r=>r.axis===0).map(r=>Math.abs((r.i+1)*10/steps-r.mm)).sort((a,b)=>a-b);
+  const alongErrorP95Mm=errors[Math.ceil(.95*errors.length)-1];
   const result={air,cut,restarts,confirmed,across:delta.dot(right),rotationDeg:Math.max(...rows.map(r=>r.rotationDeg)),maxCrossTrack:Math.max(...rows.map(r=>Math.abs(r.drift))),
-    lift:pos(final).distanceTo(pos(before).addScaledVector(right,10))};
+    alongErrorP95Mm,lift:pos(final).distanceTo(pos(before).addScaledVector(right,10))};
   console.log(result);
   fs.writeFileSync(path.join(out,'slice.json'),JSON.stringify({result,rows,before,final,right:right.toArray()},null,2));
   for(const [w,h] of [[1440,900],[1050,720]]){
@@ -227,6 +231,8 @@ async function checkSlice({win,js,send,capture,write,pose,view,wrist,before,Vect
   }
   assert(confirmed && drawnCut(cut),'Missing native removal or drawn wall');
   assert(result.rotationDeg>2,'Freehand rotation was lost');
+  if(fast && process.argv.includes('--edge-balance-2'))
+    assert(alongErrorP95Mm<1,'Blade fell behind during the stroke');
   assert(Math.abs(result.across-10)<.7 && result.maxCrossTrack<.6 && result.lift<4,'Check slice travel and lift');
 }
 

@@ -370,7 +370,9 @@ def test_single_pen_command_updates_the_ready_status(tmp_path):
 def test_cursor_delivery_precedes_socket_waits_but_not_loss_cancellation(tmp_path, monkeypatch):
     clock = [1080]
     monkeypatch.setattr(service, "epoch_ms", lambda: clock[0])
-    tracker = Service(options(tmp_path), lambda: [], None, None)
+    settings = options(tmp_path)
+    settings.measurements = tmp_path / "camera.jsonl"
+    tracker = Service(settings, lambda: [], None, None)
     ready = dict(step="check", state="passed", message="Ready")
     pen = dict(pen="A", position=[0, 0, 20], quaternion=[0, 0, 0, 1])
     pens = {"right": pen}
@@ -396,6 +398,10 @@ def test_cursor_delivery_precedes_socket_waits_but_not_loss_cancellation(tmp_pat
     tracker.tick(lambda frame: clock.__setitem__(0, clock[0] + 30))
     assert seen == [1000, "take", "sample", "end"]
     tracker.close()
+    from resectionlab_tracker.measurements import summary
+    rows = [json.loads(line) for line in settings.measurements.read_text().splitlines()]
+    assert [r.get("penAgeAtAdapterMs") for r in rows] == [80, None, 110]
+    assert summary(rows)["penAgeAtAdapterMs"] == dict(frames=2, p50=95, p95=108.5, overLimit=1)
 
 
 def test_waiting_frame_gets_freshness_check_before_expiring_camera(tmp_path, monkeypatch):

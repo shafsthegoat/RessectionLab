@@ -273,6 +273,10 @@ class Service:
             publish(self.status(at))
             now = epoch_ms()
         if not self.replay:
+            # processedMs includes synchronous socket receipts. Capture the
+            # age actually checked for motion before waiting for the page.
+            if self.pens and not self.adapter.clutched:
+                result["penAgeAtAdapterMs"] = now - at
             self.adapter.frame(at, self.pens, now, hands=self.hands, center=center)
         # Drain only after the adapter has received the desktop receipts.
         if self.writers.round_trips is not None:

@@ -3,7 +3,7 @@ import json
 from math import dist, isfinite
 from pathlib import Path
 
-from .adapter import MAX_MM, MAX_RAD, Pose, SLOTS, steering_revision_for_take
+from .adapter import MAX_MM, MAX_RAD, Pose, SLOTS, steering_revision_for_take, step_fraction
 
 
 def read_rows(path: Path):
@@ -42,6 +42,7 @@ def read_rows(path: Path):
                     invalid()
             pose = Pose.measured(row)
             if kind == "take":
+                fast = row.get("steeringRevision") == 2
                 fields.update(("frame", "scale"))
                 speed = row.get("speedMmPerSecond")
                 if "steeringRevision" in row:
@@ -62,11 +63,13 @@ def read_rows(path: Path):
                         invalid()
                 if slot not in active:
                     invalid()
-                prior, time = active[slot]
-                if (at - time > 120 or dist(pose.position, prior.position) > MAX_MM + 1e-6
-                        or (pose.rotation * prior.rotation.inv()).magnitude() > MAX_RAD + 1e-6):
+                prior, time, fast = active[slot]
+                # Older grid recordings have a fixed per-row allowance.
+                fraction = max(1., step_fraction(at - time)) if fast else 1.
+                if (at - time > 120 or dist(pose.position, prior.position) > fraction * MAX_MM + 1e-6
+                        or (pose.rotation * prior.rotation.inv()).magnitude() > fraction * MAX_RAD + 1e-6):
                     invalid()
-            active[slot] = (pose, at)
+            active[slot] = (pose, at, fast)
         else:
             invalid()
         if row.keys() != fields:

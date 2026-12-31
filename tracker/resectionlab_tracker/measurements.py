@@ -8,6 +8,7 @@ import time
 
 import numpy as np
 
+from .adapter import LOSS_MS
 from .targets import HEIGHT, WIDTH
 
 
@@ -40,6 +41,8 @@ class Measurements:
                    skewMs=stereo.get("skewMs"), triangulated=stereo.get("triangulated", []),
                    pinchMm={h["slot"]: dist(h["landmarks"][4], h["landmarks"][8]) for h in hands
                             if h["slot"] in stereo.get("pairedHands", [])})
+        if "penAgeAtAdapterMs" in result:
+            row["penAgeAtAdapterMs"] = result["penAgeAtAdapterMs"]
         self.file.write(json.dumps(row, allow_nan=False, separators=(",", ":")) + "\n")
 
 
@@ -51,7 +54,11 @@ def summary(rows):
     if any(a["epochMs"] >= b["epochMs"] for a, b in zip(rows, rows[1:])):
         raise ValueError("Expected increasing camera acquisition times")
     skew = [abs(r["skewMs"]) for r in rows if r.get("skewMs") is not None]
+    ages = [r["penAgeAtAdapterMs"] for r in rows if "penAgeAtAdapterMs" in r]
     return dict(frames=len(rows), elapsedS=elapsed, fps=(len(rows)-1)/elapsed if elapsed else None,
+                penAgeAtAdapterMs=dict(frames=len(ages), p50=float(np.median(ages)),
+                                       p95=float(np.percentile(ages, 95)),
+                                       overLimit=sum(age > LOSS_MS for age in ages)) if ages else None,
                 bothHandsFrames=sum(r["hands"] == 2 for r in rows),
                 meanCpuCores=(rows[-1]["cpuS"]-rows[0]["cpuS"])/elapsed if elapsed else None,
                 peakMiB=max(r["peakMiB"] for r in rows),

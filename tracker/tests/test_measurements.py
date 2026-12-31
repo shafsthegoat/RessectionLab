@@ -20,6 +20,7 @@ def test_optional_measurements_keep_timings_and_fused_tips_without_video(tmp_pat
     assert rows[-1]["handInferenceMs"] == {"primary": 3., "secondary": 4.}
     assert rows[-1]["socketRoundTripMs"] == [.7, .8]
     assert summary(rows)["fps"] == 40
+    assert summary(rows)["penAgeAtAdapterMs"] is None
     assert summary(rows)["maxResidualSkewMs"] == pytest.approx(.2)
     assert drift(rows)["belowOneMm"] is None
     with pytest.raises(ValueError):
