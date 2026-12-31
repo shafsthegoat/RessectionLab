@@ -531,6 +531,7 @@ function bindOperations() {
   });
   handle('liveInput', async args => engine.request('liveInput', plainArgs(args, ['loopId','seq','intent','release','ack','stop']), 10000));
   // Where a tool can work on the exposed cortex (desktop_bridge.sandbox_working_site): a read of the open session's scene, answered while an episode runs.
+  handle('sandboxReachMap', async args => engine.request('sandboxReachMap', plainArgs(args, ['caseHash','episodeId','slot','instrument','savedQuaternion']), 60000));
   handle('sandboxWorkingSite', async args => engine.request('sandboxWorkingSite', plainArgs(args, ['caseHash','pointRasMm','avoidRasMm','minSeparationMm','slot','rollQuaternion','touching','noPress']), 20000));
   // Persistent episode (docs/episode-stream-contract.md). One surgicalEpisode request runs
   // until stopped; its JSON events are 'live' research events and its POSE and FIELD frames the binary stream. Goals,
@@ -712,7 +713,8 @@ async function createWindow() {
     event.preventDefault();
     if(closePending)return;
     closePending=true;
-    void allowNavigation().then(allowed=>{
+    void allowNavigation().then(async allowed=>{
+      if(allowed)await module.exports.finishHandsMeter?.(closingWindow.webContents).catch(e=>log(String(e)));
       if(allowed&&!closingWindow.isDestroyed()){closeAllowed=true;rehearsalUnsaved.saved();closingWindow.close();}
     }).catch(error=>log(String(error))).finally(()=>{closePending=false;});
   });
@@ -750,7 +752,8 @@ app.on('before-quit', event => {
   event.preventDefault();
   if(quitPending)return;
   quitPending=true;
-  void allowNavigation().then(allowed=>{
+  void allowNavigation().then(async allowed=>{
+    if(allowed&&window)await module.exports.finishHandsMeter?.(window.webContents).catch(e=>log(String(e)));
     if(allowed){quitting=true;frozenCusaAbort?.abort();void engine.stop().finally(()=>app.quit());}
   }).catch(error=>log(String(error))).finally(()=>{quitPending=false;});
 });

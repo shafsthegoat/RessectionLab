@@ -75,10 +75,12 @@ def diagnostic_runtime(tmp_path, monkeypatch):
         primary=call('importNifti',{'structuralPath':str(source_path)})
         assert primary['event']=='result',primary
         primary=primary['result']
-        selected=call('importDisplaySeries',{'caseHash':primary['caseHash'],
-            'imagePath':str(source_path),'modality':'T1CE','annotationKind':'none'})
-        assert selected['event']=='result',selected
-        selected=selected['result']
+        def select_t1c():
+            selected=call('importDisplaySeries',{'caseHash':primary['caseHash'],
+                'imagePath':str(source_path),'modality':'T1CE','annotationKind':'none'})
+            assert selected['event']=='result',selected
+            return selected['result']['seriesId']
+        series_id=select_t1c()
         def prepare(state=None):
             _,descriptor_path,descriptor=fixture(tmp_path)
             descriptor['source_sha256']['t1c']=hashlib.sha256(source_path.read_bytes()).hexdigest()
@@ -94,10 +96,10 @@ def diagnostic_runtime(tmp_path, monkeypatch):
                 descriptor['unknown_voxels']=int((state==-1).sum())
             descriptor_path.write_text(json.dumps(descriptor))
             monkeypatch.setattr(module,'CASE4_DESCRIPTOR_SHA256',hashlib.sha256(descriptor_path.read_bytes()).hexdigest())
-            return {'caseHash':primary['caseHash'],'seriesId':selected['seriesId'],
+            return {'caseHash':primary['caseHash'],'seriesId':series_id,
                     'descriptorPath':str(descriptor_path)}
         yield SimpleNamespace(runtime=runtime,call=call,prepare=prepare,primary=primary,
-                              source_path=source_path,events=events)
+                              source_path=source_path,events=events,select_t1c=select_t1c)
     finally:
         runtime.close()
 
@@ -122,6 +124,12 @@ def test_latest_diagnostic_replacement_case_replacement_and_eviction_cleanup(dia
     assert replaced['result']['caseHash']==h.primary['caseHash']
     assert h.runtime.session.cases[h.primary['caseHash']].diagnostic_transfer_paths==()
     assert all(not path.exists() for path in second_paths)
+    # A new NIfTI import starts a workspace with no auxiliary sources,
+    # even when the primary image has the same semantic hash.
+    stale=h.call('importDiagnosticLayer',args)
+    assert stale['event']=='error' and stale['error']['code']=='DIAGNOSTIC_SOURCE_REQUIRED',stale
+    assert h.runtime.session.cases[h.primary['caseHash']].diagnostic_transfer_paths==()
+    args={**args,'seriesId':h.select_t1c()}
     restored=h.call('importDiagnosticLayer',args);assert restored['event']=='result',restored
     restored_paths=assert_transfers_live(restored['result'])
     other=nib.Nifti1Image((np.arange(8,dtype=np.float32)+20).reshape(2,2,2),np.eye(4))

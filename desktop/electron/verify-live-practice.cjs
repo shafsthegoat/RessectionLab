@@ -504,6 +504,8 @@ ipcMain.handle = (channel, handler) => handle(channel, async (...args) => {
   if (saveReopen && channel === 'research:saveCase') report.savedEpisode = {started, completed: wall(), result};
   if (saveReopen && opensWorkspace) report.loadedEpisode = {started, completed: wall(), caseHash: result?.caseHash};
   if (input) Object.assign(input, {received: wall(), result});
+  if (channel === 'research:sandboxReachMap' && accessCheck === 'reach-map')
+    (report.reachMaps ??= []).push({request, started, received: wall(), result});
   if (channel === 'research:operativeSourceSurfaces')
     report.sourceSurfaces = {status: result?.status, code: result?.code ?? null, reason: result?.reason ?? null,
       assetName: result?.assetName ?? null, assetFolder: result?.assetFolder ?? null, ms: wall() - started};
@@ -2154,6 +2156,7 @@ app.once('browser-window-created', (_, win) => {   // the app's own; the recorde
         } else if (accessCheck) {
           await chooseFieldDisplay();
           report.sandboxAccess = await require('./live-episode-session.cjs').sandboxAccess({js, q, press, wait, send, shot, log: (...a) => console.log(...a), size: [width, height], stage: accessCheck,
+            lastMap: () => report.reachMaps?.at(-1)?.result,
             options: option('--access-options') ? JSON.parse(option('--access-options').startsWith('@') ? fs.readFileSync(option('--access-options').slice(1), 'utf8') : option('--access-options')) : {}});
         } else if (bringCheck) {
           await chooseFieldDisplay();

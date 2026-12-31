@@ -8,7 +8,7 @@ const {delay, probeControls, fieldCamera, pixelOf, dist, sub3, dot3, lateralOf, 
 
 // --sandbox --access-check STAGE: "see it, cannot reach it, change the exposure, reach it" through the production controls (unit X1). STAGE names what to run
 // (census, reach, ...); every step records the hand cards' exact text, the status line, the episode's tick windows, load and swap, and a still.
-async function sandboxAccess({js, q, press, wait, send, shot, log, size, stage, options = {}}) {
+async function sandboxAccess({js, q, press, wait, send, shot, log, size, stage, lastMap, options = {}}) {
   const os = require('node:os'), {execSync} = require('node:child_process');
   const out = {stage, steps: [], stills: [], size, error: null};
   const {keyTo, holdKey, point, now, ui, episode, pose, cap, text, selectedHand, surfaceAt, field} = probeControls({js, q, send, wait});
@@ -60,11 +60,39 @@ async function sandboxAccess({js, q, press, wait, send, shot, log, size, stage, 
     await wait(() => js('document.querySelector(".rl-viewer")?.dataset.surfacesPending==="0"&&!document.querySelector(".viewer-loading")&&window.__episodeHarness.frames>3'), 'viewer settled', 180000);
     await delay(1500);
     await begin();
-    const stages = {census: accessCensus, layers: accessLayers, ghost: accessGhost, reach: accessReach, progress: accessProgress, retract: accessRetract, both: accessBoth, bone: accessBone, dura: accessDura, access: accessAccess, toolchange: accessToolChange, angles: accessAngles};
+    const stages = {census: accessCensus, agreement: require('./live-surface-agreement.cjs').agreement, layers: accessLayers, ghost: accessGhost, reach: accessReach, progress: accessProgress, retract: accessRetract, both: accessBoth, bone: accessBone, dura: accessDura, access: accessAccess, toolchange: accessToolChange, angles: accessAngles};
+    stages['reach-map'] = a => require('./live-reach-map.cjs').checkReach(a, {
+      lastMap, resetSandbox, steerByHand, handFacts, lookAlong, tiltTo, settled, engineView, axisOfPose,
+    });
     if (!stages[stage]) throw Error('Unknown access-check stage ' + stage);
-    await stages[stage](api);
+    try {
+      await stages[stage](api);
+    } catch (error) {
+      out.error = String(error.stack ?? error);
+      log('access-check', 'FAILED', out.error);
+      if (stage === 'reach-map') await still('reach-error').catch(() => {});
+    }
+    // Finish the last measured episode before the harness shuts down
+    // the sidecar. Drain the same commit and display as ordinary Stop.
+    if (stage === 'agreement' || stage === 'angles' || stage === 'reach-map') {
+      const run = await episode();
+      if (!run?.id) throw Error('The measured episode ended before the final capture');
+      await js(`void globalThis.__resectionlabEndSession('Access check finished').then(
+        () => { window.__episodeHarness.accessEnd = 'ready'; },
+        e => { window.__episodeHarness.accessEnd = String(e); })`);
+      await wait(() => js('!!window.__episodeHarness.accessEnd'), 'access endpoint', 90000);
+      const end = await js(`(()=>{const h=window.__episodeHarness;
+        const e=h.ends.find(e=>e.episodeId===${q(run.id)});
+        return {endpoint:h.accessEnd, status:e?.summary?.status, failure:e?.failure};})()`);
+      out.stop = {episodeId: run.id, ...end};
+      if (end.endpoint !== 'ready' || end.failure || end.status !== 'stopped')
+        throw Error('Access episode did not stop cleanly: ' + JSON.stringify(out.stop));
+    }
   } catch (error) {
-    out.error = String(error.stack ?? error); log('access-check', 'FAILED', out.error);
+    out.error = [out.error, String(error.stack ?? error)].filter(Boolean).join('\n');
+    log('access-check', 'FAILED', out.error);
+  }
+  if (out.error) {
     out.debug = await js(`({goals:window.__episodeHarness.goals.map(g=>({at:Math.round(g.at),slot:g.slot,goal:g.goal,status:g.status,reason:g.reason??null})).slice(-30),now:Math.round(performance.now())})`).catch(() => null);
   }
   out.passed = !out.error;
@@ -120,7 +148,7 @@ async function accessGhost(a) {
 const axisOfPose = p => shaft(p.quaternion);
 /** Steer a hand's tool by hand toward a RAS point with the steering keys only (arrows across the shaft, W along it), from the accepted poses: calibrate the arrows, line the
  * shaft up with the target, advance until the tool stops (contact flag, no progress) or arrives. Returns the trace and the end state. */
-async function steerByHand(a, slot, target, {maxAdvanceMs = 40000, tolMm = 1.2, alignMm = tolMm} = {}) {
+async function steerByHand(a, slot, target, {maxAdvanceMs = 40000, tolMm = 1.2, alignMm = tolMm, firstStiff = false} = {}) {
   const {holdKey, pose, dist} = a;
   await a.selectHand(slot);
   // The arrows move the tip along the view's right and up at 5 mm/s (live-manipulation heldVelocity). Read from the camera: a tool resting on something slides when an arrow is
@@ -146,10 +174,17 @@ async function steerByHand(a, slot, target, {maxAdvanceMs = 40000, tolMm = 1.2, 
   while (Date.now() - began < maxAdvanceMs) {
     const p = await pose(slot), d = dist(p.position, target), ahead = dot3(sub3(target, p.position), axisOfPose(p));
     trace.push({phase: 'advance', tip: p.position, dist: d, ahead, contact: !!p.contact, limited: !!p.contactLimited, effect: await a.effect(slot), depth: await a.depth(slot)});
+    // The reach map predicts first contact. Pushing on to a complete stall
+    // can slide the tip around a vessel and put the shaft on it instead.
+    if (firstStiff) {
+      const {stopTip, stopShaft, stiffForceN} = p;
+      Object.assign(trace.at(-1), {stopTip, stopShaft, stiffForceN});
+      if (stopTip || stopShaft || stiffForceN > 0) { end = 'first stiff contact'; break; }
+    }
     if (d <= tolMm || ahead <= 0) { end = 'arrived'; break; }
     if (last !== null && last - d < .15) { if (++still >= 3) { end = p.contact || p.contactLimited ? 'stopped in contact' : 'stopped (no progress)'; break; } } else still = 0;
     last = d;
-    await holdKey('KeyW', 350); await delay(250);
+    await holdKey('KeyW', firstStiff ? 75 : 350); await delay(firstStiff ? 175 : 250);
   }
   const p = await pose(slot);
   return {end: end ?? 'time', tip: p.position, quaternion: p.quaternion, axis: axisOfPose(p), distToTargetMm: dist(p.position, target), contact: !!p.contact, contactLimited: !!p.contactLimited, trace, cal};
@@ -469,6 +504,7 @@ async function handFacts(a, slot, target) {
   const touch = await touching(a, slot, target);
   return {tip: p?.position ?? null, quaternion: p?.quaternion ?? null, reactionN: p?.reactionN ?? null, axis: p ? axisOfPose(p) : null, distMm: p ? a.dist(p.position, target) : null, contact: !!p?.contact, contactLimited: !!p?.contactLimited,
     inserted: p?.inserted ?? null, instrument: p?.instrument ?? null, held: !!p?.held, grip: !!p?.grip, placed: !!p?.placed,
+    active: p?.active, stiffForceN: p?.stiffForceN, softReactionN: p?.softReactionN, stopTip: p?.stopTip, stopShaft: p?.stopShaft,
     touches: Array.isArray(touch?.contacts) ? touch.contacts : (touch?.contacts ?? touch), card: await a.cardText(slot), effect: await a.effect(slot), depth: await a.depth(slot),
     // The line that says what is touched now: the selected hand's depth line, else its touching line.
     contactLine: await a.depth(slot) ?? await a.text(a.cap(slot) + ' touching'),
@@ -524,6 +560,10 @@ async function tiltTo(a, slot, axis) {
       keys.push(`Shift+${code} ${ms} ms`);
     }
   }
+  // The last correction can rotate the tool too. Measure the accepted
+  // heading just as on the first three passes.
+  const final = axisOfPose(await a.pose(slot));
+  off = Math.acos(Math.max(-1, Math.min(1, dot3(final, axis)))) * 180 / Math.PI;
   return {keys, offDeg: +off.toFixed(1)};
 }
 
@@ -665,7 +705,23 @@ async function accessAngles(a) {
         await steerByHand(a, slot, landmarkNow(target, row.material, await deformationDump(a.js)), {maxAdvanceMs: 40000, tolMm, alignMm: .4});
       }
       const beforeLean = await touching(a, slot, (await a.pose(slot)).position);
-      trial.tilt = await tiltTo(a, slot, unit3(angle.axis));
+      // Record what the operator saw DURING the turn. Keep this separate
+      // from cardNamesTheLimit, which checks the settled, current line.
+      await a.js(`(()=>{
+        const rows=window.__leanLines=[];
+        window.__leanWatch=new MutationObserver(()=>{
+          const line=document.querySelector('[aria-label="' + ${a.q(a.cap(slot))} + ' depth"]');
+          const text=line?.textContent.trim();
+          if(text && /stopped on|touching/i.test(text) && rows.at(-1)?.text!==text)
+            rows.push({text,revision:line.dataset.revision});
+        });
+        window.__leanWatch.observe(document.querySelector('.sandbox-panel'),{subtree:true,childList:true,characterData:true});
+      })()`);
+      try {
+        trial.tilt = await tiltTo(a, slot, unit3(angle.axis));
+      } finally {
+        trial.duringTurn = await a.js('(()=>{window.__leanWatch.disconnect();return window.__leanLines})()');
+      }
       if (trial.tilt.offDeg > 5) {   // the lean stopped against something: what, at the moment it stopped
         await delay(1500);
         const f = await handFacts(a, slot, (await a.pose(slot)).position), met = Array.isArray(f.touches) ? f.touches : [];

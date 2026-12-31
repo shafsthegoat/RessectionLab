@@ -1,3 +1,4 @@
+import {SimulationProfileDetails} from './SimulationProfileDetails';
 import {PracticeControls} from './PracticeControls';
 import {SandboxControls,SandboxFault} from './SandboxControls';
 import type {SandboxWorldControl} from './SandboxControls';
@@ -430,6 +431,7 @@ export function SurgicalPanel({c,preparedEntry=false,sandbox=false,handsMode=fal
         <details className="rehearsal-anatomy"><summary>Field and anatomy display</summary><FieldDisplayChoice/>
           {assisted&&onFrameField&&<button onClick={onFrameField}>Frame operative field</button>}{fieldDisplayControls}{assisted&&anatomyControls}</details>
         <details><summary>Source and model details</summary>
+          <SimulationProfileDetails profile={c.view?.nativeWorldV1?.simulationProfile}/>
           <p className="surgical-note">The prepared exposure is assumed from the reconstruction, not recorded surgery. Volumes use the engine source grid. Missing anatomy, vessels, tracts and function stay UNKNOWN, never zero risk. Uncalibrated research model; not a medical device.</p>
           {assisted?<RecordedDetails summary="Source provenance and research assumptions">{()=><SceneResearchDetails view={displayed??view} preview={false}/>}</RecordedDetails>
             :<p className="surgical-note">The list of modelled tissues is shown in the assisted display.</p>}

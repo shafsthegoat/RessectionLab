@@ -64,7 +64,7 @@ MAX_AXIS_INSPECTION_METADATA_BYTES = 256 * 1024
 MAX_AXIS_INSPECTION_RESULT_BYTES = 2 * 1024 * 1024
 OPERATIONS = frozenset({'anatomyInspectIntake','anatomyImportBatch','anatomyDiffusionBaseline','anatomyCtaArterialCoverage','anatomyPrepare','anatomySavePackage','anatomySaveView','anatomyComponents','anatomyAttachedVesselReview','anatomyVesselGapReview','anatomyGraph','anatomyCreate','anatomyReconstruct','anatomyPlan','anatomyRemoval','anatomySection','anatomyLocalAlignment','anatomyOpen','anatomyView','anatomyEdit','anatomySample','anatomyRegister','anatomyImport','anatomyExport',"ping", "surgicalLiveLoop", "liveInput", "surgicalLiveDebrief", "surgicalEpisode", "episodeInput", "executeDevelopmentEpisode", "executePersistentPassiveEpisode", "executePublicSurfaceContactEpisode", "publicContactFamilyAvailability", "executePublicContactFamilyEpisode", "inspectDevelopmentEpisodeComparison", "evaluateDevelopmentEpisodeVascular", "loadCase", "importNifti", "importDisplaySeries", "importDiagnosticLayer", "importStructuralEvidence", "importPriorProposals", "saveCase", "generateRoutes", "generateNativeRoutes", "inspectRefinement", "inspectAxisPlanning", "inspectObservedLandmarkUpdate", "cancel", "inspectEvidence", "operativeSourceSurfaces", "createSyntheticCase", "nativeTraining", "trainPatient", "listRuns", "replayTraining", "evaluateCandidate", "exportCandidate", "shutdown"})
 from .surgical_bridge import OPERATIONS as SURGICAL_OPERATIONS
-OPERATIONS = OPERATIONS | REHEARSAL_OPERATIONS | SURGICAL_OPERATIONS | {'sandboxWorkingSite'}
+OPERATIONS = OPERATIONS | REHEARSAL_OPERATIONS | SURGICAL_OPERATIONS | {'sandboxWorkingSite', 'sandboxReachMap'}
 MAX_RUN_JSON_BYTES = 32 * 1024 * 1024
 ARCHIVED_RUN_OPERATIONS = frozenset({"replayTraining", "evaluateCandidate", "exportCandidate"})
 TRANSFER_SUPERVISOR_SHA256 = "5491f528bada7a0ca569f0254c0659144b40bce95b4a6daa9552ae17c0bf43bd"
@@ -112,6 +112,26 @@ def _sandbox_point(value: Any, name: str) -> np.ndarray:
             isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in value):
         raise BridgeError("INVALID_ARGUMENT", f"{name} must be three finite numbers")
     return np.asarray(value, float)
+
+
+def sandbox_reach_map(session, args, episode):
+    """A named, read-only query on the paused native episode. No paths or caller-supplied anatomy."""
+    _keys(args, {"caseHash", "episodeId", "slot", "instrument", "savedQuaternion"})
+    identity = _string(args.get("caseHash"), "caseHash", maximum=128)
+    episode_id = _string(args.get("episodeId"), "episodeId", maximum=128)
+    instrument = _string(args.get("instrument"), "instrument", maximum=128)
+    saved, slot = args.get("savedQuaternion"), args.get("slot")
+    if slot not in ("left", "right"):
+        raise BridgeError("INVALID_ARGUMENT", "Choose a hand")
+    if (not isinstance(saved, list) or len(saved) != 4 or
+            not all(type(v) in (float, int) and -1.001 <= v <= 1.001 for v in saved) or abs(math.hypot(*saved)-1.) > .001):
+        raise BridgeError("INVALID_ARGUMENT", "Expected a saved unit quaternion")
+    if (getattr(episode, 'engine', None) != 'native' or episode.episode_id != episode_id or
+            getattr(session, 'surgical_episode_runners', {}).get(identity) is not episode):
+        return dict(status='refused', code='STALE_EPISODE', reason='Open the prepared Sandbox again.')
+    from .sandbox_reach import paused_comparison
+    return paused_comparison(episode, identity, slot, instrument, saved,
+                             getattr(session, 'native_sandbox_starts', {}).get(identity))
 
 
 def _approach_axis(site: np.ndarray, outward: np.ndarray, avoid: np.ndarray | None) -> np.ndarray:
@@ -2244,11 +2264,12 @@ class BridgeRuntime:
                     if not answered:
                         answer(sequence)
                     return
-                if operation == "sandboxWorkingSite":
+                if operation in ("sandboxWorkingSite", "sandboxReachMap"):
                     # Capture the hand generation here, before Escape or a later key can overtake the worker.
                     slot = copied_args.get("slot")
                     watch = getattr(self._episode, "bring_interrupted", None)
-                    interrupted = watch(slot) if watch and slot in ("left", "right") and not copied_args.get("touching") else None
+                    interrupted = (watch(slot) if operation == "sandboxWorkingSite" and watch and
+                                   slot in ("left", "right") and not copied_args.get("touching") else None)
                     def answer(session=self.session, args=copied_args, request_id=request_id, episode=self._episode):
                         try:
                             # A native episode answers from its own world (physics_episode.NativeEpisodeRunner.working_site).
@@ -2256,7 +2277,9 @@ class BridgeRuntime:
                             def search():
                                 return sandbox_working_site(session, args, clearance)
 
-                            if interrupted is not None:
+                            if operation == "sandboxReachMap":
+                                result = sandbox_reach_map(session, args, episode)
+                            elif interrupted is not None:
                                 from .physics_clearance import bounded_bring
                                 result = bounded_bring(search, interrupted)
                             else:
@@ -2266,7 +2289,7 @@ class BridgeRuntime:
                             self.emit({"id": request_id, "event": "error", "error": {"code": exc.code, "message": str(exc)}})
                         except Exception as exc:  # a failed query is a refusal, never a stopped sidecar
                             self.emit({"id": request_id, "event": "result", "result": {"status": "refused", "code": "QUERY_FAILED", "reason": str(exc)[:200]}})
-                    threading.Thread(target=answer, name="sandbox-working-site", daemon=True).start()
+                    threading.Thread(target=answer, name=operation, daemon=True).start()
                     return
                 if operation == "surgicalLiveDebrief":
                     # The privileged summary of an operator-projected live loop, released once on explicit request

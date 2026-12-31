@@ -2,6 +2,7 @@ import {inspectionSite,visibleBoneBed} from './cutInspection';
 import {endsInspectionKey,HAND_INPUT_EVENT} from './inspectionExit';
 import {inspectCutMicroscope,microscopeCamera,microscopeFov,withUp} from './microscope';
 import {surgicalFieldAmounts} from '../full-case-presentation';
+import {ReachOutline} from './ReachOutline';
 import {PracticeHud} from './PracticeHud';
 import {ScenarioReadout} from './ScenarioReadout';
 import {latestNavigation,latestOperatorReading,observedSeconds,observedSlots,scenarioReadout} from '../operative-scenarios';
@@ -143,6 +144,7 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
   const [localSettings,setLocalSettings] = useState<ViewerWorkspaceSettings>({});
   // The Sandbox's unassisted display (field-display.ts): nothing drawn or printed here may come from a tissue label.
   const unassisted=useUnassisted();
+  const reach=!unassisted?props.surgicalInteraction?.reachInspection:null;
   const storedSettings=props.workspaceSettings ?? localSettings,latestStored=useRef(storedSettings);latestStored.current=storedSettings;
   const settings=useMemo(()=>unassisted?unassistedSettings(storedSettings,caseData?.compartments??[]):storedSettings,[unassisted,storedSettings,caseData?.compartments]);
   const selectedStructure=unassisted?null:props.selectedStructure;
@@ -275,7 +277,7 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
       null,
     );
   const fieldPresentable=!!surgicalView&&(settings.operativeView==='surgeon'||!!surgicalView.operativeExposureV1)&&!resultParts;
-  const fieldPresentation=fieldExpanded&&fieldPresentable;
+  const fieldPresentation=fieldExpanded&&fieldPresentable&&!reach;
   const teachingAudit=auditRequested&&!fieldPresentation;
   const operatorField=!!surgicalView&&!teachingAudit&&(hostOrPractice||settings.operativeView==='surgeon');
   const surgicalMarkers=useMemo(()=>surgicalView&&!operatorField?surgicalEffectMarkers(surgicalView,displayedSurgical?.outcome):[],
@@ -291,11 +293,14 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
   // along the shaft. The listener answers synchronously from the displayed operative surfaces; nothing is selected or drawn.
   useEffect(()=>{
     const probe=(event:Event)=>{
-      const detail=(event as CustomEvent).detail as {kind:'under';x:number;y:number;reply:(p:Point3|null)=>void}|{kind:'along';origin:Point3;direction:Point3;
+      const detail=(event as CustomEvent).detail as {kind:'submitted';serial:number;episodeId:string;reply:(scene:string|null)=>void}|{kind:'site';x:number;y:number;
+        reply:(p:import('../sandbox-probe').SurfaceSite|null)=>void}|{kind:'under';x:number;y:number;reply:(p:Point3|null)=>void}|{kind:'along';origin:Point3;direction:Point3;
         reply:(hit:{distance:number;material:string|null;object:string}|null)=>void}|{kind:'uncutBone';origin:Point3;direction:Point3;reply:(mm:number|null)=>void}|undefined;
       const renderer=engine.current;
       if(!detail||!renderer)return;
-      if(detail.kind==='under')detail.reply(renderer.surfaceUnder(detail.x,detail.y));
+      if(detail.kind==='submitted')detail.reply(renderer.submittedSurface(detail.serial,detail.episodeId));
+      else if(detail.kind==='site')detail.reply(renderer.surfaceSite(detail.x,detail.y));
+      else if(detail.kind==='under')detail.reply(renderer.surfaceUnder(detail.x,detail.y));
       else if(detail.kind==='along')detail.reply(renderer.surfaceAlong(detail.origin,detail.direction));
       else if(detail.kind==='uncutBone')detail.reply(renderer.uncutBoneAlong(detail.origin,detail.direction));
     };
@@ -1098,6 +1103,24 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
     ruler.clear();
     onCursorChange(geometry?clampCursor(pointer.reportedImageRasMm,geometry.bounds):pointer.reportedImageRasMm);
   },[pointer]);
+  // The prepared model is in the scan frame. Inspect its original coordinates
+  // without moving the operative camera or changing the live tool's pose.
+  const beforeReach=useRef<{caseHash:string;point:Point3;expanded:SlicePlane|null}|null>(null);
+  useLayoutEffect(()=>{
+    if(reach&&caseData){
+      if(!beforeReach.current){
+        beforeReach.current={caseHash:caseData.caseHash,point:[...currentCursor] as Point3,expanded};
+        setExpanded(null);
+      }
+      onCursorChange(reach.map.targets.ras[reach.index]);
+    }else if(beforeReach.current){
+      if(caseData?.caseHash===beforeReach.current.caseHash){
+        onCursorChange(beforeReach.current.point);
+        setExpanded(beforeReach.current.expanded);
+      }
+      beforeReach.current=null;
+    }
+  },[reach?.map,reach?.index,caseData?.caseHash]);
   const operativeMeasurements=surgicalView&&<>
             {auditControl}
             {!teachingAudit&&!unassisted&&<span>Residual volume and patient functional response UNKNOWN</span>}
@@ -1146,7 +1169,7 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
     >
       {props.approachOverview&&<div className="operative-reference-heading">Selected approach · intact anatomy</div>}
       <canvas ref={canvas} className="rl-viewer-canvas" aria-hidden="true" />
-      <div
+      {!reach&&<div
         className="rl-viewer-layoutbar"
         role="toolbar"
         aria-label="Imaging layout and 3D controls"
@@ -1338,10 +1361,12 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
             </span>
           </div>
         )}
-      </div>
+      </div>}
       <div className="rl-viewer-anatomy rl-viewer-pane">
+        {reach&&<ReachOutline inspection={reach}/>}
         <div
           className="rl-viewer-anatomy-image"
+          inert={!!reach}
           data-practice-interaction={displayedSurgical?.practiceHud?displayedSurgical.mode:undefined}
           ref={anatomy}
           onPointerDown={event=>{if(props.surgicalInteraction?.mode==='draw'){const p=engine.current?.pick(event.clientX,event.clientY);if(p){event.currentTarget.setPointerCapture(event.pointerId);props.surgicalInteraction.onStroke(p,'start');}}}}

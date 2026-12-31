@@ -4,8 +4,10 @@ import {LiveManipulation} from './LiveManipulation';
 import type {SandboxStartInfo,SandboxWorldId,SandboxWorldOption} from './sandbox';
 import {incisionProgress,lineCaptured,lineCardText,lineSteering} from './sandbox-line.ts';
 import {adjacentTool,handCardModel,handKeys,heldWhat,holdingText,noteForBodyHold,placedHoldText,handForceText,depthTag,depthWords,depthCue,sandboxHotkey,toolChangeText,toolGroups} from './sandbox';
-import {DepthChip,useDepthCue,useDrawnHands} from './SandboxDepth';
+import {visibilityWords} from './sandbox-contact-visibility';
+import {DepthChip,StopMarkers,useDepthCue,useDrawnHands} from './SandboxDepth';
 import {HAND_INPUT_EVENT} from './viewer/inspectionExit';
+import {SandboxReach} from './SandboxReach';
 import {surfaceUnder} from './sandbox-probe';
 import {useUnassisted} from './field-display';
 import {cutLineText} from './viewer/cutInspection';
@@ -110,7 +112,14 @@ export function SandboxControls({c,blocked,params,handsOnly=false,onLeave,onRest
   const working=sandbox.resetting||sandbox.ending;
   const operate=sandbox.mode==='operate';
   const toggleMode=(inputAt:number)=>sandbox.setMode(operate?'navigate':'operate',inputAt);
-  const togglePause=(inputAt:number)=>{if(working)return;if(paused)sandbox.resume();else if(running||status.run==='starting')sandbox.pause(inputAt);};
+  const togglePause=(inputAt:number)=>{
+    if(working)return;
+    if(paused){
+      const comparing=document.activeElement?.closest('.reach-launch');
+      sandbox.resume();
+      if(comparing)focusPad();
+    }else if(running||status.run==='starting')sandbox.pause(inputAt);
+  };
   const slots=view?Object.keys(view.slots):[];
   // The mounted tool and insertion/activation text can follow an accepted
   // native pose immediately. Keep controls, notes and tool-change progress
@@ -153,7 +162,7 @@ export function SandboxControls({c,blocked,params,handsOnly=false,onLeave,onRest
     const listener=(event:KeyboardEvent)=>{
       const action=sandboxHotkey(event);
       // A question waits for its own answer: no key moves, changes or releases a tool behind it.
-      if(!action||asking)return;
+      if(!action||asking||sandbox.reach)return;
       if(handsOnly && ['inspect','bring','toolNext','toolPrevious'].includes(action))return;
       if(action==='stay'){event.preventDefault();return;}
       if(action==='hand'){
@@ -271,13 +280,14 @@ export function SandboxControls({c,blocked,params,handsOnly=false,onLeave,onRest
   const stale=view.episodeDisplay?.stale??[];
   const pendingSlots=view.episodeDisplay?.slotGeometryPending??[];
   return <section ref={controls} className="sandbox-controls" aria-label={handsOnly?'Hands controls':'Sandbox controls'} data-sandbox-run={status.run} data-sandbox-mode={sandbox.mode}
+    data-reach-open={sandbox.reach?'true':undefined}
     data-sandbox-baseline={sandbox.baselineRetained?'retained':'missing'} data-sim-seconds={sandbox.clockS??undefined}
     // A button pressed with the mouse does not take the keyboard from the field: what either hand holds stays held.
     onMouseDown={event=>{if((event.target as Element).closest?.('button'))event.preventDefault();}} {...pressCapture}
     data-episode-id={c.episode?.episodeId}>
     <div className="sandbox-top">
     <p role="status" className="sandbox-status"><strong>{status.text}</strong>{!handsOnly&&status.clock&&<> · {status.clock}</>}
-      <span className="surgical-note sandbox-model"> · Research model · uncalibrated{!handsOnly&&view.nativeWorldV1?.scalpModulusMpa&&` · Scalp stiffness ${view.nativeWorldV1.scalpModulusMpa} MPa, an assumed generic value`}</span>
+      <span className="surgical-note sandbox-model"> · {handsOnly?'Tissue response is a research model':'Research model · uncalibrated'}{!handsOnly&&view.nativeWorldV1?.scalpModulusMpa&&` · Scalp stiffness ${view.nativeWorldV1.scalpModulusMpa} MPa, an assumed generic value`}</span>
       {!handsOnly&&sandbox.native&&releaseNote&&<> · {releaseNote}</>}</p>
     {unavailable&&<p role="alert" className="surgical-warning">{unavailable}</p>}
     <SandboxFault c={c} onLeave={onLeave} onRestartEngine={onRestartEngine}/>
@@ -297,6 +307,14 @@ export function SandboxControls({c,blocked,params,handsOnly=false,onLeave,onRest
     {confirming&&<p role="alert" className="sandbox-confirm"><span>{handsOnly?'Reset discards everything done in this Hands session.':'Reset discards everything done in this Sandbox session.'}</span>
       <button type="button" aria-label="Confirm reset" onClick={()=>{setConfirming(false);void sandbox.reset();}}>Reset</button>
       <button type="button" autoFocus onClick={()=>setConfirming(false)}>Keep working</button></p>}
+    {handsOnly&&!inspecting&&slots.map(slot=>{
+      const marks=onScreen.tools[slot]?.marks;
+      if(!marks?.length)return null;
+      const said=feltBy(onScreen.slots[slot],null,sandbox.layers).said;
+      return <small className="sandbox-stop-note" role="status" key={slot}>
+        {[handName(slot),said,visibilityWords(marks)].filter(Boolean).join(' · ')}
+      </small>;
+    })}
     {!handsOnly&&<div className="surgical-slots sandbox-hands">
     {inspecting&&cutLine&&<p role="status" className="surgical-note sandbox-cut-line" aria-label="Cut in view">{cutLineText(cutLine,labelled)}</p>}
     {inspectHidden&&<p role="status" className="surgical-note" aria-label="Inspect cut">{inspectHidden==='none'?'No cut to inspect yet.':'The cut\'s floor is hidden by the narrow opening from every near-axis view. Look from another side.'}</p>}
@@ -328,6 +346,7 @@ export function SandboxControls({c,blocked,params,handsOnly=false,onLeave,onRest
       const name=card?view.catalog.find(t=>t.id===card.instrument)?.name:tool?.name;
       const unknown=!!nativeId&&!forces&&shown.inserted;
       const forceText=forces?handForceText(forces,touched,own.said):null;
+      const visibility=forces&&!inspecting?visibilityWords(onScreen.tools[slot]?.marks):'';
       const limited=forces?.contactLimited&&own.said&&!own.stopped&&!own.said.includes('contact limit');
       const touching=unknown?'Contact and hold unknown':touchingLine([forceText,limited?'held at the contact limit':null].filter(Boolean).join(' · ')||null);
       const depthText=unknown?'Depth, contact and hold unknown':touchDepthText(words,own,forceText);
@@ -366,6 +385,7 @@ export function SandboxControls({c,blocked,params,handsOnly=false,onLeave,onRest
         {running&&c.episode?.inputBehind&&
           <small className="sandbox-delay" role="status" aria-label={`${handName(slot)} simulation delay`}>{c.episode.inputBehind}</small>}
         {c.slot===slot&&forces&&onScreen.blade&&<small className="sandbox-line" aria-label={`${handName(slot)} blade`}>{onScreen.blade}</small>}
+        {visibility&&<small role="status" className="sandbox-stop-note" aria-label={handName(slot)+' stop visibility'}>{visibility}</small>}
         {forces&&onScreen.tools[slot]?.lineLoad&&<small className="sandbox-line" aria-label={`${handName(slot)} line load`}>
           Line in hand · {onScreen.tools[slot].lineLoad} · G parks it
         </small>}
@@ -389,6 +409,8 @@ export function SandboxControls({c,blocked,params,handsOnly=false,onLeave,onRest
       </div>;
     })}</div>}
     </div>
+    {!handsOnly&&labelled&&nativeId&&sandbox.askReach&&world?.start?.kind==='prepared'&&
+      <SandboxReach key={nativeId} episodeId={nativeId} c={c} focusPad={focusPad} disabled={working||asking||changing||(!running&&!paused)}/>}
     {!handsOnly&&<ToolTray c={c} slot={c.slot} mounted={mounted} disabled={!!trayBlock||working||!!unavailable} reason={trayBlock}/>}
     <div role="group" aria-label="Input mode" className="practice-mode sandbox-mode">
       <button type="button" aria-pressed={operate} onClick={e=>sandbox.setMode('operate',pressStamp(e))} title="Steer the selected instrument (M toggles)">
@@ -398,7 +420,8 @@ export function SandboxControls({c,blocked,params,handsOnly=false,onLeave,onRest
     </div>
     {!handsOnly&&world&&<WorldSwitch world={world} working={working} asking={askingWorld} setAsking={setAskingWorld}/>}
     {sandbox.mode==='navigate'&&<p className="surgical-note">Navigate: drag orbits the camera. Press M or choose Operate to steer.</p>}
-    {mounted?!inspecting&&<DepthChip cue={tag} tip={nativeId&&!pushedBack?null:depth.tip}/>/* the inspection hides the instruments, and the tag is the tool's */
+    {nativeId&&!inspecting&&!sandbox.reach&&<StopMarkers drawn={onScreen}/>}
+    {mounted?!inspecting&&!sandbox.reach&&<DepthChip cue={tag} tip={nativeId&&!pushedBack?null:depth.tip}/>/* the inspection hides the instruments, and the tag is the tool's */
       :!handsOnly&&<p className="surgical-note">Choose an instrument from the tray for the empty {c.slot} hand.</p>}
     {/* One input layer for both hands, never remounted on Tab or a tool change: the other hand keeps what it holds. */}
     <div hidden={handsOnly} style={handsOnly?undefined:{display:'contents'}}>
