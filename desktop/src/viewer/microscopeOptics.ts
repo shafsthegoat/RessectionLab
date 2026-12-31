@@ -115,6 +115,8 @@ void main(){
   float z=distanceAt(vUv);
   float coc=min(uMaxRadius,max(0.,abs(z-vFocus)-uTolerance)*uAperture*uPixelsPerMm);
   vec4 sum=texture2D(uColor,vUv);float weight=1.;
+  bool retained=sum.a>1.;
+  sum.a=min(1.,sum.a);
   if(coc>.5){
     // Golden-angle disk; a sample only spreads onto this pixel when it is
     // itself defocused, so sharp tissue in front does not bleed backwards.
@@ -122,13 +124,14 @@ void main(){
       float r=sqrt(float(i)/24.)*coc,a=float(i)*2.39996;
       vec2 uv=vUv+vec2(cos(a),sin(a))*r/uSize;
       float c=cocAt(uv),w=smoothstep(r-1.,r+.5,c)+.02;
-      sum+=texture2D(uColor,uv)*w;weight+=w;
+      vec4 tap=texture2D(uColor,uv);tap.a=min(1.,tap.a);
+      sum+=tap*w;weight+=w;
     }
   }
   gl_FragColor=sum/weight;
   // The depth buffer is sharp. Do not put in-focus creases back over
   // the already defocused foreground at the edge of the opening.
-  if(uPixelAngle>0.&&z<uFar&&coc<3.)gl_FragColor.rgb*=mix(contactLight(z),1.,smoothstep(.5,3.,coc));
+  if(!retained&&uPixelAngle>0.&&z<uFar&&coc<3.)gl_FragColor.rgb*=mix(contactLight(z),1.,smoothstep(.5,3.,coc));
   vec2 centred=(vUv-.5)*uSize/(.5*min(uSize.x,uSize.y));
   float t=clamp((length(centred)-.62)/.5,0.,1.);
   gl_FragColor.rgb*=1.-uFalloff*t*t*(3.-2.*t);
@@ -216,6 +219,7 @@ export class MicroscopeOpticsPass {
       this.projection.equals(camera.projectionMatrix);
     if (!this.target) {
       this.target = new THREE.WebGLRenderTarget(w, h, {type: THREE.HalfFloatType, depthBuffer: true, samples: 4});
+      this.target.texture.userData.retainedCoverage = true;
       this.target.depthTexture = new THREE.DepthTexture(w, h, THREE.UnsignedIntType);
     } else if (this.target.width !== w || this.target.height !== h) this.target.setSize(w, h);
     if(!reuse)try {

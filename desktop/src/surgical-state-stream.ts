@@ -34,6 +34,12 @@ const GRIP_SHIFT=12,GRIP_CONTENTS=[undefined,'attached','free','mixed'] as const
 // POSE 7. Two bits per hand. The first enables four half floats at 40..47,
 // the second reports that the stiff contact was on the guard foot.
 const CONTACT_SHIFT=16;
+// POSE 8. One optional 16-byte witness for each set flag, in slot and stop order.
+const POINT_SHIFT=20,POINT_BYTES=16;
+export const stopKeys=['stopTip','stopShaft','instrumentTip','instrumentShaft'] as const;
+export type StopKey=typeof stopKeys[number];
+export interface StopPoint {point:[number,number,number];label:number;shaft:boolean}
+export type StopPoints=Partial<Record<StopKey,StopPoint>>;
 export interface MarginReadings {
   softContactN?:number;footLoadN?:number;underEdgeMm?:number;tableAngleDeg?:number;footAgainstBone?:boolean;
 }
@@ -68,6 +74,7 @@ export interface AcceptedSlotPose extends MarginReadings {instrument:string;posi
   softReactionN?:number;stopForceN?:number;placedReactionN?:number;
   /** POSE revision 4 (native episode): what the stiff contacts named here push with together, N (null: UNKNOWN), the anatomy they are at the tip and along the
    * shaft, and the other instrument there (null: nothing; absent: a code this page does not know). */
+  stopPoints?:StopPoints;
   stiffForceN?:number|null;stopTip?:StopBody|null;stopShaft?:StopBody|null;instrumentTip?:StopBody|null;instrumentShaft?:StopBody|null;
   /** POSE revision 5 (native episode): how far the jaws are open, mm, and whether the engine drove the tool this tick. */
   jawOpeningMm?:number;driven?:boolean;
@@ -80,6 +87,7 @@ export function acceptedEventSlots(slots:Record<string,EventSlot>){
   return Object.fromEntries(Object.entries(slots).map(([name,slot])=>[name,{instrument:slot.instrument,position:slot.position,
     quaternion:slot.quaternion,active:slot.active,inserted:slot.inserted,grip:!!slot.grip,held:!!slot.held,placed:!!slot.placed,contact:slot.contact,contactLimited:slot.contactLimited,
     // The forces POSE revision 3 carries, and what stops the tool (revision 4): the card says what pushes back from these.
+    ...(slot.stopPoints?{stopPoints:slot.stopPoints}:{}),
     stiffForceN:slot.stiffForceN,stopTip:slot.stopTip,stopShaft:slot.stopShaft,instrumentTip:slot.instrumentTip,instrumentShaft:slot.instrumentShaft,
     reactionN:slot.reactionN,softReactionN:slot.softReactionN,stopForceN:slot.stopForceN,placedReactionN:slot.placedReactionN,
     ...(slot.footAgainstBone?{footAgainstBone:true}:{}),
@@ -170,13 +178,24 @@ export function decodePose(frame:StreamFrame,episode=false):AcceptedPose {
   const p=h.payload,view=new DataView(p.buffer,p.byteOffset,p.byteLength);
   const count=p[47];
   const slotsEnd=POSE_BYTES+count*SLOT_BYTES,carries=!!(view.getUint32(80,true)&POSE_INSTRUMENT);
-  if(carries?p.byteLength<slotsEnd||(p.byteLength-slotsEnd)%LEFT_BYTES!==0:p.byteLength!==slotsEnd)fail('pose size');
+  if(p.byteLength<slotsEnd)fail('pose size');
+  let after=slotsEnd;
+  if(((view.getUint32(80,true)>>>POINT_SHIFT)&255) >>> (Math.min(2,count)*4))fail('pose witness');
   const slots:Record<string,AcceptedSlotPose>={},flags=view.getUint32(80,true),contact=!!(flags&POSE_CONTACT),reaction=!!(flags&POSE_REACTION),split=!!(flags&POSE_SPLIT),stop=!!(flags&POSE_STOP);
   for(let i=0;i<count;i++){
     const o=POSE_BYTES+i*SLOT_BYTES,f=(k:number)=>view.getFloat64(o+48+8*k,true),bits=p[o+104];
     const grip=carries&&i<2&&(bits&4)?GRIP_CONTENTS[(flags>>>(GRIP_SHIFT+2*i))&3]:undefined;
     const measured=carries&&i<2?(flags>>>(CONTACT_SHIFT+2*i))&3:0;
     const margin:MarginReadings={};
+    let stopPoints:StopPoints|undefined;
+    if(i<2)for(let j=0;j<stopKeys.length;j++){
+      if(!(flags & (1 << (POINT_SHIFT + i*4 + j))))continue;
+      if(!carries||!stop||!STOP_BODIES[p[o+10+j]]||after+POINT_BYTES>p.byteLength)fail('pose witness');
+      const point:[number,number,number]=[view.getFloat32(after,true),view.getFloat32(after+4,true),view.getFloat32(after+8,true)];
+      if(!point.every(Number.isFinite)||p[after+14]>1)fail('pose witness');
+      (stopPoints??={})[stopKeys[j]]={point,label:view.getUint16(after+12,true),shaft:p[after+14]===1};
+      after+=POINT_BYTES;
+    }
     if(measured&1){
       if(measured&2)margin.footAgainstBone=true;
       (['softContactN','footLoadN','underEdgeMm','tableAngleDeg'] as const).forEach((key,j)=>{
@@ -184,7 +203,7 @@ export function decodePose(frame:StreamFrame,episode=false):AcceptedPose {
         if(value>=0&&Number.isFinite(value))margin[key]=value;
       });
     }
-    slots[cstr(p.subarray(o,o+16))]={...margin,instrument:cstr(p.subarray(o+16,o+(measured&1?40:48))),position:[f(0),f(1),f(2)],quaternion:[f(3),f(4),f(5),f(6)],
+    slots[cstr(p.subarray(o,o+16))]={...margin,...(stopPoints?{stopPoints}:{}),instrument:cstr(p.subarray(o+16,o+(measured&1?40:48))),position:[f(0),f(1),f(2)],quaternion:[f(3),f(4),f(5),f(6)],
       active:!!(bits&1),inserted:!!(bits&2),grip:!!(bits&4),held:!!(bits&8),
       contact:episode?!!(bits&16):contact,
       ...(episode?{contactLimited:!!(bits&32),placed:!!(bits&64),outcomeClass:p[o+105]===255?null:OUTCOME_CLASSES[p[o+105]]??null}:{}),
@@ -197,7 +216,8 @@ export function decodePose(frame:StreamFrame,episode=false):AcceptedPose {
       ...(carries?{jawOpeningMm:half(view.getUint16(o+14,true)),driven:!!(bits&128)}:{})};
   }
   const left:LeftInstrument[]=[];
-  if(carries)for(let o=slotsEnd;o<p.byteLength;o+=LEFT_BYTES){
+  if(carries?(p.byteLength-after)%LEFT_BYTES!==0:p.byteLength!==after)fail('pose size');
+  if(carries)for(let o=after;o<p.byteLength;o+=LEFT_BYTES){
     const f=(k:number)=>view.getFloat32(o+8+4*k,true);
     left.push({id:view.getUint32(o,true),index:view.getUint16(o+4,true),jawOpeningMm:half(view.getUint16(o+6,true)),
       position:[f(0),f(1),f(2)],quaternion:[f(3),f(4),f(5),f(6)]});

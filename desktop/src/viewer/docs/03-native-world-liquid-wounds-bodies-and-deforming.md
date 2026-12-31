@@ -539,14 +539,23 @@ the accepted view. The accepted image matched the tested finish pixel for pixel
 at each size.
 [Local data drive](../../../../docs/local-storage-ledger.md)
 
-The assumed dura is one continuous sheet (the near inner table within 12 mm
-of the bone and dural flap footprints, interior holes closed, outer face
-0.1 mm inside the table, 0.6 mm thick, all declared in the asset); its flap is
-split by the dura body's footprint outline and folds with the engine's per-cell
-transforms like the scalp flap. It is drawn 0.2 mm outward to clear the
-cortical vessels on the pia; any gap under 40 mm in perimeter (older assets)
-is closed for display, unless the asset holds its dura to the engine's cells
-(surface revision 2, `heldByCellsMm`): those holes are true and stay open. The skin covers the whole head the T1 shows, so the
+The assumed dura takes its coverage from the engine on a bound grid.
+[RetainedHead](../retainedHead.ts) reads the label and removed sets, masks
+and exposure bodies. It leaves empty columns open, omits the resting
+locations of displaced cells and draws their retained samples at the
+accepted centres. Older smooth guides can supply shading only. New guides
+also preserve unsupported gaps. There is no outward lift or closure by
+perimeter. An intact outline alone cannot establish contact.
+
+The prepared opaque microscope applies the same rule to the outer scalp
+and bone where displaced or opened by start edits. It uses the registered
+[brain exterior](../retainedBrain.ts) when the opening supplies its rest
+mask. Faces carry owner keys even at a lesion junction. Cut and displacement
+probes use the interpolated rest coordinate of the displayed triangle.
+Source estimates and fitted lumens remain distinct. See the
+[G19 results and limits](../../../../docs/rehearsal-performance/36-surface-agreement.md).
+
+The skin covers the whole head the T1 shows, so the
 external overview is a complete head; only vertices inside the working grid
 are bound to engine cells. Tract streamlines show only with source-label colours or
 inspection transparency; the large static sheets (skin, skull, white matter)

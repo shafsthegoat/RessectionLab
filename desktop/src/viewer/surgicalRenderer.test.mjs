@@ -1063,7 +1063,7 @@ test('declared synthetic MRI contrast stays off retained and cut tissue in the o
     ['tumor','tumor',new THREE.Mesh(undefined,r.sourceMaterial('tumor','tumor','surface'))],
     ['grayMatter','soft_tissue',new THREE.Mesh(undefined,r.sourceMaterial('grayMatter','soft_tissue','cavity'))],
   ];
-  r.sourceScene={appearance(_visible,apply){for(const [name,kind,mesh] of sourcePieces)apply(mesh,name,kind);}};
+  r.sourceScene={replaced:new Set(),appearance(_visible,apply){for(const [name,kind,mesh] of sourcePieces)apply(mesh,name,kind);}};
   const compileSignal=material=>{
     const shader={uniforms:{},vertexShader:THREE.ShaderLib.standard.vertexShader,fragmentShader:THREE.ShaderLib.standard.fragmentShader};
     material.onBeforeCompile(shader,{});
@@ -1516,6 +1516,22 @@ test('direct native credit needs the submitted hands and geometry of that exact 
   }finally{
     if(refs===undefined)delete process.env.RESECTIONLAB_REFERENCE_PATHS;
     else process.env.RESECTIONLAB_REFERENCE_PATHS=refs;
+  }
+});
+
+test('a deferred depth probe can only read the same submitted native scene and camera', () => {
+  const r=Object.create(VolumeRenderer.prototype);
+  const view={nativeWorldV1:{},episodeDisplay:{episodeId:'case'}};
+  Object.assign(r,{depthSubmission:{serial:12,scene:4,resolved:3},renderSerial:12,sceneRevision:4,
+    lastSubmittedSurgicalView:view,surgicalInteraction:{view},gpuSync:{}});
+  assert.equal(r.submittedSurface(12,'case'),'microscope:3');
+  assert.equal(r.submittedSurface(12,'other'),null);
+  assert.equal(r.submittedSurface(11,'case'),null);
+  delete r.depthSubmission.resolved;
+  assert.equal(r.submittedSurface(12,'case'),'frame:12');
+  for(const [k,v] of Object.entries({sceneRevision:5,renderSerial:13,gpuSync:null,graphicsLost:true,disposed:true,
+      surgicalInteraction:{view:{...view}},lastSubmittedSurgicalView:null,depthSubmission:undefined})){
+    const before=r[k];r[k]=v;assert.equal(r.submittedSurface(12,'case'),null,k);r[k]=before;
   }
 });
 

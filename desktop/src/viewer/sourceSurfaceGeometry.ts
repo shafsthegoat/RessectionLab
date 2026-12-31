@@ -462,62 +462,6 @@ export function voxelToRas(points: Float32Array, affine: Affine): Float32Array {
   return out;
 }
 
-/** Close the small holes of an open sheet: every boundary loop shorter than
- * `maxPerimeter` (in the units of `positions`) gets a fan around its centroid.
- * Returns the extended vertex arrays, the added triangles and, for each added
- * vertex, the loop it closes (to carry per-vertex attributes). */
-export function fillSmallHoles(positions: Float32Array, normals: Float32Array, triangles: Uint32Array, maxPerimeter: number) {
-  const next = new Map<number, number>(), used = new Map<string, number>();
-  for (let t = 0; t < triangles.length; t += 3)
-    for (let k = 0; k < 3; k++) {
-      const a = triangles[t + k], b = triangles[t + ((k + 1) % 3)], key = a < b ? `${a},${b}` : `${b},${a}`;
-      used.set(key, (used.get(key) ?? 0) + 1);
-    }
-  for (let t = 0; t < triangles.length; t += 3)
-    for (let k = 0; k < 3; k++) {
-      const a = triangles[t + k], b = triangles[t + ((k + 1) % 3)], key = a < b ? `${a},${b}` : `${b},${a}`;
-      // A boundary edge runs a→b in its triangle; the hole is traversed b→a.
-      if (used.get(key) === 1) next.set(b, a);
-    }
-  const loops: number[][] = [], seen = new Set<number>();
-  for (const start of next.keys()) {
-    if (seen.has(start)) continue;
-    const loop: number[] = [];
-    let v: number | undefined = start, perimeter = 0, closed = false;
-    while (v !== undefined && !seen.has(v) && loop.length < 4096) {
-      seen.add(v);
-      loop.push(v);
-      const w = next.get(v);
-      if (w === undefined) break;
-      perimeter += Math.hypot(positions[3 * w] - positions[3 * v], positions[3 * w + 1] - positions[3 * v + 1], positions[3 * w + 2] - positions[3 * v + 2]);
-      if (w === start) { closed = true; break; }
-      v = w;
-    }
-    if (closed && loop.length >= 3 && perimeter <= maxPerimeter) loops.push(loop);
-  }
-  const extraPositions: number[] = [], extraNormals: number[] = [], extraTriangles: number[] = [];
-  let index = positions.length / 3;
-  for (const loop of loops) {
-    const c = [0, 0, 0], n = [0, 0, 0];
-    for (const v of loop) for (let a = 0; a < 3; a++) { c[a] += positions[3 * v + a] / loop.length; n[a] += normals[3 * v + a]; }
-    const len = Math.hypot(n[0], n[1], n[2]) || 1;
-    extraPositions.push(...c);
-    extraNormals.push(n[0] / len, n[1] / len, n[2] / len);
-    for (let i = 0; i < loop.length; i++) extraTriangles.push(loop[i], loop[(i + 1) % loop.length], index);
-    index++;
-  }
-  const outPositions = new Float32Array(positions.length + extraPositions.length);
-  outPositions.set(positions);
-  outPositions.set(extraPositions, positions.length);
-  const outNormals = new Float32Array(normals.length + extraNormals.length);
-  outNormals.set(normals);
-  outNormals.set(extraNormals, normals.length);
-  const outTriangles = new Uint32Array(triangles.length + extraTriangles.length);
-  outTriangles.set(triangles);
-  outTriangles.set(extraTriangles, triangles.length);
-  return {positions: outPositions, normals: outNormals, triangles: outTriangles, loops};
-}
-
 /** The bend of a hinged flap as the engine moved it: each body cell's rotation about the hinge
  * axis (through `origin`) against its rest distance from the hinge line, binned per millimetre,
  * made monotone and zero at the hinge. `perp` points from the hinge into the flap. */

@@ -95,8 +95,8 @@ DEFAULTS = {
 }
 MARGIN_MM = 10.
 FINISH_ROUNDS = 4
-# The assumed dural sheet: a continuous membrane lining the inner table over the craniotomy and a
-# margin around it. Positions are its outer face, DURA_OFFSET_MM inside the inner table; the
+# The assumed dural sheet is a lighting guide near supported material on the inner table.
+# Coverage is supplied by the retained native cells. Positions are its outer face, DURA_OFFSET_MM inside the inner table; the
 # membrane is DURA_THICKNESS_MM thick (assumed: no dura is imaged or labelled).
 DURA_OFFSET_MM = .1
 DURA_THICKNESS_MM = .6
@@ -1080,14 +1080,13 @@ def build_assets(operative_case, host_paths, *, check=lambda: None, log=lambda m
     dura_normals = vertex_normals(dura_points, dura_faces) if len(dura_faces) else np.zeros_like(dura_points)
     add('dura', dura_points, dura_faces, dura_normals,
         {**head_source, 'origin': 'assumed', 'smoothingSigmaMm': DEFAULTS['skullInner']['sigma'],
-         'method': ('one continuous sheet lining the near inner table '
-                    f'{f"within {DURA_REACH_MM} mm of the bone and dural flap footprints" if surface_revision(context) == 1 else "of the whole vault"}, '
-                    f'{"interior holes closed" if surface_revision(context) == 1 else "only where the engine holds dura cells" + (", small holes closed" if surface_revision(context) >= 4 else "")}, '
-                    f'outer face {DURA_OFFSET_MM} mm inside the '
-                    'inner table; no dura is imaged or labelled'),
+         'method': ('The assumed sheet follows the inner table '
+                    + (f'within {DURA_REACH_MM:g} mm of the flaps' if surface_revision(context) == 1 else 'over the near vault')
+                    + f'. The outer face lies {DURA_OFFSET_MM:g} mm inside the table. '
+                    'The native view uses retained cells for coverage. The scan does not identify dura.'),
          'thicknessMm': DURA_THICKNESS_MM, 'thickness': 'assumed membrane thickness (0.5 to 0.8 mm in adults)',
          'sheet': dura_receipt,
-         'flap': 'split by the dura body footprint outline (bodyEdgeMm zero level), hinge from the engine body'},
+         'flap': 'The reference outline follows the body footprint. The native flap follows the posed cells.'},
         mask_for_deviation=masks['skullInner'], deviation_affine=label_affine)
 
     if host_paths.get('tumourLabels'):
@@ -1417,19 +1416,13 @@ def cells_beneath(mask, affine, loop):
 
 
 def _dural_sheet(context, points, faces, normals):
-    """The assumed dura: one continuous sheet lining the near inner table over the craniotomy and a margin.
+    """A smooth reference for the assumed dura wherever the grid supports it.
 
-    Inner-table faces whose columns lie within ``DURA_REACH_MM`` of the bone and dural flap footprints,
-    that face outward (the near table) and lie at the depth of the flaps, joined into the largest piece
-    with every interior hole closed, relaxed a few rounds and moved ``DURA_OFFSET_MM`` inward. Its
-    flap is split by the dura body's footprint outline (``bodyEdgeMm``), the same outline the engine's
-    dura body was cut along.
-
-    Under surface revision 2 (``surfaceEstimateV1``) the sheet is held to the engine's material: a face is kept only
-    where every corner, once on the working grid, lies within ``DURA_HELD_MM`` of a dura cell, and holes stay open. It then lines the whole near
-    vault, so its edge does not mark the planned opening and an opening made elsewhere finds it drawn. From revision 4 the
-    cells are closed over the brain (``close_dura``), so a hole up to ``DURA_HOLE_MM`` round with dura cells
-    beneath all of it is closed: it is faces this test dropped. Any other hole stays open.
+    Early starts use the near-table footprint and supported columns. Later
+    estimates extend over the near vault and register the table before the
+    distance check. Revision 4 can close a small break in the triangulation
+    only when cells underlie the whole gap. The native renderer uses the
+    current masks and moved centres, including for previously cached sheets.
     """
     held = None
     if surface_revision(context) >= 2:
@@ -1463,9 +1456,24 @@ def _dural_sheet(context, points, faces, normals):
     k = np.nonzero(region.any(axis=(0, 1)))[0]
     depth = (ijk[:, 2] >= k.min() - 20. / spacing) & (ijk[:, 2] <= k.max() + 10. / spacing)
     keep = within & facing & depth
-    if held is not None:
+    if held is None:
+        # Revision 1 assets used to bridge every hole. A near-by column
+        # cannot vouch for an empty column or one on the far side of the skull.
+        dura = _role_mask(context, ('dura',))
+        if not dura.any():
+            return empty
+        reach = int(np.ceil(BENEATH_MM / np.linalg.norm(affine[:3, 2])))
+        support = ndimage.maximum_filter1d(dura, size=2*reach+1, axis=2, mode='constant')
+
+        def supported(xyz):
+            return ndimage.map_coordinates(support, xyz.T, order=0, mode='constant')
+
+        keep &= supported(ijk)
+        chosen = faces[keep[faces].all(axis=1)]
+        chosen = chosen[supported(ijk[chosen].mean(axis=1))]
+    else:
         keep = facing & held
-    chosen = faces[keep[faces].all(axis=1)]
+        chosen = faces[keep[faces].all(axis=1)]
     if not len(chosen):
         return empty
     used = np.zeros(len(points), bool)
@@ -1484,9 +1492,7 @@ def _dural_sheet(context, points, faces, normals):
     index = np.cumsum(used) - 1
     sheet, sheet_faces = sheet[used], index[sheet_faces]
     closed = 0
-    if held is None:
-        sheet, sheet_faces, closed = fill_interior_holes(sheet, sheet_faces)
-    elif surface_revision(context) >= 4:
+    if surface_revision(context) >= 4:
         dura = _role_mask(context, ('dura',))
         sheet, sheet_faces, closed = fill_interior_holes(
             sheet, sheet_faces, longest_mm=DURA_HOLE_MM, closes=lambda loop: cells_beneath(dura, context['affine'], loop))
@@ -1496,8 +1502,9 @@ def _dural_sheet(context, points, faces, normals):
     sheet = sheet - DURA_OFFSET_MM * sheet_normals
     receipt = {'holesClosed': int(closed), 'boundaryLoops': len(boundary_loops(sheet_faces)),
                'reachMm': DURA_REACH_MM if held is None else 'the whole near vault', 'offsetMm': DURA_OFFSET_MM, 'thicknessMm': DURA_THICKNESS_MM,
-               **({} if held is None else {'heldByCellsMm': DURA_HELD_MM, 'holes': 'open: the engine holds no dura there' if surface_revision(context) < 4 else
-                                       f'closed up to {DURA_HOLE_MM:g} mm round where dura cells lie beneath all of it; any other stays open'})}
+               **({'columnReachMm': BENEATH_MM} if held is None else {'heldByCellsMm': DURA_HELD_MM}),
+               'holes': ('open' if surface_revision(context) < 4 else
+                         f'closed up to {DURA_HOLE_MM:g} mm around only where dura cells lie beneath the entire gap')}
     return sheet, sheet_faces, receipt
 
 

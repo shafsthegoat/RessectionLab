@@ -4,7 +4,7 @@ import type {SourceBodyName, SourceOutline, SourceSurface} from '../operative-so
 import type {SurgicalView} from '../surgical-types';
 import type {Affine, Shape3} from './coordinates';
 import {sourceCenter} from './exposureAnatomy.ts';
-import {fillSmallHoles, type MeshPart} from './sourceSurfaceGeometry.ts';
+import type {MeshPart} from './sourceSurfaceGeometry.ts';
 import {type CavityField} from './sourceCavityField.ts';
 import {OPENING_CELLS} from './removalFieldWall.ts';
 
@@ -23,8 +23,6 @@ export const UNDER_PIA_SURFACES = new Set(['source-surface:tumourRim', 'source-s
 /** Gate level (removed-tissue field) below which an outer white or tumour fragment is not drawn. */
 export const UNDER_PIA_GATE = 0.02;
 export const UNDER_PIA_INSET_MM: Partial<Record<string, number>> = {white: 0.6, tumourRim: 0.6, tumourCore: 0.6};
-/** Display-only outward offset of the assumed dura sheet (mm): clears the cortical vessels lying on the pia. */
-export const DURA_DISPLAY_LIFT_MM = 0.2;
 
 export type Piece = {mesh: THREE.Mesh; layer: string; kind: string; cells: Int32Array; group: 'brain' | 'vessel' | 'head';
   /** Of a freed piece of brain: the layers of all it holds. It is shown while one of them is. */
@@ -337,26 +335,6 @@ export function runs(flags: Uint8Array) {
     if (flags[i]) out[out.length - 1].push(i);
   }
   return out.filter((r) => r.length > 1);
-}
-
-/** The assumed dura sheet is the inner table where the engine's dura lies within 3 mm,
- * so it has small gaps that read as holes once the bone is off: close loops under 40 mm.
- * A sheet held to the engine's dura cells keeps its holes (a sinus, the tumour): drawing them closed would show a membrane no tool meets. */
-export function closeDuraGaps(surface: SourceSurface): SourceSurface {
-  if (surface.heldByCells) return surface;
-  const filled = fillSmallHoles(surface.positions, surface.normals, surface.triangles, 40);
-  if (!filled.loops.length) return surface;
-  const extend = <T extends Int32Array | Uint8Array | Float32Array>(values: T | undefined, pick: (loop: number[]) => number): T | undefined => {
-    if (!values) return values;
-    const out = new (values.constructor as {new (n: number): T})(values.length + filled.loops.length);
-    out.set(values);
-    filled.loops.forEach((loop, i) => (out[values.length + i] = pick(loop)));
-    return out;
-  };
-  return {...surface, positions: filled.positions, normals: filled.normals, triangles: filled.triangles,
-    cells: extend(surface.cells, (loop) => surface.cells[loop[0]])!, ownerCells: extend(surface.ownerCells, (loop) => surface.ownerCells[loop[0]])!,
-    bodyCode: extend(surface.bodyCode, (loop) => surface.bodyCode![loop[0]]),
-    bodyEdgeMm: extend(surface.bodyEdgeMm, (loop) => loop.reduce((sum, v) => sum + surface.bodyEdgeMm![v], 0) / loop.length)};
 }
 
 /** A surface's triangles with every vertex outside the working grid (`cells` −1), compacted, and the

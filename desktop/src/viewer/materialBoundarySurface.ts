@@ -44,6 +44,10 @@ export const labelBoundaryRow=(row:MaterialBoundaryRow|undefined):row is LabelBo
 export interface MaterialBoundaryView {
   /** Native episode only. Already absent at the authored start, so the exposure still owns these openings. */
   nativeBaselineRemoved?: readonly number[];
+  /** Grid cuts already applied by the native runner at the first frame. */
+  nativeStartEdits?: boolean;
+  /** Immutable little endian rows of flat cell, low and high coverage bits. */
+  nativeRestSamplesV1?: string;
   nativeCutFront?: 1;
   nativeGapRows?: 1;
   uncutDistanceQuantumMm?: number;

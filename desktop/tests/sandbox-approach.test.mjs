@@ -191,8 +191,10 @@ test('the working space is offered for any inserted tool at rest and switched of
 });
 test('the compact stylesheet pins the hand names with the status band and keeps Withdraw and Bring on one row',()=>{
   const fs=require_('node:fs'),css=fs.readFileSync(new URL('../src/SurgicalPanel.css',import.meta.url),'utf8'),tsx=fs.readFileSync(new URL('../src/SandboxControls.tsx',import.meta.url),'utf8');
-  assert.match(tsx,/className="sandbox-top"[\s\S]*\{!handsOnly&&<div className="surgical-slots sandbox-hands"[\s\S]*<\/div>\}\s*<\/div>\s*\{!handsOnly&&<ToolTray/,
-    'Sandbox cards stay pinned ahead of the tray and both are hidden in Hands');
+  assert.match(tsx,/className="sandbox-top"[\s\S]*\{!handsOnly&&<div className="surgical-slots sandbox-hands"[\s\S]*<\/div>\}\s*<\/div>\s*\{!handsOnly&&labelled&&nativeId&&sandbox\.askReach&&world\?\.start\?\.kind==='prepared'&&\s*<SandboxReach/,
+    'The pinned cards end above the assisted reach control. Neither appears in Hands');
+  assert.match(tsx,/<SandboxReach[^>]*\/>\}\s*\{!handsOnly&&<ToolTray/,
+    'The scrollable tray follows the reach control and remains hidden in Hands');
   assert.match(css,/\.sandbox-tray-scroll\{[^}]*grid-template-columns:repeat\(2/);
   assert.doesNotMatch(css,/\.sandbox-tray-scroll\{[^}]*overflow/,'no second scroll layer over the tray');
   assert.match(css,/\.sandbox-top\{position:sticky/);assert.match(css,/\.sandbox-hand-actions\{display:flex/);

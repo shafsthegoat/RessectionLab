@@ -654,7 +654,7 @@ def test_small_holes_in_the_drawn_dura_are_closed_and_large_ones_left():
     assert len(surfaces.boundary_loops(kept)) == 3
     _, filled, closed = surfaces.fill_interior_holes(points, kept, longest_mm=surfaces.DURA_HOLE_MM)
     assert closed == 1 and len(surfaces.boundary_loops(filled)) == 2
-    assert surfaces.fill_interior_holes(points, kept)[2] == 2          # revision 1 closes every one
+    assert surfaces.fill_interior_holes(points, kept)[2] == 2          # the unrestricted helper closes both
 
 
 @pytest.mark.parametrize('tilt', [0., 25.])
@@ -716,3 +716,24 @@ def test_a_vein_read_a_scan_cell_at_a_time_is_drawn_as_one_continuous_vessel():
     assert away.max() <= .5                    # half a cell: still the vein that was read
     assert np.allclose(line[[0, -1]], read[[0, -1]]) and np.allclose(radius[[0, -1]], width[[0, -1]])
     assert np.ptp(radius[8:-8]) < .05
+
+
+def test_early_dural_sheet_never_closes_an_unsupported_column():
+    shape = (11, 11, 12)
+    labels = np.zeros(shape, dtype=np.uint16)
+    labels[1:10, 1:10, 6] = 6
+    labels[5, 5, 6] = 0
+    labels[5, 5, 0] = 6    # far wall cannot close this hole
+    context = dict(metadata={}, roleIds={'dura': [6]}, labels=labels, shape=shape, affine=np.eye(4),
+                   exposure={}, bodies={'bone': {'mask': labels == 6}, 'dura': {'mask': labels == 6}})
+    x, y = np.indices(shape[:2])
+    points = np.c_[x.ravel(), y.ravel(), np.full(x.size, 7.)]
+    normals = np.tile([0.,0.,1.], (len(points),1))
+    a = (11*x[:-1, :-1]+y[:-1, :-1]).ravel()
+    faces = np.vstack([np.c_[a,a+11,a+12],np.c_[a,a+12,a+1]])
+    sheet, triangles, receipt = surfaces._dural_sheet(context, points, faces, normals)
+    assert len(sheet) and len(triangles)
+    assert receipt['holesClosed'] == 0 and receipt['boundaryLoops'] == 2
+    assert not np.any(np.all(np.rint(sheet[:,:2]) == 5, axis=1))
+    labels.fill(0)
+    assert len(surfaces._dural_sheet(context, points, faces, normals)[1]) == 0

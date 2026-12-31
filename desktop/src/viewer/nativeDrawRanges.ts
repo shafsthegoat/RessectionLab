@@ -57,10 +57,10 @@ export class NativeDrawRanges {
     const source=mesh.geometry,index=source.index;
     if(!index||index.count<150000||source.drawRange.start||source.drawRange.count<index.count||source.groups.length||
        !(index.array instanceof Uint32Array||index.array instanceof Uint16Array))return;
-    const pial=mesh.name==='source-surface:pial',white=mesh.name==='source-surface:white';
-    if(!fixed.has(mesh.name)&&!white&&!pial)return;
-    if(source.hasAttribute('nativeLookup')&&(!atlas||!white&&!pial))return;
-    const margin=pial?atlas?.sheetMargin:white?atlas?.margin:0;
+    const pial=mesh.name==='source-surface:pial',follows=mesh.name==='source-surface:white'||mesh.userData.retainedCortex===true;
+    if(!fixed.has(mesh.name)&&!follows&&!pial&&!mesh.userData.retainedFaces)return;
+    if(source.hasAttribute('nativeLookup')&&(!atlas||!follows&&!pial))return;
+    const margin=pial?atlas?.sheetMargin:follows?atlas?.margin:0;
     if(margin===undefined||!Number.isFinite(margin))return;
     const rest=source.getAttribute(pial?'nativeBase':'position');
     if(!(rest instanceof THREE.BufferAttribute)||!(rest.array instanceof Float32Array)||rest.itemSize!==3)return;

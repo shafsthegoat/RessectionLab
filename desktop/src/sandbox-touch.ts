@@ -134,17 +134,27 @@ export function feltBy(forces: TouchedHand | undefined, found: {on: string | nul
   const said = [contact, forces && marginWords(forces)].filter(Boolean).join(' · ') || null;
   return {said, on: null, stiff: !!touch && touch.forceN !== undefined, stopped: !!said?.startsWith('stopped')};
 }
-/** The last stiff body a hand's tip was stopped on, kept after the tool has gone on: where that was and where the tool last touched anything, world mm. */
-export interface LastStop {body: StopBody; instrument?: string; at: readonly number[]; left: readonly number[]; touching: boolean; clear: number}
+/** Only a stopped tip has a path length. A turn can load the shaft without moving the tip at all. */
+export interface LastStop {body: StopBody; shaft?: true; instrument?: string; at: readonly number[]; left: readonly number[]; touching: boolean; clear: number}
 const CLEAR_FRAMES = 20;
 /** What the hand met, and no more: a tip the card calls stopped renews it, going on in contact moves `left` along, and a new touch after the tool stood
  * clear, or another instrument, forgets it. Distances are taken across the shaft: drawing a tool out along itself is not going on. */
-export function lastStop(kept: LastStop | undefined, hand: (TouchedHand & Pick<AcceptedSlotPose, 'position' | 'quaternion' | 'contact' | 'inserted'>) | undefined): LastStop | undefined {
+export function lastStop(kept: LastStop | undefined, hand: (TouchedHand & Pick<AcceptedSlotPose, 'position' | 'quaternion' | 'contact' | 'contactLimited' | 'inserted'>) | undefined): LastStop | undefined {
   if (!hand || kept && kept.instrument !== hand.instrument) return hand ? lastStop(undefined, hand) : kept;
   const body = hand.stopTip, touching = hand.inserted && (hand.contact || (hand.softReactionN ?? 0) > 0);
   if (hand.inserted && body && body !== 'contactLimit' && body !== 'looseBody' && stops(hand, hand.stiffForceN))
     return {body, instrument: hand.instrument, at: [...hand.position], left: [...hand.position], touching: true, clear: 0};
+  // Evidence from a submitted pose only. A later proximity query cannot
+  // establish that an unloaded shaft was blocked while the hand turned.
+  const side = hand.stopShaft ?? hand.instrumentShaft;
+  if (hand.inserted && !body && !hand.instrumentTip && side && side !== 'looseBody' && !placedHere(hand) &&
+      (stops(hand, hand.stiffForceN) || hand.contactLimited))
+    return {body: side, shaft: true, instrument: hand.instrument, at: [...hand.position], left: [...hand.position], touching: true, clear: 0};
   if (!kept) return undefined;
+  if (kept.shaft) {
+    if (!hand.inserted || (touching && kept.clear > CLEAR_FRAMES)) return undefined;
+    return {...kept, touching: side === kept.body, clear: touching ? 0 : kept.clear + 1};
+  }
   if (!touching) return {...kept, touching: false, clear: kept.clear + 1};
   if (kept.clear > CLEAR_FRAMES) return undefined;
   const [x, y, z, w] = hand.quaternion, shaft = [2 * (x * z + w * y), 2 * (y * z - w * x), 1 - 2 * (x * x + y * y)];
@@ -155,6 +165,7 @@ export function lastStop(kept: LastStop | undefined, hand: (TouchedHand & Pick<A
 export function lastStopText(stop: LastStop | undefined, layers: ReadonlyArray<Layer> = []): string | null {
   const name = stop && bodyName(stop.body, layers);
   if (!name) return null;
+  if (stop.shaft) return stop.touching ? null : `Last shaft stop · ${name}`;
   const mm = Math.round(Math.hypot(...stop.at.map((v, i) => v - stop.left[i])));
   if (stop.touching) return mm < 1 ? null : `Last stopped by ${name} ${mm} mm back`;
   return mm < 1 ? `Stopped by ${name} until it left the tissue` : `Last stopped by ${name} ${mm} mm before it left the tissue`;

@@ -52,6 +52,7 @@ import {modeledAnatomy,modeledCandidates} from './modeledAnatomy';
 import {maskCell} from './nativeMaskRows';
 import {maskSurface} from './surface';
 import {nativeProbeHits, SourcePickingBvh} from './sourcePickingBvh';
+import {retainedHitVisible, retainedHitEvidence} from './retainedBrain';
 import {prepareOperativeVessel} from './prepareSurface';
 import type {PreparedDisplaySurface} from './displaySurfaceNormals';
 import type {IncrementalSurfaceRequest} from './incrementalSurface';
@@ -453,7 +454,7 @@ export class VolumeRenderer {
   private extendContinuous(){
     this.continuousUntil=performance.now()+CONTINUOUS_IDLE_MS;
     if(!this.frame&&!this.rendering&&!this.gpuSync&&!this.disposed&&!this.graphicsLost&&!this.anatomyExport&&typeof requestAnimationFrame==='function')
-      this.frame=requestAnimationFrame(()=>{this.frame=0;this.controls.update();this.render();});
+      this.frame=requestAnimationFrame(()=>{this.frame=0;this.controls.update();this.render('raf');});
   }
   private continuousActive(){return this.continuousHeld||performance.now()<this.continuousUntil;}
   /** POSE stream adapter (contracts STATE-STREAM.md R1): an accepted quantum's instrument poses, delivered outside
@@ -480,8 +481,9 @@ export class VolumeRenderer {
         // A14's eligibility clock. This is the first fully installed
         // revision. A decoded successor waiting for its worker cannot
         // change what an already started frame was obliged to draw.
-        if(this.surgicalInteraction?.view?.nativeWorldV1)
-          measureEpisodeField('native-content-ready',performance.now(),this.settledEpisode);
+        if(this.surgicalInteraction?.view?.nativeWorldV1&&episodeFieldTimingEnabled())
+          measureEpisodeField('native-content-ready',performance.now(),{...this.settledEpisode,
+            serial:this.renderSerial,gpuBusy:!!this.gpuSync,rendering:this.rendering,queuedRaf:!!this.frame});
       }
     }
     return this.settledEpisode?.episodeId===episodeId?this.settledEpisode.revision:null;
@@ -1214,7 +1216,7 @@ export class VolumeRenderer {
     queueMicrotask(()=>{
       if(this.frame!==scheduled||this.gpuSync||this.rendering||this.disposed||this.graphicsLost||this.anatomyExport||!current())return;
       cancelAnimationFrame(scheduled);this.frame=0;
-      this.controls.update();this.render();
+      this.controls.update();this.render('install');
     });
   }
   /** Only a successfully fenced submission may publish its captured request.
@@ -2138,7 +2140,7 @@ export class VolumeRenderer {
     if(visible&&unassisted()&&this.sourceScene?.drawsBrain&&isLesionLayer(this.volume.compartments.find(layer=>layer.name===name)))visible=false;
     const rest=this.planarRemainder?.get(name);
     if(rest)rest.visible=visible;
-    return visible&&!this.planarBladeSurfaceLayers?.has(name)&&!this.sourceScene?.replaced.has(name);
+    return visible&&!this.planarBladeSurfaceLayers?.has(name)&&!this.sourceScene?.replaced.has(name)&&!this.sourceScene?.coversAtRest?.(name);
   }
 
   private acquiredCtBoneMode():boolean {
@@ -2490,9 +2492,13 @@ export class VolumeRenderer {
       if(/^source-(?:surface|fixed|native-patch):(skin|skullInner|skullOuter)$|^source-native-wall:/.test(mesh.name))
         mesh.castShadow=!!palette;
       applyOperativeSurface(material,kind,settings,accepted&&mesh.userData.sharedPialBoundary===true,palette);
+      // A sharp wet highlight on a sampled vessel can read as several
+      // parallel tubes. Use the broad return of the unfitted vessel here.
+      if(mesh.userData.retainedFaces && mesh.userData.vesselKind)material.roughness=Math.max(.5,material.roughness);
       if(material.userData.corticalSignalEnabled)material.userData.corticalSignalEnabled.value=signal;
     },settings.microscope?.tissueStyle==='labels'||!!settings.microscope?.inspectionTransparency||!!settings.microscope?.inspectionCutaway,
     planes,ordinary,palette,additionsOnly);
+    if (!additionsOnly) for (const [name, mesh] of this.surfaces ?? []) mesh.visible = this.surfaceVisible(name);
     this.sourceStyle=episode?{scene,episode,volume:this.volume,style,visibility,ordinary,accepted,signal,sharedPia,planes}:undefined;
   }
   /** Layer meshes for the scenario display: source surfaces stand in for the layers they replace. */
@@ -3959,13 +3965,35 @@ export class VolumeRenderer {
     this.pickRay.setFromCamera(new THREE.Vector2(2*(clientX-r.left)/r.width-1,1-2*(clientY-r.top)/r.height),this.camera);
     return instrumentHit(this.pickRay,this.surgicalSlots,[...(this.extraClipPlanes??[]),...(this.clipPlane?[this.clipPlane]:[])]);
   }
-  /** Sandbox, read-only: the first displayed operative surface under a screen point, in RAS mm (no cursor event, no selection). */
-  surfaceUnder(clientX: number, clientY: number): Point3 | null {
+  private displayedHitAt(clientX: number, clientY: number) {
     const rect = this.panes.anatomy.getBoundingClientRect();
-    if (!(rect.width > 0 && rect.height > 0)) return null;
+    if (!(rect.width > 0 && rect.height > 0) || clientX < rect.left || clientY < rect.top ||
+        clientX > rect.right || clientY > rect.bottom) return null;
     this.pickRay.setFromCamera(new THREE.Vector2(((clientX - rect.left) / rect.width) * 2 - 1, (-(clientY - rect.top) / rect.height) * 2 + 1), this.camera);
-    const hit = this.firstSurfaceHit();
-    return hit ? hit.point.toArray() as Point3 : null;
+    return this.firstSurfaceHit();
+  }
+  private depthSubmission?:{serial:number;scene:number;resolved?:number};
+  /** The renderer may already have installed another field, pose or camera
+   * before the queued reader runs. A failed submission cannot supply depth. */
+  submittedSurface(serial:number,episodeId:string):string|null {
+    const sent=this.depthSubmission,view=this.lastSubmittedSurgicalView;
+    if(!sent||sent.serial!==serial||serial!==this.renderSerial||sent.scene!==this.sceneRevision||
+       this.disposed||this.graphicsLost||!this.gpuSync||!view?.nativeWorldV1||view.episodeDisplay?.episodeId!==episodeId||
+       this.surgicalInteraction?.view!==view||this.surgicalInteraction.preview)return null;
+    return sent.resolved===undefined?'frame:'+serial:'microscope:'+sent.resolved;
+  }
+  /** The first displayed operative surface at this screen point, in RAS mm. */
+  surfaceUnder(clientX: number, clientY: number): Point3 | null {
+    return this.displayedHitAt(clientX, clientY)?.point.toArray() ?? null;
+  }
+  surfaceSite(clientX:number,clientY:number) {
+    const hit=this.displayedHitAt(clientX,clientY);
+    const local=hit?.normal??hit?.face?.normal;
+    if(!hit||!local)return null;
+    const normal=local.clone().applyNormalMatrix(new THREE.Matrix3().getNormalMatrix(hit.object.matrixWorld));
+    if(!(normal.lengthSq()>.99))return null;
+    if(normal.dot(this.pickRay.ray.direction)>0)normal.negate();
+    return {point:hit.point.toArray(),normal:normal.toArray(),object:hit.object.name};
   }
   /** Sandbox, read-only: the first displayed operative surface along a ray from `origin` (RAS mm, unit `direction`): its distance and
    * the material of the region it belongs to, or null. The caller decides what a distance means. */
@@ -3985,7 +4013,7 @@ export class VolumeRenderer {
     if (hit) {
       const name = hit.object?.userData?.compartment;
       const material = typeof name === 'string' ? this.surgicalInteraction?.view?.scene?.regions?.find(region => region.name === name)?.material ?? null : null;
-      answer = {distance: hit.distance, material, object: hit.object.name};
+      answer = {distance: hit.distance, material, object: hit.object.name, ...retainedHitEvidence(hit)};
     }
     this.surfaceAlongHeld = reusable ? {key, revision: this.sceneRevision, hit: answer && {...answer}} : undefined;
     return answer;
@@ -4083,7 +4111,8 @@ export class VolumeRenderer {
     // wall is still building. Accelerate the ray on the *displayed* meshes
     // then too, without using the pending geometry for the answer.
     const native=view?.nativeWorldV1?view:this.pendingCorticalState?.interaction.view??this.modelStage?.interaction?.view;
-    const shown=(item:THREE.Intersection)=>item.object !== this.sourcePlane && planes.every(plane => plane.distanceToPoint(item.point) >= 0);
+    const shown=(item:THREE.Intersection)=>item.object !== this.sourcePlane &&
+      planes.every(plane => plane.distanceToPoint(item.point) >= 0) && retainedHitVisible(item);
     const whole=useReference('native-ray-through');
     const hits=native?.nativeWorldV1?nativeProbeHits(this.pickRay,this.pickTargets(),whole?undefined:shown):this.pickRay.intersectObjects(this.pickTargets(), false);
     if(native?.nativeWorldV1)measureEpisodeField('native-surface-ray',started,
@@ -4304,12 +4333,12 @@ export class VolumeRenderer {
     this.frame = requestAnimationFrame(() => {
       this.frame = 0;
       this.controls.update();
-      this.render();
+      this.render('raf');
     });
   }
 
   private harnessExposed=false;
-  private render(): void {
+  private render(trigger:'raf'|'install'|'fence'|'paced'='paced'): void {
     // Measured hidden sessions (episode field timing) expose the renderer to the harness's diagnostics (A12).
     if(!this.harnessExposed&&episodeFieldTimingEnabled()){(globalThis as {rlFrozenRenderer?:unknown}).rlFrozenRenderer=this;this.harnessExposed=true;}
     if (this.disposed||this.graphicsLost||this.anatomyExport) return;
@@ -4378,6 +4407,7 @@ export class VolumeRenderer {
     let orientationGuideVisible=false;
     let surfaceQuality:{adaptive:boolean;width:number;height:number}|null=null;
     let scanQuality:ReturnType<ScanVolumeRenderer['render']>|null=null;
+    let resolvedMicroscope:number|undefined;
     let slabContext:VesselSlabContext|undefined;
     if(main&&this.resultInspection&&renderedView&&!this.surgicalInteraction?.preview&&modeledAnatomy(this.volume)?.surfaceReference){
       this.resultInspection.render(this.renderer,this.volume,renderedView,this.surfaces,main.w,main.h);
@@ -4395,15 +4425,8 @@ export class VolumeRenderer {
           this.posePacket.quantum>=(episode.poseRevision??0)?this.posePacket.forces:episode?.hands;
         this.trackedHands.draw(this.camera,this.controls.target,this.surgicalSlots,operating,loads,
           this.surgicalInteraction?.selectedSlot,renderedView??undefined);
-        if(this.trackedHands.enabled && operating && this.surgicalGhost && this.surgicalInteraction){
-          const requested=this.trackedHands.ghost(this.surgicalInteraction.selectedSlot,this.surgicalSlots);
-          this.surgicalGhost.visible=!!requested;
-          if(requested){
-            this.surgicalGhost.scale.setScalar(1);
-            this.surgicalGhost.position.set(...requested.position);
-            this.surgicalGhost.quaternion.set(...requested.quaternion);
-          }
-        }
+        // A Hands request is a point, never a second instrument.
+        if(this.trackedHands.enabled && operating && this.surgicalGhost)this.surgicalGhost.visible=false;
       }
       if(this.surgicalFieldResources?.hasSupportedFilm)this.surgicalFieldResources.setFilmView(
         this.camera.getWorldDirection(this.fieldViewDirection),this.sourceScene?.fluidFloorVisible()===true);
@@ -4413,14 +4436,17 @@ export class VolumeRenderer {
       slabContext=this.visibleVesselSlabContext();
       // A replay with carved removal keeps the scan volume; passive replay has no removal to carve.
       const microscope=this.workspaceSettings.microscope;
-      if(!reducedResolution&&!this.scanVolume.active&&microscope&&this.microscopeTissueView())
+      if(!reducedResolution&&!this.scanVolume.active&&microscope&&this.microscopeTissueView()){
+        if(renderedView?.nativeWorldV1&&renderedView.episodeDisplay&&!this.surgicalInteraction?.preview&&
+           !this.scenarios?.hasArterialPulse&&!surgicalAnimationActive&&!this.deferredPending&&!episodeWaiting&&
+           !this.interacting&&!this.requestedSourceMotion&&!this.modelStage&&!useReference('native-full-redraw'))
+          resolvedMicroscope=this.microscopeRevision(renderedView);
         // Settled surgeon view: illustrative depth of field about the focus plane and field falloff.
         surfaceQuality=this.microscopeOptics.render(this.renderer,this.scene,this.camera,main.w,main.h,
           {focusDistanceMm:this.camera.position.distanceTo(this.controls.target),fieldMm:microscope.fieldMm,opening:this.microscopeOpening(renderedView)},()=>{viewport(this.panes.anatomy);},
           slabContext,!!(renderedView?.nativeWorldV1&&renderedView.episodeDisplay),
-          renderedView?.nativeWorldV1&&renderedView.episodeDisplay&&!this.surgicalInteraction?.preview&&
-          !this.scenarios?.hasArterialPulse&&!surgicalAnimationActive&&!this.deferredPending&&!episodeWaiting&&
-          !this.interacting&&!this.requestedSourceMotion&&!this.modelStage&&!useReference('native-full-redraw')?this.microscopeRevision(renderedView):undefined,()=>this.sourceScene?.headWallSamples(),this.sourceScene?.nativeAtlas,()=>this.requestRender());
+          resolvedMicroscope,()=>this.sourceScene?.headWallSamples(),this.sourceScene?.nativeAtlas,()=>this.requestRender());
+      }
       else if ((this.replayActive&&!this.scanVolume.carvedCells) || this.passiveActive||(!this.scanVolume.active&&!cranialSurfaces))
         surfaceQuality=this.surfaceInteraction.render(this.renderer,this.scene,this.camera,main.w,main.h,reducedResolution,this.budget.longEdge,()=>{viewport(this.panes.anatomy);},slabContext);
       else scanQuality=this.scanVolume.render(this.scene,this.camera,main.w,main.h,reducedResolution,()=>{viewport(this.panes.anatomy);},
@@ -4504,14 +4530,14 @@ export class VolumeRenderer {
       }else delete data.steerProjection;
     }
     const gl=this.renderer.getContext() as WebGL2RenderingContext;
-    // The Sandbox reads depth synchronously on anatomy-frame. Start the
-    // submitted draws before those probes. Keep the final fence and flush
-    // after all listeners, including any work they submit themselves.
+    const depthScene=this.sceneRevision;
+    // Start the draws before the listeners (including native-depth-sync).
+    // Keep the final fence and flush after all work they submit themselves.
     if(renderedView?.nativeWorldV1&&renderedView.episodeDisplay&&!useReference('native-late-flush')){
       try{gl.flush();}
       catch{this.rendering=false;this.failSurgicalFrame(publication,'The GPU could not submit the requested image frame. Reopen the source before continuing.');return;}
     }
-    this.canvas.dispatchEvent(new CustomEvent('anatomy-frame',{bubbles:true,detail:{serial,at:frameStarted,submittedAt,cpuMs,cpuMeasurement:'CPU-frame-submission',interactive,reducedResolution,volume:this.scanVolume.active,sliceDraws,vesselSlabContext:!!slabContext,vesselDepthSeparation:this.vesselDepthSeparation.active,longEdge:scanQuality?Math.max(scanQuality.width,scanQuality.height):reducedResolution?this.budget.longEdge:1300,scanQuality,
+    this.canvas.dispatchEvent(new CustomEvent('anatomy-frame',{bubbles:true,detail:{serial,at:frameStarted,submittedAt,cpuMs,trigger,cpuMeasurement:'CPU-frame-submission',interactive,reducedResolution,volume:this.scanVolume.active,sliceDraws,vesselSlabContext:!!slabContext,vesselDepthSeparation:this.vesselDepthSeparation.active,longEdge:scanQuality?Math.max(scanQuality.width,scanQuality.height):reducedResolution?this.budget.longEdge:1300,scanQuality,
       resources:{...this.renderer.info.memory},drawCalls:this.renderer.info.render.calls,drawStatistics:{...this.renderer.info.render},gpuTimingSupported:this.gpuTimer?.supported??false,
       estimatedAllocation:this.estimateAllocation(),displayWork:{...this.displayWork},workers:{source:this.sourceWorkerActive?1:0,replay:this.replayWorker?1:0,modeled:this.modelWorker?1:0,picking:this.picking?.stats().workerLive??0},surfaceQuality,
       surfaceCache:{budgetBytes:RETIRED_SURFACE_BUDGET_BYTES,retiredBytes:this.retiredSurfaces.reduce((sum,entry)=>sum+entry.bytes,0),retiredEntries:this.retiredSurfaces.length},
@@ -4554,6 +4580,8 @@ export class VolumeRenderer {
     try{gl.flush();}catch{gl.deleteSync(sync);this.gpuSync=null;this.rendering=false;this.failSurgicalFrame(publication,'The GPU could not submit the requested image frame. Reopen the source before continuing.');
       if(this.needsFrame){this.needsFrame=false;this.requestRender(false);}return;}
     const fenceSubmittedAt=performance.now(),refinement=!interactive?this.refinementStarted:0;
+    this.depthSubmission=main&&renderedView?.nativeWorldV1&&renderedView.episodeDisplay&&!this.resultInspection?
+      {serial,scene:depthScene,resolved:this.resolvedUnit?.view===renderedView?resolvedMicroscope:undefined}:undefined;
     // Path-traced refinement does not wait for a display refresh between
     // samples until the view has settled; after that it runs at half duty.
     // A path-traced motion frame is checked at the next refresh like any
@@ -4567,12 +4595,18 @@ export class VolumeRenderer {
     const pollEpisodeFence=this.posePacket?.pollEpisodeFence===true;
     const pollFenceSoon=pace==='fast'||pace==='motion'||pollEpisodeFence;
     if(pace==='motion'){this.motionSerials.add(serial);if(this.motionSerials.size>16)this.motionSerials.delete(this.motionSerials.values().next().value!);}
+    // Hidden timing only. The signal lies between the last unsuccessful check
+    // (or fence submission) and the successful poll. Keep the poll cadence intact.
+    const checks=this.harnessExposed?{count:0,firstAt:0,lastTimeoutAt:null as number|null}:undefined;
     const poll=(time?:number,duringInstall=false)=>{
       if(this.disposed||this.graphicsLost||this.gpuSync!==sync)return;
       if(!duringInstall)this.gpuPoll=0;
       if(pace==='motion'&&time!==undefined)this.motionBudget.frame(time);
+      const checkAt=checks?performance.now():0;
+      if(checks&&++checks.count===1)checks.firstAt=checkAt;
       let status:number;try{status=gl.clientWaitSync(sync,0,0);}catch{status=gl.WAIT_FAILED;}
       if(status===gl.TIMEOUT_EXPIRED){
+        if(checks)checks.lastTimeoutAt=checkAt;
         // A checkpoint shares the ordinary poll. It never schedules a second one.
         if(duringInstall)return;
         if(pace==='fast'&&this.restFence.eager(performance.now()-frameStarted))nextTask(poll);
@@ -4586,7 +4620,7 @@ export class VolumeRenderer {
       if(interactive&&(status===gl.ALREADY_SIGNALED||status===gl.CONDITION_SATISFIED)){if(pace==='motion')this.motionBudget.sample(elapsed);else this.budget.sample(elapsed);}
       const completed=status===gl.ALREADY_SIGNALED||status===gl.CONDITION_SATISFIED;
       this.canvas.dispatchEvent(new CustomEvent('anatomy-gpu',{bubbles:true,detail:{serial,...display,episodeWall,sourceSignalFingerprint:sourceSignal,completed,milliseconds:elapsed,
-        completionPollMs:elapsed,fenceSubmittedAt,completionAt,fenceAfterSubmitMs:completionAt-fenceSubmittedAt,measurement:'submission-to-fence-poll-upper-bound'}}));
+        completionPollMs:elapsed,fenceSubmittedAt,completionAt,checks,duringInstall,fenceAfterSubmitMs:completionAt-fenceSubmittedAt,measurement:'submission-to-fence-poll-upper-bound'}}));
       if(this.disposed||this.graphicsLost)return;
       if(completed){
         const wallKey=wallStatus?JSON.stringify({...wallStatus,pending:episodeWall!.pending}):'';
@@ -4621,7 +4655,7 @@ export class VolumeRenderer {
           this.refineTimer=undefined;
           if(!this.disposed&&!this.graphicsLost&&!this.frame&&!this.rendering&&!this.gpuSync){this.controls.update();this.render();}
         },elapsed);
-        else{this.controls.update();this.render();}
+        else{this.controls.update();this.render('fence');}
       }}
     };
     this.rendering=false;

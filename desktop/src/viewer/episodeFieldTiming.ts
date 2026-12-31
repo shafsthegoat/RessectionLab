@@ -7,6 +7,10 @@ export type EpisodeFieldSpan = {
   changedTiles?: number;
   patchVertices?: number;
   bytes?: number;
+  serial?: number;
+  gpuBusy?: boolean;
+  rendering?: boolean;
+  queuedRaf?: boolean;
   workerMs?: number;
   sampleRevision?: number;
   /** Rows whose value differs from the prior unit's (deformation overlay, A12). */
@@ -14,7 +18,7 @@ export type EpisodeFieldSpan = {
 };
 
 export function episodeFieldTimingEnabled() {
-  return globalThis.document?.documentElement.dataset.episodeHarness !== undefined;
+  return globalThis.document?.documentElement?.dataset?.episodeHarness !== undefined;
 }
 
 export function measureEpisodeField(stage: string, start: number, detail: EpisodeFieldSpan = {}) {

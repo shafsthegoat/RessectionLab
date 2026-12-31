@@ -17,6 +17,10 @@ import {updateIndexedVertexNormals} from './surfaceNormals.ts';
 import type {OperativeExposureBody} from '../operative-exposure-types';
 import type {SurgicalView} from '../surgical-types';
 import type {Affine, Point3, Shape3} from './coordinates';
+import {retainedBrain, retainedHitVisible} from './retainedBrain.ts';
+import {RetainedHead} from './retainedHead.ts';
+import {retainedFinish, retainedTint} from './retainedFinish.ts';
+import {sheetLighting, smoothRetainedNormals} from './retainedNormals.ts';
 import {ExposureBodyTransport} from './exposureBodySurface.ts';
 import {bodyIsDisplaced, sourceCenter, sourceVoxel} from './exposureAnatomy.ts';
 import {placeInSourceFrame} from './sceneGeometry.ts';
@@ -65,12 +69,12 @@ import {CUT_WALL_MOTION, CUT_WALL_NORMAL, CutBoundaryTransport, CutWallDisplay, 
 import type {InspectionSurface} from './cutInspection.ts';
 import type {FluidFloorSource,FluidFloorTriangle,FluidFloorVertex} from './supportedFluidFilm.ts';
 import {CavityClip, VacancyClip, vacancyProbe} from './cavityClip.ts';
-import {KERF_HALF_MM, SCALP_GAPE_BEVEL_MM, DURA_THICKNESS_MM, UNDER_PIA_SURFACES, UNDER_PIA_INSET_MM, DURA_DISPLAY_LIFT_MM, type Piece, CAVITY_PIA_PROBE_CELLS, ARACHNOID_ISLAND_MM2, BONE_TABLE_CUT_SIGMA_CELLS, BONE_RIM_SMOOTH_MM, BONE_FLAP_BIND_REACH, CAVITY_OPENING_CELLS, CAVITY_INSIDE_LEVEL_SCALE, VACANCY_SIGMA_CELLS, BONE_BIND_STEP, VACANCY_GATE_SIGMA_CELLS, edgeFade, outsideVault, cavityWallKeep, relaxTableAround, columnBand, bucketPoints, boneCutColumns, oozeFieldRate, geometryOf, cellsOfPart, voxelCells, tube, cutOutlinePoints, runs, closeDuraGaps, splitOutsideGrid, tileTriangles} from './sourceSceneGeometry.ts';
+import {KERF_HALF_MM, SCALP_GAPE_BEVEL_MM, DURA_THICKNESS_MM, UNDER_PIA_SURFACES, UNDER_PIA_INSET_MM, type Piece, CAVITY_PIA_PROBE_CELLS, ARACHNOID_ISLAND_MM2, BONE_TABLE_CUT_SIGMA_CELLS, BONE_RIM_SMOOTH_MM, BONE_FLAP_BIND_REACH, CAVITY_OPENING_CELLS, CAVITY_INSIDE_LEVEL_SCALE, VACANCY_SIGMA_CELLS, BONE_BIND_STEP, VACANCY_GATE_SIGMA_CELLS, edgeFade, outsideVault, cavityWallKeep, relaxTableAround, columnBand, bucketPoints, boneCutColumns, oozeFieldRate, geometryOf, cellsOfPart, voxelCells, tube, cutOutlinePoints, runs, splitOutsideGrid, tileTriangles} from './sourceSceneGeometry.ts';
 import {removalFieldWallEnabled, fieldWallTimingEnabled, type FieldWallState, type FieldWorkerTrace, type SourceAsyncEntry, bandBytesDigest, fieldBackend, pialAppearanceEnabled, materialBoundaryEnabled, type MaterialBandMerge, materialBandReference, materialBandBackend, sameBandRow, materialBandRecorder, type BandSent, type BandPoseTarget, sameBandPose, type MaterialBandState} from './sourceSceneBackends.ts';
 // The scene stays the entry point of its helpers.
 export {setTextureBoxUpload, releaseTextureBoxUpload, CavityClip, clipNativeSurface, VacancyClip, VACANCY_PROBE_CELLS, vacancyProbe} from './cavityClip.ts';
 export type {TextureBoxUpload} from './cavityClip.ts';
-export {KERF_HALF_MM, SCALP_GAPE_BEVEL_MM, DURA_THICKNESS_MM, UNDER_PIA_SURFACES, UNDER_PIA_GATE, UNDER_PIA_INSET_MM, DURA_DISPLAY_LIFT_MM, VACANCY_GATE_LEVEL, CAVITY_RELAX_ROUNDS, CAVITY_PIA_PROBE_CELLS, ARACHNOID_ISLAND_MM2, BONE_TABLE_CUT_SIGMA_CELLS, BONE_RIM_SMOOTH_MM, BONE_FLAP_BIND_REACH, CAVITY_OPENING_CELLS, CAVITY_INSIDE_LEVEL_SCALE, VACANCY_SIGMA_CELLS, BONE_BIND_STEP, VACANCY_GATE_SIGMA_CELLS, edgeFade, outsideVault, cavityWallKeep, columnBand, bucketPoints, boneCutColumns, OOZE_RATE_MISSING_NOTE, oozeFieldRate, cavityTumourKind, CAVITY_TUMOUR_PROVENANCE, cutOutlinePoints, closeDuraGaps, splitOutsideGrid, tileTriangles} from './sourceSceneGeometry.ts';
+export {KERF_HALF_MM, SCALP_GAPE_BEVEL_MM, DURA_THICKNESS_MM, UNDER_PIA_SURFACES, UNDER_PIA_GATE, UNDER_PIA_INSET_MM, VACANCY_GATE_LEVEL, CAVITY_RELAX_ROUNDS, CAVITY_PIA_PROBE_CELLS, ARACHNOID_ISLAND_MM2, BONE_TABLE_CUT_SIGMA_CELLS, BONE_RIM_SMOOTH_MM, BONE_FLAP_BIND_REACH, CAVITY_OPENING_CELLS, CAVITY_INSIDE_LEVEL_SCALE, VACANCY_SIGMA_CELLS, BONE_BIND_STEP, VACANCY_GATE_SIGMA_CELLS, edgeFade, outsideVault, cavityWallKeep, columnBand, bucketPoints, boneCutColumns, OOZE_RATE_MISSING_NOTE, oozeFieldRate, cavityTumourKind, CAVITY_TUMOUR_PROVENANCE, cutOutlinePoints, splitOutsideGrid, tileTriangles} from './sourceSceneGeometry.ts';
 export {removalFieldWallEnabled, bandBytesDigest, pialAppearanceEnabled, materialBoundaryEnabled, materialBandReference} from './sourceSceneBackends.ts';
 export type {SourceAsyncEntry} from './sourceSceneBackends.ts';
 
@@ -312,7 +316,7 @@ export class OperativeSourceScene {
     if (asset.surfaces.has('skin') && asset.surfaces.has('skullOuter')) for (const l of extracranial) this.replaced.add(l.name);
     let skinContext: {positions: Float32Array; normals: Float32Array; triangles: Uint32Array} | null = null;
     for (const raw of asset.surfaces.values()) {
-      let surface = raw.name === 'dura' ? closeDuraGaps(raw) : raw;
+      let surface = raw;
       // The whole-head skin: the part wholly outside the working grid is static context (the overview's
       // complete head), drawn as its own mesh so the microscope culls it and a flap split never visits it.
       if (surface.name === 'skin') {
@@ -322,8 +326,7 @@ export class OperativeSourceScene {
       this.surfaces.set(raw.name, surface);
     }
     for (const surface of this.surfaces.values()) {
-      // The assumed dura sheet is coarser than the cortex, whose crowns would show through it: draw it a little outward.
-      const lift = surface.name === 'dura' ? DURA_DISPLAY_LIFT_MM : UNDER_PIA_INSET_MM[surface.name] ? -UNDER_PIA_INSET_MM[surface.name]! : 0;
+      const lift = UNDER_PIA_INSET_MM[surface.name] ? -UNDER_PIA_INSET_MM[surface.name]! : 0;
       const raised = lift ? surface.positions.map((v, i) => v + lift * surface.normals[i]) : surface.positions;
       const positions = rasToVoxel(raised, this.affine), normals = normalsToVoxel(surface.normals, this.affine);
       this.voxel.set(surface.name, {positions, normals});
@@ -447,7 +450,7 @@ export class OperativeSourceScene {
     if (role === 'surface' && kind === 'dura') duraSheetFinish(material);
     const mesh = new THREE.Mesh(geometry, material);
     if (group !== 'head' && role !== 'cavity' && clipCavity) { mesh.userData.removalClip = this.cavity; mesh.userData.cavityProbe = this.cavityInward; mesh.userData.cavityLevelScale = levelScale; }
-    if (group === 'head' && (kind === 'skull' || kind === 'diploe') && cells.length) {
+    if (clipCavity && group === 'head' && (kind === 'skull' || kind === 'diploe') && cells.length) {
       // The high-resolution surfaces can sit outside their working-grid labels. Interpolate the
       // asset's bound bone cells on the smooth sheet; the same coordinates travel with a flap.
       const coordinates = Float32Array.from(geometry.getAttribute('position').array);
@@ -510,6 +513,139 @@ export class OperativeSourceScene {
     return display;
   }
 
+  private readonly retainedHead = new Map<SourceBodyName, {coverage: RetainedHead; pieces: Piece[]}>();
+  private readonly boundHead = new Set<SourceBodyName>();
+  private duraLabels = new Set<number>();
+  private scalpLabels = new Set<number>();
+
+  /** Cached assets supply the finish. For the dural sheet, a displaced
+   * flap, or an opening prepared by grid cuts, material supplies coverage.
+   * The posed boxes belong at their current centres, not at their hinge. */
+  private updateRetainedHead(view: SurgicalView, removed: ReadonlySet<number>) {
+    const band = materialBoundaryOf(view);
+    for (const name of ['dura','bone','scalp'] as const) {
+      const display = this.bodies.get(name);
+      const labels = name === 'dura' ? this.duraLabels : name === 'bone' ? this.boneRegions : this.scalpLabels;
+      if (!this.owner || !display?.intact.length || (!labels.size && name !== 'dura') ||
+         (name !== 'dura' && !(view.nativeWorldV1 && (display.displaced || band?.nativeStartEdits)))) {
+        if (this.boundHead.delete(name)) this.addedPieces = true;
+        continue;
+      }
+      if (!this.boundHead.has(name)) { this.boundHead.add(name); this.addedPieces = true; }
+      let retained = this.retainedHead.get(name);
+      if (!retained) this.retainedHead.set(name, retained = {coverage: new RetainedHead(), pieces: []});
+      const body = display.displaced ? view.operativeExposureV1?.bodies[name] : undefined;
+      if (!retained.coverage.update(this.owner, labels, removed, body, band)) continue;
+      const source = display.intact[0];
+      const {fixed, posed} = retained.coverage.build(this.shape, this.affine);
+      const sheet = name === 'scalp' ? 'skin' : name === 'bone' ? 'skullOuter' : 'dura';
+      const colours = new Map<number,THREE.Color>();
+      for (const r of view.scene.regions ?? []) if (labels.has(r.id)) {
+        if (isMarrow(r)) colours.set(r.id, new THREE.Color(.63,.45,.39));
+        else if (name === 'scalp' && /subcutaneous|galea/i.test(r.name)) colours.set(r.id, new THREE.Color(1.36,1.4,1.16));
+      }
+      for (const [index, part] of [fixed, posed].entries()) {
+        const old = retained.pieces[index];
+        smoothRetainedNormals(part);
+        const sheetNormals = name === 'dura' && !index && this.voxel.get('dura')?.normals;
+        if (sheetNormals) sheetLighting(part, source.cells, sheetNormals);
+        const geometry = geometryOf(part.positions, part.normals, part.indices);
+        if (colours.size) geometry.setAttribute('color', retainedTint(part, this.owner, colours));
+        if (old) {
+          old.mesh.geometry.dispose();
+          old.mesh.geometry = geometry;
+          old.mesh.userData.sourceCells = old.cells = part.cells;
+        } else {
+          const piece = this.piece(geometry, source.layer, source.kind, 'surface', part.cells, 'head',
+            undefined, false);
+          piece.mesh.name = (index ? 'source-retained-flap:' : 'source-retained:') + sheet;
+          const material = piece.mesh.material as THREE.MeshStandardMaterial;
+          material.vertexColors = colours.size > 0;
+          retainedFinish(material);
+          piece.mesh.castShadow = !!index;
+          retained.pieces.push(piece);
+        }
+        retained.pieces[index].mesh.userData.retainedFaces = part.faceCells;
+      }
+    }
+  }
+
+  private restPia?: {owner: Uint16Array; masks: string; pieces: Piece[]};
+  private restVessels = new Map<number,{coverage: RetainedHead; piece?: Piece}>();
+  private workingLayers = new Set<string>();
+  private restEnabled = false;
+
+  /** Keep the original source layers for transparency and inspection. Only
+   * the opaque operative view uses the registered material exterior. */
+  coversAtRest(name: string) {
+    return this.restEnabled && this.ordinaryVesselExterior && this.workingLayers.has(name);
+  }
+
+  private updateRetainedBrain(view: SurgicalView) {
+    const band = materialBoundaryOf(view), masks = band?.nativeRestSamplesV1;
+    const owner = this.owner, pial = this.pialMesh;
+    const active = !!(pial && owner && masks !== undefined && band?.nativeCutFront && view.episodeDisplay && view.nativeWorldV1);
+    if (active !== this.restEnabled) this.addedPieces = true;
+    this.restEnabled = active;
+    if (!active || !pial || !owner || masks === undefined || !band) return;
+    const regions = view.scene.regions;
+    if (!this.restPia || this.restPia.owner !== owner || this.restPia.masks !== masks) {
+      for (const piece of [...(this.restPia?.pieces ?? []), ...[...this.restVessels.values()].flatMap(v => v.piece ? [v.piece] : [])]) {
+        this.removePiece(piece, true);
+        (piece.mesh.material as THREE.Material).dispose();
+      }
+      this.restVessels.clear();
+      this.workingLayers.clear();
+      const lesions = new Set(regions.filter(r => r.material === 'tumor').map(r => r.id));
+      for (const r of regions) {
+        if (lesions.has(r.id)) this.workingLayers.add(r.name);
+        if (r.material === 'vessel' && !this.replaced.has(r.name)) {
+          this.workingLayers.add(r.name);
+          this.restVessels.set(r.id, {coverage: new RetainedHead()});
+        }
+      }
+      const parts = retainedBrain(owner, this.brainRegions, lesions, masks, this.shape, this.affine);
+      const pieces: Piece[] = [];
+      for (const [label, part] of parts) {
+        const layer = label ? this.regionName.get(label)! : pial.userData.compartment;
+        const geometry = geometryOf(part.positions, part.normals, part.indices);
+        geometry.setAttribute('sourcePialVoxel', geometry.getAttribute('position'));
+        const kind = label && !unassisted() ? 'tumor' : 'grayMatter';
+        const piece = this.piece(geometry, layer, kind, 'registered-pia', part.cells, 'brain');
+        const {mesh} = piece;
+        mesh.name = 'source-retained:' + (label ? 'tumour' : 'pial');
+        mesh.castShadow = false;
+        mesh.userData.retainedFaces = part.faceCells;
+        mesh.userData.sharedPialBoundary = !!this.asset.pialContactBound;
+        mesh.userData.retainedCortex = true;
+        if (pialAppearanceEnabled()) this.pialAppearance.install(mesh.material as THREE.Material, 'sourcePialVoxel', this.cavity.uniforms);
+        retainedFinish(mesh.material as THREE.MeshStandardMaterial);
+        this.nativeAtlas?.follow(mesh);
+        pieces.push(piece);
+      }
+      this.restPia = {owner, masks, pieces};
+    }
+    for (const [id, entry] of this.restVessels) {
+      if (!entry.coverage.update(owner, new Set([id]), this.removedSourceCells, undefined, band)) continue;
+      const {fixed: part} = entry.coverage.build(this.shape, this.affine);
+      smoothRetainedNormals(part, 1.25);
+      const geometry = geometryOf(part.positions, part.normals, part.indices);
+      if (!entry.piece) {
+        const layer = this.regionName.get(id)!;
+        const kind = /vein|venous/i.test(layer) ? 'vein' : /artery|arterial/i.test(layer) ? 'artery' : 'vessel';
+        const piece = entry.piece = this.piece(geometry, layer, kind, 'vessel', part.cells, 'vessel', undefined, false);
+        piece.mesh.name = 'source-retained:' + kind;
+        piece.mesh.userData.vesselKind = kind === 'vessel' ? 'unknown' : kind;
+        retainedFinish(piece.mesh.material as THREE.MeshStandardMaterial);
+      } else {
+        entry.piece.mesh.geometry.dispose();
+        entry.piece.mesh.geometry = geometry;
+        entry.piece.mesh.userData.sourceCells = entry.piece.cells = part.cells;
+      }
+      entry.piece.mesh.userData.retainedFaces = part.faceCells;
+    }
+  }
+
   private nativeOwnerRegions?:ReadonlyArray<{id:number;name:string;material:string}>;
   /** Bind the engine's owner grid: region names and which regions are brain tissue (for the cavity wall). */
   setOwner(owner: Uint16Array | undefined, regions: ReadonlyArray<{id: number; name: string; material: string}>, immutable=false) {
@@ -519,6 +655,8 @@ export class OperativeSourceScene {
     this.regionName = new Map(regions.map((r) => [r.id, r.name]));
     this.brainRegions = new Set(regions.filter((r) => (r.material === 'soft_tissue' || r.material === 'tumor' || r.material === 'functional_region') &&
       !/scalp|galea|subcutaneous|head tissue|skin/i.test(r.name)).map((r) => r.id));
+    this.duraLabels = new Set(regions.filter(r => headKind(r) === 'dura').map(r => r.id));
+    this.scalpLabels = new Set(regions.filter(r => headKind(r) === 'scalp').map(r => r.id));
     this.boneRegions = new Set(regions.filter((r) => r.material === 'bone').map((r) => r.id));
     this.vesselRegions = new Set(regions.filter((r) => r.material==='vessel').map((r) => r.id));
     // setOwner runs on every refresh: rebind the bone clip coordinates only when the grid changes.
@@ -967,6 +1105,8 @@ export class OperativeSourceScene {
       if (displaced) for (const flap of display.flaps) this.moveFlap(flap, display.transport!, changed, removed, body, display.fold);
       this.updateLines(name, display, body, view, exposure);
     }
+    this.updateRetainedHead(view, this.removedSourceCells);
+    this.updateRetainedBrain(view);
     const boneChanged = !sameRemoved && (last?.owner !== this.owner || !this.owner ||
       [...removed].some(cell => !held.has(cell) && this.boneRegions.has(this.owner![cell])) ||
       [...held].some(cell => !removed.has(cell) && this.boneRegions.has(this.owner![cell])));
@@ -1022,7 +1162,7 @@ export class OperativeSourceScene {
   /** The underside of the scalp and the membrane it leaves on the bone (`scalpBed.ts`), once the scalp is cut. */
   private updateScalpBed(view: SurgicalView, soft: SoftField | undefined, owner: Uint16Array | undefined, absent: Iterable<number>) {
     const skull = this.headPiece('skullOuter')?.mesh, layer = this.bodies.get('scalp')?.intact[0]?.layer;
-    if (!soft || !owner || !skull || !layer) { this.scalpBed?.clear(); return; }
+    if (this.boundHead.has('scalp') || !soft || !owner || !skull || !layer) { this.scalpBed?.clear(); return; }
     const {labels} = this.pericranium;
     if (!this.scalpBed) {
       this.scalpBed = new ScalpBed();
@@ -1074,7 +1214,11 @@ export class OperativeSourceScene {
     view ??= this.nativePoseView;
     if (!view?.nativeWorldV1) return;
     this.nativePoseView = view;
-    const sheets = (['skin', 'skullOuter', 'skullInner', 'dura'] as const).map(name => this.headPiece(name)?.mesh).filter((m): m is THREE.Mesh => !!m);
+    const sheets = (['skin', 'skullOuter', 'skullInner', 'dura'] as const).map(name => {
+      const part = name === 'skin' ? 'scalp' : name === 'dura' ? 'dura' : 'bone';
+      if (this.boundHead.has(part)) return name === 'skullInner' ? undefined : this.retainedHead.get(part)?.pieces[0]?.mesh;
+      return this.headPiece(name)?.mesh;
+    }).filter((m): m is THREE.Mesh => !!m);
     const meshes = [...sheets, ...this.headPatches.map(p => p.patch), ...[...this.headWalls.values()].map(w => w.piece.mesh)];
     const absent = absentCells(view), key = [view.deformation, view.softNodesV1, view.softPiecesV1, absent, this.owner, view.scene.regions, ...meshes.map(m => m.geometry)];
     if (key.length === this.nativePoseKey.length && key.every((k, i) => k === this.nativePoseKey[i])) return;
@@ -2515,7 +2659,7 @@ export class OperativeSourceScene {
       if(!cut)continue;
       const {kind,wall,patches,depth,total,facing,marrow,rims,welded,opening}=cut;
       const layer = this.bodies.get(kind)?.intact[0]?.layer;
-      if (!layer) continue;
+      if (!layer || this.boundHead.has(kind)) continue;
       for (const {sheet,hidden,patch:part} of patches) {
         const mesh = this.headPiece(sheet)?.mesh;
         const held=this.headPatches.find(p=>p.mesh===mesh);
@@ -3241,7 +3385,7 @@ export class OperativeSourceScene {
     const atlas=this.displacement=new NativeDisplacement(this.pialMesh!,this.shape,
       typeof window!=='undefined'&&!useReference('native-display-cpu'));
     if(atlas.lazyRim)for(const {mesh} of this.pieces)
-      if(NATIVE_FOLLOWERS.has(mesh.name))atlas.follow(mesh);
+      if(NATIVE_FOLLOWERS.has(mesh.name)||mesh.userData.retainedCortex)atlas.follow(mesh);
     return atlas;
   }
   /** Pose the wall (nodes through the cut transport, weld vertices on the pia) and the pial patch. */
@@ -4382,6 +4526,24 @@ export class OperativeSourceScene {
       for (const f of display.flaps) state.set(f.piece.mesh, display.displaced);
       display.lines.visible = !!this.visibility(display.intact[0]?.layer ?? '');
     }
+    const exterior = this.restEnabled && this.ordinaryVesselExterior;
+    if (exterior) {
+      for (const {mesh} of this.pieces) if (mesh === this.pialMesh || mesh === this.arachnoidMesh ||
+        mesh.userData.underPia || mesh.name === 'source-surface:white') state.set(mesh, false);
+    }
+    for (const p of this.restPia?.pieces ?? []) state.set(p.mesh, exterior);
+    for (const {piece} of this.restVessels.values()) if (piece) state.set(piece.mesh, exterior);
+    for (const wall of this.boneWalls) state.set(wall.piece.mesh, !this.boundHead.has('bone'));
+    for (const [name, {pieces}] of this.retainedHead) {
+      const bound = this.boundHead.has(name);
+      if (bound) {
+        const guide = this.bodies.get(name)!;
+        for (const p of [...guide.intact, ...guide.fixed]) state.set(p.mesh, false);
+        for (const f of guide.flaps) state.set(f.piece.mesh, false);
+        if (name === 'scalp') for (const bank of this.scalpCut?.banks ?? []) state.set(bank.piece.mesh, false);
+      }
+      for (const p of pieces) state.set(p.mesh, bound);
+    }
     for (const piece of this.pieces) piece.mesh.visible = (state.get(piece.mesh) ?? true) && this.shown(piece) &&
       !(piece.mesh.userData.underPia && this.pialMesh && unassisted());   // the lesion's own sheet: the assisted display's, also beside a cut
     this.lumenBatches?.invalidate();
@@ -4429,6 +4591,13 @@ export class OperativeSourceScene {
     const mesh = hit.object as THREE.Mesh, cells = mesh.userData.sourceCells as Int32Array | undefined;
     if (!cells || !hit.face) return null;
     if((mesh.userData.sourceEstimateFaces as Set<number>|undefined)?.has(hit.faceIndex??-1))return null;
+    const retained = mesh.userData.retainedFaces as Int32Array | undefined;
+    if (retained) {
+      const cell = retained[hit.faceIndex ?? -1];
+      if (cell === undefined || this.removedSourceCells.has(cell) || !retainedHitVisible(hit)) return null;
+      const label = this.owner?.[cell];
+      return {cell, point: hit.point.toArray(), layer: (label ? this.regionName.get(label) : undefined) ?? mesh.userData.compartment};
+    }
     const body = this.freeBodies.drawn.get(mesh.userData.nativeBody);
     if (body) {
       // A free piece is touched where it lies. The cell under the point is read at rest, just inside its surface.

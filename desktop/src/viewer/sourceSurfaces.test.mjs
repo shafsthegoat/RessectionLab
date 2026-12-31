@@ -731,7 +731,8 @@ test('accepted drilling opens both source tables and their picks, with fixed and
     owner[id(x,y,z)] = z===10?5:4;
     if (x>=11) flapCells.push(id(x,y,z));
   }
-  const regions = [{id:4,name:'Cortical bone',material:'bone'},{id:5,name:'Diploe',material:'bone'}];
+  for(let x=1;x<=19;++x) for(let y=1;y<=19;++y) owner[id(x,y,8)]=6;
+  const regions = [{id:4,name:'Cortical bone',material:'bone'},{id:5,name:'Diploe',material:'bone'},{id:6,name:'Dura',material:'membrane'}];
   scene.setOwner(owner,regions);
   const centre = cell=>sourceCenter(cell,shape,affine);
   const update = (removed,dz=0) => {
@@ -763,7 +764,8 @@ test('accepted drilling opens both source tables and their picks, with fixed and
   assert.equal(pick(inner,7.6,7.6),null);
   assert.ok(pick(outer,14.1,8.1));
   assert.ok(pick('source-surface:skin',7.6,7.6));
-  assert.ok(pick('source-surface:dura',7.6,7.6));
+  assert.equal(scene.group.getObjectByName('source-surface:dura').visible,false);
+  assert.equal(pick('source-retained:dura',7.6,7.6).cell,id(8,8,8));
   // No fragment clip decides the rim.
   const outerMesh = scene.group.getObjectByName(outer);
   assert.equal(outerMesh.userData.removalClip.uniforms.uCavityOn.value, false);
@@ -823,19 +825,6 @@ test('tip proximity on source surfaces measures to the tube wall and names an un
   assert.equal(artery.tract, null);
 });
 
-test('small gaps in the assumed dura sheet are closed and its outer edge is left open', async () => {
-  const {fillSmallHoles} = await import('./sourceSurfaceGeometry.ts');
-  const {positions, normals, triangles} = sheet(9);
-  // Remove the two triangles of one interior quad: a 4-edge hole.
-  const n = 9, quad = 4 * (n - 1) + 4, kept = [];
-  for (let t = 0; t < triangles.length / 3; t++) if (t !== 2 * quad && t !== 2 * quad + 1) kept.push(...triangles.subarray(3 * t, 3 * t + 3));
-  const filled = fillSmallHoles(positions, normals, Uint32Array.from(kept), 10);
-  assert.equal(filled.loops.length, 1);
-  assert.equal(filled.loops[0].length, 4);
-  assert.equal(filled.triangles.length, kept.length + 12);
-  assert.equal(filled.positions.length, positions.length + 3);
-});
-
 test('a dura held to the engine cells is drawn over every column that holds one and over none that does not', () => {
   const whole = sheet(19, 8.4), hole = (x, y) => x >= 8 && x <= 11 && y >= 6 && y <= 10;
   // The surface builder keeps a face only where dura cells are: the sheet has a 4 x 5 column hole (a sinus, a tumour against bone).
@@ -845,13 +834,13 @@ test('a dura held to the engine cells is drawn over every column that holds one 
   const layers = [{name: 'Dura (assumed)', displayKind: 'dura'}], regions = [{id: 6, name: 'Dura (assumed)', material: 'dura'}];
   const owner = new Uint16Array(shape.reduce((a, b) => a * b));
   for (let x = 1; x <= 19; x++) for (let y = 1; y <= 19; y++) if (!hole(x, y)) owner[id(x, y, 8)] = 6;
-  const drawn = (heldByCells) => {
-    const surface = {name: 'dura', layers: ['Dura (assumed)'], body: 'dura', origin: 'assumed', heldByCells, positions: voxelToRas(whole.positions, affine), normals: whole.normals, triangles: Uint32Array.from(open),
+  const drawn = (heldByCells, declared = regions) => {
+    const surface = {name: 'dura', layers: ['Dura (assumed)'], body: 'dura', origin: 'assumed', heldByCells, positions: voxelToRas(whole.positions, affine), normals: whole.normals, triangles: heldByCells ? Uint32Array.from(open) : whole.triangles,
       cells, ownerCells: cells, bodyCode: new Uint8Array(cells.length), bodyEdgeMm: new Float32Array(cells.length).fill(-50)};
     const scene = new OperativeSourceScene({surfaces: new Map([['dura', surface]]), grid: {shape, affine}, outlines: {}, tracts: [], vessels: null}, layers, [0, 0, 1],
       () => new THREE.MeshStandardMaterial({side: THREE.DoubleSide}));
-    scene.setOwner(owner, regions);
-    scene.update({scene: {regions, shape, affine}, removed: []});
+    scene.setOwner(owner, declared);
+    scene.update({scene: {regions: declared, shape, affine}, removed: []});
     scene.group.updateMatrixWorld(true);
     const meshes = [];
     scene.group.traverse(o => { if (o.isMesh && o.visible) meshes.push(o); });
@@ -864,9 +853,10 @@ test('a dura held to the engine cells is drawn over every column that holds one 
   const held = drawn(true);
   assert.ok(held.some(row => !row.engine));
   assert.equal(held.filter(row => !row.engine && row.drawn).length, 0, 'no membrane where no tool meets one');
-  assert.ok(held.filter(row => row.engine && !row.drawn).length <= 2 * (4 + 5), 'missing only along the hole\'s rim, within one cell');
-  // An asset without the declaration (surface revision 1) keeps its closed gaps.
-  assert.ok(drawn(undefined).filter(row => !row.engine).every(row => row.drawn));
+  assert.ok(held.every(row => row.engine === row.drawn));
+  // Even an older cached sheet has no right to bridge a gap in the material.
+  assert.ok(drawn(undefined).every(row => row.engine === row.drawn));
+  assert.ok(drawn(undefined, []).every(row => !row.drawn), 'an unnamed grid does not establish assumed dura');
 });
 
 test('the asset says whether its dura is held to the engine cells', async () => {
@@ -984,9 +974,23 @@ test('the source scene draws the dural cut edge and moves it with the reflected 
   assert.equal(flapEdge.material.userData.cutFace, 'dura');
   const total = fixedEdge.geometry.getAttribute('cutTotal').array;
   assert.ok(Math.abs(total[0] - 0.7) < 1e-5, 'the asset thickness is drawn');
-  // The flap's edge rides 4 mm up with the reflected leaf.
+  // Before an owner is supplied this is source geometry at its recorded height.
   const z = flapEdge.geometry.getAttribute('position').array;
-  for (let v = 0; v < z.length / 3; v += 2) assert.ok(Math.abs(z[3 * v + 2] - 13.4 - 0.2) < 1e-3, `edge vertex ${v} at ${z[3 * v + 2]}`);
+  for (let v = 0; v < z.length / 3; v += 2) assert.ok(Math.abs(z[3 * v + 2] - 13.4) < 1e-3, `edge vertex ${v} at ${z[3 * v + 2]}`);
+  const owner = new Uint16Array(shape.reduce((a,b)=>a*b));
+  for (let x=1;x<21;x++) for (let y=1;y<22;y++) owner[id(x,y,9)]=6;
+  const regions = [{id:6,name:'Dura (assumed)',material:'membrane'}];
+  scene.setOwner(owner,regions);
+  const at = view(lift);
+  at.scene.regions = regions;
+  scene.update(at);
+  scene.group.updateMatrixWorld(true);
+  assert.ok(!flapEdge.visible && !fixedEdge.visible);
+  const ray = new THREE.Raycaster(new THREE.Vector3(...sourceCenter(id(14,10,18),shape,affine)),new THREE.Vector3(0,0,-1));
+  const [hit] = ray.intersectObject(scene.group.getObjectByName('source-retained-flap:dura'));
+  assert.equal(hit.distance,4.5);
+  assert.equal(scene.resolve(hit,()=>{throw Error('rest centre');}).cell,id(14,10,9));
+  assert.equal(ray.intersectObject(scene.group.getObjectByName('source-retained:dura')).length,0);
   scene.dispose();
 });
 

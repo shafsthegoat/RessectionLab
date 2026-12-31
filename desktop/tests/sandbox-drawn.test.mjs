@@ -69,6 +69,13 @@ function session({selected='right'}={}){
       spaceAskable:()=>false,applying:()=>false,nextNoteFadeMs:()=>null,setMode(){},chooseTool(){},pause(){},resume(){},reset(){},placedInstrument:()=>null,measureSpace(){}}};
   const app=mount(Controls,{c,blocked:false,params:{}});
   mounted.push(app.unmount);
+  let serial=0;
+  const submitted=({detail:d})=>{
+    if(d.kind==='submitted')d.reply(d.serial===serial&&d.episodeId==='native'?
+      (state.surface===undefined?'frame:'+serial:state.surface):null);
+  };
+  document.addEventListener('operative-surface-probe',submitted);
+  mounted.push(()=>document.removeEventListener('operative-surface-probe',submitted));
   const settle=()=>new Promise(resolve=>setImmediate(resolve));
   const accept=async(quantum,slots)=>{
     const all={left:state.live.left,right:state.live.right,...slots};state.live=all;
@@ -77,7 +84,7 @@ function session({selected='right'}={}){
   };
   /** The viewer submits a frame drawn with the poses of `poseRevision`. */
   const draw=async(poseRevision,drawn={})=>{
-    document.dispatchEvent(new CustomEvent('anatomy-frame',{detail:{engineFrame:{poseStateId:'episode:native:'+poseRevision,poseRevision,
+    document.dispatchEvent(new CustomEvent('anatomy-frame',{detail:{serial:++serial,engineFrame:{poseStateId:'episode:native:'+poseRevision,poseRevision,
       slots:{left:{instrument:'frazier_suction',visible:true,...drawn.left},right:{instrument:'cusa',visible:true,...drawn.right}}}}}));
     await settle();
   };
@@ -86,7 +93,8 @@ function session({selected='right'}={}){
   return {state,c,accept,draw,line,notice:()=>text(nodes().find(n=>n.props['aria-label']==='Inspect cut'&&n.props.role==='status')),right:()=>line('Right hand depth'),left:()=>line('Left hand touching'),
     depthState:()=>nodes().find(n=>n.props['aria-label']===(c.slot==='right'?'Right':'Left')+' hand depth')?.props['data-depth-state'],
     // A choice made in the panel: the props changed, nothing inside them did.
-    redraw:()=>app.redraw(),
+    redraw:()=>app.redraw(),unmount:app.unmount,
+    tip:()=>nodes().find(n=>n.type?.name==='DepthChip')?.props.tip,
     tag:()=>nodes().find(n=>n.type?.name==='DepthChip')?.props.cue.text??''};
 }
 
@@ -168,6 +176,74 @@ function surface(t,mm){
 }
 const later=(ms=200)=>new Promise(resolve=>setTimeout(resolve,ms));
 
+test('native depth waits for submission, can reuse a settled ray, and expires with the field or camera',async t=>{
+  let count=0,clearance=4.2,obscured=false;
+  const before=document.querySelector;
+  const pane={dataset:{steerProjection:JSON.stringify({position:[0,0,100],target:[0,0,0],up:[0,1,0],verticalFovDeg:30})},
+    getBoundingClientRect:()=>({left:0,top:0,width:400,height:300})};
+  document.querySelector=()=>pane;
+  const probe=({detail:d})=>{
+    if(d.kind==='along'){count++;d.reply({distance:10+clearance,material:'brain',object:'field'});}
+    if(d.kind==='under')d.reply(obscured?[0,0,5]:null);
+  };
+  document.addEventListener('operative-surface-probe',probe);
+  t.after(()=>{document.querySelector=before;document.removeEventListener('operative-surface-probe',probe);});
+  const s=session();
+  s.state.surface='microscope:9';
+  await s.accept(1,{right:hand()});
+  const first=s.draw(1);
+  assert.equal(count,0,'the anatomy-frame listener has returned without tracing a ray');
+  await first;
+  assert.equal(count,1);assert.match(s.right(),/4\.2 mm/);assert.ok(s.tip());
+  await s.draw(1,{right:{visible:false}});
+  assert.equal(count,1);assert.equal(s.tip(),null);
+  await s.accept(2,{right:hand({position:[.1,0,0]})});
+  clearance=2;await s.draw(2);
+  assert.equal(count,2);assert.match(s.right(),/2\.0 mm/);
+  s.state.surface='microscope:10';
+  clearance=1;await s.draw(2);
+  assert.equal(count,3);assert.match(s.right(),/1\.0 mm/);
+  pane.dataset.steerProjection=JSON.stringify({...JSON.parse(pane.dataset.steerProjection),verticalFovDeg:32});
+  obscured=true;
+  await s.draw(2);assert.equal(count,4);assert.equal(s.tip(),null);assert.doesNotMatch(s.right(),/mm/);
+  obscured=false;await s.draw(2);assert.equal(count,4);
+  s.state.surface=null;
+  await s.accept(3,{right:vein(1.2)});await s.draw(3);
+  assert.equal(count,4);assert.match(s.right(),/vein.*1\.2 N/);assert.doesNotMatch(s.right(),/mm/);assert.equal(s.tip(),null);
+});
+
+test('a replaced frame, hand switch, episode switch or unmount retires a queued depth query',async t=>{
+  let count=0;
+  const probe=({detail:d})=>{if(d.kind==='along'){count++;d.reply({distance:12,material:'brain',object:'field'});}};
+  document.addEventListener('operative-surface-probe',probe);
+  t.after(()=>document.removeEventListener('operative-surface-probe',probe));
+  const s=session();
+  await s.accept(1,{right:hand()});await s.accept(2,{right:hand({inserted:false})});
+  await Promise.all([s.draw(1),s.draw(2)]);
+  assert.equal(count,0);assert.doesNotMatch(s.right(),/mm/);
+  const change=s.draw(1);s.c.slot='left';s.redraw();await change;
+  assert.equal(count,0);assert.doesNotMatch(s.line('Left hand depth'),/mm/);
+  await s.draw(1);assert.equal(count,1);assert.match(s.line('Left hand depth'),/2\.0 mm/);
+  const active=s.draw(1);
+  document.dispatchEvent(new CustomEvent('anatomy-frame',{detail:{engineFrame:{poseStateId:'episode:other:1',poseRevision:1}}}));
+  await active;assert.equal(count,1);assert.doesNotMatch(s.line('Left hand depth'),/mm/);
+  const last=s.draw(1);s.unmount();await last;assert.equal(count,1);
+});
+
+test('native-depth-sync keeps the synchronous probe selectable',async t=>{
+  const previous=window.resectionApi;
+  window.resectionApi={viewerReferencePaths:['native-depth-sync']};
+  let count=0;
+  const probe=({detail:d})=>{if(d.kind==='along'){count++;d.reply({distance:12,material:'brain',object:'field'});}};
+  document.addEventListener('operative-surface-probe',probe);
+  t.after(()=>{window.resectionApi=previous;document.removeEventListener('operative-surface-probe',probe);});
+  const s=session();
+  await s.accept(1,{right:hand()});
+  const first=s.draw(1);
+  assert.equal(count,1);
+  await first;assert.match(s.right(),/2\.0 mm/);
+});
+
 test('a drill says how deep its face is in the bone, measures the surface ahead from its face, and keeps the depth when it is withdrawn',async t=>{
   // The uncut bone lies at z = 0 and the drawn surface at the bottom of the bore, z = -4. The drill points down, its face 2 mm ahead of its pose.
   const probe=({detail:{kind,origin,reply}})=>{if(kind==='uncutBone')reply(origin[2]);if(kind==='along')reply({distance:origin[2]+4,material:'bone',object:'field'});};
@@ -183,6 +259,11 @@ test('a drill says how deep its face is in the bone, measures the surface ahead 
   await s.accept(3,{right:drill(-2,{contact:true,stopTip:'bone',stiffForceN:4,stopForceN:4})});await s.draw(3,shown);
   assert.equal(bore(),'Burr 4.0 mm below the bone surface it entered');
   assert.match(s.right(),/stopped on estimated bone at the tip · 4\.0 N/i);assert.doesNotMatch(s.right(),/ahead/,'the face stands on it');
+  s.state.surface=null;await s.draw(3,shown);
+  assert.equal(bore(),'','no stale bore depth when the scene changes before the probe');
+  s.state.surface=undefined;
+  await s.draw(3);
+  assert.equal(bore(),'','the displayed tool does not match the inserted burr');
   await s.accept(4,{right:drill(60,{inserted:false})});await s.draw(4);
   assert.equal(bore(),'Last bore 4.0 mm below the bone surface');
   await s.accept(1,{right:drill(5)});await s.draw(1,shown);

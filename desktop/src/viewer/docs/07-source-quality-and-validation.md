@@ -265,8 +265,12 @@ its faces in ascending order. The [normal](../incrementalVertexUpdate.test.mjs)
 and [rest](../acceptedSurfaceMotion.test.mjs) tests compare against fresh
 computations and include returns to earlier fields.
 
-The depth cue still samples at 140 ms and on the first accepted
-off-screen motion. `VolumeRenderer.surfaceAlong` answers the same ray against the same installed scene from
+In a native Sandbox episode contact and force come from the accepted
+pose matched to the drawn hand. The tip marker, distance along the shaft,
+occlusion check and bore probe run after the renderer submits its fence.
+They require [the same submitted scene](../../../../docs/episode-stream-contract.md#presented-hand-and-depth-evidence-a7).
+The 140 ms contact latch applies only to legacy episodes.
+`VolumeRenderer.surfaceAlong` answers the same ray against the same installed scene from
 the previous answer (R1): the origin, direction, clip planes and `sceneRevision` must agree, and no source
 motion or model stage may be in progress. Every installation, pose, pending admission, clip and camera change
 bumps that revision; only the fence poll does not, and it changes no geometry. The readout therefore shows

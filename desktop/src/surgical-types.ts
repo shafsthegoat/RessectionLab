@@ -103,8 +103,14 @@ export interface SurgicalView {steppingModelV1?:SteppingModel;removalModelV1?:Re
 export interface SurgicalView {cutBoundaryTransportV1?:import('./viewer/cutBoundaryTransport').CutBoundaryTransportPacket}
 export interface SurgicalView {sourcePialBoundaryV1?:import('./operative-source-surfaces').SourcePialBoundaryView}
 export interface SurgicalView {episodeDisplay?:import('./surgical-episode').EpisodeDisplay}
+export interface SimulationProfile {
+  schema:'resectionlab.simulation-profile.v1';
+  name:'rehearse'|'research';
+  values:Record<string,string|null>;
+  overrides:Record<string,string|null>;
+}
 /** Native world episodes only (physics_episode.py, viewer/nativeWorld.ts): display constants and the families' rows. */
-export interface SurgicalView {nativeWorldV1?:{schema:string;bodySoftRevision?:number;/** Scalp law revision 2 only: the assumed modulus. */scalpModulusMpa?:number;gravityRasUnit:[number,number,number]|null;fields?:string[];assembliesV1?:import('./viewer/releasedInstruments').NativeAssembly[];
+export interface SurgicalView {nativeWorldV1?:{schema:string;simulationProfile?:SimulationProfile;profiledSceneDigest?:string;sceneDigest?:string;bodySoftRevision?:number;/** Scalp law revision 2 only: the assumed modulus. */scalpModulusMpa?:number;gravityRasUnit:[number,number,number]|null;fields?:string[];assembliesV1?:import('./viewer/releasedInstruments').NativeAssembly[];
   /** Label -> kg/m³, as the engine weighs a freed body. */
   labelDensitiesV1?:[number,number][]};
   /** Instruments left in the field, no hand holding them (POSE revision 5). */
@@ -175,7 +181,9 @@ export interface SurgicalApi {
   surgicalRehearsal(input:SurgicalRequest&{command:'resetPractice';nativeResetJson:true|undefined}):
     Promise<SurgicalResponse|(Omit<SurgicalResponse,'view'>&{view:string})|null>;
   surgicalRehearsal(input:SurgicalRequest):Promise<SurgicalResponse|null>;createSurgicalFixture():Promise<import('./types').CasePayload|null>;cancel?(requestId:string):Promise<unknown>}
-export interface SurgicalInteraction {/** The live episode's newest navigation reading: the linked slices go there. */pointerReading?:import('./pointer-reading').LinkedPointerReading|null;insertedInstrumentsOnly?:boolean;planningOverlay?:InteractivePlanningOverlay;playbackDisplay?:{playing:boolean;speed:number;startSeconds:number;endSeconds:number};view:SurgicalView|null;preview?:SurgicalView|null;outcome?:SurgicalOutcome|null;readOnly?:boolean;recordedFrame?:{branchId:string;position:number;frameIndex:number};flowDisplay?:SurgicalFlowDisplay;effectiveActivation?:Record<string,boolean>;parameters?:Record<string,number>;pose:SurgicalPose;path:SurgicalPose[];selectedSlot:string;mode:'navigate'|'draw'|'translate'|'rotate'|'steer';onPose:(pose:SurgicalPose)=>void;onStroke:(point:Point3,phase:'start'|'move'|'end')=>void;onDisplayReady?:(view:SurgicalView|null)=>void;onDisplayError?:(view:SurgicalView|null,message:string)=>void}
+export interface SurgicalInteraction {
+  reachInspection?:import('./sandbox-reach').ReachInspection|null;
+  /** The live episode's newest navigation reading: the linked slices go there. */pointerReading?:import('./pointer-reading').LinkedPointerReading|null;insertedInstrumentsOnly?:boolean;planningOverlay?:InteractivePlanningOverlay;playbackDisplay?:{playing:boolean;speed:number;startSeconds:number;endSeconds:number};view:SurgicalView|null;preview?:SurgicalView|null;outcome?:SurgicalOutcome|null;readOnly?:boolean;recordedFrame?:{branchId:string;position:number;frameIndex:number};flowDisplay?:SurgicalFlowDisplay;effectiveActivation?:Record<string,boolean>;parameters?:Record<string,number>;pose:SurgicalPose;path:SurgicalPose[];selectedSlot:string;mode:'navigate'|'draw'|'translate'|'rotate'|'steer';onPose:(pose:SurgicalPose)=>void;onStroke:(point:Point3,phase:'start'|'move'|'end')=>void;onDisplayReady?:(view:SurgicalView|null)=>void;onDisplayError?:(view:SurgicalView|null,message:string)=>void}
 
 export interface SurgicalEventSummary {kind:string;label:string;count:number;details:string[]}
 /** Summarize repeated microstep events without inventing effects or a reason. */
@@ -267,7 +275,9 @@ export type WorkingSpace={defined:true;volumeMm3:number;angleOfAttackDeg:{refere
   |{defined:false;notMeasured:'budget'|'input'|'busy'|'failed'};
 export type TouchReply={freedom?:WorkingSpace;freedomTouchFree?:WorkingSpace;status:'touching';contacts:Array<{what:string;kind:string;depthMm:number;samples:number}>;clearance?:{restoreMs:number;queryMs:number;spaceMs?:number}};
 export type WorkingSiteReply=TouchReply|{status:'site';bore?:{followed:boolean;offsetMm:number;reason?:string};siteRasMm:number[];outwardRasUnit:number[];approachRasUnit:number[];normalRasUnit:number[];standoffRasMm:number[];standoffMm:number;distanceFromPointMm:number;veinEstimateVoxels:number;source:string;surface?:string;rule?:string;yielding?:string[];snappedMm?:number;clearance?:{minGapMm:number|null;tiltDeg:number;checked:number};routeViaExterior?:boolean;routeLiftMm?:number;routeFrom?:{position:number[];quaternion:number[]}|null}|{status:'refused';code:string;reason:string;straightStopMm?:number;instrumentInTheWay?:{name:string;everyWay:boolean}};
-export interface SurgicalApi {sandboxWorkingSite?(input:{caseHash:string;pointRasMm:number[];avoidRasMm?:number[];minSeparationMm?:number;slot?:string;rollQuaternion?:number[];touching?:boolean|{freedomAxis:number[]};noPress?:boolean}):Promise<WorkingSiteReply>;surgicalLiveLoop?(input:import('./surgical-live-loop').LiveLoopRequest):Promise<import('./surgical-live-loop').LiveLoopSummary|null>;
+export interface SurgicalApi {
+  sandboxReachMap?(input:import('./sandbox-reach').ReachRequest):Promise<import('./sandbox-reach').ReachReply>;
+  sandboxWorkingSite?(input:{caseHash:string;pointRasMm:number[];avoidRasMm?:number[];minSeparationMm?:number;slot?:string;rollQuaternion?:number[];touching?:boolean|{freedomAxis:number[]};noPress?:boolean}):Promise<WorkingSiteReply>;surgicalLiveLoop?(input:import('./surgical-live-loop').LiveLoopRequest):Promise<import('./surgical-live-loop').LiveLoopSummary|null>;
   liveInput?(input:import('./surgical-live-loop').LiveInputRequest):Promise<unknown>;onEvent?(callback:(event:import('./surgical-live-loop').LiveEvent)=>void):()=>void;
   // Binary live state-stream frames (surgical-state-stream.ts), when the sidecar opened the stream pipe.
   onStream?(callback:(frame:import('./surgical-state-stream').StreamFrame)=>void):()=>void;
