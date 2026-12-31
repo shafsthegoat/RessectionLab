@@ -43,19 +43,20 @@ pnpm --dir desktop start --case "$PACKAGE" --hands --hand-sources "$SOCKETS"
 kill "$TRACKER"
 ```
 
-For a responsive scalpel, use both of these options with the commands above.
+New live tracker takes request [steering revision 2](../docs/episode-stream-contract.md#two-local-hand-sources)
+at 60 mm/s. Each fresh pen capture sends at most one new target.
+Use `--steering-revision 1` on the tracker and `--steering-1` with the
+desktop meter for the original 15 mm/s steering. Alternatively set
+`RESECTIONLAB_REFERENCE_PATHS=native-steering-1` on both processes.
+Undeclared older takes retain their original steering.
 
-- Add `--steering-revision 2` to the tracker for [60 mm/s steering](../docs/episode-stream-contract.md#two-local-hand-sources)
-  and one target per fresh pen capture. Omit it for the original 15 mm/s law
-  or set `RESECTIONLAB_REFERENCE_PATHS=native-steering-1` on both processes.
-- Add `--edge-balance-2` to the Hands desktop launch to select the
-  [direct blade solver](../docs/rehearsal-performance/29-opening-the-skull-from-the-intact-head-b1.md)
-  for new scenes. It reduces the time spent solving sustained contact.
-  It can change how a loaded edge settles and how much tissue it removes.
-  The scene records `edgeBalanceRevision` on sharp instruments. Omit the
-  flag or set `RESECTIONLAB_NATIVE_EDGE_BALANCE=1` for the original solver.
-  Native replay reads the saved scene. For tracker input replay, start with
-  the same solver used for the recording.
+Launch the Hands desktop with `--edge-balance-2` to opt new scenes into
+the [direct blade solver](../docs/rehearsal-performance/29-opening-the-skull-from-the-intact-head-b1.md).
+It can change how a loaded edge settles and how much tissue it removes.
+The scene records `edgeBalanceRevision` on sharp instruments. Omit the
+flag or set `RESECTIONLAB_NATIVE_EDGE_BALANCE=1` for the original solver.
+Native replay reads the saved scene. For tracker input replay, start with
+the same solver used for the recording.
 
 For one camera, including wireless iPhone Continuity Camera, the tracker
 requests 1920 × 1080 at 60 fps. If 60 fps is unavailable, the tracker
@@ -102,10 +103,17 @@ and other effects off. See [Continuity Camera](https://support.apple.com/en-us/1
 5. Keep the same grip and tilt. Slide the tip along the arrow to the
    **next crossing**, 35 mm away on the same square. Rest the tip in the
    center of the ring for about 0.6 seconds. This checks the
-   result independently within 2 mm. When prompted for Pen B, choose
-   **Use Pen A only** for a one-pen session or repeat with Pen B. In a
-   one-pen session B cannot compete for the wrist or move a tool. Its saved
-   fit remains available for a later **Repeat tip check**.
+   result independently within 2 mm. Single-camera setup finishes with A.
+   To use two pens, choose **Tools & settings → Calibration → Add Pen B**.
+   While verifying B you can still choose **Use Pen A only**. B cannot
+   compete for the wrist or move a tool until verified. Its prior fit
+   stays on disk. Stereo keeps the two-pen sequence.
+6. If you move the other pen while the requested one rests, the tracker
+   names the moving pen and asks you to pick up the requested pen. This
+   does not count as a failed touch. While the head loads, move Pen A
+   above the paper and watch the dot and height in **Tracking check**.
+   [Pick a place](../docs/desktop-workflow.md#pick-a-place-on-the-head)
+   once the field is ready.
 
 For a first exercise, [equip the scalpel and draw freehand](../docs/desktop-workflow.md#pick-up-and-set-down-instruments).
 
@@ -116,7 +124,9 @@ Leave the outer crosses alone. **Hide preview** restores the anatomy view.
 Preview images stay in memory and stop on verification, replay, recording
 or camera closure.
 
-If the check misses, keep aiming at the printed crossing. **Last check**
+A missed one-touch check of a **saved** single-camera fit gives the error
+and returns to the left ring to refit that pen. For a **new** fit,
+keep aiming at the printed crossing. **Last check**
 shows the discrepancy along the desk axes. It can include tracking error.
 
 - One square past the target makes the arrow point back to the ring.
@@ -167,9 +177,19 @@ check** to reach these controls. Repeat the desk step if the camera moves.
 Use [Hands mode](../docs/desktop-workflow.md#hands-in-sandbox)
 to operate. The panel shows which camera, calibration and hands are available.
 
-After calibration the single-camera tracker solves the markers and hand
-landmarks concurrently on the same frame. It joins both results before
-matching pens to wrists. The [adapter](resectionlab_tracker/adapter.py)
+After calibration the single-camera tracker solves markers and wrists
+concurrently. Acquisition requires the current wrist. A single pen tied to
+a single wrist with confidence at least 0.8 can keep moving through a missed
+hand detection for at most 250 ms from that observation. Every pose still
+requires a new, unambiguous marker solve. The service may deliver an
+already active, neutral pen to the socket before that frame's hand inference
+finishes. Only one such sample may be in flight. Conflicting wrist evidence
+ends the take before another sample. A raw pose jump, rest, marker loss,
+clutch or release clears the tie. This shortcut cannot acquire a pen, hold
+power on, infer a gesture or transfer control. The unobserved moment of a
+hand change between camera frames remains unknown.
+
+The [adapter](resectionlab_tracker/adapter.py)
 compares successive capture times and successive processing times separately.
 A frame older than 100 ms is ineligible. Camera silence, a gap over 100 ms
 or a lost pen interrupts the stroke. The next valid take uses the same
@@ -179,11 +199,10 @@ acquisition. It limits motion to 3 desk mm and 15° per 20 ms, scaled to the
 capture interval up to 40 ms. A slow frame no longer queues several older
 poses, each waiting for a desktop receipt. The original steering and bare
 pinch still use the 20 ms grid with interpolation between captures. Neither
-path predicts future motion. The pen filter responds faster to movement
-while retaining its 1.5 Hz minimum cutoff at rest.
-The [service](resectionlab_tracker/service.py) sends fresh pen positions for
-display before waiting on the tool sockets. Missing markers still interrupt
-motion first. The tracker rechecks sample age after display delivery.
+path predicts future motion. See the [pen response measurements](../docs/rehearsal-performance/35-realtime-rehearsal.md#pen-response)
+for the measured trade-offs. The tracker records whether it used a retained
+tie (`retainedPen`) and whether a pose preceded inference (`earlyPen`) in
+the private measurement log. Unavailable wrist landmarks stay absent.
 
 With `--measurements`, check `capture.penAgeAtAdapterMs` in the camera
 summary. It reports the median, p95 and count over 100 ms for frames
@@ -301,6 +320,14 @@ take, in mm after motion scaling. A gap over 40 ms, action, power, jaw command
 or early end makes that window unmeasured. A pass requires at most 1 mm.
 The script cannot determine whether the owner actually held still.
 
+For the archive-only check use
+`tracker/.venv/bin/python -m resectionlab_tracker.pen_bench --measurements "$LIVE"`
+where `$LIVE` contains the `session-*/camera.jsonl` measurements. The first
+uninterrupted five seconds in session and pen order supply a **jitter
+proxy**. These positions have already been filtered. Actual stillness
+is UNKNOWN. The report keeps all qualifying intervals and labels the
+source separately when you supply a declared hold with `--still "$FILE"`.
+
 A missing camera clip skips the [recorded input test](tests/test_recording.py)
 with the expected local path. Synthetic tests need no camera or patient data.
 
@@ -342,8 +369,8 @@ intact start. Use a trusted local package and new private folders on the
 containing the model, and `RUN` to a new absolute path in
 `qc/hands-in-sandbox-20261230/phase5/`. Close other desktop instances first.
 Both runs opt into blade balance revision 2 so their scenes match.
-To measure original steering, omit `--steering-2` from both
-desktop launches and `--steering-revision 2` from the tracker.
+To measure original steering, use `--steering-1` on both desktop launches
+and `--steering-revision 1` on the tracker.
 
 1. Collect a baseline without the tracker. Let the same start run in the
    same-sized window with the same display settings and workload. Use
@@ -357,7 +384,7 @@ desktop launches and `--steering-revision 2` from the tracker.
    ```
 
 2. Start the tracker and desktop. Choose the phone in Hands, register the
-   desk, check both pens and choose the instruments. For stereo, supply the
+   desk, verify A, optionally add B and choose the instruments. For stereo, supply the
    [second camera and format](#stereo-calibration-and-measurement) as well.
 
    ```sh
@@ -413,9 +440,21 @@ times in `display.jsonl`, a full native recording, and the native ring samples
 in `hands-ticks.json`. The recording thread samples the ring every two seconds.
 In this mode partial replay checkpoints are refreshed every 30 seconds. A
 missed ring interval makes tick p95 unknown. A reset or pause invalidates the
-continuous duration. `engineHz` measures completed frames and `overlayHz`
-counts distinct acquisition timestamps with both skeletons submitted to
-completed frames over the entire displayed episode, including setup gaps.
+continuous duration. The v2 report keeps the clocks separate.
+
+| Field | Count and interval |
+| --- | --- |
+| `physicsHz` | Native tick intervals per active second in `hands-families.json`, excluding pauses |
+| `completedFps` | GPU completions between the first and last fence |
+| `drawnPoseHz` | Changes of visible instrument pose on completed frames per display second |
+| `trackerHz` | Distinct tracker observations received during the displayed episode per second, including gaps |
+| `overlayHz` | Distinct two-skeleton observations drawn per display second |
+| `inputToDrawP95Ms` | Production response meter, input to the first attributable GPU-completed change. Missing links stay unmeasured |
+
+The software checks require 39.6–40.4 Hz, at least 30 completed frames/s,
+tick p95 at most 25 ms and input p95 below 100 ms. A stationary instrument
+can have a low pose rate. Read the separate movement and physical-change
+clocks and every sliding ten-second window for qualification.
 The [budget report](resectionlab_tracker/budget.py) also measures continuous
 recording time within that episode. An acquisition gap over 120 ms breaks
 that interval. It compares tick p95 only with a matching scene, baseline
@@ -423,8 +462,7 @@ snapshot and steering selection. Monitor the sampled app and engine footprint
 plus the tracker process peak separately from the CPU average. The Apple
 Vision child process is outside the Python cost readings. Socket round trips
 include receipts. On stereo frames with two new secondary detections the
-slower detection is retained. Input-to-drawn latency uses the separate
-[replay meter](#recording-and-replay). None of these software timings
+slower detection is retained. None of these software timings
 establishes optical latency.
 
 For a camera-free smoke test, pass the same prepared start and two fresh

@@ -13,7 +13,8 @@ def camera(peak=600, cpu=1.5):
 
 def session(**extra):
     run = dict(caseId="same-start", steeringRevision=2, durationS=1800, tickP95Ms=18,
-               overlayHz=25, peakMiB=11687, inputToDrawP95Ms=130, engineHz=40)
+               overlayHz=25, peakMiB=11687, inputToDrawP95Ms=99, physicsHz=40, completedFps=30,
+               trackerHz=31, drawnPoseHz=20)
     return run | extra
 
 
@@ -26,16 +27,24 @@ def test_comparison_is_inclusive_except_for_the_strict_peak_sum():
     assert both["capture"]["inferenceP95Ms"] == 22
     assert all(budgets[k]["status"] == "pass" for k in (
         "durationS", "trackerCpuCores", "trackerPeakMiB", "peakSumMiB",
-        "tickP95RiseMs", "overlayHz", "engineHz", "opticalP95Ms"))
+        "tickP95RiseMs", "overlayHz", "physicsHz", "completedFps", "inputToDrawP95Ms", "opticalP95Ms"))
     assert budgets["perCameraInferenceP95Ms"]["status"] == "unknown"
     assert budgets["socketRoundTripP95Ms"]["status"] == "unknown"
 
-    above = report(camera(601, 1.6), session(durationS=1799, overlayHz=24, engineHz=39),
+    above = report(camera(601, 1.6), session(durationS=1799, overlayHz=24, physicsHz=39,
+                                            completedFps=29, inputToDrawP95Ms=100),
                    session(tickP95Ms=14.99), optical_ms=151)["budgets"]
     assert above["peakSumMiB"]["value"] == 12288
     assert all(above[k]["status"] == "fail" for k in (
         "durationS", "trackerCpuCores", "trackerPeakMiB", "peakSumMiB",
-        "tickP95RiseMs", "overlayHz", "engineHz", "opticalP95Ms"))
+        "tickP95RiseMs", "overlayHz", "physicsHz", "completedFps", "inputToDrawP95Ms", "opticalP95Ms"))
+
+
+def test_legacy_frame_count_cannot_supply_tick_rate_or_software_latency():
+    result = report([], {"engineHz": 60, "inputToDrawP95Ms": None})["budgets"]
+    for key in ("physicsHz", "completedFps", "inputToDrawP95Ms"):
+        assert result[key]["status"] == "unknown"
+    assert report([], session(physicsHz=40.41))["budgets"]["physicsHzUpper"]["status"] == "fail"
 
 
 @pytest.mark.parametrize("base", [None, session(caseId="other"), session(steeringRevision=1),

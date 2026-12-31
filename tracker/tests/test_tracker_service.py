@@ -30,8 +30,8 @@ def listener(path):
     return sock
 
 
-@pytest.mark.parametrize("args,revision", [([], 1), (["--steering-revision", "2"], 2)])
-def test_cli_forwards_steering_opt_in_without_opening_a_camera(monkeypatch, args, revision):
+@pytest.mark.parametrize("args,revision", [([], 2), (["--steering-revision", "1"], 1), (["--steering-revision", "2"], 2)])
+def test_cli_forwards_steering_revision_without_opening_a_camera(monkeypatch, args, revision):
     received = []
     monkeypatch.setattr(service, "run", lambda options, *unused: received.append(options))
     monkeypatch.setattr(sys, "argv", ["rl-tracker", "--backend", "vision", "--sockets", "sockets",
@@ -516,3 +516,28 @@ def test_withdrawn_second_hand_does_not_poison_recording(sockets, monkeypatch):
     assert [r["slot"] for r in read_rows(recording.path)] == ["right", "right"]
     assert len(recording.path.with_suffix(".wire").read_text().splitlines()) == 3
     assert len(writer.round_trips) == 3 and all(ms >= 0 for ms in writer.round_trips)
+
+
+def test_add_pen_halts_live_input_and_never_interrupts_record_or_replay(tmp_path):
+    tracker = Service(options(tmp_path), lambda: [], None, None)
+    command = dict(kind="addPen")
+    with pytest.raises(ValueError, match="camera"):
+        tracker.control(command, 1000)
+    with pytest.raises(ValueError, match="Unexpected"):
+        tracker.control(dict(command, pen="B"), 1000)
+    setup = SimpleNamespace(calibration=dict(step="check", state="passed", tipMm={"A": .8}))
+    setup.add_pen = lambda: setup.calibration.update(step="tips", state="busy", touch={"pen": "B"})
+    tracker.vision = SimpleNamespace(setup=setup, calibration=setup.calibration)
+    tracker.calibration = setup.calibration
+    tracker.pens = {"right": {"pen": "A"}}
+    for owner, key in [(tracker, "replay"), (tracker.writers, "recording")]:
+        token = object()
+        setattr(owner, key, token)
+        with pytest.raises(ValueError, match="recording or replay"):
+            tracker.control(command, 1001)
+        assert getattr(owner, key) is token and tracker.ready()
+        setattr(owner, key, None)
+    tracker.control(command, 1002)
+    assert not tracker.ready() and not tracker.pens
+    assert tracker.status(1002)["calibration"]["touch"] == {"pen": "B"}
+    tracker.close()

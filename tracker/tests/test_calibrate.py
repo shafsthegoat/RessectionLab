@@ -93,6 +93,8 @@ def test_calibration_walkthrough_saves_evidence_and_rechecks_on_reopen(tmp_path)
         c.start("check")
     c.start("tips")
     for pen, tip in TIPS.items():
+        if pen == "B":
+            c.add_pen()
         assert c.status["touch"]["index"] == 0
         pivot(c, POINTS[0])
         assert not c.passed and c.touch.index == 1
@@ -129,11 +131,14 @@ def test_calibration_walkthrough_saves_evidence_and_rechecks_on_reopen(tmp_path)
     reopened.observe_board(0, None)
     reopened.start("tips")
     for pen in "AB":
+        if pen == "B":
+            reopened.add_pen()
         assert reopened.touch.cached and reopened.touch.pen == pen and not reopened.passed
         touch(reopened, CHECK)
     assert reopened.passed
     reopened.start("check")
     touch(reopened, CHECK)
+    reopened.add_pen()
     reopened.start("tips")
     assert reopened.touch.pen == "B" and reopened.touch.index == 0
     assert set(reopened.offsets) == {"A"} and not reopened.passed
@@ -144,6 +149,8 @@ def test_single_pen_requires_current_check_and_preserves_unused_fit(tmp_path):
     c = calibrated_desk(tmp_path)
     c.start("tips")
     for pen in "AB":
+        if pen == "B":
+            c.add_pen()
         pivot(c, POINTS[0])
         touch(c, CHECK)
     saved_b = c.load("pen-B")
@@ -151,6 +158,8 @@ def test_single_pen_requires_current_check_and_preserves_unused_fit(tmp_path):
     with pytest.raises(ValueError, match="Verify Pen A"):
         c.single_pen()
     touch(c, CHECK + [0, 0, 1.6])
+    assert c.passed and set(c.offsets) == {"A"}
+    c.add_pen()
     assert c.touch.pen == "B" and c.touch.cached
     c.single_pen()
     assert c.passed and c.status["checkMm"] == pytest.approx(1.6)
@@ -162,6 +171,8 @@ def test_single_pen_requires_current_check_and_preserves_unused_fit(tmp_path):
         c.single_pen()
     c.start("check")
     for pen in "AB":
+        if pen == "B":
+            c.add_pen()
         assert c.touch.pen == pen and c.touch.cached
         touch(c, CHECK)
     assert c.passed and set(c.offsets) == {"A", "B"}
@@ -186,6 +197,7 @@ def test_wrong_mark_and_invalid_cache(tmp_path):
     touch(c, POINTS[0])
     assert c.touch.index == 1 and c.touch.phase == "place"
     touch(c, CHECK)
+    c.add_pen()
     assert c.touch.pen == "B" and not c.passed
     c.start("tips")
     assert c.touch.pen == "B" and c.touch.index == 0
@@ -194,6 +206,7 @@ def test_wrong_mark_and_invalid_cache(tmp_path):
     d.start("tips")
     assert d.touch.cached
     touch(d, CHECK)
+    d.add_pen()
     assert d.touch.pen == "B" and not d.touch.cached
     data = d.load("pen-A")
     data["localMm"][0][0] += 20
@@ -333,7 +346,7 @@ def test_square_overshoot_recovers_without_replacing_the_pivot(tmp_path):
     assert c.touch.check_misses == 0
     for i in range(14):
         c.observe_pens(700+50*i, {"A": pose_at("A", CHECK)})
-    assert c.touch.pen == "B"
+    assert c.passed and c.touch is None
     np.testing.assert_array_equal(c.load("pen-A")["localMm"], original)
 
 
@@ -360,11 +373,13 @@ def test_repeated_independent_misses_only_refit_the_affected_pen(tmp_path, cache
     c.start("tips")
     pivot(c, POINTS[0])
     touch(c, CHECK)
+    c.add_pen()
     pivot(c, POINTS[0])
     if cached:
         touch(c, CHECK)
         c.start("check")
         touch(c, CHECK)
+        c.add_pen()
     assert c.touch.pen == "B" and c.touch.cached == cached
     saved_a = c.load("pen-A")
     for n in range(3):
@@ -382,3 +397,44 @@ def test_repeated_independent_misses_only_refit_the_affected_pen(tmp_path, cache
     pivot(c, POINTS[0])
     touch(c, CHECK)
     assert c.passed and c.load("pen-A") == saved_a
+
+
+@pytest.mark.parametrize("pen,other", [("A", "B"), ("B", "A")])
+def test_wrong_pen_moving_does_not_report_a_distance_or_consume_a_check(tmp_path, pen, other):
+    c = calibrated_desk(tmp_path)
+    with pytest.raises(ValueError, match="Verify Pen A"):
+        c.add_pen()
+    c.start("tips")
+    if pen == "B":
+        pivot(c, POINTS[0])
+        touch(c, CHECK)
+        assert c.passed and c.touch is None
+        c.add_pen()
+    pivot(c, POINTS[0])
+    for i in range(20):
+        # The requested pen alone would miss its check by 12 mm.
+        c.observe_pens(700+i*40, {pen: pose_at(pen, CHECK + [12, 0, 0]),
+                                  other: pose_at(other, CHECK + [2*i, 0, 0])})
+    message = c.status['message']
+    assert f"Pen {other} is moving while Pen {pen} is still" in message
+    assert "mm" not in message and not c.touch.check_misses and not c.touch.progress
+    for i in range(15):
+        c.observe_pens(1600+50*i, {pen: pose_at(pen, CHECK)})
+    assert c.passed
+
+
+def test_a_saved_fit_gets_one_check_and_failure_returns_to_the_pivot(tmp_path):
+    c = calibrated_desk(tmp_path)
+    c.start("tips")
+    pivot(c, POINTS[0])
+    touch(c, CHECK)
+    assert c.passed and set(c.offsets) == {"A"}
+    c.start("check")
+    assert c.touch.cached and c.touch.index == 1
+    touch(c, CHECK + [0, 0, 4])
+    assert not c.passed and not c.touch.cached and not c.touch.index
+    assert "Saved fit missed by 4.0 mm" in c.status["message"]
+    assert c.load("pen-A") is None and not c.offsets
+    pivot(c, POINTS[0])
+    touch(c, CHECK)
+    assert c.passed

@@ -80,7 +80,7 @@ def validate(command):
         fields.add("name")
     elif kind == "calibrate" and command.get("step") in ("intrinsics", "desk", "tips", "volume", "check"):
         fields.add("step")
-    elif kind == "singlePen":
+    elif kind in ("singlePen", "addPen"):
         pass
     elif kind == "scale" and type(command.get("scale")) in (int, float) and 1 <= command["scale"] <= 5:
         fields.add("scale")
@@ -158,7 +158,13 @@ class Service:
         self.resources.callback(self.vision.close)
         self.calibration = self.vision.calibration
 
+    def _forget_wrist(self):
+        tie = getattr(self.vision, "tie", None)
+        if tie is not None:
+            tie.clear()
+
     def _stop(self, now):
+        self._forget_wrist()
         try:
             self.adapter.stop(now)
         finally:
@@ -183,6 +189,8 @@ class Service:
     def control(self, cmd, now):
         validate(cmd)
         kind = cmd["kind"]
+        if kind in ("clutch", "apply", "action", "singlePen", "addPen", "jaw", "scale", "record"):
+            self._forget_wrist()
         if kind == "clutch":
             self.adapter.clutch(cmd["enabled"], now)
             if cmd["enabled"] and self.replay:
@@ -204,6 +212,13 @@ class Service:
             self._stop(now)
             self.pens = {}
             self.vision.calibrate(cmd["step"])
+            self.calibration = self.vision.calibration
+        elif kind == "addPen":
+            if not self.vision or self.replay or self.writers.recording:
+                raise ValueError("Choose a camera and finish recording or replay before adding Pen B.")
+            self._stop(now)
+            self.pens = {}
+            self.vision.setup.add_pen()
             self.calibration = self.vision.calibration
         elif kind == "singlePen":
             if not self.vision:
@@ -240,7 +255,37 @@ class Service:
 
     def _process(self, at, bgr, publish=None):
         start = time.perf_counter()
-        result = self.vision.process(at, bgr)
+        delivered = None
+
+        def offer(pens, tips):
+            nonlocal delivered
+            if self.replay or not self.ready():
+                return
+            self.adapter.markers_resolved(at, tips, epoch_ms(), self.calibration.get("center"))
+            now = epoch_ms()
+            if self.adapter.can_continue(at, pens, now) and self.vision.tie.current(now):
+                delivered = pens, now
+                self.adapter.frame(at, pens, now, center=self.calibration.get("center"))
+
+        if not self.secondary and hasattr(self.vision, "process_live"):
+            result = self.vision.process_live(at, bgr, offer)
+            if delivered:
+                # Revoke immediately on new evidence. Never acquire the
+                # other wrist or send a second pose from this capture.
+                pens, sent = delivered
+                slot, tip = next(iter(pens.items()))
+                result.update(penAgeAtAdapterMs=sent-at, earlyPen=True)
+                if result["pens"].get(slot, {}).get("pen") != tip["pen"]:
+                    self.adapter.stop(epoch_ms())
+                    self._forget_wrist()
+                    result["pens"] = {}
+            elif result.get("retainedPen"):
+                now = epoch_ms()
+                if not self.vision.tie.current(now) or not self.adapter.can_continue(at, result["pens"], now):
+                    result["pens"] = {}
+                    self._forget_wrist()
+        else:
+            result = self.vision.process(at, bgr)
         if self.replay or self.writers.recording:
             self.preview.close()
         else:
@@ -272,7 +317,9 @@ class Service:
         if published:
             publish(self.status(at))
             now = epoch_ms()
-        if not self.replay:
+        if not self.replay and not delivered:
+            if result.get("retainedPen") and not self.vision.tie.current(now):
+                self.pens = result["pens"] = {}
             # processedMs includes synchronous socket receipts. Capture the
             # age actually checked for motion before waiting for the page.
             if self.pens and not self.adapter.clutched:
@@ -334,6 +381,7 @@ class Service:
         # Only use the last capture's absolute deadline in camera silence.
         self.adapter.expire(now)
         if self.last_frame and now - self.last_frame > LOSS_MS:
+            self._forget_wrist()
             self.hands, self.pens = [], {}
             self.fps = self.last_frame = 0
             self.last_status = 0

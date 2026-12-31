@@ -56,7 +56,7 @@ def saved_fit(data, pen):
 
 
 class PenTouches:
-    def __init__(self, pen, saved=None, *, returning_from=None):
+    def __init__(self, pen, saved=None, *, returning_from=None, failed_check=None):
         self.pen = pen
         self.cached = saved is not None
         self.observations = None if saved is None else saved.copy()
@@ -65,6 +65,9 @@ class PenTouches:
         self.check_misses = 0
         self.missed_contact = None
         self.moved_at = None
+        self.pair = []
+        self.wrong_pen_rest = None
+        self.failed_check = failed_check
         self.returning_from = returning_from
         self.pivot_rotation = None
         self.difference = None
@@ -75,6 +78,8 @@ class PenTouches:
     @property
     def instruction(self):
         if self.returning_from is not None:
+            if self.failed_check is not None:
+                return f"Saved fit missed by {self.failed_check:.1f} mm. Return to the left ring to refit this pen."
             return "Checks disagree. Return to the left ring to refit this pen."
         if not self.index:
             return "Plant the tip at the center of the left ring. Rock only the cube."
@@ -88,6 +93,7 @@ class PenTouches:
                 np.linalg.norm(self.difference - [targets.SQUARE_MM, 0, 0]) < 6)
 
     def miss(self, estimate, rotation, error):
+        self.error_mm = error
         self.missed_contact = estimate
         self.difference = rotation @ (self.offset - estimate)
         # A full cell of lateral displacement is a different problem from
@@ -122,6 +128,46 @@ class PenTouches:
     def reset_hold(self):
         self.samples.clear()
         self.progress = 0.
+
+    def other_moving(self, at, poses):
+        """Veto a touch when the wrong cube moves beside a still requested cube.
+
+        Compare observed cube centres and axes. Neither cube needs a tip fit.
+        Require motion across several frames, never a single marker flip.
+        """
+        other = "B" if self.pen == "A" else "A"
+        requested, alternate = poses.get(self.pen), poses.get(other)
+        if self.pair and not 0 < at-self.pair[-1][0] <= GAP_MS:
+            self.pair.clear()
+        if requested is None:
+            self.pair.clear()
+            return False
+
+        def features(pose):
+            return np.r_[pose.position, pose.rotation.ravel()*CUBE_MM/2]
+
+        point = features(requested)
+        if self.wrong_pen_rest is not None and np.linalg.norm(point-self.wrong_pen_rest) >= REARM_MM:
+            self.wrong_pen_rest = None
+            self.pair.clear()
+        if alternate is not None:
+            self.pair.append((at, point, features(alternate)))
+            self.pair = [s for s in self.pair[-64:] if at-s[0] <= 500]
+            if len(self.pair) >= 6 and at-self.pair[0][0] >= 150:
+                def shift(i):
+                    start = np.median([s[i] for s in self.pair[:3]], axis=0)
+                    end = np.median([s[i] for s in self.pair[-3:]], axis=0)
+                    return np.linalg.norm(end-start)
+                if shift(1) < 3 and shift(2) >= 10:
+                    self.wrong_pen_rest = point
+        else:
+            self.pair.clear()
+        if self.wrong_pen_rest is None:
+            return False
+        self.reset_hold()
+        self.moved_at = None
+        self.guide("place", f"Pen {other} is moving while Pen {self.pen} is still. Pick up Pen {self.pen} to continue.")
+        return True
 
     def observe(self, at, pose, ambiguous=False, faces=0):
         """Anchor each contact at its printed vertex. Only the first fits the tip."""

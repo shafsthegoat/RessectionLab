@@ -60,6 +60,8 @@ def load_lens(data):
 
 
 class StereoCalibration(Calibration):
+    single_first = False
+
     def __init__(self, directory, primary, secondary):
         if primary.serial == secondary.serial:
             raise ValueError("Stereo requires two different cameras.")

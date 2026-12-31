@@ -19,7 +19,8 @@ def number(value, name):
 def session_fields(data):
     if not isinstance(data, dict):
         raise ValueError("Expected a session JSON object")
-    fields = ("durationS", "tickP95Ms", "overlayHz", "peakMiB", "inputToDrawP95Ms", "engineHz")
+    fields = ("durationS", "tickP95Ms", "overlayHz", "peakMiB", "inputToDrawP95Ms",
+              "physicsHz", "completedFps", "drawnPoseHz", "trackerHz")
     result = {key: number(data.get(key), key) for key in fields}
     case = data.get("caseId")
     revision = data.get("steeringRevision")
@@ -113,7 +114,11 @@ def report(camera_rows, session, baseline=None, optical_ms=None, median_ms=None)
         peakSumMiB=check(peak_sum, "<", 12 * 1024),
         tickP95RiseMs=check(rise, "<=", 3),
         overlayHz=check(run["overlayHz"], ">=", 25),
-        engineHz=check(run["engineHz"], ">=", 40),
+        physicsHz=check(run["physicsHz"], ">=", 39.6),
+        physicsHzUpper=check(run["physicsHz"], "<=", 40.4),
+        completedFps=check(run["completedFps"], ">=", 30),
+        tickP95Ms=check(run["tickP95Ms"], "<=", 25),
+        inputToDrawP95Ms=check(run["inputToDrawP95Ms"], "<", 100),
         opticalP95Ms=check(optical, "<=", optical_limit),
         perCameraInferenceP95Ms=check(worst_inference, "<=", 12),
         socketRoundTripP95Ms=check(round_trip, "<=", 2),

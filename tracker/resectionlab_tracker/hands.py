@@ -138,7 +138,8 @@ class Hands:
 
     def process(self, epoch_ms, bgr, calibration):
         found = {}
-        for hand in self._detect(epoch_ms, bgr):
+        observed = self._detect(epoch_ms, bgr)
+        for hand in observed:
             slot, confidence = hand["slot"], hand["confidence"]
             if slot not in self.filters or not 0 < confidence <= 1:
                 continue
@@ -146,6 +147,9 @@ class Hands:
                                     calibration.distortion, calibration.to_desk)
             if points is not None and (slot not in found or confidence > found[slot][0]):
                 found[slot] = confidence, points
+        # A rejected observation or duplicate side is evidence of doubt.
+        # It must never be interpreted as an empty detection.
+        self.uncertain = len(observed) != len(found) or any(c < .5 for c, _ in found.values())
         return self.filtered(epoch_ms, found)
 
     def close(self):
@@ -186,3 +190,56 @@ def held_pens(hands, pens, center=None):
     for slot, resting in parked.items():
         by_hand.setdefault(slot, resting)
     return {slot: candidates[0] for slot, candidates in by_hand.items() if len(candidates) == 1}
+
+
+class PenTie:
+    """A short lease on one wrist, never on the measured marker or hand landmarks."""
+    slot = None
+
+    def current(self, at):
+        return self.slot is not None and 0 <= at - self.confirmed <= 250
+
+    def clear(self):
+        self.slot = None
+
+    def _stable(self, at, position, rotation):
+        dt = at - self.at
+        # Check the raw marker solve. Smoothing and the output step clamp
+        # must not hide a transfer. Bound both translation and rotation.
+        return (0 < dt <= 100 and np.linalg.norm(position-self.position) <= min(10., 2.+.18*dt)
+                and np.trace(rotation.T @ self.rotation) >= 1 + 2*np.cos(np.deg2rad(30.)))
+
+    def continuation(self, at, tips, raw, center, ambiguous):
+        if (not self.current(at) or len(tips) != 1 or self.pen not in tips
+                or self.pen in ambiguous or resting_pen(tips[self.pen], center)):
+            return {}
+        if not self._stable(at, *raw[self.pen]):
+            return {}
+        return {self.slot: tips[self.pen]}
+
+    def resolve(self, at, hands, tips, raw, center, ambiguous, uncertain=False):
+        # Only a fresh, confident wrist resets the 250 ms clock. A marker
+        # alone may advance the pose but can never acquire a different hand.
+        if not hands and not uncertain:
+            retained = self.continuation(at, tips, raw, center, ambiguous)
+            if retained:
+                self.at = at
+                self.position, self.rotation = raw[self.pen]
+                return retained
+        matched = held_pens(hands, tips, center)
+        old = self.slot
+        self.clear()
+        if uncertain:
+            return {}
+        if old and self.pen in tips:
+            if (matched.get(old, {}).get('pen') != self.pen or
+                    any(h["slot"] == old and h["confidence"] < .8 for h in hands) or
+                    (at-self.at <= 100 and not self._stable(at, *raw[self.pen]))):
+                return {}  # Break contact before a new wrist can acquire the marker.
+        if len(hands) == len(tips) == len(matched) == 1 and hands[0]["confidence"] >= .8:
+            slot, tip = next(iter(matched.items()))
+            if tip["pen"] not in ambiguous and not resting_pen(tip, center):
+                self.slot, self.pen = slot, tip["pen"]
+                self.at = self.confirmed = at
+                self.position, self.rotation = raw[self.pen]
+        return matched

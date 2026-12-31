@@ -148,6 +148,15 @@ class Adapter:
 
     def action(self, slot, action, now):
         h = self.hands[slot]
+        if action == "release" and h.sent is not None:
+            # A release is a control at the last transmitted pose. It never
+            # requires another inference or an additional motion sample.
+            h.press_at = None
+            h.action = (now, action)
+            h.pinch.reset()
+            h.jaw.clear()
+            self._sample(slot, max(now, h.sent_at), h.sent)
+            return
         if h.sent is not None and not h.missing and h.press_at is None and h.action is None:
             h.action = (now, action)
             h.pinch.reset()
@@ -157,6 +166,18 @@ class Adapter:
         for slot, h in self.hands.items():
             if h.sent is not None and now - h.acquired > LOSS_MS:
                 self._end(slot, now)
+
+    def can_continue(self, at, pens, now):
+        """A cached wrist may move only a live, neutral, single pen stream."""
+        if self.clutched or len(pens) != 1 or not 0 <= now-at <= LOSS_MS:
+            return False
+        slot, tip = next(iter(pens.items()))
+        h = self.hands[slot]
+        return (h.sent is not None and h.pen == tip["pen"] and not h.missing and
+                0 < at-h.acquired <= LOSS_MS and 0 <= now-h.processed <= LOSS_MS and
+                h.press_at is None and not h.powered and h.action is None and
+                all(v is None for v in self.jaws.values()) and
+                all(side == slot or other.sent is None for side, other in self.hands.items()))
 
     def _take(self, slot, pen, pose, at):
         h = self.hands[slot]
@@ -190,6 +211,32 @@ class Adapter:
         else:
             self._end(slot, at)
 
+    def _missing(self, slot, at, now):
+        h = self.hands[slot]
+        if h.sent is None:
+            return
+        if now - h.acquired > LOSS_MS:
+            self._end(slot, max(at, now))
+        elif not h.missing:
+            # One inactive sample at the last sent pose cancels both
+            # movement and power, including before hand inference returns.
+            h.missing = True
+            h.action = h.press_at = None
+            h.pinch.reset()
+            h.jaw.clear()
+            self._sample(slot, max(at, h.sent_at), h.sent)
+
+    def markers_resolved(self, at, tips, now, center):
+        if self.clutched:
+            return
+        for slot, h in self.hands.items():
+            if h.sent is None or h.pen not in ("A", "B"):
+                continue
+            if h.pen not in tips:
+                self._missing(slot, at, now)
+            elif resting_pen(tips[h.pen], center):
+                self._end(slot, at)
+
     def frame(self, epoch_ms, pens, now, *, hands=(), center=None):
         """Use only bracketed poses or the fresh measured endpoint, never extrapolation."""
         if self.clutched or not 0 <= now - epoch_ms <= LOSS_MS:
@@ -214,19 +261,7 @@ class Adapter:
                 h.pinch.reset()
                 h.jaw.clear()
             if not pen:
-                if h.sent is not None:
-                    if now - h.acquired > LOSS_MS:
-                        self._end(slot, epoch_ms)
-                        continue
-                    # One inactive, stationary sample cancels any outstanding
-                    # move as well as power while the marker is missing.
-                    first_miss = not h.missing
-                    h.missing = True
-                    h.action = h.press_at = None
-                    h.pinch.reset()
-                    h.jaw.clear()
-                    if first_miss:
-                        self._sample(slot, max(epoch_ms, h.sent_at), h.sent)
+                self._missing(slot, epoch_ms, now)
                 continue
             if epoch_ms < h.sent_at:
                 continue

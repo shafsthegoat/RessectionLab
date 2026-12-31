@@ -41,6 +41,8 @@ class Measurements:
                    skewMs=stereo.get("skewMs"), triangulated=stereo.get("triangulated", []),
                    pinchMm={h["slot"]: dist(h["landmarks"][4], h["landmarks"][8]) for h in hands
                             if h["slot"] in stereo.get("pairedHands", [])})
+        if "retainedPen" in result:
+            row.update(retainedPen=bool(result["retainedPen"] and tips), earlyPen=bool(result.get("earlyPen")))
         if "penAgeAtAdapterMs" in result:
             row["penAgeAtAdapterMs"] = result["penAgeAtAdapterMs"]
         self.file.write(json.dumps(row, allow_nan=False, separators=(",", ":")) + "\n")

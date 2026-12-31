@@ -6,7 +6,7 @@ import cv2 as cv
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from .filters import OneEuro
+from .filters import OneEuro, PEN_ORIENTATION, PEN_POSITION
 
 CUBE_MM = 30
 MARKER_MM = 22
@@ -328,7 +328,7 @@ class Pens:
         # Keep the low cutoff at rest but follow a moving tip promptly.
         # Quaternion speed is about half the angular speed in rad/s, much
         # smaller numerically than tip speed in mm/s.
-        self.filters = {pen: (OneEuro(1.5, beta=.15), OneEuro(1.5, beta=8., quaternion=True))
+        self.filters = {pen: (OneEuro(*PEN_POSITION), OneEuro(*PEN_ORIENTATION, quaternion=True))
                         for pen in PEN_IDS}
 
     def markers(self, gray, epoch_ms=None):

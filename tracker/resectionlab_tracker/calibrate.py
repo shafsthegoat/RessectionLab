@@ -46,6 +46,8 @@ def on_tray(position, center):
 
 
 class Calibration:
+    single_first = True
+
     def __init__(self, directory, serial, size, *, identity=None):
         self.size = tuple(size)
         self.identity = identity or {"version": 1, "cameraSerial": serial, "resolution": list(self.size)}
@@ -148,11 +150,11 @@ class Calibration:
         saved = saved_fit(self.load(f"pen-{pen}"), pen)
         self.touch = PenTouches(pen, saved)
 
-    def restart_pen(self, *, returning_from=None):
+    def restart_pen(self, *, returning_from=None, failed_check=None):
         # Keep the registered desk and any already verified pen.
         if self.touch.cached:
             self.save(f"pen-{self.touch.pen}", dict(state="superseded", method=METHOD))
-        self.touch = PenTouches(self.touch.pen, returning_from=returning_from)
+        self.touch = PenTouches(self.touch.pen, returning_from=returning_from, failed_check=failed_check)
 
     def observe_board(self, epoch_ms, gray):
         if epoch_ms - self.last_view < 350:
@@ -202,7 +204,12 @@ class Calibration:
         if self.state != "busy" or self.touch is None:
             return
         pen = self.touch.pen
+        if self.single_first and self.touch.other_moving(epoch_ms, poses):
+            return
         error = self.touch.observe(epoch_ms, poses.get(pen), ambiguous, faces)
+        if self.single_first and self.touch.cached and self.touch.check_misses:
+            self.restart_pen(returning_from=self.touch.offset, failed_check=self.touch.error_mm)
+            return
         if self.touch.check_misses >= REFIT_AFTER:
             self.restart_pen(returning_from=self.touch.offset)
             return
@@ -217,10 +224,20 @@ class Calibration:
         self.save(f"pen-{pen}", dict(state="passed", method=METHOD, baseId=PEN_IDS[pen], cubeMm=CUBE_MM,
                                     targetsMm=POINTS.tolist(), localMm=observations.tolist(),
                                     date=datetime.now(timezone.utc).isoformat(), checkMm=error))
-        if pen == "A":
+        if pen == "A" and not self.single_first:
             self.begin_pen("B")
             return
         self._finish_pens()
+
+    def add_pen(self):
+        """Verify B on this desk without discarding the current verified A."""
+        if not self.passed or set(self.offsets) != {"A"} or set(self.checks) != {"A"}:
+            raise ValueError("Verify Pen A before adding Pen B.")
+        self.step, self.state = "tips", "busy"
+        self.completed = STEPS.index("desk")
+        self.summary.pop("checkMm", None)
+        self.summary.pop("center", None)
+        self.begin_pen("B")
 
     def single_pen(self):
         """Use only the fit verified on this desk. Leave the other pen's saved fit untouched."""

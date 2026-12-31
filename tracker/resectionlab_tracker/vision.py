@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 import cv2 as cv
 
 from .calibrate import Calibration
-from .hands import Hands, held_pens
+from .hands import Hands, PenTie, held_pens
 from .pens import PEN_IDS, Pens
 from .stereo import PairedFrames, StereoFrames, alignment, fuse_hands, fuse_pens, interpolate
 from .stereo_calibrate import StereoCalibration
@@ -16,7 +16,8 @@ class Vision:
         self.setup = Calibration(directory, camera.serial, camera.size)
         self.pens = Pens()
         self.hands = Hands(model, backend)
-        self.marker_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="pen")
+        self.tie = PenTie()
+        self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="vision")
 
     @property
     def calibration(self):
@@ -25,6 +26,35 @@ class Vision:
     def calibrate(self, step):
         self.setup.start(step)
         self.pens = Pens()
+
+    def process_live(self, epoch_ms, bgr, offer):
+        """Send a continuing pen from the socket thread as soon as markers resolve.
+
+        Acquisition, bare-hand gestures, competing wrists and arbitration use
+        the complete observation. At most one wrist solve can be outstanding.
+        """
+        setup = self.setup
+        if not setup.passed:
+            self.tie.clear()
+            return self.process(epoch_ms, bgr)
+        if bgr.shape[:2] != setup.size[::-1]:
+            raise ValueError("Frame dimensions changed. Reselect the camera and calibrate.")
+        pending = self.worker.submit(self.hands.process, epoch_ms, bgr, setup)
+        try:
+            gray = cv.cvtColor(bgr, cv.COLOR_BGR2GRAY)
+            poses = self.pens.detect(epoch_ms, gray, setup.k, setup.distortion, setup.to_desk)
+            tips = self.pens.tips(epoch_ms, poses, setup.offsets)
+            raw = {p: (poses[p].apply(setup.offsets[p]), poses[p].rotation) for p in tips}
+            center = setup.status.get("center")
+            early = self.tie.continuation(epoch_ms, tips, raw, center, self.pens.ambiguous)
+            if not pending.done():
+                offer(early, tips)
+        finally:
+            hands = pending.result()
+        pens = self.tie.resolve(epoch_ms, hands, tips, raw, center, self.pens.ambiguous,
+                                getattr(self.hands, "uncertain", False))
+        return {"hands": hands, "pens": pens, "retainedPen": bool(pens and not hands),
+                "calibration": setup.status, "handInferenceMs": {"primary": getattr(self.hands, "inference_ms", None)}}
 
     def process(self, epoch_ms, bgr):
         setup = self.setup
@@ -36,7 +66,7 @@ class Vision:
             if setup.passed:
                 # Keep the video model on the calling thread. Join this
                 # frame's independent marker solve before associating wrists.
-                detection = self.marker_worker.submit(self.pens.detect, epoch_ms, gray,
+                detection = self.worker.submit(self.pens.detect, epoch_ms, gray,
                                                       setup.k, setup.distortion, setup.to_desk)
                 hands = self.hands.process(epoch_ms, bgr, setup)
                 poses = detection.result()
@@ -58,7 +88,7 @@ class Vision:
         return {"hands": hands, "pens": pens, "calibration": setup.status, "handInferenceMs": costs}
 
     def close(self):
-        self.marker_worker.shutdown()
+        self.worker.shutdown()
         self.hands.close()
 
 
