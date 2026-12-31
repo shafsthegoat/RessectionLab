@@ -3,14 +3,23 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 // Only this opt-in preload translates local acquisition clocks. The renderer
-// has no new callable API. Return the handling status, never the anchor pose.
+// has no new callable API. Only an anchored v2 take can return a pose and view.
 if (typeof process !== 'undefined' && process.argv?.includes('--rl-hand-sources')) {
+  ipcRenderer.on('research:hands-frame', (_event, detail) =>
+    window.dispatchEvent(new CustomEvent('sandbox-hands',{detail})));
+  ipcRenderer.on('research:hands-preview', (_event, detail) =>
+    window.dispatchEvent(new CustomEvent('sandbox-hands-preview',{detail})));
   ipcRenderer.on('research:hand-sample', (_event, id, row) => {
     const {epochMs,...sample} = row;
-    let status = 'no-receipt';
+    let reply = 'no-receipt';
     const answer = ({detail}) => {
-      if (detail?.source === row.source && detail.slot === row.slot && detail.seq === row.seq)
-        status = detail.status;
+      if (detail?.source !== row.source || detail.slot !== row.slot || detail.seq !== row.seq) return;
+      const {status,position,quaternion,view} = detail;
+      reply = status;
+      if (row.v === 2 && row.kind === 'take' && status === 'anchored') {
+        reply = {status, anchor:{position,quaternion},
+          view:{position:view?.position, target:view?.target, up:view?.up}};
+      }
     };
     window.addEventListener('sandbox-hand-receipt', answer);
     try {
@@ -18,7 +27,7 @@ if (typeof process !== 'undefined' && process.argv?.includes('--rl-hand-sources'
         {detail:{...sample,inputAt:epochMs-performance.timeOrigin}}));
     } finally {
       window.removeEventListener('sandbox-hand-receipt', answer);
-      ipcRenderer.send('research:hand-receipt', id, status);
+      ipcRenderer.send('research:hand-receipt', id, reply);
     }
   });
 }
@@ -158,6 +167,11 @@ contextBridge.exposeInMainWorld('resectionApi', Object.freeze({
   importStructuralEvidence: args => ipcRenderer.invoke('research:importStructuralEvidence', args || {}),
   saveCase: args => ipcRenderer.invoke('research:saveCase', args || {}),
   workspaceInstalled: args => ipcRenderer.invoke('research:workspaceInstalled', args),
+  handsLaunch: typeof process !== 'undefined' && !!process.argv?.includes('--rl-hands'),
+  ...(typeof process !== 'undefined' && process.argv?.includes('--rl-hand-sources') ? {
+    handsAvailable:true,
+    handsControl:command=>ipcRenderer.send('research:hands-control',command),
+  } : {}),
   sandboxLaunch: typeof process !== 'undefined' && !!process.argv?.includes('--rl-sandbox'),
   setSandboxActive: active => ipcRenderer.invoke('research:setSandboxActive', active),
   rehearsalUnsaved: () => ipcRenderer.invoke('research:rehearsalUnsaved'),

@@ -5,7 +5,8 @@ import {behindText} from './sandbox.ts';
 import {unassisted,unassistedContacts,unassistedNames,unassistedWords} from './field-display.ts';
 import {strokeCard,answersAppliedTool,arrivalText,contactAskNeeded,spaceOffered,restedMs,contactList,contactText,stoppedOnWords,estimatedWords,regionWords,workingSpaceText,measuringText,notMeasuredText,forgetWorking,markPointed,siteFailure,bringLimits,bringWithApproaches,siteOutcome,siteQuestion,changeTool,effectNote,goalNote,HandJaws,HandNotes,heldWhat,holdEndText,keepEngineFault,matchesResetBaseline,restContactNote,overloadCells,overloadNotice,handOverload,handRotaryInjury,planBring,plannedOpeningSite,workingPoint,sandboxAutoStart,sandboxBaselineOf,sandboxEngineStopped,SandboxLifecycle,sandboxWaits,SessionClock,sandboxStatus,shaftAxis,toolMoved,withinMs} from './sandbox.ts';
 import type {BringPlan,BringPort,GoalResult,HandNow,HandPose,SandboxBaseline,SandboxFault,SandboxInputMode,SandboxPort,ToolChangePort,ToolChangeStage} from './sandbox.ts';
-import {fieldView,surfaceAhead} from './sandbox-probe.ts';
+import {fieldView,surfaceAhead,surfaceAlong} from './sandbox-probe.ts';
+import {placeHandsTool} from './hands-placement.ts';
 import {cranialRecordedOverlay} from './cranial-recorded-geometry.ts';
 import {cranialGenerationIssue} from './cranial-workflow-data.ts';
 import {planningOverlayForView} from './interactive-planning-data.ts';
@@ -779,9 +780,11 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
         if(stopped!==null)setClockS(stopped);
       },
       onEffects:(effects,receivedAt)=>{
-        // The hidden harness judges a cutting step on the engine's own removal counters, as they arrive.
-        if(measure&&ownsEpisode(owner)){
-          const removed=effects.filter(e=>(e.removedSubSamples??0)>0||(e.removedCells??0)>0).map(e=>({slot:e.slot,subSamples:e.removedSubSamples??0,cells:e.removedCells??0}));
+        // The Hands indicator and verifier both require an actual removal reported by the engine.
+        if((measure||document.documentElement.dataset.handsMode)&&ownsEpisode(owner)){
+          const removed=effects.filter(e=>(e.removedSubSamples??0)>0||(e.removedCells??0)>0).map(e=>({
+            slot:e.slot,revision:e.revision,subSamples:e.removedSubSamples??0,cells:e.removedCells??0,
+          }));
           if(removed.length)liveDetail('surgical-episode-removal',{episodeId:owner.run.id,removed,at:receivedAt});
         }
         if(!ownsEpisode(owner)||current.current.sandbox===false)return;
@@ -1113,7 +1116,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     return !!stop;
   }
   /** One deadline per hand, including clearance and retries. A stale reply cannot release a newer owner. */
-  function startBring(owner:EpisodeOwner,slot:EpisodeSlot,point?:readonly number[]|null){
+  function startBring(owner:EpisodeOwner,slot:EpisodeSlot,point?:readonly number[]|null,action='Bring'){
     const changed=staleSince(),controller=new AbortController();
     const stale=()=>controller.signal.aborted||changed()||episode.current!==owner||owner.run.finished;
     const stop=(at:number,reason:string)=>{
@@ -1129,7 +1132,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
         Math.hypot(...hand.position.map((v,i)=>v-point[i])).toFixed(1)+' mm from the pointed place':'in the field';
       forgetWorking(handMemory.current,slot);
       freeHand(slot);
-      setToolChange(slot,{stage:null,to:'',message:`Bring ${reason}. Last reported ${slot} tip position: ${where}.`});
+      setToolChange(slot,{stage:null,to:'',message:`${action} ${reason}. Last reported ${slot} tip position: ${where}.`});
     };
     const timer=setTimeout(()=>stop(performance.now(),'timed out'),bringLimits.totalMs);
     brings.current.set(slot,stop);
@@ -1366,6 +1369,44 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       const distance=Math.hypot(...(tip??at.standoff.position).map((v,i)=>v-at.point[i]));
       if(result.ok&&handNotes.current.take(slot,result.note?{text:result.note,tone:'none'}:{text:arrivalText(at,distance,!unassisted()),tone:'effect'},performance.now()))setNotesVersion(n=>n+1);
       return result.ok;
+    }finally{job.finish();}
+  }
+  /** Hands owns a specific tracked pose, independent of the pointer, plan and tray return trip. */
+  async function equipHandsTool(slot:EpisodeSlot,instrument:string,destination:SurgicalPose,inputAt?:number,
+                                unchanged?:(reason:string)=>void):Promise<boolean>{
+    const owner=episode.current;
+    const refuse=(message:string)=>{
+      setToolChange(slot,{stage:null,to:instrument,message:cardWords(owner?.source.compartments)(message)});
+      return false;
+    };
+    if(!owner||!ownsEpisode(owner)||owner.run.finished||owner.discarded||current.current.sandbox!=='visible')
+      return refuse('The Sandbox session is not running.');
+    if(owner.run.paused||sandboxIntent.current!=='run')return refuse('Resume the session to equip a tool.');
+    if(owner.run.log.started?.engine!=='native')return refuse('Tracked tool placement requires the native Sandbox.');
+    if(sandboxMode!=='operate')return refuse('Switch to Operate to equip a tool.');
+    const view=current.current.result?.view,tool=view?.catalog.find(item=>item.id===instrument);
+    if(!tool)return refuse('Choose an instrument from this session.');
+    if(refuseBusy(slot))return false;
+    if(strokes.current[slot])return refuse('Wait for the hand to finish its current action.');
+    const hand=handNow(owner,slot);
+    if(hand?.held||hand?.grip||heldWhat(view,slot))return refuse('Release the held tissue or object before equipping a tool.');
+    if(!sandboxLifecycle().exchange(slot,inputAt))return refuse('The session is changing state. Try again in a moment.');
+    const job=startBring(owner,slot,destination.position,'Tool placement');
+    const stopped=()=>job.stale()||!ownsEpisode(owner)||owner.discarded||owner.run.paused||
+      current.current.sandbox!=='visible'||sandboxIntent.current!=='run';
+    toolBusy.current.add(slot);
+    try{
+      const message=await placeHandsTool({
+        pose:()=>owner.run.poses.newest,holding:()=>!!heldWhat(current.current.result?.view,slot),stopped,unchanged,
+        hasJaws:!!(tool.assembly??view?.nativeWorldV1?.assembliesV1?.find(a=>a.instrument===instrument))?.maxAperture,
+        surface:surfaceAlong,send:goal=>sendGoalAndWait(owner,goal,stopped,inputAt,job.signal),
+        progress:stage=>setToolChange(slot,{stage,to:instrument,message:null}),
+      },slot,instrument,destination);
+      if(stopped())return false;
+      if(message)return refuse(message);
+      handMemory.current.anchor[slot]=null;
+      setToolChange(slot,null);
+      return true;
     }finally{job.finish();}
   }
   /** A tray button: withdraw the hand if it is inserted, then exchange its instrument, then bring the new tool to the stand-off where
@@ -1698,7 +1739,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       /** The law a drawn scalpel follows in this session (`stroke` of a goal), or null: it asks for none. */
       strokeLaw:(episode.current?.run.log.started as {nativeWorld?:{strokeRevision?:number}}|undefined)?.nativeWorld?.strokeRevision??null,get incisionLine(){return unassisted()?null:planIncisionLine;},get openingPlan(){return shownPlan();},active:sandbox!==false,practiceResumed,begin:beginSandbox,mode:sandboxMode,setMode:setSandboxInputMode,exchange:exchangeSandbox,baselineRetained:!!baseline.current,intent:sandboxIntent.current,pausing,resetting,ending,
       status:sandboxStatus({episode:episodeStatus,started:episode.current?.run.log.started,intent:sandboxIntent.current,pausing,resetting,ending,clockS,fault:!!fault}),fault,retry:retrySandbox,
-      chooseTool,bring:bringHand,measureSpace,workingSpaceAt,spaceAskable,handState:(slot:string)=>{const owner=episode.current;return owner?handNow(owner,slot):null;},placedInstrument:(slot:string)=>placedLeft.current[slot]?.instrument??null,layers:source?.compartments,toolChanges,clockS,pointerReading:linkedPointer,handNote:(slot:string)=>handNotes.current.get(slot,performance.now()),nextNoteFadeMs:()=>handNotes.current.nextFade(performance.now()),applying:(slot:string)=>handNotes.current.applying(slot),stoppedOn,
+      chooseTool,equipHandsTool,bring:bringHand,measureSpace,workingSpaceAt,spaceAskable,handState:(slot:string)=>{const owner=episode.current;return owner?handNow(owner,slot):null;},placedInstrument:(slot:string)=>placedLeft.current[slot]?.instrument??null,layers:source?.compartments,toolChanges,clockS,pointerReading:linkedPointer,handNote:(slot:string)=>handNotes.current.get(slot,performance.now()),nextNoteFadeMs:()=>handNotes.current.nextFade(performance.now()),applying:(slot:string)=>handNotes.current.applying(slot),stoppedOn,
       startIdle:startIdleEpisode,pause:pauseSandbox,leave:leaveSandbox,resume:resumeSandbox,reset:resetSandbox,end:endSandbox},
     pausePlayback:()=>{
       const active=replayLane.current!.active;

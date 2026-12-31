@@ -106,6 +106,12 @@ bool GoalSpec::steering() const {
     return kind == GoalKind::Move || kind == GoalKind::Steer || kind == GoalKind::Withdraw || stroke();
 }
 
+bool GoalSpec::steering_v2() const {
+    return kind == GoalKind::Move && std::any_of(parameters.begin(), parameters.end(), [](const auto& item) {
+        return item.first == "steeringRevision" && item.second == 2.;
+    });
+}
+
 std::optional<int> GoalSpec::sample_axes() const {
     if (kind != GoalKind::Move && kind != GoalKind::Apply) return std::nullopt;
     bool sampled = false;
@@ -137,6 +143,25 @@ GoalSpec validate_goal(const GoalInput& in) {
             if (in.parameters[j].first == key) invalid("parameters");
     }
     g.parameters = in.parameters;
+    const auto parameter = [&](const char* name, double fallback = 0.) {
+        for (const auto& [key, value] : g.parameters) if (key == name) return value;
+        return fallback;
+    };
+    const auto revision = parameter("steeringRevision", 1.);
+    if (revision != 1. && revision != 2.) invalid("steeringRevision");
+    if (revision == 2.) {
+        // These caps never apply to clicks, withdrawal, velocity, assisted
+        // strokes or pivots. A missing axis mask must not grant motion.
+        const auto axes = parameter("poseSampleAxes", -1.);
+        const auto seq = parameter("poseSampleSeq");
+        if (g.kind != GoalKind::Move || in.hasPivot || parameter("poseSampleRevision") != 2. ||
+            axes != std::floor(axes) || axes < 0. || axes > 3. ||
+            seq != std::floor(seq) || seq < 1. || seq > 9007199254740991. ||
+            parameter("poseSampleMaxAgeMs", TRACKED_MAX_AGE_MS) != TRACKED_MAX_AGE_MS ||
+            parameter("releasePush") || parameter("pressN") || parameter("stroke") ||
+            parameter("trackedReturnRevision") || parameter("steerReleaseRevision"))
+            invalid("steeringRevision requires a direct pose sample");
+    }
     const bool stroke = stroke_kind(g.kind) && in.hasPose;
     if (g.kind == GoalKind::Place || g.kind == GoalKind::Move || stroke) {
         // A zero orientation cannot be normalised (the Python reference would carry NaN into the pose).
@@ -150,9 +175,10 @@ GoalSpec validate_goal(const GoalInput& in) {
         invalid("only place, move, hold and grasp take a pose");
     }
     if (g.kind == GoalKind::Move || g.kind == GoalKind::Steer || g.kind == GoalKind::Withdraw || stroke) {
-        g.speed = checked(in.hasSpeed ? in.speed : STEER_MAX_SPEED_MM_PER_S, "speed", 0., STEER_MAX_SPEED_MM_PER_S);
+        const auto maxSpeed = revision == 2. ? TRACKED_SPEED_MM_PER_S : STEER_MAX_SPEED_MM_PER_S;
+        g.speed = checked(in.hasSpeed ? in.speed : maxSpeed, "speed", 0., maxSpeed);
         g.angular = checked(in.hasAngular ? in.angular : STEER_DEFAULT_ANGULAR_DEG_PER_S, "angular speed", 0.,
-                            STEER_MAX_ANGULAR_DEG_PER_S);
+                            revision == 2. ? TRACKED_ANGULAR_DEG_PER_S : STEER_MAX_ANGULAR_DEG_PER_S);
     }
     if (pose_target(g.kind)) g.apply = in.hasApply && in.apply;
     if (g.kind == GoalKind::Move || stroke) {
@@ -285,19 +311,19 @@ bool Goal::yields() const {
     return sampled && (pose_target(k) || one_tick(k) || (k == GoalKind::Apply && !spec.hasSeconds));
 }
 
-std::optional<Control> Goal::control(const Hand& hand, double rate, const ToolShape& shape) {
+std::optional<Control> Goal::control(const Hand& hand, double rate, const ToolShape& shape, std::uint64_t now) {
     noEffectReason.clear();
     const double tick = 1. / rate;
     const auto kind = spec.kind;
     Control control;
     control.operation = kind_name(kind);
     control.parameters = spec.parameters;
-    // A tracked sample requests a single native increment. The target may
-    // lead the hand by several increments. Silence grants no further ones.
-    // Keep the sample identity in the recorded goal, off the instrument.
+    // A tracked sample requests one increment unless the goal explicitly
+    // opts into steering 2. Identity and duration stay off the instrument.
     const auto sample = spec.sample_axes();
     if (sample) {
-        if (ticks) {
+        const bool extended = spec.steering_v2();
+        if (extended ? !hasLimit || now >= limit || ticks >= TRACKED_MAX_TICKS : ticks != 0) {
             finish(GoalStatus::Done, "SAMPLE_COMPLETE");
             return std::nullopt;
         }
@@ -592,6 +618,13 @@ void Hands::set_goal(const GoalSpec& spec, std::int64_t seq, double rate, World&
     const int slot = spec.slot;
     auto& h = hand[slot];
     Goal fresh(spec, rate, seq);
+    if (spec.steering_v2()) {
+        // Use the existing archived limit as an absolute world-tick boundary.
+        // Waiting in the queue uses the same budget as running in free flight.
+        const auto budget = std::min(TRACKED_MAX_TICKS, static_cast<std::uint64_t>(rate * TRACKED_MAX_AGE_MS / 1000.));
+        fresh.hasLimit = true;
+        fresh.limit = world.clock().ticks + budget;
+    }
     Goal* tail = !h.queue.empty() ? &h.queue.back() : (h.goal ? &*h.goal : nullptr);
     if (tail && !tail->sampled && pose_target(spec.kind) &&
         (pose_target(tail->spec.kind) || (spec.overDwell && over_dwell(spec)))) {
@@ -639,7 +672,7 @@ void Hands::tick(double rate, World& world, HandsOutput& out) {
         Goal* goal = promote(slot, world, out);
         while (goal) {
             goal->sampled += 1;
-            auto control = goal->control(h, rate, world.tool_shape(slot));
+            auto control = goal->control(h, rate, world.tool_shape(slot), world.clock().ticks);
             if (!control) {
                 Outcome o;
                 o.slot = slot_name(slot);
@@ -711,7 +744,15 @@ void Hands::tick(double rate, World& world, HandsOutput& out) {
             o.operation = control.operation;
             o.status = "refused";
             o.reasonCode = "MOVE_HELD_TOOL";
-        } else o = apply_free(h, slot, control, scene.material() != nullptr);
+        } else {
+            // A world can start without priming (including a stiff-only
+            // scene). Sweep even the first tracked increment from the
+            // inserted pose, before apply_free advances the command.
+            if (h.goal && h.goal->spec.steering_v2()) {
+                if (auto* contact = world.find<Contact>()) contact->track_inserted(world, slot);
+            }
+            o = apply_free(h, slot, control, scene.material() != nullptr);
+        }
         o.inputSeq = h.goal ? h.goal->inputSeq : -1;
         if (o.status == "refused") {
             h.goal->finish(GoalStatus::Refused, o.reasonCode);

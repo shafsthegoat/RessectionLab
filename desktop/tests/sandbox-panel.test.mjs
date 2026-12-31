@@ -787,3 +787,18 @@ test('a navigation reading: the card says the reported position and its error, a
   for(const word of ['PRIVATE','4.3','1.1','2.2','11.1','umour','umor to'])assert.ok(!text(controls(c)).includes(word)&&!whole.includes('PRIVATE'),word);
   c.view.slots.right.instrument='cusa';assert.deepEqual(said(controls(c)),[],'another tool in the hand: the reading is gone from its card');
 });
+
+test('Hands operates the same episode with only its own picker and compact session controls',()=>{
+  const c=controller(),tree=panel(c,{sandbox:true,preparedEntry:true,handsMode:true,microscopeControls:'Sandbox camera presets'});
+  const root=find(tree,'section','Hands session');
+  assert.ok(root);
+  assert.doesNotMatch(text(tree),/Tool settings|Source and model details|Field and anatomy|Sandbox camera presets/);
+  const props=named(tree,'SandboxControls').props;
+  assert.equal(props.handsOnly,true);
+  const session=withHooks([],()=>Controls(props));
+  assert.ok(named(session,'LiveManipulation').props.armed);
+  assert.ok(find(session,'button','Pause')&&find(session,'button','Reset'));
+  assert.ok(!named(session,'ToolTray')&&!named(session,'WorldSwitch'));
+  assert.ok(!find(session,'button','Inspect cut'));
+  assert.equal(nodes(session).filter(n=>n.props.className?.includes('sandbox-hand')).length,0);
+});

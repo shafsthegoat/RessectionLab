@@ -435,6 +435,9 @@ export interface ResectionApi {
   workspaceInstalled?(args:{caseHash:string;caseId:string}):Promise<boolean>;
   /** Sandbox: the app was started with `--sandbox`; a prepared start opened at launch lands in the Sandbox. */
   sandboxLaunch?:boolean;
+  handsLaunch?:boolean;
+  handsAvailable?:boolean;
+  handsControl?:(command:import('./hands-protocol').HandsControl)=>void;
   viewerReferencePaths?: readonly string[];
   sandboxPoseLane?:boolean;
   /** Sandbox work never marks the workspace unsaved: the main process stops asking "Unsaved rehearsal" while it is on. */

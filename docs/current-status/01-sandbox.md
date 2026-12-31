@@ -13,6 +13,26 @@ when selected explicitly. Rehearse and saved practice use the Python engine.
 [pause, resume and reset contract](../episode-stream-contract.md#pause-resume-and-reset). Research prototype: nothing
 here is clinical validation.
 
+## Hands in Sandbox
+
+[Phase 0](../episode-stream-contract.md#two-local-hand-sources) · On December 30 the 49.93 Hz socket check moved the drawn right tool 10.00 mm screen-right for 30 mm on the desk at 3:1. Private receipts are in `qc/hands-in-sandbox-20261230/phase0/drive1/` on the [local drive](../local-storage-ledger.md).
+
+[Phase 1](../../tracker/README.md) · The intact PTNT_9458 v3d start showed two synthetic hands at 1050 × 720 and 1440 × 900. See `phase1/intact1/`. With the tracker connected and the camera off, the same start reached the camera selector in about 75 seconds (`phase5/intact-meter2/`). During a recorded physical attempt on December 31, the tracker reported at least one hand on all 1,647 processed frames in the 52-second contact interval. Only 271 had Pen A associated with a wrist. The session also reached 250 ticks of lag. These observations predate the changes to marker recovery and [freehand scalpel controls](../desktop-workflow.md#pick-up-and-set-down-instruments). A repeat with physical markers and a camera-to-screen latency measurement are still pending.
+
+The December 31 [freehand desktop check](../agent-index.md#build-and-test) used synthetic Pen A poses on the same intact start at 3:1 and the default 15 mm/s cap. A 30 mm diagonal desk stroke with varying depth and rotation and a 170 ms interruption produced 10.00 mm of blade travel along the stroke. The largest sampled lateral deviation was 0.30 mm and rotation reached 5.87° from the initial pose. All 2,576 removed material samples formed one connected opening covering all twenty 0.5 mm intervals. Both window sizes showed the cut. After withdrawal, the 912-tick replay matched the final bytes and digest. This measures simulated removal and replay only. The test bypasses the camera and cannot establish live tracking accuracy or tissue fidelity.
+
+[Phase 2](../../tracker/README.md#pedals-and-pinch) · Zero false releases in a five-minute synthetic pinch hold with injected noise and gaps. Clutched orbit changed the drawn view without applying a tool. See both layouts in `phase2/keys/` (orbit at 1440 × 900). The owner’s pedal and tissue test is pending.
+
+[Phase 3](../episode-stream-contract.md#two-local-hand-sources) · The 1:1 synthetic 100 mm/s stroke over 20 mm ended 8.00 mm behind on the GPU-completed frame. Two passes of one tracker file produced the same 204 ordered native commands, with input-to-drawn p95 of 45.2 and 45.6 ms on matched observations. See `phase3/fast1/` and `phase3/replay-{a,b}/`. Camera-to-screen latency remains unmeasured.
+
+The [offline accounting check](../../tracker/README.md#check-recorded-input-accounting-offline) on those two passes and `phase3/free-{a,b}/` accounts for all 904 inputs on A3, A4, A7 and A8. Nine reversals unloaded contact and two samples were cancelled and replaced before display. No lost or unexplained commands remain and every latency is unchanged. Each short free-space capture still contains two stale frames. These captures do not establish sustained performance.
+
+The 24 ordinary frozen results in `phase3/{baseline,after}/` matched field for field except runtime (12 pass, 6 fail, 5 unmeasured, 1 not gateable). Direct B2 sampled contact checks and the 1 mm plate sweep passed. Three current native replays and both Hands replays after a mid-run restore reproduced the recorded digests. The extra December 14 Q2 B recordings differ from their saved fluid expectations. Their resulting digests were identical before and after the steering change (see `phase3/historical-comparison.json`). All 63 action IDs checked across five packages matched. No expectation was changed.
+
+[Phase 4](../../tracker/README.md#stereo-calibration-and-measurement) · Synthetic distorted projections passed the nine-position, two-height survey with exact marker corners. See `phase4/synthetic.json` and `phase4/tracker.log`. Stereo hardware, synchronization, real distance error, drift and pinch depth remain unmeasured.
+
+[Phase 5](../../tracker/README.md#sustained-session-and-scores) · The native scorer reproduced the terminal digest and final bytes after 265 ticks on a short prepared-exposure replay (`phase5/score-a.json`). The fixed 1440 × 900 test with synthesized landmarks completed 59.3 frames/s and 27.2 distinct two-hand updates/s over 30 seconds (`phase5/steady1/`). The same start without simulated hands completed 44.3 frames/s. Native tick p95 was 0.35 ms with synthetic hands and 0.41 ms without (`phase5/synthetic-budget.json`). Neither run used camera inference. With resizing and screenshots the overlay reached 19.6 Hz (`phase5/meter1/`). The 30-minute owner session, physical film and live budgets remain unmeasured.
+
 ## Integration checks
 
 The [desktop workflow](../desktop-workflow.md#sandbox-open-a-prepared-patient-and-operate)

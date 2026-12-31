@@ -10,8 +10,10 @@ import {behindText,handCardModel,inputBehind} from '../src/sandbox.ts';
 test('a delayed simulation warns on the native threshold and explains a refused motion on its hand',()=>{
   const started={rateHz:40,nativeWorld:{inputAdmissionRevision:2,inputAdmission:{warnTicks:4}}};
   assert.deepEqual([3,4,39,40,3].map(n=>inputBehind(n/40,started)),[false,true,true,true,false]);
-  started.nativeWorld.inputAdmissionRevision=3;
-  assert.deepEqual([3,4,39,40,452,3].map(n=>inputBehind(n/40,started)),[false,true,true,true,true,false]);
+  for(const revision of [3,4,5]){
+    started.nativeWorld.inputAdmissionRevision=revision;
+    assert.deepEqual([3,4,39,40,452,3].map(n=>inputBehind(n/40,started)),[false,true,true,true,true,false]);
+  }
   assert.equal(inputBehind(2,{}),false);
   assert.deepEqual([3,4,13,40].map(n=>behindText(n/40,started)),[null,'Simulation behind · 0.1 s','Simulation behind · 0.3 s','Simulation behind · 1.0 s']);
   const effect=effectNote({status:'refused',noEffectReason:'SIMULATION_BEHIND'});

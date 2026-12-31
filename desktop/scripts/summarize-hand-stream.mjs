@@ -1,8 +1,10 @@
 // Compare acquisition, publication and the visible pose. Run on the private folder containing
 // hand-stream.json, hand-input.jsonl and session-trace.json after the episode has ended.
 import fs from 'node:fs';
+import {isDeepStrictEqual} from 'node:util';
 import path from 'node:path';
 import {Quaternion,Vector3} from 'three';
+import {deskMapping} from '../src/desk-mapping.mjs';
 import trace from '../electron/sandbox-session-trace.cjs';
 import {pathToFileURL} from 'node:url';
 
@@ -25,6 +27,7 @@ function error(p,target){
   return p&&target?{mm:vec(p).distanceTo(vec(target)),deg:rot(p).angleTo(rot(target))*degrees}:null;
 }
 function calibrated(row,take,anchor) {
+  if(take.v===2 && take.frame==='desk')return deskMapping(take,anchor,anchor.view).pose(row);
   const zero=take.position?take:anchor;
   return {position:vec(row).sub(vec(zero)).add(vec(anchor)).toArray(),
     quaternion:rot(row).multiply(rot(zero).invert()).multiply(rot(anchor)).toArray()};
@@ -116,10 +119,34 @@ export function reversals(input,record,data) {
   }
   return results;
 }
+// Credit acknowledgements share the transport counter with hand inputs.
+// Compare the ordered goals and cancellations, including poseSampleSeq,
+// parameters and refusals. The native recording also keeps execution ticks.
+export function compareCommands(first,second){
+  const commands=record=>record.commands.filter(c=>c.command!=='episodeAck')
+    .map(({at,inputAt,transport,seq,...command})=>command);
+  const a=commands(first), b=commands(second);
+  const firstDifference=Array.from({length:Math.max(a.length,b.length)},(_,i)=>i)
+    .find(i=>!isDeepStrictEqual(a[i],b[i]));
+  const admitted=r=>!r.stopped && !r.skipped?.length && r.receipts.length>0 &&
+    r.receipts.every(x=>['anchored','steered','control','unchanged','ended'].includes(x.status)) &&
+    !r.commands.some(x=>x.refused);
+  return {counts:[a.length,b.length],firstDifference:firstDifference??null,
+    matched:!!a.length && firstDifference===undefined && admitted(first) && admitted(second)};
+}
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
   const dir=process.argv[2],read=name=>fs.readFileSync(path.join(dir,name),'utf8');
   const {summary,samples}=report(read('hand-input.jsonl').trim().split(/\r?\n/).map(s=>JSON.parse(s)),
     JSON.parse(read('hand-stream.json')),trace.readSessionTrace(dir,true));
+  if(process.argv[3]){
+    const from=process.argv[3];
+    if(fs.realpathSync(dir)===fs.realpathSync(from))throw Error('Choose two distinct runs');
+    if(read('hand-input.jsonl')!==fs.readFileSync(path.join(from,'hand-input.jsonl'),'utf8'))
+      throw Error('The runs used different hand inputs');
+    summary.commandComparison=compareCommands(JSON.parse(fs.readFileSync(path.join(from,'hand-stream.json'),'utf8')),
+      JSON.parse(read('hand-stream.json')));
+    if(!summary.commandComparison.matched)process.exitCode=1;
+  }
   fs.writeFileSync(path.join(dir,'hand-samples.jsonl'),samples.map(r=>JSON.stringify(r)).join('\n')+'\n');
   fs.writeFileSync(path.join(dir,'hand-summary.json'),JSON.stringify(summary,null,2));
   console.log(JSON.stringify(summary,null,2));

@@ -1,4 +1,9 @@
-import {HandStream, gapMs, validSample, type HandSample} from './hand-stream';
+import {acceptsTake,stationState,toolsParked} from './hands-routing.ts';
+import {restingPen} from './hands-position.ts';
+import type {HandsFrame} from './hands-protocol';
+import {bindHandsKeys} from './hands-input';
+import {HandStream, directTake, gapMs, validSample, type HandSample} from './hand-stream';
+import {validCameraState} from './viewer/workspaceSettings';
 import {useEffect, useRef, useState} from 'react';
 import {bindSteeringInterrupts, completedDragIsCurrent, defaultPivot, firstSampleAt, heldDirections, heldVelocity, isApplyKey, leash, microscopeBasis, millimetresPerPixel, planarEndpointIsCurrent, steerGap, steerIntent, steerKeys, steerLimits, steerTarget} from './live-manipulation';
 import type {CompletedDrag, PlanarEndpointBinding} from './live-manipulation';
@@ -45,6 +50,15 @@ const poseOf = (slot: {position: number[]; quaternion: number[]}): SurgicalPose 
   ({position: [...slot.position] as SurgicalPose['position'], quaternion: [...slot.quaternion] as SurgicalPose['quaternion']});
 const hasShift = (keys: ReadonlySet<string>) => keys.has('ShiftLeft') || keys.has('ShiftRight');
 const fineKey = (code: string) => code === 'AltLeft' || code === 'AltRight';
+
+function handView(projectionJson?: string) {
+  if (!projectionJson) return;
+  let camera;
+  try { camera = JSON.parse(projectionJson); } catch { return; }
+  if (!validCameraState(camera)) return;
+  const {position,target,up} = camera;
+  return {position,target,up};
+}
 
 function microscope(projectionJson: string | undefined, tip: number[]) {
   if (!projectionJson) return null;
@@ -181,6 +195,7 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
   }
 
   function disconnect(s: Hand) {
+    if(s.stream?.desk)window.dispatchEvent(new CustomEvent('sandbox-hand-registration',{detail:{slot:s.slot}}));
     clearTimeout(s.stream?.timer);
     s.stream = null;
   }
@@ -277,7 +292,11 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
       parameters = {...parameters, stroke, ...(stroke === 5 && finish ? {strokeEnd:1} : {})};
     }
     const intent = steerIntent(s.slot, s.request, s.pivot, apply, parameters, s.gesture, kind, onLine ? lineLimits.rollDegPerSecond : undefined);
-    if (s.stream) intent.speedMmPerSecond = s.stream.take.speedMmPerSecond ?? steerLimits.speedMmPerSecond;
+    if (s.stream) {
+      const fast = s.stream.take.steeringRevision === 2;
+      intent.speedMmPerSecond = s.stream.take.speedMmPerSecond ?? (fast ? 60 : steerLimits.speedMmPerSecond);
+      if (fast) intent.angularDegPerSecond = 240;
+    }
     if (s.velocity) {
       intent.velocityMmPerSecond = s.velocity;
       delete intent.target;
@@ -550,6 +569,7 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
   }
 
   function keyDown(event: KeyboardEvent) {
+    if(toolsParked(stationState(window)))return;
     if (event.target === event.currentTarget) lineSteering.free = event.altKey;
     if (event.target !== event.currentTarget || event.metaKey || event.ctrlKey || (event.altKey && latest.current.armed === undefined)) return;
     reconcile();
@@ -689,15 +709,25 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
       window.addEventListener('sandbox-hand-sample',inactive);
       return () => window.removeEventListener('sandbox-hand-sample',inactive);
     }
+    const control=window.resectionApi?.handsControl;
+    const unbindKeys=armed && control && bindHandsKeys(window,control,()=>{
+      const {c}=latest.current, slot=c.slot as EpisodeSlot;
+      const stream=hand(slot).stream;
+      return {slot,anchored:!!stream?.desk && !stream.expired && stream.take.source!=='bare-hand' && !toolsParked(stationState(window)),
+        held:handHolds(c.sandbox.handState(slot),c.view?.episodeDisplay?.hands[slot],heldWhat(c.view,slot))};
+    },()=>stopAll(performance.now()));
     const state = live.current, element = pad.current;
     const viewport = document.querySelector<HTMLElement>('[data-accepted-tools][data-steer-projection]');
     field.current = viewport;
     const oldTabIndex = viewport?.getAttribute('tabindex') ?? null;
     const oldLabel = viewport?.getAttribute('aria-label') ?? null;
     const oldDescription = viewport?.getAttribute('aria-describedby') ?? null;
+    const describeViewport=()=>viewport?.setAttribute('aria-label',stationState(window)
+      ? 'Tracked pen controls. Drag to orbit. Scroll to zoom.'
+      : 'Operative instrument controls. Primary drag moves the tip. Shift tilts. Q and E roll. Wheel changes depth. Right-drag pans the camera. Shift with right-drag orbits the camera.');
     if (viewport) {
       viewport.tabIndex = 0;
-      viewport.setAttribute('aria-label', 'Operative instrument controls. Primary drag moves the tip. Shift tilts. Q and E roll. Wheel changes depth. Right-drag pans the camera. Shift with right-drag orbits the camera.');
+      describeViewport();
       viewport.setAttribute('aria-describedby', [oldDescription, 'manipulation-pad-help'].filter(Boolean).join(' '));
       viewport.dataset.operativeSteering = '';
     }
@@ -725,6 +755,11 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
         Math.hypot(x - press.origin[0], y - press.origin[1]) <= endpointMaxPixels;
     };
     const wheel = (event: WheelEvent) => {
+      // In Hands the pen owns the instrument. Inspecting the field must
+      // never turn a wheel or drag into a new cutting command.
+      const station=stationState(window);
+      if(station?.editingPlane || (station && !station.tray && event.currentTarget===viewport))return;
+      if(station?.tray || (unbindKeys && unbindKeys.frozen())){event.preventDefault();event.stopImmediatePropagation();return;}
       if (!event.deltaY || event.ctrlKey || event.metaKey || !directlyOnSurface(event) || (event.buttons & 2)) return;
       if (latest.current.blocked && latest.current.c.pendingCommand !== 'liveLoop') return;
       event.preventDefault();
@@ -753,6 +788,11 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
       if (s.rebase || s.wheelAt - s.sentAt >= 16) updateInput(s, s.wheelAt, 0, s.rebase);
     };
     const pointerDown = (event: PointerEvent) => {
+      // In Hands the pen owns the instrument. Inspecting the field must
+      // never turn a wheel or drag into a new cutting command.
+      const station=stationState(window);
+      if(station?.editingPlane || (station && !station.tray && event.currentTarget===viewport))return;
+      if(station?.tray || (unbindKeys && unbindKeys.frozen())){event.preventDefault();event.stopImmediatePropagation();return;}
       if (event.button !== 0 || !event.isPrimary || !directlyOnSurface(event)) return;
       // OrbitControls also listens on the pane. Claim the primary gesture in
       // capture phase while steering is armed. The other mouse buttons stay with the camera.
@@ -852,6 +892,31 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
     const doubleClick = (event: MouseEvent) => { if (directlyOnSurface(event)) event.stopImmediatePropagation(); };
     const listen = new AbortController();
     const options = {capture: true, signal: listen.signal};
+    // Only expose the aperture range. Neither the catalogue nor instrument
+    // names cross the tracker boundary. Refresh on reconnect and on exchange.
+    if(control && armed) {
+      const limits=new Map<string,number|null>();
+      window.addEventListener('sandbox-hands', event=>{
+        const frame=(event as CustomEvent<HandsFrame|null>).detail;
+        if(!frame || !document.documentElement.dataset.handsMode){
+          limits.clear(); return;
+        }
+        const {c}=latest.current;
+        for(const slot of ['left','right'] as const){
+          const actual=c.sandbox.handState(slot);
+          const station=stationState(window);
+          const marker=frame.pens[slot],center=frame.calibration.center;
+          const freePinch=!station||(!toolsParked(station) && station.mounts.left?.carrier!=='bare-hand' &&
+            marker && center && marker.pen===station.mounts[slot]?.carrier && !restingPen(marker,center));
+          const forceps=freePinch && actual?.inserted && c.view?.catalog.some(t=>t.id===actual.instrument && t.geometry==='forceps');
+          const maxMm=forceps ? c.view?.nativeWorldV1?.assembliesV1?.find(t=>t.instrument===actual.instrument)?.maxAperture || null : null;
+          if(limits.get(slot)!==maxMm){
+            control({kind:'jaw',slot,maxMm});
+            limits.set(slot,maxMm);
+          }
+        }
+      },options);
+    }
     // Use the very pose the viewer submitted for this hand. A device needs no access to the world.
     let drawn: Record<string,SurgicalPose & {inserted:boolean;visible:boolean;instrument:string}> = {};
     document.addEventListener('anatomy-frame', event => {
@@ -865,14 +930,16 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
       if (!armed || !c.sandbox.native) return sampleReceipt(row,'not-armed');
       const player = (window as Window & {__sandboxHandPlayer?: {comparisonTakes?: WeakSet<HandSample>}}).__sandboxHandPlayer;
       if (!validSample(row,player?.comparisonTakes?.has(row))) return sampleReceipt(row,'invalid');
+      if(unbindKeys && unbindKeys.frozen() && row.v===2 && row.kind!=='end')return sampleReceipt(row,'not-armed');
       reconcile();
       const {slot,source,seq,inputAt} = row, now = performance.now(), s = hand(slot);
       const receipt = (status: string, extra = {}) => sampleReceipt(row,status,extra);
       const stream = s.stream;
       if (seq <= (s.sequences.get(source) ?? 0) || inputAt > now+1 || (stream && inputAt < stream.at)) return receipt('out-of-order');
-      if ((stream?.direct || row.mapping === 'direct') && inputAt < s.streamAt) return receipt('out-of-order');
+      if ((stream?.direct || directTake(row)) && inputAt < s.streamAt) return receipt('out-of-order');
       s.sequences.set(source,seq);
       if (row.kind !== 'take' && source !== stream?.take.source) return receipt('not-owner');
+      if (row.kind !== 'take' && row.v !== stream?.take.v) return receipt('invalid');
       if (row.kind === 'end') {
         s.streamAt = inputAt;
         interruptStream(s,inputAt);
@@ -882,6 +949,14 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
         if (stream?.take.source === source) interruptStream(s,inputAt);
         return receipt('gap');
       }
+      const take=row.kind==='take'?row:stream?.take;
+      const station=stationState(window);
+      const area=take?.pen ? station?.area : undefined;
+      if(take && (!acceptsTake(station,take,toolOf(slot)) ||
+         (take.pen && (!area || area.scale!==(take.scale??3))))){
+        if(stream?.take.source===source)interruptStream(s,inputAt);
+        return receipt('not-armed');
+      }
       const here = accepted(s), displayed = drawn[slot];
       if (closed(slot) || !here || blocked || c.pending) {
         if (stream?.take.source === source) interruptStream(s,inputAt);
@@ -889,33 +964,63 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
       }
       const watchdog = (owner: HandStream) => {
         clearTimeout(owner.timer);
-        owner.timer = setTimeout(() => {
-          if (s.stream !== owner) return;
+        owner.expired=false;
+        const end=()=>{
+          if(s.stream!==owner)return;
           interruptStream(s,inputAt+gapMs);
           receipt('watchdog');
+        };
+        owner.timer = setTimeout(() => {
+          if (s.stream !== owner) return;
+          // Wireless capture and processing can consume most of a sample's
+          // lifetime. Stop the goal on time, but keep an unpowered pen's
+          // registration for the next in-flight frame. Both acquisition
+          // age and inter-sample gap must still pass the checks above.
+          if(!owner.take.pen || owner.active || owner.jaw!==null || row.action)return end();
+          owner.expired=true;
+          s.inputAt=inputAt+gapMs;
+          release(s);
+          s.owner=null;
+          s.sent='';
+          signalActivity();
+          window.dispatchEvent(new CustomEvent('sandbox-hand-registration',{detail:{slot}}));
+          owner.timer=setTimeout(end,Math.max(0,now+gapMs-performance.now()));
         },Math.max(0,inputAt+gapMs-performance.now()));
       };
       if (row.kind === 'take') {
         if (!displayed?.inserted || !displayed.visible || displayed.instrument !== toolOf(slot)) return receipt('not-visible');
+        // A pinch moves relative to its original grasp, in the same axes as
+        // the board. Only marked pens have an absolute calibrated tool pose.
+        const deskView = row.source==='bare-hand' ? station?.area?.view : area?.view;
+        const view = deskView ?? (row.v === 2 ? handView(viewport?.dataset.steerProjection) : undefined);
+        if (row.v === 2 && !view) {
+          if (stream?.take.source === source) interruptStream(s,inputAt);
+          return receipt('unavailable');
+        }
         s.inputAt = inputAt;
         stop(s);
         s.owner = null;
         s.sent = '';
         unpivot(s);
         signalActivity();
-        const anchor = poseOf(displayed);
+        // Physical pens use the patient-space registration even after a
+        // dropout. Re-anchoring at the lagging accepted pose loses travel.
+        // A take only establishes coordinates. No motion is sent here.
+        const anchor = area?.desk.pose(row) ?? poseOf(displayed);
         s.streamAt = inputAt;
-        s.stream = new HandStream(row,anchor);
+        s.stream = new HandStream(row,anchor,view,area?.desk);
+        if(s.stream.desk)window.dispatchEvent(new CustomEvent('sandbox-hand-registration',{detail:{slot,desk:s.stream.desk}}));
         watchdog(s.stream);
         window.dispatchEvent(new CustomEvent('sandbox-hand-anchor',{detail:{source,slot,seq,inputAt,...poseOf(anchor)}}));
-        return receipt('anchored',anchor);
+        return receipt('anchored',view ? {...anchor,v:2,view} : anchor);
       }
       if (!stream) return receipt('not-owner');
-      if (stream.direct && row.action !== undefined) return receipt('invalid');
+      if (row.v === 1 && stream.direct && row.action !== undefined) return receipt('invalid');
       s.streamAt = inputAt;
       const target = stream.next(row,here);
       if (!target) { interruptStream(s,inputAt); return receipt('jump'); }
       watchdog(stream);
+      if(stream.desk)window.dispatchEvent(new CustomEvent('sandbox-hand-registration',{detail:{slot,desk:stream.desk,target}}));
       s.inputAt = inputAt;
       if (row.action) {
         if (s.owner) { release(s); s.owner = null; s.sent = ''; signalActivity(); }
@@ -960,6 +1065,17 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
       surface.addEventListener('keyup', keyUp, options);
       surface.addEventListener('dblclick', doubleClick, options);
     }
+    window.addEventListener('hands-station',()=>{
+      describeViewport();
+      // A new calibrated session has its own local gesture sequence.
+      if(!stationState(window))for(const s of hands())s.sequences.delete('bare-hand');
+    },{signal:listen.signal});
+    // Set-down must also cancel the native move. The controller's input-end
+    // notification below only drops local ownership of an existing command.
+    document.addEventListener('hands-park',event=>{
+      const slot=(event as CustomEvent).detail?.slot;
+      for(const s of hands())if(!slot||s.slot===slot)endSteering(s,performance.now());
+    },{signal:listen.signal});
     // The controller took a hand (or both) for a tool change, a Bring or a command of its own: what is held or pending is put down.
     document.addEventListener('sandbox-hand-input-end', event => {
       const {slot: name, moves} = (event as CustomEvent<{slot?: string | null; moves?: boolean} | undefined>).detail ?? {};
@@ -975,6 +1091,7 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
       stopPointer: at => { const s = dragging(); if (s) { s.inputAt = at; stop(s); } },
       pointerEnded: id => { for (const s of hands()) if (s.planarEndpoint?.id === id) s.planarEndpoint = null; }});
     return () => {
+      if(unbindKeys)unbindKeys();
       cancelAnimationFrame(state.frame);
       listen.abort();
       if (viewport) {

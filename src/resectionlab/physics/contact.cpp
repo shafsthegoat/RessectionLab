@@ -1969,21 +1969,22 @@ void Contact::soft_rows(World& world, int slot, int region, std::vector<ContactR
     }
 }
 
+void Contact::track_inserted(World& world, int slot) {
+    const auto& h = world.hands().hand[slot];
+    auto& c = hands_[slot];
+    if (!h.inserted || (c.tracking && c.instrument == h.instrument)) return;
+    const auto& shape = world.tool_shape(slot);
+    if (shape.parts.empty() && !shape.flatTube && !shape.suctionMouth) return;
+    c = HandContact();
+    c.tracking = true;
+    c.instrument = h.instrument;
+    c.actual = h.pose();
+    c.movedTick = world.clock().ticks + 1;
+}
+
 void Contact::prime(World& world) {
     if (!world.find<MaterialGrid>() || !world.find<Soft>()) return;
-    const std::uint64_t tick = world.clock().ticks + 1;
-    for (int slot = LEFT; slot <= RIGHT; ++slot) {
-        const auto& h = world.hands().hand[static_cast<std::size_t>(slot)];
-        auto& c = hands_[static_cast<std::size_t>(slot)];
-        const auto& shape = world.tool_shape(slot);
-        const bool solid = !shape.parts.empty() || shape.flatTube || shape.suctionMouth;
-        if (!h.inserted || !solid || (c.tracking && c.instrument == h.instrument)) continue;
-        c = HandContact();
-        c.tracking = true;
-        c.instrument = h.instrument;
-        c.actual = h.pose();
-        c.movedTick = tick;
-    }
+    for (int slot = LEFT; slot <= RIGHT; ++slot) track_inserted(world, slot);
     follow(world);
 }
 

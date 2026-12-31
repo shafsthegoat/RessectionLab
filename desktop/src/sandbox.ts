@@ -547,7 +547,7 @@ const behindRefusal: Note = {text: 'Simulation behind. Motion not started. Relea
 export function inputBehind(lagS: number, started: unknown) {
   const meta = started as {rateHz?: number; nativeWorld?: {inputAdmissionRevision?: number; inputAdmission?: {warnTicks?: number}}} | undefined;
   const world = meta?.nativeWorld, threshold = world?.inputAdmission?.warnTicks;
-  return (world?.inputAdmissionRevision === 2 || world?.inputAdmissionRevision === 3) && !!threshold && !!meta?.rateHz && Math.round(lagS * meta.rateHz) >= threshold;
+  return [2,3,4,5].includes(world?.inputAdmissionRevision ?? 0) && !!threshold && !!meta?.rateHz && Math.round(lagS * meta.rateHz) >= threshold;
 }
 /** The card's warning, with how far behind: the engine goes on with what it is told, and refuses new motions only further behind (`behindRefusal`). */
 export const behindText = (lagS: number, started: unknown) => inputBehind(lagS, started) ? `Simulation behind · ${lagS.toFixed(1)} s` : null;

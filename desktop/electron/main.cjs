@@ -661,10 +661,12 @@ async function createWindow() {
   } }));
   const additionalArguments=[];
   if(engine?.streamAvailable)additionalArguments.push('--rl-episode-stream');
-  if(process.argv.includes('--sandbox'))additionalArguments.push('--rl-sandbox');
+  const handsLaunch = process.argv.includes('--hands');
+  if (handsLaunch) additionalArguments.push('--rl-hands');
+  if (handsLaunch || process.argv.includes('--sandbox'))additionalArguments.push('--rl-sandbox');
   const handSources = process.argv.includes('--hand-sources');
   if (handSources) {
-    if (!process.argv.includes('--sandbox') || frozenStateDir || devUrl || !cliValue('--hand-sources'))
+    if ((!handsLaunch && !process.argv.includes('--sandbox')) || frozenStateDir || devUrl || !cliValue('--hand-sources'))
       throw Error('Local hand sources require a Sandbox launch and a new socket directory');
     additionalArguments.push('--rl-hand-sources');
   }
@@ -752,3 +754,10 @@ app.on('before-quit', event => {
     if(allowed){quitting=true;frozenCusaAbort?.abort();void engine.stop().finally(()=>app.quit());}
   }).catch(error=>log(String(error))).finally(()=>{quitPending=false;});
 });
+
+// Development session meters can account for the bridge without exposing process IDs to the page.
+if (!app.isPackaged && typeof module !== 'undefined' && process.env.RESECTIONLAB_HANDS_TIMING === '1') {
+  module.exports.sidecarPids = () => [
+    engine, engine?.ordinary, engine?.consumer, engine?.producer,
+  ].flatMap(worker => worker?.child?.pid && worker.child.exitCode === null ? [worker.child.pid] : []);
+}

@@ -553,6 +553,23 @@ export class EpisodeResponseMeter {
   }
   frame(serial:number,frame:MeterFrame){this.frames.set(serial,frame);}
   fence(serial:number,at:number){if(this.frames.has(serial))this.fences.push({serial,at});}
+  /** One acknowledged, translation-only sample and its single accepted tick. A stroke, rotation,
+   * jaw change or field effect needs its own evidence, even if this translation was drawn. */
+  private translationSample(command:SentCommand|undefined,prior:EpisodeFrameSlot){
+    const goal=command?.goal,p=goal?.parameters;
+    if(!command||command.seq===null||commandTransport(command)!=='acknowledged'||command.refused||
+      goal?.kind!=='move'||!goal.pose||goal.apply||goal.pivot||goal.stroke||p?.poseSampleRevision!==2||
+      p.poseSampleAxes!==1||!Number.isSafeInteger(p.poseSampleSeq)||p.poseSampleSeq<1||p.jawOpeningMm!==undefined)return;
+    const effects=this.engineEffects.get(command.seq);
+    if(effects?.length!==1)return;
+    const [effect]=effects,hand=effect.acceptedHand;
+    if(!hand||effect.slot!==command.slot||effect.operation!=='move'||effect.revision==null||
+      effect.status!=='accepted'||effect.noEffectReason||!movesTool(effect)||physicalEffect({...effect,movedMm:0})||
+      effect.aspiratedMm3||effect.irrigatedMm3||effect.electricalJ||!prior.inserted||prior.active||
+      !hand.inserted||hand.active||!hand.instrument||hand.instrument!==prior.instrument||
+      rotated(hand,prior)||jawMoved(hand,prior)||!translated(hand,prior))return;
+    return {seq:command.seq,sample:p.poseSampleSeq,revision:effect.revision,hand};
+  }
   summary(){
     const poses=[...this.poses.values()],goals=this.sender.sent.filter(s=>s.slot);
     const episodeId=this.episodeId??poses[0]?.pose.loopId;
@@ -931,6 +948,46 @@ export class EpisodeResponseMeter {
       const atTarget=this.native&&!!goalPose&&!!before&&engineEffects.some(e=>e.noEffectReason==='TARGET_ALREADY_REACHED')&&
         engineEffects.every(e=>!cutsMaterial(e)&&!e.toolStateChanged&&!(e.liquidChanged??e.aspiratedMm3)&&
           (!e.acceptedHand||!rotated(e.acceptedHand,before)&&offTarget(before)-offTarget(e.acceptedHand)<=.001));
+      // A tracked hand can unload a stop without approaching its target, or be cancelled and
+      // replaced within one tick. Account for those inputs without inventing a response time.
+      const sampleEvidence=()=>{
+        const prior=beforeTick?.slots[slot];
+        if(!this.native||!goalPose||!prior||!beforeTick||beforeTick.loopId!==episodeId)return;
+        const sample=this.translationSample(s,prior);
+        if(!sample||sample.revision!==beforeTick.quantum+1)return;
+        const frame=fenced.find(f=>f.at>=s.at&&f.poseRevision>=sample.revision);
+        const drawn=frame?.slots?.[slot],pose=frame&&this.poses.get(frame.poseRevision)?.pose,hand=pose?.slots[slot];
+        if(!frame||!drawn?.visible||!pose||pose.loopId!==episodeId||!hand||!sameHand(hand,drawn))return;
+        const evidence={revision:sample.revision,frameSerial:frame.serial,drawnRevision:frame.poseRevision};
+        if(frame.poseRevision===sample.revision){
+          const from=prior.stopForceN,to=hand.stopForceN,approachMm=offTarget(prior)-offTarget(hand);
+          if(!inWindow(pose)||!sameHand(sample.hand,hand)||!prior.contactLimited||from===undefined||to===undefined||
+            !Number.isFinite(from)||!(from>to&&to>0)||!Number.isFinite(approachMm)||approachMm>.001)return;
+          return {classification:'no-effect-by-law',reason:'CONTACT_UNLOADING: the accepted tip was drawn as stop load fell without a directed step above 1 µm',
+            sample:{...evidence,stopBeforeN:from,stopAfterN:to,approachMm}};
+        }
+        // A cancel on its own does not prove replacement. Require the explicit cancellation
+        // of this goal and another accepted sample of this hand on that very tick.
+        if(next?.command!=='cancelGoal'||later[0]!==next||commandTransport(next)!=='acknowledged'||outcome?.status!=='cancelled'||
+          outcome.setSeq!==sample.seq||outcome.inputSeq!==next.seq||outcome.revision!==sample.revision+1)return;
+        const cancel=this.engineEffects.get(next.seq);
+        if(cancel?.length!==1||cancel[0].slot!==slot||cancel[0].status!=='cancelled'||cancel[0].setSeq!==sample.seq||
+          cancel[0].revision!==outcome.revision||cancel[0].noEffectReason!=='CANCELLED_GOAL')return;
+        const replacement=this.translationSample(later[1],sample.hand);
+        if(!replacement||replacement.revision!==outcome.revision||replacement.sample<=sample.sample)return;
+        // The replacement can itself be coalesced before drawing. Follow only an
+        // evidenced replacement on the next tick, never an arbitrary future pose.
+        let displayed=replacement;
+        if(pose.inputSeq!==replacement.seq){
+          const ended=this.outcomes.get(replacement.seq),successor=this.translationSample(later[2],replacement.hand);
+          if(ended?.status!=='replaced'||ended.inputSeq!==replacement.seq||ended.revision!==replacement.revision+1||!successor||
+            successor.revision!==ended.revision||successor.sample<=replacement.sample||successor.seq!==pose.inputSeq)return;
+          displayed=successor;
+        }
+        if(displayed.revision!==frame.poseRevision||!sameHand(displayed.hand,drawn)||!translated(sample.hand,drawn))return;
+        return {classification:'superseded',reason:'SAMPLE_SUPERSEDED_AFTER_CANCEL: a new sample replaced the accepted pose on the cancel tick before any frame drew it',
+          sample:{...evidence,cancelSeq:next.seq,replacementSeq:replacement.seq,drawnSeq:displayed.seq}};
+      };
       const drawnAs=underNext?'drawn under the next command: no frame drew the tick in which only this steer moved the tool':'matching physical change in a completed frame';
       const classificationEvidence=ms!==null?{classification:'applied',reason:drawnAs}:
         refused||s.refused&&!s.disposition?{classification:'refused',reason:refused?.noEffectReason??s.refusalReason??'MAILBOX_REFUSED'}:
@@ -948,6 +1005,7 @@ export class EpisodeResponseMeter {
         atTarget?{classification:'no-effect-by-law',reason:'TARGET_ALREADY_REACHED: the tool was at its target, and contact held it there'}:
         parkedHidden?{classification:'outside-view',reason:'the tool is parked (not inserted), and the surgeon view does not draw a parked tool'}:
         replaced?{classification:'superseded',reason:'REPLACED_BEFORE_DRAWN: the engine applied it, and the next command of this hand replaced its pose before a frame drew it'}:
+        sampleEvidence()??
         {classification:'unexplained',reason:this.native?miss:observedEffect?'engine reported an effect without a matching completed frame':reason,
           // Preserve the actual target and the hand used by showsGoalChange.
           // The most recent drawn pose need not be the most recent accepted one.
@@ -1185,7 +1243,7 @@ export interface EpisodeSlotGeometry {
 export interface EpisodeDisplay {episodeId:string;revision:number;poseRevision:number|null;elapsedSeconds:number|null;stale:(keyof typeof episodeStaleFields)[];
   corticalRevision?:number;
   fieldRevisions:Record<string,number>;slotGeometryPending:readonly string[];slotGeometryRevisions:Record<string,number>;
-  hands:Record<string,{grip:boolean;held:boolean;placed?:boolean;contact:boolean;contactLimited:boolean;outcomeClass:string|null}>}
+  hands:Record<string,{grip:boolean;held:boolean;placed?:boolean;reactionN?:number;contact:boolean;contactLimited:boolean;outcomeClass:string|null}>}
 const drawnEpisodeFields = ['sourcePialBoundaryV1','removed','moved','deformation','materialBoundaryV1',...corticalJsonFields];
 /** POSE may run ahead of the FIELD cadence. A received geometry revision must be installed before drawing tools. */
 export function episodeGeometryPending(installed:EpisodeDisplay|undefined,demand:EpisodeDisplay|null){
@@ -1468,6 +1526,6 @@ export function episodeView<V extends {stateId:string;slots:Record<string,{instr
       elapsedSeconds:pose&&Number.isFinite(pose.elapsedSeconds)?pose.elapsedSeconds:null,
       fieldRevisions:{...Object.fromEntries(stale.map(name=>[name,0])),...fieldRevisions},stale,
       slotGeometryPending:geometry?.pending??[],slotGeometryRevisions:Object.fromEntries(Object.keys(slots).map(name=>[name,geometry?.slots[name]?.revision??0])),
-      hands:Object.fromEntries(Object.entries(pose?.slots??{}).map(([name,slot])=>[name,{grip:slot.grip,held:slot.held,...(slot.placed?{placed:true}:{}),contact:slot.contact,
+      hands:Object.fromEntries(Object.entries(pose?.slots??{}).map(([name,slot])=>[name,{grip:slot.grip,held:slot.held,...(slot.reactionN===undefined?{}:{reactionN:slot.reactionN}),...(slot.placed?{placed:true}:{}),contact:slot.contact,
         contactLimited:slot.contactLimited===true,outcomeClass:slot.outcomeClass??null}]))}};
 }

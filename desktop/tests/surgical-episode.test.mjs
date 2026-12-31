@@ -935,6 +935,90 @@ function nativeMeter(kind,params={}){
   return {sender,meter,effect,draw};
 }
 
+const trackedGoal=(seq,x)=>({pose:{position:[x,0,0],quaternion:[0,0,0,1]},
+  parameters:{poseSampleRevision:2,poseSampleAxes:1,poseSampleSeq:seq,steeringRevision:2}});
+const trackedHand=x=>({instrument:'cusa',position:[x,0,0],quaternion:[0,0,0,1],active:false,inserted:true,jawOpeningMm:0});
+
+test('a drawn sample unloading measured contact gets no directed credit for moving away',()=>{
+  // A reversal under load. The tip moved about 12 µm and ended 4 µm farther from its target.
+  const before=[0,0,0],after=[-.004,.011,0],target=[1,0,0];
+  const check=({prior={},current={},shown={},row={},goal={},skip=false,second=false,transport='acknowledged',
+    from=before,to=after,want=target}={})=>{
+    const request=trackedGoal(42,0);
+    request.pose.position=want;
+    const {sender,meter,effect,draw}=nativeMeter('move',{...request,...goal});
+    sender.sent[0].transport=transport;
+    draw(0,0,{...trackedHand(0),position:from,contact:true,contactLimited:true,stopForceN:1.908203125,...prior},{visible:true});
+    const acceptedHand={...trackedHand(0),position:to};
+    const accepted={acceptedHand,movedMm:Math.hypot(...from.map((v,i)=>v-to[i])),noRemovalReason:'BELOW_CUTTING_LOAD',...row};
+    effect(accepted);
+    if(second)effect({...accepted,revision:2});
+    if(!skip)draw(1,1,{...acceptedHand,contact:true,stopForceN:1.7255859375,...current},{visible:true,...shown});
+    return meter.summary();
+  };
+  const answer=check(),input=answer.commandEvidence[0];
+  for(const evidence of [input.classificationEvidence,input.firstVisibleEvidence,input.fieldOrCardEvidence,input.responseEvidence]){
+    assert.equal(evidence.classification,'no-effect-by-law');
+    assert.match(evidence.reason,/^CONTACT_UNLOADING:/);
+    assert.equal(evidence.sample.stopBeforeN,1.908203125);
+    assert.equal(evidence.sample.stopAfterN,1.7255859375);
+    assert.ok(evidence.sample.approachMm<-.0039);
+  }
+  assert.deepEqual([input.ms,input.firstVisibleMs,input.fieldOrCardMs,input.responseMs],[null,null,null,null]);
+  assert.deepEqual(answer.engineResponse,[]);
+  // A3's µm floor and A8's strictly directed movement remain distinct.
+  const slight=check({from:[0,0,0],to:[.0008,.005,0],want:[1,0,0]}).commandEvidence[0];
+  assert.equal(slight.classificationEvidence.classification,'no-effect-by-law');
+  assert.equal(slight.responseEvidence.classification,'applied');
+  const clear=check({from:[0,0,0],to:[.01,0,0],want:[1,0,0]}).commandEvidence[0];
+  assert.equal(clear.classificationEvidence.classification,'applied');
+  assert.equal(clear.responseEvidence.classification,'applied');
+  for(const failure of [
+    {prior:{contactLimited:false}}, {prior:{stopForceN:undefined}}, {current:{stopForceN:0}},
+    {current:{stopForceN:2.}}, {current:{stopForceN:undefined}}, {shown:{visible:false}},
+    {shown:{position:before}}, {row:{acceptedHand:trackedHand(3)}}, {skip:true}, {second:true},
+    {row:{removedCells:1}}, {row:{materialChanged:true}}, {row:{rotated:true}}, {row:{toolStateChanged:true}},
+    {goal:{parameters:{}}}, {transport:'send-failed'},
+  ])assert.equal(check(failure).commandEvidence[0].responseEvidence.classification,'unexplained',JSON.stringify(failure));
+});
+
+test('an accepted sample cancelled and superseded on the same tick requires proof of both and a later matching frame',()=>{
+  // Free A and B: the pose stream skipped the outgoing sample and its immediate replacement.
+  const check=({cancel={},outcome={},replacement={},shown={},noFrame=false,noReplacement=false,noCancel=false,
+    noFinalEffect=false,old={},frameSeq=4,replacementStatus='replaced',immediate=false}={})=>{
+    const {meter,sender,effect,draw}=nativeMeter('move',trackedGoal(88,.052));
+    sender.frame({right:null},1);
+    sender.once({kind:'move',slot:'right',...trackedGoal(90,0)},2);
+    sender.once({kind:'move',slot:'right',...trackedGoal(91,-.078)},3);
+    for(const command of sender.sent)command.transport='acknowledged';
+    draw(0,0,trackedHand(0),{visible:true});
+    effect({acceptedHand:trackedHand(.052),movedMm:.052,...old});
+    meter.goal({setSeq:1,inputSeq:2,revision:2,status:'cancelled',...outcome});
+    if(!noCancel)effect({inputSeq:2,setSeq:1,revision:2,status:'cancelled',noEffectReason:'CANCELLED_GOAL',...cancel});
+    if(!noReplacement)effect({inputSeq:3,revision:2,acceptedHand:trackedHand(0),movedMm:.052,...replacement});
+    meter.goal({setSeq:3,inputSeq:3,revision:3,status:replacementStatus});
+    if(immediate)draw(2,3,trackedHand(0),{visible:true});
+    if(!noFinalEffect)effect({inputSeq:4,revision:3,acceptedHand:trackedHand(-.078),movedMm:.078});
+    if(!noFrame)draw(3,frameSeq,trackedHand(-.078),{visible:true,...shown});
+    return meter.summary().commandEvidence[0];
+  };
+  const input=check();
+  for(const evidence of [input.classificationEvidence,input.firstVisibleEvidence,input.fieldOrCardEvidence,input.responseEvidence]){
+    assert.equal(evidence.classification,'superseded');
+    assert.match(evidence.reason,/^SAMPLE_SUPERSEDED_AFTER_CANCEL:/);
+    assert.deepEqual(evidence.sample,{revision:1,frameSerial:3,drawnRevision:3,cancelSeq:2,replacementSeq:3,drawnSeq:4});
+  }
+  assert.deepEqual([input.ms,input.firstVisibleMs,input.fieldOrCardMs,input.responseMs],[null,null,null,null]);
+  assert.equal(check({immediate:true}).responseEvidence.classification,'superseded');
+  for(const failure of [
+    {noFrame:true},{noReplacement:true},{noCancel:true},{noFinalEffect:true},{frameSeq:3},
+    {replacementStatus:'done'},
+    {shown:{visible:false}},{shown:{position:[-.079,0,0]}},{cancel:{setSeq:7}},{cancel:{revision:1}},
+    {outcome:{status:'done'}},{outcome:{inputSeq:4}},{replacement:{revision:3}},{replacement:{status:'refused'}},
+    {replacement:{slot:'left'}},{old:{movedMm:0}},{old:{removedSubSamples:1}},
+  ])assert.equal(check(failure).responseEvidence.classification,'unexplained',JSON.stringify(failure));
+});
+
 test('R2: a bipolar apply that moved only passively answers the engine-response meter with its drawn heat',()=>{
   const {meter,effect,draw}=nativeMeter('apply');
   const acceptedHand={instrument:'cusa',position:[0,0,.017],quaternion:[0,0,0,1],active:true,inserted:true};

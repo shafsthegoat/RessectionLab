@@ -1,6 +1,45 @@
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
+const {validRow,resolveSteering} = require('./sandbox-hand-sources.cjs');
+
+// Validate device files before moving either hand. Both sockets share a replay
+// origin, even when their first acquisitions were at different times.
+function readHandFile(input) {
+  const rows = input.trim().split(/\r?\n/).map(line=>JSON.parse(line));
+  const epoch = rows[0]?.v === 2 && rows[0].epochMs !== undefined;
+  const origin = rows[0]?.epochMs;
+  let normalized = epoch;
+  const last = new Map();
+  for (const [i,row] of rows.entries()) {
+    if (row?.v !== undefined && ![1,2].includes(row.v))
+      throw Error(`Unsupported hand version at row ${i+1}`);
+    if (row?.v !== 2 && (row?.steeringRevision !== undefined || row?.speedMmPerSecond === 60))
+      throw Error(`Steering revision requires a v2 hand take at row ${i+1}`);
+    if (row?.v === 2) {
+      if (!validRow(row,true) || !['left','right'].includes(row.slot) ||
+          typeof row.source !== 'string' || !row.source ||
+          (epoch ? row.tMs !== undefined || !Number.isFinite(row.epochMs) : row.epochMs !== undefined))
+        throw Error(`Invalid v2 hand row ${i+1}`);
+      if (resolveSteering(row)) normalized = true;
+      if (epoch) {
+        row.tMs = row.epochMs - origin;
+        delete row.epochMs;
+      }
+    }
+    if (!row || !Number.isFinite(row.tMs) || row.tMs < (rows[i-1]?.tMs??0))
+      throw Error('Expected ordered hand samples');
+    if (row.mapping !== undefined && (row.kind !== 'take' || (row.mapping !== 'return' && row.mapping !== 'direct')))
+      throw Error('Hand file mapping must be return or direct on a take or omitted');
+    const key = JSON.stringify([row.slot,row.source]), prior = last.get(key);
+    if (row.v === 2 && (row.seq <= (prior?.seq ?? 0) || (row.kind !== 'take' && prior?.v !== 2)))
+      throw Error(`Invalid v2 hand sequence at row ${i+1}`);
+    if (prior?.v === 2 && row.v !== 2 && row.kind !== 'take')
+      throw Error(`Hand version changed without a take at row ${i+1}`);
+    last.set(key,row);
+  }
+  return {rows, epoch, normalized};
+}
 
 // Runs in the page. Input clocks are acquisition times, independent of a late wakeup.
 // The operator lease covers the whole file. A single device losing samples
@@ -24,6 +63,7 @@ async function play(rows, operator = true, generatedComparison = false) {
     const {source,slot,seq} = row;
     dispatched.push({source,slot,seq,inputAt,dispatchedAt:performance.now(),automatic});
     const detail = {...row,inputAt};
+    if (row.v === 2 && row.kind === 'take') detail.mapping = 'direct';
     if (row.kind==='take') comparisonTakes?.add(detail);
     window.dispatchEvent(new CustomEvent('sandbox-hand-sample',{detail}));
   };
@@ -33,9 +73,9 @@ async function play(rows, operator = true, generatedComparison = false) {
     clearTimeout(timer);
     clearTimeout(lease);
     if (reason) stopped = {reason,at:performance.now(),receipt};
-    for (const {source,slot,seq} of open.values()) {
+    for (const {source,slot,seq,v} of open.values()) {
       const at = performance.now();
-      dispatch({v:1,kind:'end',source,slot,seq:seq+1,tMs:at-origin},at,true);
+      dispatch({v:v??1,kind:'end',source,slot,seq:seq+1,tMs:at-origin},at,true);
     }
     resolveDone();
   }
@@ -71,7 +111,7 @@ async function play(rows, operator = true, generatedComparison = false) {
         continue;
       }
       const current = open.get(row.slot);
-      if (current?.source===row.source) open.set(row.slot,row);
+      if (current?.source===row.source) open.set(row.slot,{...current,seq:row.seq});
       const count = receipts.length;
       dispatch(row,inputAt);
       if (receipts.length===count) return stop('no-receipt');
@@ -102,10 +142,8 @@ async function runHands({js,bringAt,releaseAll,takeHand,holdKey,trayExchange,adv
   const {delay}=require('./live-session-tools.cjs');
   const {drawnHand}=require('./sandbox-opening.cjs');
   const input = file && fs.readFileSync(file,'utf8');
-  let rows = input && input.trim().split(/\r?\n/).map(line=>JSON.parse(line));
-  if (file && (!rows.length || rows.some((row,i)=>!Number.isFinite(row.tMs) || row.tMs < (rows[i-1]?.tMs??0)))) throw Error('Expected ordered hand samples');
-  if (file && rows.some(r=>r.mapping !== undefined && (r.kind !== 'take' || (r.mapping !== 'return' && r.mapping !== 'direct'))))
-    throw Error('Hand file mapping must be return or direct on a take or omitted');
+  const recording = file && readHandFile(input);
+  let rows = recording?.rows;
   await releaseAll();
   await js('window.__sandboxSession.recordHands()');
   const preparation = {};
@@ -144,7 +182,8 @@ async function runHands({js,bringAt,releaseAll,takeHand,holdKey,trayExchange,adv
     }
     rows = require('./hand-trials.cjs').trial(kind,seed,{left,right});
   }
-  fs.writeFileSync(path.join(output,'hand-input.jsonl'),input || rows.map(r=>JSON.stringify(r)).join('\n')+'\n');
+  fs.writeFileSync(path.join(output,'hand-input.jsonl'),recording && !recording.normalized ? input :
+    rows.map(r=>JSON.stringify(r)).join('\n')+'\n');
   const comparison = !file && (kind==='free' || kind==='contact');
   const playing = js('('+play.toString()+')('+JSON.stringify(rows)+',false,'+comparison+')');
   if(kind==='loaded') {
@@ -160,4 +199,4 @@ async function runHands({js,bringAt,releaseAll,takeHand,holdKey,trayExchange,adv
     anchors:record.receipts.filter(r=>r.status==='anchored').length,watchdogs:record.receipts.filter(r=>r.status==='watchdog').length};
 }
 
-module.exports = {play,runHands};
+module.exports = {play,runHands,readHandFile};

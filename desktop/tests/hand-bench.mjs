@@ -55,7 +55,7 @@ function poseFrame(loop,quantum,inputSeq,hands){
 
 /** An opened native Sandbox episode with both hands in the field, the steering mounted over a fake field and pad. The panel's
  * view keeps the poses it opened with: only POSE frames move. */
-export async function bench({right='tumor_forceps',left='cusa',traySeed={jawOpeningMm:2},episodeDisplay,sandboxWorkingSite,operativeExposureV1,nativeWorld,unassisted=false,inserted=true,plan=null}={}){
+export async function bench({right='tumor_forceps',left='cusa',traySeed={jawOpeningMm:2},episodeDisplay,sandboxWorkingSite,operativeExposureV1,nativeWorld,unassisted=false,inserted=true,plan=null,handsMode=false}={}){
   const affine=[[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]],regions=[{id:1,name:'brain',material:'soft_tissue',color:'#ccc',target:false}];
   const source={caseHash:'case',shape:[2,2,2],affine,frame:'RAS+',mri:new Float32Array(8),compartments:[{name:'brain',kind:'soft_tissue',color:'#ccc',mask:new Uint8Array(8).fill(1)}]};
   const hand={position:[0,0,0],quaternion:[0,0,0,1],parameters:{},inserted,active:false,grip:[]};
@@ -63,6 +63,7 @@ export async function bench({right='tumor_forceps',left='cusa',traySeed={jawOpen
   const view={stateId:'editable',steppingModelV1:{revision:3,worldClockHz:40},scene:{sceneId:'scene',shape:source.shape,resolutionMm:[1,1,1],affine,regions},
     operativeExposureV1,catalog:[tool('tumor_forceps','grasp','forceps'),tool('cusa','remove','cusa'),tool('brain_retractor','retract','retractor')],
     slots:{left:{...hand,instrument:left},right:{...hand,instrument:right,parameters:{...traySeed}}},metrics:{elapsedSeconds:0},removed:[],moved:[],history:[],flapComponents:[],...(episodeDisplay?{episodeDisplay}:{})};
+  if(right==='scalpel'||left==='scalpel')view.catalog.push(tool('scalpel','incise','blade'));
   const result={caseHash:'case',branchId:'episode',position:1,branches:[{id:'episode',steps:1}],view,outcome:null,
     practiceEpisode:{episodeId:'episode',parent:{branchId:'main',position:0,stateId:'editable',checkpointSeal:'seal'}}};
   const posted=[],listeners=[];let stream=null;
@@ -80,7 +81,8 @@ export async function bench({right='tumor_forceps',left='cusa',traySeed={jawOpen
   const hook=component(),steering=component();let c;
   const tray=()=>({jawOpeningMm:c.parameters.jawOpeningMm??2});
   if(unassisted)display.showSandboxField(true);
-  const hands=()=>useSurgical(source,api,true,false,false,false,'away',plan);
+  let visibility='away';
+  const hands=()=>useSurgical(source,api,true,false,false,false,visibility,plan);
   const sync=()=>{c=hook.render(hands);
     // The pad's ref is set inside the draw, before the steering's effect runs.
     steering.render(()=>{const walk=node=>{if(Array.isArray(node))node.forEach(walk);else if(node?.props){if(node.props['aria-label']==='Manipulation pad')node.props.ref.current=padElement;walk(node.props.children);}};
@@ -104,7 +106,18 @@ export async function bench({right='tumor_forceps',left='cusa',traySeed={jawOpen
     emit({kind:'goal',slot,goal:kind,status,outcomeClass,revision:quantum+1,inputSeq:seq,setSeq:seq});};
   const fire=(type,more)=>{padElement.dispatchEvent(Object.assign(new Event(type,{cancelable:true}),{repeat:false,...more}));c=sync();};
   pose();end('left','deactivate');pose();await flush();
+  if(handsMode){
+    visibility='visible';
+    window.document=document;
+    document.hasFocus=()=>true;
+    document.documentElement.dataset.handsMode='show';
+    c=sync();
+  }
   return {posted,pose,end,sync,emit,
+    operation:async port=>{
+      const {HandsOperation}=await server.ssrLoadModule('/src/hands-operation.ts');
+      return new HandsOperation({controller:()=>c,win:window,changed(){},...port});
+    },
     c:()=>c,
     select(slot){c.selectSlot(slot);c=sync();},
     async settle(){await flush();await flush();c=sync();},

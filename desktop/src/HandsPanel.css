@@ -1,0 +1,20 @@
+.poc-workbench .surgical-panel.hands-panel {
+  padding: 0 12px 12px;
+  gap: 8px;
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+.hands-panel select { max-width: 70%; }
+.hands-panel label:has(input) { justify-content: flex-start; }
+.hands-panel summary { font-weight: 550; }
+.hands-panel summary:focus-visible { outline: 2px solid var(--teal); }
+.hands-panel details > :not(summary) { margin-top: 6px; }
+.hands-panel .hands-readings { font-variant-numeric: tabular-nums; }
+.hands-panel .hands-readings > div { margin-top: 8px; }
+.hands-panel .surgical-actions button { flex: 1 1 auto; text-align: center; }
+.hands-panel kbd { color: var(--teal); font: inherit; }
+.hands-panel .pen-board > div { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px; }
+.hands-panel .pen-board svg { display: block; width: min(100%, 236px); margin: 0 auto; text-anchor: middle; fill: currentColor; font: 600 14px system-ui; }
+.hands-panel .pen-board progress { display: block; width: 100%; height: 6px; accent-color: var(--teal); }
+.hands-panel .pen-board + p { min-height: 3em; }

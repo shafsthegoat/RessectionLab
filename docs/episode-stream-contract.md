@@ -1308,6 +1308,11 @@ restores revision 3's timing. See `tests/test_physics_world.py -k overdue`.
 
 ### Native admission revision 5
 
+Desktop launches with both `--hands` and `--hand-sources DIR` select
+revision 5 unless the environment explicitly sets an admission revision.
+This allows the existing unloading and cancellation paths during lag.
+The engine still checks new work and records the chosen revision.
+
 `RESECTIONLAB_NATIVE_INPUT_ADMISSION=5` applies a cancellation at the first unrun boundary
 once it is one full tick overdue. It preserves sub-tick sequencing and cannot undo a tick
 already in flight or work committed before a delayed event reached the engine. A withdrawal
@@ -1643,13 +1648,15 @@ times the inverse origin quaternion times the anchor quaternion. Reposition by
 ending, moving the source and taking again. A neutral origin sends no goal.
 The new source must acquire its own anchor. Only a matching owner may end it.
 
-Direct mode bypasses the leash, return correction, pivot, stroke, button closure
-the push-release shortcut and placement aids. Do not send an action or return revision. Both pose and jaw
-use revision 2. Each changed axis requests at most one native increment.
+Direct mode bypasses the leash, return correction, pivot, stroke, button closure,
+the push-release shortcut and placement aids. Omit the return revision. Only version 2 allows discrete actions in direct mode. Both pose and jaw
+use revision 2. With the default steering law each changed axis requests
+at most one native increment. [Faster steering](#two-local-hand-sources)
+allows up to three.
 A powered stationary sample carries a pose with zero motion axes. Supply an
 explicit jaw target independently of power, or null to leave aperture alone.
 A neutral stop cancels any unsampled motion or power on this hand.
-The 4 mm and 20 degree jump limits, native speed limits, sampled aperture
+The default 4 mm and 20 degree jump limits, native speed limits, sampled aperture
 sweep, tool limits and collisions still apply. A blocked instrument can remain
 behind the input even during reversal. No correction is applied for this.
 Page receipts describe dispatch only. Check native admissions and realized motion
@@ -1666,11 +1673,11 @@ pnpm --dir desktop build
 pnpm --dir desktop start --case "/absolute/path/to/prepared.ressectionlab" --sandbox --hand-sources "/tmp/rl-hands-$$"
 ```
 
-The desktop creates that private directory (0700) and two Unix stream sockets,
+The desktop creates that private directory (0700) with two motion sockets,
 `left.sock` and `right.sock`. The directory must be absent, with a short path
 on a local filesystem supporting Unix sockets. The sockets never listen on a
 network interface. This option is off by default. Only connect trusted local
-adapters. Each source converts its pose to RAS+ millimetres and sends one UTF-8
+adapters. The original version 1 uses RAS+ millimetres. Send one UTF-8
 JSON object per line, up to 1024 bytes. Use a positive, strictly increasing
 integer sequence per connection. Timestamp each acquisition from the same
 computer's Unix epoch clock in milliseconds, without changing the timestamp
@@ -1694,9 +1701,9 @@ function send(socket, seq, kind, position, quaternion, active = false, jawOpenin
 2. On each socket send a neutral `take` with position, unit quaternion in xyzw order,
    active false and jawOpeningMm null. Wait for an `anchored` response. The socket
    assigns the hand and unique source, and requests [direct mode](#direct-hand-samples).
-3. Send `sample` with the same fields. Each reply contains just `seq` and handling
+3. Send `sample` with the same fields. Each version 1 reply contains just `seq` and handling
    `status`. A `steered` receipt means dispatch, not motion or material change.
-   No image, anchor or case state returns to a source. Keep reading replies.
+   Version 1 returns no image, anchor or case state. Keep reading replies.
 4. To reposition, send `end` without motion fields, wait for `ended`, move the
    input freely and take again. A newly connected source can transfer one hand
    by a successful neutral take. This retires the previous writer. Neither
@@ -1705,8 +1712,115 @@ function send(socket, seq, kind, position, quaternion, active = false, jawOpenin
    sequence or clock reversals, an unanswered page or an excessive queue
    disconnect the affected writer. There are at most two connected writers,
    12 pending rows and one outstanding page receipt per hand during normal
-   operation. Only one source owns a slot. Losing focus closes both connections.
+   operation. Only one source owns a slot. Losing focus clutches the tracker
+   and closes both tool connections. The camera and calibration stay live
+   over `hands.sock`. Returning to the window requires fresh neutral takes.
    A hidden automation window is for diagnostic inputs only.
+
+Version 2 uses the same connection, clock, sequence and ownership rules. Use
+`v:2` throughout a take, including its end. The only extra fields are
+
+| Row | Optional fields |
+| --- | --- |
+| Neutral take | `speedMmPerSecond` (5 by default, or 15), `steeringRevision` (2 enables 60), `frame` (`"ras"` by default, or `"desk"`), `scale` (desk only, 1 through 5, default 3), `pen` (live desk only, "A" or "B") |
+| Inactive sample | `action` (`"take"`, `"release"` or `"extract"`), from a deliberate key or pedal press only |
+
+A successful version 2 take returns `{seq,status:"anchored",anchor:{position,quaternion},view:{position,target,up}}`.
+Values use RAS+ mm, xyzw rotation and a unitless up direction. For a marked
+live pen the anchor is the measured pose mapped through the shared registered
+desk. The view supplies the axes of the accepted
+[work plane](desktop-workflow.md#adjust-the-work-plane), including any tilt
+and turn. A bare-hand tray pickup uses the drawn tool pose and those same
+axes. Other takes use the drawn tool pose and the current camera.
+Other replies contain only `seq` and `status`. A
+neutral take establishes coordinates without moving the tool. The separate take action attempts a grip.
+Neither can change tools. The renderer admits a marked take only after the
+[Hands picker](desktop-workflow.md#pick-up-and-set-down-instruments) has confirmed a
+matching native instrument, slot and marker. Opening the picker ends tool
+motion. The physical pen tag stays in the wire log and is omitted from replay
+input. Unmarked legacy and replay takes still use the original slot rules.
+
+A deliberate open-to-pinch gesture over a tray model can request an inactive
+placement on the page. Bare input uses the same acquisition clock, pose guards
+and receipt path, with no power, jaw or action requests. The renderer releases
+on open fingers, tracking loss, clutch or loss of focus. A display-only
+floating copy after a wrist changes tools carries no contact or force state.
+
+For desk input use board millimetres with x right, y away and z up. Both
+marked pens use one desk-to-RAS transform per calibrated episode. Render,
+placement and motion share its origin and basis. Scale divides translation
+only. A new take after clutch or tracking loss retains the registration.
+Plane offsets are absolute patient millimeters along the initial desk axes.
+Rotations pivot at the center of the paper. Opening the editor parks both
+tools and blocks takes until the editor closes. Neither accepting nor
+canceling an edit reattaches a tool. Recording and replay disable edits.
+A marked scalpel uses the same freehand mapping as other calibrated
+instruments. Hiding the tracking display does not affect the six measured
+degrees of freedom or the motion timeout.
+Legacy unmarked input freezes screen right, up and the direction toward the viewer
+at the take and maps relative to the drawn anchor. End unmarked input before
+moving the camera and take again afterwards.
+
+At 120 ms from acquisition, cancel outstanding motion and clear the target.
+For an inactive marked pen with no jaw or action, the renderer retains only
+the registration until 120 ms from receipt. This lets a fresh frame already
+in processing continue the stroke. Both the next acquisition gap and the age
+of the next frame must still be at most 120 ms. No movement or pedal request
+continues on the expired sample. Powered, jaw and action timeouts require a
+fresh neutral take.
+
+**Faster steering, opt-in.** Only a version 2 take can declare
+`steeringRevision:2`. That take requests 60 mm/s by default (5 and 15 remain
+valid) and 240°/s. Its jump limit is 4 desk mm and 20° per 20 ms of acquisition
+time, proportional to the interval between consecutive samples. A gap beyond
+120 ms still ends the take. The native move carries the revision, sample
+sequence and axis mask in `parameters`. The target can advance through swept
+contact for up to three ticks, until a replacement, cancellation or expiry
+120 ms after acquisition, whichever comes first. Early expiry records a
+`cancelGoal` with reason `POSE_SAMPLE_EXPIRED` and the original `expiredInputSeq`.
+Its reserved negative sequence number targets just that sample and preserves
+earlier snapshots. A stationary, inactive
+sample with no jaw target cancels motion. The caps bound the commanded step.
+The contact spring can move the realized tip at a different speed.
+
+Omit the declaration for the original single-tick law. Set
+`RESECTIONLAB_REFERENCE_PATHS=native-steering-1` in the launcher and tracker
+to choose it for new inputs. The stored native commands determine replay.
+
+To check the whole path after building, run
+`desktop/node_modules/.bin/electron desktop/electron/verify-hands.cjs PACKAGE NEW_OUTPUT`
+on a prepared start with the right instrument visible and room to retract.
+The hidden window measures the drawn displacement for a 30 mm rightward
+desk motion at 50 Hz, 3:1 and 15 mm/s. The error must be at most 0.5 mm.
+Add `--steering-2` for the 1:1 check. Its synthetic 20 mm move takes 200 ms.
+The endpoint uses the last GPU-completed frame at the final acquisition.
+The later settled pose is reported separately. Keep the captures and receipt private.
+The [freehand stroke check](agent-index.md#build-and-test) uses an intact
+start and `--hands --pen-follow --freehand-cut`. It exercises the one-pen
+control, zoom, a deliberate tracking gap and measured native removal.
+
+The third local socket, `hands.sock`, has a single tracker peer. The tracker
+sends [status and geometry](../desktop/src/hands-protocol.ts) as JSON Lines
+up to 16 KiB, with 21 desk landmarks per observed hand and confidence. The
+[broker](../desktop/electron/hands-telemetry.cjs) drops stale frames and
+disconnects on malformed data. Only the focused page sends named tracker
+controls on this connection. No camera images, paths, tool choices or
+engine calls cross it. During tip calibration the tracker reports the
+pen, left or right corner index, hold progress, saved-fit flag and guidance phase.
+The first corner is a known pivot. The second corner is an independent
+check. While checking B, `singlePen` completes calibration with verified
+Pen A alone. Tracking and tool ownership are separate.
+
+The [calibration preview](../desktop/electron/hands-preview.cjs) uses a
+separate display-only `view.sock` in the same private directory. It carries
+a reduced primary camera JPEG (at most 768 × 576 and 128 KiB), its timestamp
+and calibration step, and optional target and marker diagnostics. A failed
+right-corner check can include its signed XYZ difference in desk mm.
+There is no provisional tip or shaft projection during placement.
+It follows processed frames up to 60 Hz and has no path to a goal or receipt.
+Frames over 500 ms old are dropped.
+Closing this channel leaves calibration and the two tool sockets alone.
+Calibration frames are excluded from replay and recording logs.
 
 [Transport](../desktop/electron/sandbox-hand-sources.cjs) ·
 [Page bridge](../desktop/electron/sandbox-hand-stream.cjs) ·
@@ -1724,7 +1838,9 @@ when position changes and rotation only when orientation changes. A repeated neu
 neither. A still hand can continue to apply power or move a finger by sampling those controls.
 No separate cancel is required to stop tracking. End and timeout still release ownership.
 
-Each accepted move or apply sample grants one native tick at most, including any swept jaw motion.
+By default each accepted move or apply sample grants at most one native tick,
+including any swept jaw motion. The separate [steering revision](#two-local-hand-sources)
+extends that lifetime for direct moves only.
 The recorded goal carries `poseSampleRevision=2`, the source's `poseSampleSeq` and
 `poseSampleAxes` (bit 0 for translation, bit 1 for rotation). They do not become instrument
 settings. `SAMPLE_COMPLETE` ends an unrenewed increment even if the target is farther away.
@@ -1741,6 +1857,9 @@ See [native sample tests](../tests/test_physics_pose_sample.py) and [manual inte
 
 With the hand pose recorder installed, add `--session --steps m --hand-stream FILE` to the
 hidden Sandbox harness. Supply ordered JSON Lines in the format above, omitting inputAt.
+For version 2 add `slot` and a stable per-connection `source` to each socket row.
+Use either acquisition `epochMs` or relative `tMs` throughout the file. Playback
+uses one shared origin and the same direct mapping as the sockets.
 The operator's `hands` command checks the entire file before starting playback. Only a take may
 select `jawMotionRevision` or `poseSampleRevision`. Omit either or give the number 1 or 2. A wrong value or field location
 refuses the file and names the row.

@@ -197,7 +197,8 @@ function installSessionRecorder(latency = false, summarize = summarizeEpisode) {
     const waiting = new Map(), row = (h, more) => ({instrument: h.instrument, position: [...h.position], quaternion: [...h.quaternion], active: !!h.active, inserted: !!h.inserted, ...more});
     const both = (slots, more) => Object.fromEntries(Object.entries(slots ?? {}).filter(([, h]) => h?.position && h.quaternion).map(([slot, h]) => [slot, row(h, more(h))]));
     document.addEventListener('surgical-accepted-pose', ({detail: d}) => s.handPoses.push({at: d.receivedAt, loop: loopIndex(d.loopId), revision: d.quantum, simulatedS: d.simulatedS, inputSeq: d.inputSeq ?? null,
-      slots: both(d.slots, h => ({jawOpeningMm: h.jawOpeningMm ?? null, grip: h.grip ?? null, held: h.held ?? null, softReactionN: h.softReactionN ?? null, stopForceN: h.stopForceN ?? null, reactionN: h.reactionN ?? null}))}));
+      slots: both(d.slots, h => ({jawOpeningMm: h.jawOpeningMm ?? null, grip: h.grip ?? null, held: h.held ?? null,
+        contactLimited: h.contactLimited ?? null, softReactionN: h.softReactionN ?? null, stopForceN: h.stopForceN ?? null, reactionN: h.reactionN ?? null}))}));
     document.addEventListener('anatomy-frame', ({detail: d}) => {
       const e = d.engineFrame;
       if (e?.poseStateId?.startsWith('episode:') && e.poseRevision != null) waiting.set(d.serial, {serial: d.serial, startedAt: d.at, submittedAt: d.submittedAt, loop: loopIndex(e.poseStateId.split(':')[1]), revision: e.poseRevision, slots: both(e.slots, h => ({visible: !!h.visible, jawOpeningMm: h.jawOpeningMm ?? null}))});

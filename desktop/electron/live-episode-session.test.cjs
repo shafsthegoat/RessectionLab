@@ -57,12 +57,13 @@ test('both hands are recorded when asked for: every engine pose, and the pose ea
     pose(1, {left: hand(1), right: hand(2)}); frame(1, 1, {left: hand(1), right: hand(2)});
     assert.equal(s.handPoses, undefined, 'nothing is kept unless it is asked for');
     s.recordHands(); s.recordHands();
-    const moving = hand(3, {active: true, jawOpeningMm: 4, visible: true, grip: true, held: true, reactionN: .4, softReactionN: 0});
-    pose(2, {left: hand(1), right: moving}); pose(3, {left: hand(1), right: hand(5)});
+    const moving = hand(3, {active: true, jawOpeningMm: 4, visible: true, grip: true, held: true, reactionN: .4, softReactionN: 0, contactLimited: true});
+    pose(2, {left: hand(1), right: moving}); pose(3, {left: hand(1), right: hand(5, {contactLimited: false})});
     frame(2, 2, {left: hand(1), right: moving}); frame(3, 3, {left: hand(1), right: hand(5)}); frame(4, null, null);
     moving.position[0] = 99;   // the page goes on to use its own objects
     send('anatomy-gpu', {serial: 2, completionAt: 12}); send('anatomy-gpu', {serial: 3, completionAt: 13, completed: false});
     assert.deepEqual(s.handPoses.map(r => [r.at, r.loop, r.revision, r.simulatedS, r.inputSeq, r.slots.left.position[0], r.slots.right.position[0], r.slots.right.jawOpeningMm, r.slots.right.active]), [[1002, 0, 2, .05, 7, 1, 3, 4, true], [1003, 0, 3, .075, 7, 1, 5, null, false]]);
+    assert.deepEqual(s.handPoses.map(r => [r.slots.left.contactLimited, r.slots.right.contactLimited]), [[null, true], [null, false]]);
     const forces = h => [h.grip, h.held, h.softReactionN, h.stopForceN, h.reactionN];
     assert.deepEqual([forces(s.handPoses[0].slots.right), forces(s.handPoses[0].slots.left)], [[true, true, 0, null, .4], [null, null, null, null, null]], 'no force is not a force of zero');
     assert.deepEqual(s.handFrames, [{serial: 2, startedAt: 2, submittedAt: 2.5, completedAt: 12, loop: 0, revision: 2, slots: {

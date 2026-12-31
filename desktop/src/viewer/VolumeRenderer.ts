@@ -1,3 +1,4 @@
+import {HandOverlay} from './handOverlay';
 import {episodeFieldTimingEnabled, measureEpisodeField, traceEpisodeUploads} from './episodeFieldTiming.ts';
 import {episodeGeometryPending, type EpisodeDisplay} from '../surgical-episode.ts';
 import {CachedSequentialWorker, CachedSurfaceWorker, surfaceCacheEnabled} from './surfaceWorkerCache';
@@ -274,7 +275,7 @@ export function interactionOnlyChange(previous:SurgicalInteraction|null,next:Sur
 }
 type PosePacket={loopId:string;quantum:number;stateId:string;caseHash?:string;sceneId?:string;persistentEpisode?:true;
   pollEpisodeFence?:boolean;slotGeometryPending?:readonly string[];geometryRevision?:number;
-  slots:Record<string,{instrument?:string;position:number[];quaternion:number[];active?:boolean;inserted?:boolean;jawOpeningMm?:number;driven?:boolean}>;
+  slots:Record<string,{instrument?:string;position:number[];quaternion:number[];active?:boolean;reactionN?:number;inserted?:boolean;jawOpeningMm?:number;driven?:boolean}>;
   left?:SurgicalView['leftInstruments']};
 export class VolumeRenderer {
   readonly bounds: Bounds3;
@@ -458,7 +459,7 @@ export class VolumeRenderer {
   /** POSE stream adapter (contracts STATE-STREAM.md R1): an accepted quantum's instrument poses, delivered outside
    * React, are drawn on the next refresh over the installed (possibly older) tissue state of the same scene, and
    * kept over older full states until a full state of that id arrives or the loop ends. */
-  private posePacket:{loopId:string;quantum:number;stateId:string;slots:SurgicalView['slots'];left?:SurgicalView['leftInstruments'];
+  private posePacket:{forces?:PosePacket['slots'];loopId:string;quantum:number;stateId:string;slots:SurgicalView['slots'];left?:SurgicalView['leftInstruments'];
     persistentEpisode?:true;pollEpisodeFence?:boolean;admittedAt:number}|null=null;
   private readonly onAcceptedPose=(event:Event)=>this.acceptPosePacket((event as CustomEvent).detail);
   private readonly onLiveEnd=()=>{this.posePacket=null;this.episodeGeometryDemand=null;this.pendingCorticalState=null;this.heldPoses=[];this.settledEpisode=null;};
@@ -554,7 +555,7 @@ export class VolumeRenderer {
       slots[name]={...toolState,position:[...pose.position] as Point3,quaternion:[...pose.quaternion] as [number,number,number,number],
         active:pose.active??base.active,inserted:pose.inserted??base.inserted,jawOpeningMm:pose.jawOpeningMm,driven:pose.driven};
     }
-    this.posePacket={loopId:packet.loopId,quantum:packet.quantum,stateId:packet.stateId,slots,left:packet.left,persistentEpisode:packet.persistentEpisode,pollEpisodeFence:packet.pollEpisodeFence,admittedAt:performance.now()};
+    this.posePacket={forces:packet.slots,loopId:packet.loopId,quantum:packet.quantum,stateId:packet.stateId,slots,left:packet.left,persistentEpisode:packet.persistentEpisode,pollEpisodeFence:packet.pollEpisodeFence,admittedAt:performance.now()};
     this.showAcceptedPoses({...interaction,view:{...installed,stateId:packet.stateId,slots}},false,packet.persistentEpisode,pending);
     this.showLeftInstruments(installed,packet.left);
     const pose=this.posePacket;
@@ -2505,6 +2506,7 @@ export class VolumeRenderer {
   private surgicalGroup: THREE.Group | null = null;
   private planningGroup:THREE.Group|null=null;
   private planningOverlaySource:SurgicalInteraction['planningOverlay'];
+  private trackedHands?: HandOverlay;
   private surgicalGhost: THREE.Group | null = null;
   private surgicalGizmo: TransformControls | null = null;
   private surgicalGhostOffset = new THREE.Vector3();
@@ -2817,6 +2819,11 @@ export class VolumeRenderer {
         {key:animationKey,startedAt:performance.now(),...display}:null;
     }else if(!display?.playing||display.speed!==this.surgicalAnimation?.speed)this.surgicalAnimation=null;
     if(!this.surgicalGroup){this.surgicalGroup=new THREE.Group();this.scene.add(this.surgicalGroup);}
+    if(!this.trackedHands && typeof window!=='undefined' && window.resectionApi?.handsAvailable){
+      this.trackedHands=new HandOverlay();
+      this.scene.add(this.trackedHands.group);
+      this.trackedHands.bind(window,()=>this.requestRender(false),()=>this.panes?.anatomy);
+    }
     // Pose editing is independent of the accepted tissue/effect state. Keep its
     // geometry resident while the ghost and recorded tools move by transforms.
     if(!interaction?.view){
@@ -4381,6 +4388,23 @@ export class VolumeRenderer {
       this.camera.aspect = main.w / main.h;
       this.camera.updateProjectionMatrix();
       if(this.surgicalInteraction)this.positionSurgicalGhost(this.surgicalInteraction);
+      if(this.trackedHands){
+        const operating=!!renderedView?.nativeWorldV1 && !!renderedView.episodeDisplay && !this.surgicalInteraction?.preview;
+        const episode=renderedView?.episodeDisplay;
+        const loads=this.posePacket && this.posePacket.loopId===episode?.episodeId &&
+          this.posePacket.quantum>=(episode.poseRevision??0)?this.posePacket.forces:episode?.hands;
+        this.trackedHands.draw(this.camera,this.controls.target,this.surgicalSlots,operating,loads,
+          this.surgicalInteraction?.selectedSlot,renderedView??undefined);
+        if(this.trackedHands.enabled && operating && this.surgicalGhost && this.surgicalInteraction){
+          const requested=this.trackedHands.ghost(this.surgicalInteraction.selectedSlot,this.surgicalSlots);
+          this.surgicalGhost.visible=!!requested;
+          if(requested){
+            this.surgicalGhost.scale.setScalar(1);
+            this.surgicalGhost.position.set(...requested.position);
+            this.surgicalGhost.quaternion.set(...requested.quaternion);
+          }
+        }
+      }
       if(this.surgicalFieldResources?.hasSupportedFilm)this.surgicalFieldResources.setFilmView(
         this.camera.getWorldDirection(this.fieldViewDirection),this.sourceScene?.fluidFloorVisible()===true);
       this.prepareVesselDepth(this.camera, main.w * pixelRatio, main.h * pixelRatio,
@@ -4510,6 +4534,7 @@ export class VolumeRenderer {
       picking:this.picking?.stats()??null,
       episodeFluidRevision:renderedView?.nativeWorldV1?renderedView.episodeDisplay?.fieldRevisions.fluid:undefined,
       episodeWall,episodeGeometryStale:episodeWaiting,engineFrame,
+      bothHandsEpochMs:this.trackedHands?.bothHandsEpochMs??null,
       // Keep the legacy settled-state marker intact. A newer geometry
       // demand may suppress it even when this drawn pair is complete.
       episodeContent:(admittedReady||drawnReady)&&main&&renderedView?.nativeWorldV1&&renderedView.episodeDisplay?
@@ -4613,6 +4638,7 @@ export class VolumeRenderer {
   }
 
   dispose(): void {
+    this.trackedHands?.dispose();
     this.restoreEpisodeUploads?.();
     this.clearModelStage();
     this.exposure?.clear();this.exposure?.group.removeFromParent();

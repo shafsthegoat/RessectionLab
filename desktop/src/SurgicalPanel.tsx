@@ -312,7 +312,7 @@ function SteppingSelect({value,onChange,removalField,onRemovalField,fluidLaw,onF
       <option value={3}>Revision 3 · local fluid transport</option></select></label>}</>;
 }
 
-export function SurgicalPanel({c,preparedEntry=false,sandbox=false,studyRecording=false,onFixture,onImport,available,anatomyControls,onFrameField,fieldDisplayControls,microscopeControls,learningReport,executionReport,cusaLearning,onRunFrozenCusa,onRunFrozenSector,frozenCusaPending=false,inspectionNotice,planningCursor,onPlanningCursor,onLeaveSandbox,onRestartSandboxEngine,start=null,world=null}:{start?:SandboxStartInfo|null;world?:SandboxWorldControl|null;onLeaveSandbox?:()=>void;onRestartSandboxEngine?:()=>void;preparedEntry?:boolean;sandbox?:boolean;studyRecording?:boolean;planningCursor?:Point3|null;onPlanningCursor?:(p:Point3)=>void;inspectionNotice?:string|null;onRunFrozenCusa?:(branchId:string)=>Promise<void>;onRunFrozenSector?:(method:string)=>Promise<void>;frozenCusaPending?:boolean;cusaLearning?:unknown;executionReport?:unknown;learningReport?:unknown;anatomyControls?:ReactNode;onFrameField?:()=>void;fieldDisplayControls?:ReactNode;microscopeControls?:ReactNode;c:SurgicalController;onFixture:()=>void;onImport?:(options:SurgicalImportOptions)=>Promise<void>|void;available:boolean}){
+export function SurgicalPanel({c,preparedEntry=false,sandbox=false,handsMode=false,studyRecording=false,onFixture,onImport,available,anatomyControls,onFrameField,fieldDisplayControls,microscopeControls,learningReport,executionReport,cusaLearning,onRunFrozenCusa,onRunFrozenSector,frozenCusaPending=false,inspectionNotice,planningCursor,onPlanningCursor,onLeaveSandbox,onRestartSandboxEngine,start=null,world=null}:{start?:SandboxStartInfo|null;world?:SandboxWorldControl|null;onLeaveSandbox?:()=>void;onRestartSandboxEngine?:()=>void;preparedEntry?:boolean;sandbox?:boolean;handsMode?:boolean;studyRecording?:boolean;planningCursor?:Point3|null;onPlanningCursor?:(p:Point3)=>void;inspectionNotice?:string|null;onRunFrozenCusa?:(branchId:string)=>Promise<void>;onRunFrozenSector?:(method:string)=>Promise<void>;frozenCusaPending?:boolean;cusaLearning?:unknown;executionReport?:unknown;learningReport?:unknown;anatomyControls?:ReactNode;onFrameField?:()=>void;fieldDisplayControls?:ReactNode;microscopeControls?:ReactNode;c:SurgicalController;onFixture:()=>void;onImport?:(options:SurgicalImportOptions)=>Promise<void>|void;available:boolean}){
   const [importOptions,setImportOptions]=useState<SurgicalImportOptions>({frame:'RAS+',units:'mm',material:'unknown',resolution:1,topology:'solid',thicknessMm:1});
   const [importing,setImporting]=useState(false),[importError,setImportError]=useState<string|null>(null);
   const [search,setSearch]=useState(''),[duration,setDuration]=useState(1),[operation,setOperation]=useState('apply'),[playing,setPlaying]=useState(false),[playbackSpeed,setPlaybackSpeed]=useState(1);
@@ -399,7 +399,7 @@ export function SurgicalPanel({c,preparedEntry=false,sandbox=false,studyRecordin
   if(sandbox){
     // The Sandbox: the same hook, episode, steering and viewer; a short panel (docs/desktop-workflow.md, "Sandbox").
     const view=v;
-    return <section className="surgical-panel sandbox-panel" aria-label="Surgical instrument toolbox" data-state-id={displayed?.stateId} data-recorded-position={r?.position}
+    return <section className="surgical-panel sandbox-panel" aria-label={handsMode?'Hands session':'Surgical instrument toolbox'} data-state-id={displayed?.stateId} data-recorded-position={r?.position}
       data-practice-active={practice} data-sandbox="" data-field-display={fieldDisplay}
       onClick={event=>{
         // Picking a camera preset scrolls its controls into view. Return to the hands and tray when the choice is made.
@@ -409,13 +409,14 @@ export function SurgicalPanel({c,preparedEntry=false,sandbox=false,studyRecordin
       }}>
       <SandboxField/>
       {!view||!practice?<>
-        <header className="rehearsal-heading"><h2>Sandbox</h2><span className="surgical-note">Research model · uncalibrated</span></header>
+        <header className="rehearsal-heading"><h2>{handsMode?'Hands':'Sandbox'}</h2><span className="surgical-note">Research model · uncalibrated</span></header>
         {c.sandbox.fault?<SandboxFault c={c} onLeave={onLeaveSandbox} onRestartEngine={onRestartSandboxEngine}/>:<p role="status">Opening the prepared field…</p>}
       </>:<>
         {r?.preparedViewOnlyReason?<>
-          <header className="rehearsal-heading"><h2>Sandbox</h2><span className="surgical-note">Research model · uncalibrated</span></header>
+          <header className="rehearsal-heading"><h2>{handsMode?'Hands':'Sandbox'}</h2><span className="surgical-note">Research model · uncalibrated</span></header>
           <p role="status" className="surgical-warning" aria-label="View-only opening"><strong>View only.</strong> {cusaAccessMessage(r.preparedViewOnlyReason)} Choose another corridor in Plan to use instruments.</p>
-        </>:<SandboxControls c={c} params={params} world={!assisted&&world?.start?{...world,start:unassistedStart(world.start)}:world} onLeave={onLeaveSandbox} onRestartEngine={onRestartSandboxEngine} blocked={position<steps||c.pending||readOnly||!!c.preview||!!view.planarBladeManeuver}/>}
+        </>:<SandboxControls c={c} handsOnly={handsMode} params={params} world={!assisted&&world?.start?{...world,start:unassistedStart(world.start)}:world} onLeave={onLeaveSandbox} onRestartEngine={onRestartSandboxEngine} blocked={position<steps||c.pending||readOnly||!!c.preview||!!view.planarBladeManeuver}/>}
+        {!handsMode&&<>
         {/* The body list of an intact head counts and locates the planned opening. */}
         {displayed?.operativeExposureV1&&((!assisted&&start?.kind==='intact')||start?.declared?<section className="exposure-controls" aria-label="Operative exposure">
             <header><h3>Operative exposure</h3><span>{unassistedStart(start).label}</span></header><p className="surgical-note">{unassistedStart(start).planLine}</p></section>
@@ -433,6 +434,7 @@ export function SurgicalPanel({c,preparedEntry=false,sandbox=false,studyRecordin
           {assisted?<RecordedDetails summary="Source provenance and research assumptions">{()=><SceneResearchDetails view={displayed??view} preview={false}/>}</RecordedDetails>
             :<p className="surgical-note">The list of modelled tissues is shown in the assisted display.</p>}
         </details>
+        </>}
       </>}
     </section>;
   }

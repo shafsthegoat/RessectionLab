@@ -224,6 +224,10 @@ Command parse_command(py::handle h) {
         if (!d.contains("slot") || !py::isinstance<py::str>(d["slot"])) goal_invalid("slot");
         c.slot = parse_slot(d["slot"].cast<std::string>());
         if (d.contains("reason") && !d["reason"].is_none()) c.reason = py::str(d["reason"]).cast<std::string>();
+        if (c.reason == TRACKED_EXPIRY && d.contains("expiredInputSeq")) {
+            if ((c.expiredInputSeq = d["expiredInputSeq"].cast<std::int64_t>()) < 1)
+                throw py::value_error("PHYSICS_COMMAND_INVALID: expected expired sample input sequence");
+        }
     } else if (name == "pause") c.kind = Command::Kind::Pause;
     else if (name == "resume") c.kind = Command::Kind::Resume;
     else if (name == "reset") c.kind = Command::Kind::Reset;
@@ -239,6 +243,7 @@ py::dict command_dict(const Command& c) {
     if (c.kind == Command::Kind::CancelGoal) {
         d["slot"] = slot_name(c.slot);
         if (!c.reason.empty()) d["reason"] = c.reason;
+        if (c.expiredInputSeq) d["expiredInputSeq"] = c.expiredInputSeq;
     }
     return d;
 }

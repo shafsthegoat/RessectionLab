@@ -100,6 +100,15 @@ def _native_goal(goal):
     parameters = goal.get('parameters') or {}
     if not isinstance(parameters, dict):
         return goal
+    tracked = parameters.get('steeringRevision') == 2
+    if tracked and reference_paths.use_reference('native-steering-1'):
+        # Translate only a new operator command. The recorded goal contains
+        # the selected law and caps. World restores and replays never consult
+        # this process setting.
+        parameters = {k: v for k, v in parameters.items() if k != 'steeringRevision'}
+        goal = {**goal, 'parameters': parameters,
+                'speedMmPerSecond': min(goal.get('speedMmPerSecond', 15.), 15.),
+                'angularDegPerSecond': min(goal.get('angularDegPerSecond', 30.), 60.)}
     added = {}
     # G and held Space request a closed pair. Never promote the tray's
     # remembered aperture on an ordinary unpowered keyboard move.
@@ -108,7 +117,7 @@ def _native_goal(goal):
             and 'jawMotionRevision' not in parameters and os.environ.get('RESECTIONLAB_NATIVE_JAW_MOTION') == '2'):
         added['jawMotionRevision'] = 2.
     if goal.get('kind') in ('steer', 'move', 'withdraw') and not parameters.keys() & {'pressN', 'releasePush'}:
-        added['releasePush'] = 1.
+        added['releasePush'] = 0. if tracked else 1.
     release_revision = os.environ.get('RESECTIONLAB_NATIVE_STEER_RELEASE')
     # The recording carries this input law. Do not reinterpret tracked poses, explicit presses or old logs.
     velocity = goal.get('kind') == 'steer' and 'velocityMmPerSecond' in goal and not goal.get('pose')
@@ -588,6 +597,18 @@ def _native_world_display(engine, scene):
                                                     stream.START_ISLANDS, stream.STAYS, stream.SOFT_NODES, stream.SOFT_PIECES)]}
 
 
+def _collect_tick_times(previous, stats):
+    """Append just the unseen native samples, or mark a lost ring interval unknown."""
+    if previous is None:
+        return None
+    count = stats['ticks'] - len(previous)
+    if count < 0 or count > len(stats['recentTickMs']):
+        return None
+    if count:
+        previous.extend(stats['recentTickMs'][-count:])
+    return previous
+
+
 class _Recording:
     """Optional local replay. Keep a prefix of completed ticks even if the process never gets to stop()."""
 
@@ -597,6 +618,8 @@ class _Recording:
         self.out = os.path.join(directory, f'{stamp}-{name}')
         self.runner, self.inputs = runner, inputs
         self.admission_revision = admission_revision
+        self.measure_hands = os.environ.get('RESECTIONLAB_HANDS_TIMING') == '1'
+        self.tick_times = []
         self.meta = {'episodeId': episode_id, 'rateHz': rate, 'hands': hands, 'sceneDigest': scene_digest}
         if start_edits:
             self.meta[prepared_field.PROPERTY] = start_edits
@@ -622,7 +645,16 @@ class _Recording:
     def _journal(self):
         try:
             self._begin()
+            last_prefix = None
             while not self.done.is_set():
+                if self.measure_hands:
+                    # Drained by the recording thread. The native ring holds 4096 ticks.
+                    self.tick_times = _collect_tick_times(self.tick_times, self.runner.stats())
+                    # A long, two-pen take otherwise rewrites the entire history every two seconds.
+                    if last_prefix is not None and time.monotonic() - last_prefix < 30.:
+                        self.done.wait(2.)
+                        continue
+                    last_prefix = time.monotonic()
                 # Read the published boundary first. At r, commands logged at r or later
                 # belong to a future (possibly still running) tick. Never read the live world.
                 r = int(self.runner.revision)
@@ -648,6 +680,9 @@ class _Recording:
                     'stats': {key: stats[key] for key in ('ticks', 'overruns', 'commands', 'resets', 'maxBehindTicks',
                                                           'pausedWallSeconds', 'wallSeconds', 'simSeconds', 'tickMs')}}
             self._publish('recording.json', meta)
+            if self.measure_hands:
+                self._publish('hands-ticks.json', {'episodeId': meta['episodeId'], 'ticks': stats['ticks'],
+                                                  'tickMs': _collect_tick_times(self.tick_times, stats)})
             partial = os.path.join(self.out, 'recording.partial.json')
             if os.path.exists(partial):
                 os.unlink(partial)
@@ -815,7 +850,8 @@ class NativeEpisodeRunner:
             if isinstance(goal, dict) and 'stroke' in goal:
                 stroke = goal['stroke']
                 goal = {**{key: value for key, value in goal.items() if key != 'stroke'}, 'pose': {'position': [0., 0., 0.], 'quaternion': [0., 0., 0., 1.]}}
-                if stroke not in ('touch', 'feed') or goal.get('kind') != 'move' or goal.get('apply') is not True:
+                if (stroke not in ('touch', 'feed') or goal.get('kind') != 'move' or goal.get('apply') is not True
+                        or isinstance(goal.get('parameters'), dict) and goal['parameters'].get('steeringRevision') == 2):
                     raise ValueError('EPISODE_GOAL_INVALID: stroke')
             payload = {'goal': self._valid_goal(goal), **({'stroke': stroke} if stroke else {})}
             refusal = self._place_refusal(payload['goal'])
@@ -999,8 +1035,12 @@ class NativeEpisodeRunner:
         """Post ``commands`` (one mailbox command's native commands) under the lock: sequences stay in order."""
         for command in commands:
             item = {k: v for k, v in command.items() if k != 'internal'}
-            native = (self._runner.post(item, input_wall=max(0., input_epoch - self._epoch_start))
-                      if input_epoch is not None else self._runner.post(item))
+            if input_epoch is None:
+                native = self._runner.post(item)
+            else:
+                input_wall = input_epoch - self._epoch_start
+                tracked = (item.get('goal', {}).get('parameters') or {}).get('steeringRevision') == 2
+                native = self._runner.post(item, input_wall=input_wall if tracked else max(0., input_wall))
             self._track(native, seq, arrived if command['command'] == 'setGoal' else None)
             if command['command'] == 'setGoal' and command['goal']['kind'] == 'apply':
                 self._apply_only.add(native)
@@ -1066,15 +1106,24 @@ class NativeEpisodeRunner:
         one and is not expected to end in the recorded digest."""
         with open(os.path.join(recording, 'recording.json'), encoding='utf-8') as file:
             log = json.load(file)['log']
-        for revision, _, command in log:
+        # This development path renumbers operator inputs and skips pause,
+        # reset and stop. A clock expiry still targets its original sample
+        # and must not appear as a new (negative) operator sequence.
+        expired = {c['expiredInputSeq'] for _, _, c in log if 'expiredInputSeq' in c}
+        renumbered = {}
+        for revision, recorded, command in log:
             while runner.revision < revision and self._stop is None:
                 time.sleep(.002)
             with self._lock:
                 if self._stop is not None:
                     return
-                if command['command'] in ('setGoal', 'cancelGoal'):
+                if 'expiredInputSeq' in command:
+                    runner.post({**command, 'expiredInputSeq': renumbered[command['expiredInputSeq']]})
+                elif command['command'] in ('setGoal', 'cancelGoal'):
                     self._seq += 1
                     self._post_native(self._seq, [{**command, 'internal': True}], None)
+                    if recorded in expired:
+                        renumbered[recorded] = self._entry_native[-1]
 
     def _track(self, native, seq, arrived=None):
         """Under the lock: native sequence ``native`` is mailbox sequence ``seq``."""

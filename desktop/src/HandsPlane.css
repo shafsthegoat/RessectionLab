@@ -1,0 +1,50 @@
+.hands-plane { display: grid; gap: 8px; grid-template-columns: minmax(0,1fr); }
+.hands-plane header, .hands-plane header button, .hands-plane footer, .hands-axis > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 7px;
+}
+.hands-plane h2 { font-size: 14px; }
+.hands-plane button { min-height: 28px; }
+.hands-plane header button { padding: 3px 7px; }
+.hands-plane .hands-axis button {
+  display: grid;
+  place-items: center;
+  min-width: 31px;
+  padding: 3px 6px;
+  font-size: 11px;
+}
+.hands-axis[data-axis=tilt] { border-top: 1px solid var(--line); padding-top: 8px; }
+.hands-axis > div:first-child { margin-bottom: 2px; }
+.hands-axis span { color:var(--muted); font-variant-numeric:tabular-nums; }
+.hands-axis[data-shifted=true] span { color: var(--teal); }
+.hands-plane .hands-axis input[type=range] {
+  appearance: none;
+  cursor: pointer;
+  flex: 1;
+  height: 24px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: linear-gradient(var(--muted),var(--muted)) center / 1px 10px no-repeat;
+}
+.hands-axis input::-webkit-slider-runnable-track {
+  height: 3px;
+  background: var(--studio-border);
+  border-radius: 3px;
+}
+.hands-axis input::-webkit-slider-thumb {
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  margin-top: -4.5px;
+  background: var(--teal);
+  border-radius: 50%;
+}
+.hands-plane footer button { text-align: center; flex: 1; min-height: 31px; }
+.hands-plane footer button:last-child {
+  color: var(--teal);
+  border-color: color-mix(in srgb,var(--teal) 52%,transparent);
+}
