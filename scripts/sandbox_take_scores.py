@@ -708,7 +708,6 @@ def engine(source, take):
             found = re.match(r"(RESECTIONLAB_NATIVE_\w+)=(.*)$", line)
             if found and found[1] != "RESECTIONLAB_NATIVE_RECORD_DIR":
                 declared[found[1]] = found[2]
-    os.environ.update(declared)
     # The recorded digest, checked below, is what qualifies an older library for reading.
     os.environ.setdefault("RESECTIONLAB_PHYSICS_STALE_SOURCES", "1")
     sys.path.insert(0, str(Path(source).resolve()))
@@ -716,6 +715,13 @@ def engine(source, take):
     native = physics_world.module()
     if native is None:
         raise ValueError(f"native world unavailable: {physics_world.unavailable_reason()}")
+    if not hasattr(native.Scene, "profile_digest"):
+        # Older libraries read these at scene creation. Use only the
+        # archived take's declarations, never the launcher's law switches.
+        for key in tuple(os.environ):
+            if key.startswith("RESECTIONLAB_NATIVE_") or key == "RESECTIONLAB_FLUID_REVISIONS":
+                os.environ.pop(key)
+        os.environ.update(declared)
     return native, declared
 
 
@@ -739,7 +745,9 @@ def endpoints(take, source):
     meta = json.loads((folder / "recording.json").read_text())
     with (folder / "scene.pkl").open("rb") as stream:
         inputs = pickle.load(stream)  # Trusted local native recording only.
-    world = native.World(native.Scene(*inputs), meta["hands"], float(meta["rateHz"]))
+    sys.path.insert(0, str(SCRIPTS))
+    import sandbox_material_ledger as material
+    world = native.World(material.recording_scene(native, inputs, meta), meta["hands"], float(meta["rateHz"]))
     affine = np.asarray(inputs[1], float)
     names = {int(e["id"]): e["name"] for e in inputs[2]}
     seen = []
@@ -804,29 +812,35 @@ def replay(take, source, out, with_ledger=True, target=None, workers=4):
     folder = recording_of(take)
     meta = json.loads((folder / "recording.json").read_text())
     rate, end = float(meta["rateHz"]), int(meta["revision"])
+    sys.path.insert(0, str(SCRIPTS))
+    import sandbox_material_ledger as material
+    if "simulationProfile" in meta:
+        declared = meta["simulationProfile"]["values"]
     if with_ledger:
-        sys.path.insert(0, str(SCRIPTS))
-        import sandbox_material_ledger as material
         seen = {}
 
         class Watched(material.Ledger):
-            def __init__(self, world, *rest):
-                super().__init__(world, *rest)
+            def __init__(self, world, *rest, **options):
+                super().__init__(world, *rest, **options)
                 seen["sampler"] = Sampler(world)
 
             def update(self, world, result, publication, hands):
                 super().update(world, result, publication, hands)
                 seen["sampler"].sample(hands, result)
 
-        material.Ledger = Watched
-        material.run(argparse.Namespace(recording=folder, out=out / "ledger", phase=[], every_tick=False,
-                                        workers=workers, lesion_label=None, head=None, target=target,
-                                        residual=None))
+        ledger = material.Ledger
+        try:
+            material.Ledger = Watched
+            material.run(argparse.Namespace(recording=folder, out=out / "ledger", phase=[], every_tick=False,
+                                            workers=workers, lesion_label=None, head=None, target=target,
+                                            residual=None, inside_rule=1))
+        finally:
+            material.Ledger = ledger
         sampler = seen["sampler"]
     else:
         with (folder / "scene.pkl").open("rb") as stream:
             inputs = pickle.load(stream)  # Trusted local native recording only.
-        world = native.World(native.Scene(*inputs), meta["hands"], rate)
+        world = native.World(material.recording_scene(native, inputs, meta), meta["hands"], rate)
         world.restore((folder / "baseline.bin").read_bytes())
         if world.soft is not None:
             world.soft.set_parameters({"workers": workers})
@@ -834,14 +848,20 @@ def replay(take, source, out, with_ledger=True, target=None, workers=4):
         log = {}
         for tick, seq, command in meta["log"]:
             log.setdefault(int(tick), []).append((seq, command))
-        for tick in range(end):
+        # A final stop can leave cancellations at revision end. Apply
+        # them at that boundary without counting a fictitious extra tick.
+        for tick in range(end + 1):
             for seq, command in log.get(tick, ()):
                 if command["command"] == "setGoal":
                     world.set_goal(command["goal"], seq)
                 elif command["command"] == "cancelGoal":
                     world.cancel_goal(command["slot"], seq, command.get("reason", ""))
+                elif command["command"] == "stop" and tick != end:
+                    raise ValueError("recorded stop precedes the final revision")
                 elif command["command"] not in ("start", "stop", "pause", "resume"):
                     raise ValueError(f"cannot replay control {command['command']}")
+            if tick == end:
+                break
             result, _ = world.tick_timed(None, tick + 1, False)
             sampler.sample(world.hands(), result)
     if sampler.world.digest() != meta["finalDigest"]:

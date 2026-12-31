@@ -77,6 +77,13 @@ struct FluidSceneInput {
     std::string provenanceJson = "{}";
 };
 
+// New Sandbox scenes freeze their launch settings once. Old low-level
+// callers can still exercise the environment switches directly.
+struct SimulationProfile {
+    std::string name;
+    std::map<std::string, std::optional<std::string>> values;
+};
+
 struct SceneInput {
     std::optional<Vec3> gravityRasMPerS2;   // absent when the start has no posture
     std::array<std::int64_t, 3> shape{0, 0, 0};
@@ -87,6 +94,7 @@ struct SceneInput {
     std::optional<MaterialSceneInput> material;
     std::optional<SoftSceneInput> soft;       // the soft-tissue regions and the registered pial vertices (unit U2)
     std::optional<FluidSceneInput> fluid;     // the wet field's inputs (phase 5)
+    std::optional<SimulationProfile> profile;
 };
 
 class Scene {
@@ -118,6 +126,8 @@ public:
         return it == sections_.end() ? nullptr : &it->second;
     }
     const std::string& digest() const { return digest_; }
+    const std::string& profile_digest() const { return profileDigest_; }
+    const char* setting(const char* key) const;
 
     bool gravityKnown() const { return gravity_.has_value(); }
     Vec3 gravity() const { return gravity_.value_or(Vec3{}); }
@@ -140,7 +150,8 @@ private:
     std::optional<MaterialSceneInput> material_;
     std::optional<SoftSceneInput> soft_;
     std::optional<FluidSceneInput> fluid_;
-    std::string digest_;
+    std::optional<SimulationProfile> profile_;
+    std::string digest_, profileDigest_;
 };
 
 }  // namespace resectionlab::physics

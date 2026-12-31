@@ -82,6 +82,10 @@ _GRIP_CONTENTS = (None, 'attached', 'free', 'mixed')
 _CONTACT_FIELDS = ('softContactN', 'footLoadN', 'underEdgeMm', 'tableAngleDeg')
 _CONTACT_TAIL = struct.Struct('<eeee')
 _CONTACT_SHIFT = 16
+# POSE 8. Bits 20..27, four per hand in _STOP_KEYS order. The corresponding
+# RAS+ points follow all slots and precede any tools left in the field.
+_POINT_SHIFT = 20
+_POINT = struct.Struct('<3fHBx')  # x,y,z mm, tissue label (0 absent), shaft
 SLOT_DRIVEN = 128
 SLOT_CONTACT, SLOT_CONTACT_STOP, SLOT_PLACED = 16, 32, 64   # SLOT_PLACED: native episode, an instrument of this hand is left in the field
 
@@ -196,6 +200,7 @@ def pose_payload(engine, meta, flags=0):
     opening = stops and all('jawOpeningMm' in slot for slot in slots.values())
     if opening:
         flags |= POSE_INSTRUMENT
+    marks = []
     for name in sorted(slots):
         slot = slots[name]
         x, y, z = slot['position']
@@ -228,11 +233,20 @@ def pose_payload(engine, meta, flags=0):
                 slot.get('footAgainstBone') or any(key in slot for key in _CONTACT_FIELDS)):
             flags |= (1 | (2 if slot.get('footAgainstBone') else 0)) << (_CONTACT_SHIFT + 2 * len(parts))
             tool = tool[:24] + _CONTACT_TAIL.pack(*(min(65504., float(slot.get(key, -1.))) for key in _CONTACT_FIELDS))
+        if opening and len(parts) < 2 and slot.get('stopPoints'):
+            for j, point in enumerate(slot['stopPoints']):
+                if point is None:
+                    continue
+                if j >= len(_STOP_KEYS) or not slot['stopBodies'][j] or not all(math.isfinite(v) for v in point[:3]):
+                    raise ValueError('POSE_POINT: contact location without a finite, named witness')
+                flags |= 1 << (_POINT_SHIFT + len(parts) * 4 + j)
+                marks.append(_POINT.pack(*point))
         head = (label, tool, float(x), float(y), float(z),
                 float(qx), float(qy), float(qz), float(qw), bits, klass)
         parts.append(_SLOT_SPLIT.pack(*head, *(min(65504., float(slot.get(key) or 0.)) for key in _SPLIT_KEYS)) if split
                      else _SLOT.pack(*head, float(slot.get('reactionN') or 0.)))
     if opening:
+        parts.extend(marks)
         parts.extend(_LEFT.pack(tool['id'], tool['index'], tool['jawOpeningMm'], *tool['position'], *tool['quaternion'])
                      for tool in state.get('left') or ())
     head = _POSE.pack(float(meta.get('simulatedS', 0.)), float(state.get('elapsedSeconds') or 0.),
@@ -249,6 +263,10 @@ def decode_pose(payload):
     (simulated, elapsed, lag, committed, started, ticks, status, operation, klass, count, state, flags,
      geometry) = _POSE.unpack_from(payload, 0)
     slots = {}
+    after = _POSE.size + count * _SLOT.size
+    mark_bits = (flags >> _POINT_SHIFT) & 255
+    if mark_bits and (not flags & POSE_INSTRUMENT or not flags & POSE_STOP or mark_bits >> (min(2, count)*4)):
+        raise ValueError('POSE_POINT: unexpected witness')
     for i in range(count):
         if flags & POSE_SPLIT:
             name, instrument, x, y, z, qx, qy, qz, qw, bits, slot_class, *split = _SLOT_SPLIT.unpack_from(
@@ -275,6 +293,16 @@ def decode_pose(payload):
                     stop.update((key, value) for key, value in zip(_CONTACT_FIELDS, values) if value >= 0.)
                     if contact & 2:
                         stop['footAgainstBone'] = True
+                if i < 2 and flags & (15 << (_POINT_SHIFT + 4*i)):
+                    marks = {}
+                    for j, key in enumerate(_STOP_KEYS):
+                        if flags & (1 << (_POINT_SHIFT + 4*i + j)):
+                            x1, y1, z1, label, shaft = _POINT.unpack_from(payload, after)
+                            after += _POINT.size
+                            if not stop[key] or not all(map(math.isfinite, (x1, y1, z1))) or shaft > 1:
+                                raise ValueError('POSE_POINT: invalid contact witness')
+                            marks[key] = dict(point=[x1, y1, z1], label=label, shaft=bool(shaft))
+                    stop['stopPoints'] = marks
         slots[name.rstrip(b'\0').decode()] = {
             'instrument': instrument.rstrip(b'\0').decode(), 'position': [x, y, z], 'quaternion': [qx, qy, qz, qw],
             'active': bool(bits & 1), 'inserted': bool(bits & 2), 'grip': bool(bits & 4), 'held': bool(bits & 8),
@@ -289,7 +317,7 @@ def decode_pose(payload):
             'operation': {v: k for k, v in OPERATION.items()}.get(operation, 'other'), 'outcomeClass': CLASS_NAMES[klass],
             'stateId': 'sha256:' + state.hex(), 'flags': flags, 'geometryRevision': geometry, 'slots': slots,
             **({'left': [{'id': i, 'index': index, 'jawOpeningMm': jaw, 'position': pose[:3], 'quaternion': pose[3:]}
-                         for i, index, jaw, *pose in _LEFT.iter_unpack(payload[_POSE.size + count * _SLOT.size:])]}
+                         for i, index, jaw, *pose in _LEFT.iter_unpack(payload[after:])]}
                if flags & POSE_INSTRUMENT else {})}
 
 

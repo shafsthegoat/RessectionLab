@@ -950,6 +950,19 @@ def read_recording(recording):
     return recording, meta, inputs
 
 
+def recording_scene(native, inputs, meta):
+    """The take scorer can also select a historical library via --engine."""
+    if hasattr(native.Scene, "profile_digest"):
+        from resectionlab import simulation_profile
+        return simulation_profile.replay_scene(native, inputs, meta)
+    if "simulationProfile" in meta or "profiledSceneDigest" in meta or len(inputs) > 8:
+        raise ValueError("this native library predates simulation profiles")
+    scene = native.Scene(*inputs)
+    if scene.digest != meta["sceneDigest"]:
+        raise ValueError("the recorded scene digest differs")
+    return scene
+
+
 def environment():
     return {name: subprocess.check_output(command, text=True).strip() for name, command in
             (("load", ["uptime"]), ("swap", ["sysctl", "vm.swapusage"]))}
@@ -967,9 +980,7 @@ def run(args):
     native = physics_world.module()
     if native is None:
         raise ValueError(f"native world unavailable: {physics_world.unavailable_reason()}")
-    scene = native.Scene(*inputs)
-    if scene.digest != meta["sceneDigest"]:
-        raise ValueError("the recorded scene digest differs")
+    scene = recording_scene(native, inputs, meta)
     baseline = (recording / "baseline.bin").read_bytes()
     final = (recording / "final.bin").read_bytes()
     end = int(meta["revision"])
@@ -1029,8 +1040,8 @@ def run(args):
     report = {
         "recording": str(recording), "sceneDigest": scene.digest, "recordedDigest": meta["finalDigest"],
         "nativeLibrarySha256": hashlib.sha256(Path(native.__file__).read_bytes()).hexdigest(),
+        "simulationProfile": meta.get("simulationProfile"),
         "replayDeclarations": {k: v for k, v in os.environ.items() if k in (
-            "RESECTIONLAB_NATIVE_GRIP", "RESECTIONLAB_NATIVE_SEPARATION", "RESECTIONLAB_NATIVE_SUPPORT",
             "RESECTIONLAB_REFERENCE_PATHS", "RESECTIONLAB_PHYSICS_STALE_SOURCES")},
         "workers": args.workers, "rateHz": rate, "affine": affine, "sampleMm3": volume,
         "insideRuleRevision": args.inside_rule,

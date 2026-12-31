@@ -136,6 +136,8 @@ with each changed unit (``physics/wall.hpp``). The old ``episode-engine-wall`` s
 ``native-wall-rebuild`` selects the original native cavity wall builder for section 33 at construction.
 ``episode-units`` restores the native desktop's separate POSE and fence-paced FIELD lanes.
 ``episode-single-credit`` disables the opt-in extra credit on the first removal by an input.
+``episode-pose-window-only`` reproduces the combined-lane diagnostic that treated the reserved slot as
+available to any update. This can suppress independent poses while the ordinary credit is occupied.
 ``episode-ordered-unit`` keeps the native desktop's poses inside the ordered UNIT, behind its one install credit,
   instead of the independent pose lane (docs/episode-stream-contract.md, poseLaneVersion).
 ``episode-rows-unbounded`` keeps every tick row of an episode instead of the newest ``ROWS_WINDOW`` and running

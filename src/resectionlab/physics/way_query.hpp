@@ -9,7 +9,7 @@
 // The way runs from ``start`` along ``axis`` for ``lengthMm`` (the tool comes in from outside, so the first contact is the first along it),
 // the tool posed at ``quaternion`` throughout, in steps of at most ``stepMm`` (the contact search skin, .5 mm). A sample of the grid is
 // "in" a capsule row by the row's radius less the sample's distance from the row's segment; stiff classes are bone, vessel and membrane,
-// every other class is soft. The parts more than 70 mm from the tip (the handle) meet stiff samples only, on a way the rest leaves clear. Cells owned by a displaced body (a flap) are left out, as the stroke query leaves them out.
+// every other class is soft. The parts more than 70 mm from the tip (the handle) meet stiff samples only, on a way the rest leaves clear. Moved bodies contribute at their posed samples only. Their cells at rest are left out.
 #pragma once
 
 #include <cstdint>
@@ -47,6 +47,9 @@ struct WayAnswer {
     // The first touch of soft and of stiff material (depth beyond ``touchMm``), distance along the way, -1 when none; with the deepest reach.
     double firstSoftMm = -1., firstStiffMm = -1.;
     std::uint16_t firstSoftLabel = 0, firstStiffLabel = 0;
+    // The winning sample at each reported depth. Observation only, never world state.
+    struct Witness { std::int64_t cell = -1; Vec3 ras{}; };
+    Witness firstSoft, firstStiff, block;
     double maxSoftMm = 0., maxStiffMm = 0.;
     double minGapMm = 0.;          // smallest gap to another tool over the way (infinity when none)
     // Development counters.

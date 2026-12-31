@@ -71,6 +71,24 @@ bool at_tip(const ToolSolid& a, const ToolSolid& b, const Pose& tool) {
     return segment_distance(tip, cut, b.a, b.b) <= segment_distance(tip, top, b.a, b.b) + 1e-6;
 }
 
+// Closest point on the *other* axis for a named tool contact. Only the
+// report uses it. Segment distance and the admission test stay unchanged.
+Vec3 other_axis(const ToolSolid& a, const ToolSolid& b) {
+    const Vec3 u = a.b - a.a, v = b.b - b.a, w = b.a - a.a, n = cross(u, v);
+    const double nn = dot(n, n), s = dot(cross(w, v), n), t = dot(cross(w, u), n);
+    if (nn > 0. && s >= 0. && s <= nn && t >= 0. && t <= nn) return b.a + v * (t / nn);
+    Vec3 nearest;
+    double best = std::numeric_limits<double>::infinity();
+    const auto compare = [&](Vec3 p, Vec3 q, Vec3 d, bool from_a) {
+        const auto end = q + d * (dot(d,d) > 0. ? std::clamp(dot(p-q,d) / dot(d,d), 0., 1.) : 0.);
+        const auto gap = norm(p - end);
+        if (gap < best) { best = gap; nearest = from_a ? end : p; }
+    };
+    compare(a.a, b.a, v, true); compare(a.b, b.a, v, true);
+    compare(b.a, a.a, u, false); compare(b.b, a.a, u, false);
+    return nearest;
+}
+
 // The unit direction from the nearest solid of ``other`` to ``solids`` (zero where the axes meet).
 Vec3 tool_normal(const std::vector<ToolSolid>& solids, const std::vector<ToolSolid>& other) {
     double gap = std::numeric_limits<double>::infinity();
@@ -326,7 +344,7 @@ Contact::Contact(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) 
         apertureLaw_ = true;
     }
     params_.projectionRevision = 4;   // a new world; an archive keeps its own
-    if (const char* projection = std::getenv("RESECTIONLAB_NATIVE_PROJECTION")) {
+    if (const char* projection = scene_->setting("RESECTIONLAB_NATIVE_PROJECTION")) {
         for (std::uint32_t r : {1u, 2u, 3u, 5u}) if (std::string(projection) == std::to_string(r)) params_.projectionRevision = r;
     }
     // Read once per world, outside the tick. This execution choice is deliberately absent from the archive.
@@ -392,6 +410,10 @@ void Contact::set_moved_bodies(std::vector<MovedCell> cells, std::uint32_t revis
     if (!cells.empty() && revision == 2) params_.projectionRevision = 3;   // the first day's law never leaves by lifting
     moved_ = std::move(cells);
     movedGroups_.clear();
+    posedCells_.clear();
+    posedCells_.reserve(moved_.size());
+    for (const auto& cell : moved_) posedCells_.push_back(cell.cell);
+    std::sort(posedCells_.begin(), posedCells_.end());
     for (std::size_t i = 0; i < moved_.size();) {
         const std::size_t end = std::min(moved_.size(), i + 64);
         Vec3 sum;
@@ -400,6 +422,10 @@ void Contact::set_moved_bodies(std::vector<MovedCell> cells, std::uint32_t revis
         for (; i < end; ++i) g.radius = std::max(g.radius, norm(moved_[i].centre - g.centre));
         movedGroups_.push_back(g);
     }
+}
+
+bool Contact::posed_cell(std::int64_t cell) const {
+    return std::binary_search(posedCells_.begin(), posedCells_.end(), cell);
 }
 
 std::vector<Contact::MovedCell> Contact::moved_near(const std::vector<std::pair<Vec3, Vec3>>& segments,
@@ -898,7 +924,7 @@ Contact::Probe Contact::probe(const std::vector<ToolSolid>& solids, const std::v
                                                                     [&](const auto& v) { return v.first == s.met.label; }), -best};
             if (p.tissue[end].kind == Met::None || rank > p.tissueRank[end]) {
                 p.tissueRank[end] = rank;
-                p.tissue[end] = s.met;
+                p.tissue[end] = {s.met, s.p};
                 p.tissue[end].solid = static_cast<int>(met - solids.data());
             }
         }
@@ -919,7 +945,10 @@ Contact::Probe Contact::probe(const std::vector<ToolSolid>& solids, const std::v
                 p.toolGap = std::min(p.toolGap, gap);
                 if (!at || !(gap < params_.stiffToleranceMm)) continue;
                 const std::size_t end = !at_tip(a, b, *at);
-                if (p.tool[end].kind == Met::None || gap < p.endGap[end]) { p.endGap[end] = gap; p.tool[end].kind = b.placed ? Met::PlacedTool : Met::Tool; }
+                if (p.tool[end].kind == Met::None || gap < p.endGap[end]) {
+                    p.endGap[end] = gap;
+                    p.tool[end] = {{0, b.placed ? Met::PlacedTool : Met::Tool, static_cast<int>(&a - solids.data())}, other_axis(a, b)};
+                }
             }
     return p;
 }
@@ -2568,6 +2597,8 @@ void Contact::after_families(World& world, double) {
     }
     if (back[LEFT] || back[RIGHT]) name_instruments(posed, parked_solids(*scene_, grasp), grasp);
     std::array<Vec3, 2> force{}, torque{};
+    std::array<double, 2> peak{};
+    std::array<StopWitness, 2> soft_point{};
     std::array<std::uint32_t, 2> classes{0, 0};
     if (soft && grid)
         for (std::size_t r = 0; r < ranges_.size() && r < soft->region_count(); ++r) {
@@ -2583,6 +2614,10 @@ void Contact::after_families(World& world, double) {
                     if (!(f > 0.)) continue;
                     auto& src = sources_[r][i];
                     if (params_.lawRevision == 4) src.world = soft->contact_position(static_cast<int>(r), i);
+                    if (f > peak[slot]) {
+                        peak[slot] = f;
+                        soft_point[slot] = {{grid->label(src.cell), Met::Limit}, src.world};
+                    }
                     const Vec3 on_tool = src.normal * (-f);
                     force[static_cast<std::size_t>(slot)] = force[static_cast<std::size_t>(slot)] + on_tool;
                     torque[static_cast<std::size_t>(slot)] =
@@ -2673,13 +2708,21 @@ void Contact::after_families(World& world, double) {
         }
         if (stop.loose && rigid) {
             std::array<bool, 2> at{};
+            std::array<std::optional<Vec3>, 2> points;
             const Vec3 axis = rotate(c.actual.quaternion, Vec3{0., 0., 1.});
             for (const auto& j : rigid->impulses())
-                if (j.b == TOOL_OBSTACLE + static_cast<std::uint32_t>(slot)) at[dot(c.actual.position - j.point, axis) > STOP_TIP_MM] = true;
+                if (j.b == TOOL_OBSTACLE + static_cast<std::uint32_t>(slot)) {
+                    const int end = dot(c.actual.position - j.point, axis) > STOP_TIP_MM;
+                    at[end] = true;
+                    points[end] = j.point;
+                }
             at[0] = at[0] || !at[1];
             // The piece that stopped the tool goes before anatomy at the same end; one only pushed along does not.
-            for (int end : {0, 1}) if (at[end] && (back[s] || stop.tissue[end].kind == Met::None)) stop.tissue[end] = {0, Met::Loose};
-        } else if (!stiff && c.limited) stop.tissue[0].kind = Met::Limit;
+            for (int end : {0, 1}) if (at[end] && (back[s] || stop.tissue[end].kind == Met::None)) stop.tissue[end] = {{0, Met::Loose}, points[end]};
+        } else if (!stiff && c.limited) {
+            if (peak[s] > 0.) stop.tissue[0] = soft_point[s];
+            else stop.tissue[0].kind = Met::Limit;
+        }
     }
     timing_.reactionMs = now_ms() - t0;
     timing_.ms += timing_.reactionMs;

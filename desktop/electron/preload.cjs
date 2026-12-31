@@ -4,9 +4,26 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 // Only this opt-in preload translates local acquisition clocks. The renderer
 // has no new callable API. Only an anchored v2 take can return a pose and view.
-if (typeof process !== 'undefined' && process.argv?.includes('--rl-hand-sources')) {
-  ipcRenderer.on('research:hands-frame', (_event, detail) =>
-    window.dispatchEvent(new CustomEvent('sandbox-hands',{detail})));
+const handSources = typeof process !== 'undefined' && process.argv?.includes('--rl-hand-sources');
+let handClockShiftMs = 0;
+function handClockShift() {
+  // Chromium's performance.timeOrigin stays fixed if the system clock
+  // steps during case opening. Estimate the shift using only local clocks,
+  // never the sample's timestamp. Preserve the old origin through normal
+  // millisecond rounding. Ignore a reading interrupted by a long task.
+  const start = performance.now(), wall = Date.now(), end = performance.now();
+  const shift = wall + .5 - performance.timeOrigin - (start + end) / 2;
+  if (end-start <= 1 && Math.abs(shift-handClockShiftMs) > 1)
+    handClockShiftMs = Math.round(shift);
+  return handClockShiftMs;
+}
+if (handSources) {
+  ipcRenderer.on('research:hands-frame', (_event, frame) => {
+    const detail = Number.isFinite(frame?.epochMs)
+      ? {...frame, acquisitionAt:frame.epochMs-performance.timeOrigin-handClockShift()}
+      : frame;
+    window.dispatchEvent(new CustomEvent('sandbox-hands',{detail}));
+  });
   ipcRenderer.on('research:hands-preview', (_event, detail) =>
     window.dispatchEvent(new CustomEvent('sandbox-hands-preview',{detail})));
   ipcRenderer.on('research:hand-sample', (_event, id, row) => {
@@ -24,7 +41,7 @@ if (typeof process !== 'undefined' && process.argv?.includes('--rl-hand-sources'
     window.addEventListener('sandbox-hand-receipt', answer);
     try {
       window.dispatchEvent(new CustomEvent('sandbox-hand-sample',
-        {detail:{...sample,inputAt:epochMs-performance.timeOrigin}}));
+        {detail:{...sample,inputAt:epochMs-performance.timeOrigin-handClockShift()}}));
     } finally {
       window.removeEventListener('sandbox-hand-receipt', answer);
       ipcRenderer.send('research:hand-receipt', id, reply);
@@ -41,7 +58,7 @@ const referencePaths = typeof process === 'undefined' ? [] :
       'native-vessel-paths', 'native-worker-first', 'native-first-surface', 'native-timer-only', 'native-full-redraw',
       'native-temporary-buffers', 'native-full-reductions', 'native-reset-rebuild', 'native-head-rebuild', 'head-wall-search', 'native-head-whole',
       'native-head-in-step', 'native-soft-bind', 'native-soft-nearest', 'native-soft-bounds', 'native-content-admitted-only',
-      'native-cortical-tent', 'native-depth-ray-every-call', 'native-ray-through', 'native-head-pose-maps', 'native-cell-pose',
+      'native-cortical-tent', 'native-depth-ray-every-call', 'native-depth-sync', 'native-ray-through', 'native-head-pose-maps', 'native-cell-pose',
       'native-sheet-stencil', 'bone-inspection-rays', 'native-math-hypot', 'native-reset-lookups', 'episode-page-wall', 'episode-ordered-unit',
       'native-unit-redraw', 'native-all-indices', 'native-late-flush'
     ].includes(name));
@@ -197,10 +214,15 @@ contextBridge.exposeInMainWorld('resectionApi', Object.freeze({
   cancel: requestId => ipcRenderer.invoke('research:cancel', requestId),
   surgicalLiveLoop: args => ipcRenderer.invoke('research:surgicalLiveLoop', args || {}),
   liveInput: args => ipcRenderer.invoke('research:liveInput', args || {}),
+  sandboxReachMap: args => ipcRenderer.invoke('research:sandboxReachMap', args || {}),
   sandboxWorkingSite: args => ipcRenderer.invoke('research:sandboxWorkingSite', args || {}),
   ...(typeof process !== 'undefined'&&process.argv?.includes('--rl-episode-stream') ? {
     surgicalEpisode:args=>ipcRenderer.invoke('research:surgicalEpisode',args||{}),
-    episodeInput:args=>ipcRenderer.invoke('research:episodeInput',args||{}),
+    // Return page-relative input to the current system clock. The
+    // renderer queue and any pending transition still count in its age.
+    episodeInput:args=>ipcRenderer.invoke('research:episodeInput',
+      handSources&&Number.isFinite(args?.inputEpochMs)
+        ? {...args,inputEpochMs:args.inputEpochMs+handClockShift()} : args||{}),
     episodeFieldConsumed:args=>ipcRenderer.invoke('research:episodeFieldConsumed',args||{}),
   }:{}),
   readAsset: assetId => ipcRenderer.invoke('research:readAsset', assetId),

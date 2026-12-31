@@ -197,7 +197,7 @@ def recalculate(root, mode):
     return json.loads(out.stdout)[0]
 
 
-def read_trace(root):
+def read_trace(root, *, full_ticks=False):
     """Retain only rows consumed below. A long trace also pages poses, render work and credit histories."""
     path = root / 'session-trace.json'
     if not path.is_file():
@@ -221,22 +221,36 @@ def read_trace(root):
         data = json.load(stream)
     latency = data.get('latency') or {}
     episodes = []
+    completed_keys = ('serial', 'geometryStale', 'frameStartedAt', 'poseRevision', 'wallRevision',
+                      'contentRevision', 'contentLiquidPending')
+    stages = {'native-content-ready'}
+    if full_ticks:
+        completed_keys += ('at', 'fenceAt', 'fieldRevision', 'wallFieldRevision', 'requiredGeometry',
+                           'trigger', 'gpuTimingSupported')
+        stages.update(('depth-ray', 'viewer-install', 'native-pose-ready'))
     for ep in rows(latency.get('episodes')):
         def native(batch):
             if not batch:
                 return None
             return {'epochMs': batch.get('epochMs'),
-                    'ticks': [{key: t.get(key) for key in ('revision', 'tickMs', 'endWall')} for t in rows(batch.get('ticks'))],
+                    'ticks': [t if full_ticks else {key: t.get(key) for key in ('revision', 'tickMs', 'endWall')}
+                              for t in rows(batch.get('ticks'))],
                     'frames': [{key: f.get(key) for key in ('control', 'revision', 'wallRevision')}
                                for f in rows(batch.get('frames'))]}
 
-        completed = [{key: f.get(key) for key in ('serial', 'geometryStale', 'frameStartedAt', 'poseRevision',
-                      'wallRevision', 'contentRevision', 'contentLiquidPending')} for f in rows(ep.get('completed'))]
+        completed = [{key: f.get(key) for key in completed_keys} for f in rows(ep.get('completed'))]
         episodes.append({'episodeId': ep.get('episodeId'), 'completed': completed, 'commands': list(rows(ep.get('commands'))),
                          'native': [native(batch) for batch in rows(ep.get('native'))], 'tail': native(ep.get('tail'))})
+        if full_ticks:
+            # A tool movement and material change on the same command can
+            # have different delivery paths, even in the same frame.
+            for name in ('drawnTool', 'firstVisible'):
+                episodes[-1][name] = list(rows(ep.get(name)))
     return {**({'fences': list(rows(data['fences']))} if 'fences' in data else {}),
+            **({'loops': list(rows(data.get('loops'))), 'poses': list(rows(data.get('poses')))} if full_ticks else {}),
             'inputs': list(rows(data.get('inputs'))), 'latency': {'clock': latency.get('clock'), 'episodes': episodes,
-            'stages': [s for s in rows(latency.get('stages')) if s.get('stage') == 'native-content-ready']}}
+            **({'frameTiming': list(rows(latency.get('frameTiming')))} if full_ticks else {}),
+            'stages': [s for s in rows(latency.get('stages')) if s.get('stage') in stages]}}
 
 
 def summarize(root, active=None, trace=None):

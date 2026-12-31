@@ -359,6 +359,9 @@ def test_a_moved_body_stops_a_tool_where_it_is_posed():
     assert world.contact.moved_body_revision == 3
     way = world.way_query('right', (10., 10., top + 10.), (0., 0., -1.), tuple(DOWN), 10.)
     assert not way['clear'] and way['blockKind'] == 'stiff' and way['label'] == 2
+    for key in ('firstStiff', 'blockedAt'):
+        assert way[key + 'Cell'] in cells
+        assert top + 5 < way[key + 'Ras'][2] < top + 6
     move(world, 'right', (10., 10., top))
     for _ in range(60):
         world.tick()
@@ -1928,3 +1931,67 @@ def test_real_start_a_still_pressed_tool_lets_the_brain_rest():
     print(f'[I1 still press] brain solved on {solving} of the last 400 still ticks; load {os.getloadavg()[0]:.2f}')
     assert solving == 0
 
+
+
+def test_oblique_vein_stop_reports_a_point_on_the_accepted_shaft():
+    """The sample and the displayed shaft edge both meet x=14 at z=14..16, well above the tip."""
+    q = (Rotation.from_rotvec([0., .16, 0.]) * Rotation.from_quat(DOWN)).as_quat()
+    w = native.World(vessel_scene(), hands(right=('probe', (9., 10., 6.), q)))
+    w.tick()
+    move(w, 'right', (15., 10., 6.), q=q)
+    for _ in range(48):
+        w.tick()
+    raw = w.snapshot()
+    hand = w.hands()[1]
+    assert stopped(w) == (None, 'vein')
+    tip, shaft, other_tip, other_shaft = hand['stopPoints']
+    assert tip is None and other_tip is None and other_shaft is None
+    x, y, z, label, along = shaft
+    assert (label, along) == (2, True)
+    assert abs(x - 14.) <= .25 and 14 <= z <= 16.
+    axis = Rotation.from_quat(hand['quaternion']).apply([0,0,1.])
+    r = np.array([x,y,z]) - hand['position']
+    assert np.linalg.norm(r - axis * (axis @ r)) == pytest.approx(1.)
+    assert axis @ r < -3.
+    assert raw == w.snapshot()
+    move(w, 'right', (8., 10., 6.), q=q)
+    for _ in range(64):
+        w.tick()
+    assert 'stopPoints' not in w.hands()[1]
+
+
+def test_return_to_a_cavity_after_motion_and_restore_is_clear_for_the_solid_and_first_ray():
+    from resectionlab.surface_agreement import RetainedGrid
+
+    w, top = bone_world()
+    labels = np.zeros((24, 24, 16), np.uint16)
+    labels[2:22, 2:22, 2:12] = 2
+    affine = np.eye(4)
+    affine[:3, 3] = -1.5
+    start = (10., 10., top + 2.)
+    way = ('right', start, (0., 0., -1.), tuple(DOWN), 9.)
+    assert w.way_query(*way)['blockKind'] == 'stiff'
+    w.grid.clear_solid({'kind': 'capsule', 'a': [10., 10., -1.], 'b': list(start), 'radius': 2.5}, None)
+    # Leave, look at intact material elsewhere, and come back with the same tip and shaft.
+    move(w, 'right', (15., 10., top + 2.))
+    for _ in range(20):
+        w.tick()
+    assert w.way_query('right', (15., 10., top+2), *way[2:])['blockKind'] == 'stiff'
+    again = bone_world()[0]
+    again.restore(w.snapshot())
+    for world in (w, again):
+        move(world, 'right', start)
+        for _ in range(20):
+            world.tick()
+        before = world.snapshot()
+        passage = world.way_query(*way)
+        assert passage['clear'] and 'firstStiffCell' not in passage
+        grid = RetainedGrid.read(world.grid, labels, affine, [dict(id=2, name='Skull', material='bone')], {}, None)
+        empty, beside = grid.fronts([start, [15., 10., top+2.]], [way[2]]*2)
+        assert empty['front'] == 'empty' and beside['front'] == 'bone' and beside['depth'] == 2.
+        assert world.snapshot() == before
+        move(world, 'right', (10., 10., 3.))
+        for _ in range(30):
+            world.tick()
+        assert not world.contact.hand('right')['stiff']
+        assert world.hands()[1]['position'][2] == pytest.approx(3.)

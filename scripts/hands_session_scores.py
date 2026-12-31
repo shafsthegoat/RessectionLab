@@ -145,9 +145,7 @@ def score(recording):
     native = physics_world.module()
     if native is None:
         raise ValueError(f'native world unavailable: {physics_world.unavailable_reason()}')
-    scene = native.Scene(*inputs)
-    if scene.digest != meta['sceneDigest']:
-        raise ValueError('scene digest mismatch')
+    scene = material.recording_scene(native, inputs, meta)
     rate, end = float(meta['rateHz']), meta['revision']
     world = native.World(scene, meta['hands'], rate)
     final = (folder / 'final.bin').read_bytes()

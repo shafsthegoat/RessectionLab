@@ -531,6 +531,12 @@ def test_boundary_reads_measure_only_the_time_owed_by_the_next_tick():
         for row in rows:
             assert 0. <= row['readLateMs'] <= row['readMs']
             assert row['tickMs'] == row['workMs'] + row['readLateMs']
+            assert row['behindTicks'] >= 0 and row['admissionBlocked'] in (0, 1)
+            assert row['admissionRevision'] == runner.input_admission_revision
+            assert 0 <= row['activeWall'] <= row['endWall']
+            assert sum(row.get(key, 0) for key in (
+                'hands', 'publish', 'soft', 'materialGrid', 'contact', 'cutting', 'fluid',
+                'rigid', 'attach', 'stay', 'grasp', 'readLateMs')) == pytest.approx(row['tickMs'])
         assert stats['overruns'] == sum(r['tickMs'] > stats['overrunMs'] for r in rows)
         assert stats['recentTickMs'] == [r['tickMs'] for r in rows]
 

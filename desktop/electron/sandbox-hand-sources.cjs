@@ -43,11 +43,27 @@ function validRow(r, replay = false) {
     (r.kind !== 'take' || (!r.active && r.jawOpeningMm === null)));
 }
 
-// Resolve the declaration before handing a take to the page or writing the
-// effective replay input. Explicit slower speeds survive a reference run.
-function resolveSteering(row) {
+const {launchProfile}=require('./simulation-profile.cjs');
+
+function steeringChoice(args=process.argv, paths=process.env.RESECTIONLAB_REFERENCE_PATHS??'', env=process.env) {
+  const {name,steering}=launchProfile(args,env);
+  if (paths.split(',').some(name=>name.trim()==='native-steering-1')) return 1;
+  if (steering) return Number(steering);
+  // Ordinary Sandbox sockets accept the take's own declaration, whether
+  // Research is named at launch or selected by default.
+  if (name==='research' && !args.includes('--hands')) return null;
+  return name==='rehearse'?2:1;
+}
+
+// For generated takes and the meter only. A real device or replay must
+// itself declare revision 2. Never promote a slower or undeclared take.
+function handsSteering(args, paths, env) {
+  return steeringChoice(args,paths,env)??1;
+}
+
+function resolveSteering(row, args, paths, env) {
   if (row.steeringRevision !== 2) return false;
-  if ((process.env.RESECTIONLAB_REFERENCE_PATHS ?? '').split(',').some(name => name.trim() === 'native-steering-1')) {
+  if (steeringChoice(args,paths,env)===1) {
     delete row.steeringRevision;
     if (row.speedMmPerSecond === undefined || row.speedMmPerSecond === 60) row.speedMmPerSecond = 15;
     return true;
@@ -266,4 +282,4 @@ async function bindHandSources({directory, window, ipcMain, allowedUrl, automati
   return close;
 }
 
-module.exports = {openHandSources,bindHandSources,validRow,resolveSteering};
+module.exports = {openHandSources,bindHandSources,validRow,resolveSteering,handsSteering};

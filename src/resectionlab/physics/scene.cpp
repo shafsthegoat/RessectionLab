@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <stdexcept>
 
 #include "archive.hpp"
@@ -255,7 +256,30 @@ std::shared_ptr<const Scene> Scene::build(SceneInput in) {
     }
     w.end(mark);
     scene->digest_ = physics::digest(w.bytes());
+    // The state archive above stays byte-identical when delivery changes.
+    // Bind the full launch declaration to that scene in a second digest.
+    if (in.profile) {
+        scene->profile_ = std::move(in.profile);
+        Writer profile;
+        const auto header = profile.begin("profiledScene", 1);
+        profile.str(scene->digest_);
+        profile.str(scene->profile_->name);
+        profile.u64(scene->profile_->values.size());
+        for (const auto& [key, value] : scene->profile_->values) {
+            profile.str(key);
+            profile.boolean(value.has_value());
+            if (value) profile.str(*value);
+        }
+        profile.end(header);
+        scene->profileDigest_ = physics::digest(profile.bytes());
+    }
     return scene;
+}
+
+const char* Scene::setting(const char* key) const {
+    if (!profile_) return std::getenv(key);
+    const auto it = profile_->values.find(key);
+    return it == profile_->values.end() || !it->second ? nullptr : it->second->c_str();
 }
 
 const InstrumentEntry* Scene::instrument(const std::string& id) const {

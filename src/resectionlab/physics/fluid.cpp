@@ -537,7 +537,7 @@ Fluid::Fluid(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)), inp
     // the process (the qualification and test suites run unchanged under them). A world restored from an archive or a recording
     // takes the declaration the archive carries (none before fluid version 4: both 0), never the environment's; the reference
     // paths win over both.
-    if (const char* declare = std::getenv("RESECTIONLAB_FLUID_REVISIONS")) {
+    if (const char* declare = scene_->setting("RESECTIONLAB_FLUID_REVISIONS")) {
         const std::string text(declare);
         const auto read = [&](const char* key, int fallback) {
             const auto at = text.find(std::string(key) + "=");

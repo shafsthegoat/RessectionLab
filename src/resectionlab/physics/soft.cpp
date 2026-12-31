@@ -538,7 +538,7 @@ Soft::Soft(std::shared_ptr<const Scene> scene, const MaterialGrid* grid)
         impl_->exactRounds2 = names.find(",soft-solver2-exact-rounds,") != std::string::npos;
         impl_->doubleCycle2 = names.find(",soft-solver2-double-cycle,") != std::string::npos;
     }
-    if (const char* law = std::getenv("RESECTIONLAB_NATIVE_FREE_SOFT")) {
+    if (const char* law = scene_->setting("RESECTIONLAB_NATIVE_FREE_SOFT")) {
         if (std::string(law) == "2") {
             if (input->solverRevision != 1 || input->contactRevision != 1 ||
                 std::any_of(input->regions.begin(),input->regions.end(),[](const auto& r){ return r.ogden(); }))
@@ -551,7 +551,7 @@ Soft::Soft(std::shared_ptr<const Scene> scene, const MaterialGrid* grid)
     // A new world's failure policy: the scene's declaration, then RESECTIONLAB_NATIVE_FAILURE (1 to 10). Revision 1
     // writes the model archive unwrapped, so its archives load as revision 1 like those of earlier worlds.
     if (input->failureRevision) params_.failureRevision = input->failureRevision;
-    if (const char* policy = std::getenv("RESECTIONLAB_NATIVE_FAILURE"); policy && *policy) {
+    if (const char* policy = scene_->setting("RESECTIONLAB_NATIVE_FAILURE"); policy && *policy) {
         const std::string value(policy);
         if (value != "10" && (value.size() != 1 || value[0] < '1' || value[0] > '9')) invalid("failure revision");
         params_.failureRevision = static_cast<std::uint32_t>(std::stoul(value));
@@ -631,7 +631,7 @@ Soft::Soft(std::shared_ptr<const Scene> scene, const MaterialGrid* grid)
         std::sort(R.pialByElement.begin(), R.pialByElement.end());
         impl_->regions.push_back(std::move(R));
     }
-    if (const char* law = std::getenv("RESECTIONLAB_NATIVE_SHEET")) {
+    if (const char* law = scene_->setting("RESECTIONLAB_NATIVE_SHEET")) {
         if (std::string(law) == "2") {
             auto params = params_;
             params.sheetRevision = 2;
@@ -639,7 +639,7 @@ Soft::Soft(std::shared_ptr<const Scene> scene, const MaterialGrid* grid)
         } else if (*law && std::string(law) != "1") invalid("sheet revision");
     }
     auto revision = input->couplingRevision.value_or(1);
-    if (const char* law = std::getenv("RESECTIONLAB_NATIVE_COUPLING"); law && *law) {
+    if (const char* law = scene_->setting("RESECTIONLAB_NATIVE_COUPLING"); law && *law) {
         if (law[0] < '1' || law[0] > '3' || law[1]) invalid("coupling revision");
         revision = region_index("brain") >= 0 && region_index("dura") >= 0 ? law[0]-'0' : 1;
     }

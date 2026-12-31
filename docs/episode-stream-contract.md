@@ -143,6 +143,18 @@ stationary bone. An ID needing 24 or more UTF-8 bytes takes priority and neither
 set. The terminator for shorter IDs precedes the readings. Slots remain 112 bytes. A
 record without the flag pair retains the old interpretation.
 
+**POSE layout revision 8 for contact locations.** Under `POSE_INSTRUMENT`,
+bits 20–23 and 24–27 indicate optional points for the first and second
+hand in wire order. In each group the bits refer to `stopTip`, `stopShaft`,
+`instrumentTip` and `instrumentShaft`, in order. After **all** 112-byte slots
+and before any placed tools, append one 16-byte little-endian `<3fHBx>`
+record per set bit from low to high. This gives the projected instrument
+point (three finite RAS+ mm floats), a uint16 tissue label (0 when absent),
+a shaft flag (0 or 1) and one byte of padding. A point requires its named
+contact. Its absence leaves the location unknown. Decoded hands expose
+`stopPoints` keyed by contact. Markers follow the pose of the submitted
+frame. No bit means no extra bytes. Locations never enter a snapshot.
+
 A `rotaryInjury` event reports soft tissue removed by that hand's rotary tool, even
 one sample. It carries `slot`, `instrument`, `surface` (burr or flute) and the tick's
 `revision`. The native runner keeps each incident through skipped publications
@@ -377,6 +389,20 @@ same cumulative FIELD lane and carries its actual sampled revision.
 
 `started.slots` is keyed by the slot name. Each entry is `{instrument, parameters}`, with the current parameter overrides. For effective defaults, combine these with the catalogue defaults for that instrument.
 
+For a native Sandbox start, `started.nativeWorld.simulationProfile` and
+the recording's `simulationProfile` carry the same
+`resectionlab.simulation-profile.v1` declaration. It contains the name,
+all resolved values and explicit overrides, even those equal to a preset
+value. A null value leaves a declaration to the scene or an optional law
+absent. The recording's `delivery` block gives the negotiated unit window,
+removal credit and pose lane version (zero when absent). The command log
+retains each take's speed. Reference paths are independent of [launch profiles](desktop-workflow.md#sandbox-profiles).
+
+`sceneDigest` remains the physical scene checksum used in snapshots.
+`profiledSceneDigest` also binds the name and sorted values in the ninth
+scene input. Replay checks both digests and the two copies of the profile.
+Older scenes restore their archived laws without consulting live switches.
+
 ### 6. Requested views
 
 Send `episodeInput` with `command: "requestView"` and optional `fields` (up to 128 field names). The reply follows the usual mailbox sequence rules. The JSON live event is `{kind: "view", revision, inputSeq, view}`. The fork is captured between ticks at the returned revision. `view.stateId` is the display ID `episode:<episodeId>:<revision>`, including when specific fields were requested. An empty field selection returns only this ID. A missing requested field is omitted. Omitting `fields` requests a full view. A view event may carry `error: {code, message}` in place of `view`.
@@ -413,6 +439,14 @@ including partial edits to scalp, subcutaneous tissue, bone and dura. Outside th
 The whole cell is material at rest, and the two mask words alone identify retained samples (all zero
 without bit 16 means emptied). FIELD 6 supplies both the opening and the wall. The separate removed-cell
 set cannot describe partial cuts. The existing Python episode and the 35-word layout are unchanged.
+
+Prepared native starts may include `materialBoundary.nativeRestSamplesV1`
+in the started event. This is a base64 sequence of little-endian `<III>`
+rows containing a flat C-order cell key and the low and high words of
+the 64 retained samples at rest. Bit `16*x + 4*y + z` selects a subcell.
+The stream omits full cells. A zero row is meaningful. No field means
+the registered exterior is unavailable. Runtime loss and motion still
+come from the ordered field deltas.
 
 Native episodes declare view v2, `pia-clipped-v2`, with `nativeCutFront: 1`. The rest pia retains its
 v1 bytes and `pialDistanceQuantumMm`. Words 19–34 hold signed int8 distances in **independent**
@@ -629,6 +663,16 @@ ordered stream. The older `episode-units` and
   `poseRows`, `poseOverflows` and `poseResyncs` distinguish successful
   independent sends, interruptions and recoveries. `unitRateHz` counts
   only complete units. An overflow can remain unresolved at stop.
+* When the second slot is reserved for the first removal, the pose
+  writer and UNIT writer use the same admission decision. Inspect the
+  whole sample's accumulated losses without advancing either hand's
+  last cutting input. Only the UNIT writer records those inputs and
+  spends the reservation. While one slot is occupied, an ordinary
+  pose still travels separately. Both credits must return before a
+  second exception. `episode-pose-window-only` reproduces the former
+  window-only decision for diagnosis. It can skip poses silently.
+  The [display report](#checking-the-drawn-pair) checks the accepted
+  sequence from 1 to the final tick as well as the overflow count.
 
 **Native UNIT buffer ownership.** The ordinary desktop sidecar may keep
 one receive buffer of at most 1 MiB. A subsequent UNIT of exactly the same
@@ -661,6 +705,27 @@ meter reads the committed text, episode, revision and applied sequence
 at frame submission, then uses that frame's completion fence. It must
 find the same accepted pose and an input effect for that hand. A tray
 choice, progress message or optimistic label cannot supply this evidence.
+
+The [native hand reader](../desktop/src/SandboxDepth.tsx) joins the
+observed slot and tool to its POSE. Contact, force and limits are
+available there. Distance along the shaft, visibility from the current
+camera and the uncut bone crossing still require displayed surfaces.
+The page queues that work on `anatomy-frame`. A microtask runs after
+the final fence and flush and before paint. The renderer confirms the
+same serial, episode, view and scene revision. A failed submission,
+changed scene or missing match cannot carry over a numerical reading
+or marker. A newer frame, hand change or unmount retires the request.
+The card and tag update together. A withdrawn burr can still report
+its labelled last bore.
+
+Two draws can reuse a depth result only with the same resolved microscope
+image, tool geometry, pose, contact flags, camera projection and pane.
+`native-depth-ray-every-call` recomputes the ray and
+`native-depth-sync` restores the synchronous listener through
+`RESECTIONLAB_REFERENCE_PATHS`. The [hand card checks](../desktop/tests/sandbox-drawn.test.mjs)
+and [renderer checks](../desktop/src/viewer/surgicalRenderer.test.mjs)
+cover invalidation. The A7 observation still reads the text already
+committed at submission. It cannot take credit for a later React commit.
 
 The [hidden harness](../desktop/electron/live-session-page.cjs) keeps the latest drawn hand frame separate from
 the accepted pose stream. Only `--episode --cut-revisit` indexes previous right-hand positions by revision to
@@ -798,6 +863,38 @@ the older geometry together and counts the hold (README, *Pose and geometry of o
 install-on-receipt. The publisher already waits on the runner's frame serial (`wait_serial`), not on
 a cadence: it wakes when the tick thread publishes, and its 20 ms timeout only services the Python
 mailbox while the world is idle. No Python runs on the tick thread.
+
+#### Checking the drawn pair
+
+The [hidden workload report](rehearsal-performance/35-realtime-rehearsal.md#display-latency)
+checks every GPU-completed pose frame, including coherent holds outside
+the active spans. The published wall for that pose must equal the drawn
+wall. A separate pose between sampled units needs a covering FIELD at
+least as recent as its geometry dependency. Compare the published wall
+of that FIELD when the exact tick has no sample. An older FIELD than
+the dependency is a failure even if the two wall numbers are identical.
+The intact prefix before the first removal can lack a cavity. A missing
+wall after a cut or incomplete coverage is unknown. The normal active
+clocks and the counts against the newest admitted and delivered updates
+stay separate.
+
+The verifier records the draw trigger, field readiness and depth probes
+on the page clock. Join the serial and completion timestamp to the
+successful fence check. Submission to that check includes listener work
+before the fence flush. The interval from the last unsuccessful check
+to observation bounds the polling delay from above. A first-check hit
+leaves the entire interval from flush uncertain. Only an independent
+completed GPU timer query measures execution time. Never subtract the
+bound or the timer result from the response clock.
+
+For a linked response the report's `display.slow` joins the command,
+effect type, effect tick, episode and frame to the original winning
+observation. The motion clock follows the pose actually seen. Removal
+follows the field actually seen, even if both answers share a frame.
+The interval to that publication includes any wait for a later visible
+update. The signed pipe time can straddle zero within clock alignment
+error. Keep this split separate from the first covering unit's credit
+and publication clocks.
 
 ### Coherent cortical samples
 
@@ -1308,11 +1405,6 @@ restores revision 3's timing. See `tests/test_physics_world.py -k overdue`.
 
 ### Native admission revision 5
 
-Desktop launches with both `--hands` and `--hand-sources DIR` select
-revision 5 unless the environment explicitly sets an admission revision.
-This allows the existing unloading and cancellation paths during lag.
-The engine still checks new work and records the chosen revision.
-
 `RESECTIONLAB_NATIVE_INPUT_ADMISSION=5` applies a cancellation at the first unrun boundary
 once it is one full tick overdue. It preserves sub-tick sequencing and cannot undo a tick
 already in flight or work committed before a delayed event reached the engine. A withdrawal
@@ -1320,6 +1412,42 @@ at least four ticks overdue also starts immediately and travels along the shaft 
 While blocked, a stationary Space toggle on an in-hand line becomes an explicit release.
 The replay records the release, so a lost line cannot become a second bite. An overdue key-up
 immediately following that release waits for its one tick.
+
+### Native admission revision 6
+
+The [Rehearse profile](desktop-workflow.md#sandbox-profiles) selects
+revision 6 unless an admission revision is set explicitly. The engine records the selected revision.
+`RESECTIONLAB_NATIVE_INPUT_ADMISSION=6` lets a disengaging control cross
+the time barrier of an overdue mailbox. Under debt the episode cancels
+old goals for that hand before a lift, withdrawal, release, let-go or
+deactivation. A translation must relieve the reaction on its own hand.
+Power and positive press are ineligible. Tracked expiry still uses the
+original acquisition time. Release still needs an attachment and a
+withdrawal still sweeps the shaft. This changes input scheduling only.
+
+An unrun action displaced by the stop ends as cancelled with the reason
+`DISENGAGING`. Replay reads the cancellations and operations at their
+recorded boundaries with their original IDs. The other hand retains its
+scheduled tick. While the log can contain IDs out of numerical order,
+the published input watermark advances only over a complete prefix.
+The existing `native-timed-release` reference option restores revision 3
+timing. See [the controlled hold](rehearsal-performance/35-realtime-rehearsal.md#disengagement-under-debt).
+
+### Paused reach inspection
+
+`sandboxReachMap` takes a case hash, episode ID, selected slot, tool
+ID and one saved unit quaternion. The [sidecar](../src/resectionlab/desktop_bridge.py)
+requires a matching paused native episode. The [worker](../src/resectionlab/sandbox_reach.py)
+uses the published pause frame for the current tool direction and
+aperture. It restores the prepared start in a separate reader. A continued
+episode must have its original retained baseline. A missing start, changed
+hand, competing query or resumed episode cannot publish a new inspection.
+
+The answer carries the episode and pause revision, the modelled sites,
+the structures and per-variant hits. It issues no tick input, takes no
+publication credit, changes no recording and provides no motion command.
+One publication holds the prepared geometry and up to six directional
+results at its own variant settings. See the [receipt contract](rehearsal-performance/37-prepared-reach.md).
 
 ### A native Bring is a question followed by ordinary hand commands
 
@@ -1441,7 +1569,7 @@ While paused no tick runs and simulated time does not advance. `episodeAck`, `re
 `inputSeq` and the same `revision`, `simSeconds`, `stateId` and `deactivated`.
 
 **`resumeEpisode`** (no arguments) excludes the paused wall time from pacing. Python uses `EpisodeLoop.rebase`.
-Native admission revisions 2 through 5 shift the schedule only by the pause duration, preserving both pre-pause debt
+Native admission revisions 2 through 6 shift the schedule only by the pause duration, preserving both pre-pause debt
 and any tick started early before the pause. It emits `{kind: 'resumed', inputSeq, revision}`. When already running it emits the
 same event and does nothing else. The paused wall time (from the pause to the resume, or to the stop) is added to the
 summary's `pausedSeconds`: it is outside the wall budget and the rate statistics (the rate window restarts at the
@@ -1650,7 +1778,7 @@ The new source must acquire its own anchor. Only a matching owner may end it.
 
 Direct mode bypasses the leash, return correction, pivot, stroke, button closure,
 the push-release shortcut and placement aids. Omit the return revision. Only version 2 allows discrete actions in direct mode. Both pose and jaw
-use revision 2. With the default steering law each changed axis requests
+use revision 2. With the original steering law each changed axis requests
 at most one native increment. [Faster steering](#two-local-hand-sources)
 allows up to three.
 A powered stationary sample carries a pose with zero motion axes. Supply an
@@ -1685,8 +1813,18 @@ when forwarding it. Process-relative clocks can disagree by several
 milliseconds. The broker compares with the system epoch, refusing a pose
 over 120 ms old or more than 1 ms in the future. An invalid timestamp from
 the current owner also causes a local stop. This can end a stream but
-cannot apply a pose, close a jaw or supply power. A JavaScript adapter can call this function
-on acquisition, supplying a connected socket and a measured sample.
+cannot apply a pose, close a jaw or supply power.
+
+The Hands preload compares the local epoch and steady clocks as samples
+arrive. A step in the system clock can invalidate Chromium's fixed page
+origin. The preload corrects that origin for both pen and bare hand,
+then converts the original acquisition back to epoch time at dispatch.
+The native mailbox checks its own steady clock for the same reason.
+These corrections use local clock readings only. Time in the socket,
+page queue and bridge still counts against the sample lifetime.
+
+A JavaScript adapter can call this function on acquisition, supplying
+a connected socket and a measured sample.
 
 ```js
 function send(socket, seq, kind, position, quaternion, active = false, jawOpeningMm = null) {
@@ -1750,6 +1888,10 @@ For desk input use board millimetres with x right, y away and z up. Both
 marked pens use one desk-to-RAS transform per calibrated episode. Render,
 placement and motion share its origin and basis. Scale divides translation
 only. A new take after clutch or tracking loss retains the registration.
+An explicit [surface pick](desktop-workflow.md#pick-a-place-on-the-head)
+uses the displayed triangle, its viewer-facing normal and a second ray along
+that normal. Paper centre is 0.25 mm outside the displayed patch. Picking
+blocks takes. It requires no mount, placement job or reported tissue load.
 Plane offsets are absolute patient millimeters along the initial desk axes.
 Rotations pivot at the center of the paper. Opening the editor parks both
 tools and blocks takes until the editor closes. Neither accepting nor
@@ -1775,7 +1917,9 @@ is 3 desk mm and 15° per 20 ms, prorated up to two periods. The page still
 checks the acquisition gap and jump independently. `--edge-balance-2` on
 a Hands launch independently selects the direct blade solver in new scenes.
 
-**Faster steering, opt-in.** Only a version 2 take can declare
+**Steering on new Hands takes.** The tracker selects revision 2 by default.
+Use `--steering-revision 1` for a new take with the original law.
+Only a version 2 take can declare
 `steeringRevision:2`. That take requests 60 mm/s by default (5 and 15 remain
 valid) and 240°/s. Its jump limit is 4 desk mm and 20° per 20 ms of acquisition
 time, proportional to the interval between consecutive samples. A gap beyond
@@ -1789,6 +1933,9 @@ earlier snapshots. A stationary, inactive
 sample with no jaw target cancels motion. The caps bound the commanded step.
 The contact spring can move the realized tip at a different speed.
 
+Ordinary Sandbox inputs keep their per-take declaration whether Research
+is named or selected by default. A Hands launch with `--profile research`
+or an explicit `--steering-1` caps new tracked takes at revision 1.
 Omit the declaration for the original single-tick law. Set
 `RESECTIONLAB_REFERENCE_PATHS=native-steering-1` in the launcher and tracker
 to choose it for new inputs. The stored native commands determine replay.
@@ -1814,8 +1961,9 @@ controls on this connection. No camera images, paths, tool choices or
 engine calls cross it. During tip calibration the tracker reports the
 pen, left or right corner index, hold progress, saved-fit flag and guidance phase.
 The first corner is a known pivot. The second corner is an independent
-check. While checking B, `singlePen` completes calibration with verified
-Pen A alone. Tracking and tool ownership are separate.
+check. Single-camera setup finishes with A. From that verified state,
+`addPen` stops input and starts B. Recording and replay block this command.
+While checking B, `singlePen` completes calibration with verified Pen A alone. Tracking and tool ownership are separate.
 
 The [calibration preview](../desktop/electron/hands-preview.cjs) uses a
 separate display-only `view.sock` in the same private directory. It carries

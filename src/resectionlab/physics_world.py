@@ -20,6 +20,8 @@ import threading
 
 import numpy as np
 
+from .simulation_profile import setting
+
 MODULE = 'resectionlab._physics_cpp'
 STALE_SOURCES = 'RESECTIONLAB_PHYSICS_STALE_SOURCES'   # '1': accept a build older than the sources (development)
 _lock = threading.Lock()
@@ -154,7 +156,7 @@ def blade_stroke():
     stops it. Law 5 lets the hand yield on a rise and ends blocked, released strokes across the flat.
     The scene keeps it with the blade (``strokeRevision``), the episode's start tells the page, and the page writes it into each goal, so a
     recording keeps the law it was made with."""
-    value = os.environ.get('RESECTIONLAB_NATIVE_BLADE_STROKE')
+    value = setting('RESECTIONLAB_NATIVE_BLADE_STROKE')
     if value is None:
         return 0
     if value not in ('2', '3', '4', '5'):
@@ -197,12 +199,12 @@ for _form in ROTARY_DRIVES:
 
 def _hand_hold(entry):
     """Declare hand tracking at scene creation, after any tool-specific coupling."""
-    roll = os.environ.get('RESECTIONLAB_NATIVE_HAND_ROLL', '1')
+    roll = setting('RESECTIONLAB_NATIVE_HAND_ROLL', '1')
     if roll not in ('1', '2'):
         raise ValueError('RESECTIONLAB_NATIVE_HAND_ROLL must be 1 or 2')
     if roll == '2':
         entry['handRollRevision'] = 2
-    revision = os.environ.get('RESECTIONLAB_NATIVE_HAND_HOLD', '1')
+    revision = setting('RESECTIONLAB_NATIVE_HAND_HOLD', '1')
     if revision not in ('1', '2'):
         raise ValueError('RESECTIONLAB_NATIVE_HAND_HOLD must be 1 or 2')
     if revision == '2':
@@ -217,7 +219,7 @@ def _hand_hold(entry):
 
 def revision_of(name):
     """Read the opt-in law (default 1) for ``RESECTIONLAB_NATIVE_<name>``."""
-    value = os.environ.get('RESECTIONLAB_NATIVE_' + name, '1')
+    value = setting('RESECTIONLAB_NATIVE_' + name, '1')
     if name == 'BLADE':
         if value not in ('1', '2', '3'):
             raise ValueError('RESECTIONLAB_NATIVE_BLADE must be 1, 2 or 3')
@@ -246,11 +248,11 @@ def _instrument_input(engine, name, tool):
             entry['stayTransferRevision'] = 2.
         if tool['effect'] in ('dissect', 'elevate'):
             entry['bluntSeparation'] = 1.
-            plane = os.environ.get('RESECTIONLAB_NATIVE_EPIDURAL_PLANE', '1')
+            plane = setting('RESECTIONLAB_NATIVE_EPIDURAL_PLANE', '1')
             if plane not in ('1', '2'):
                 raise ValueError('RESECTIONLAB_NATIVE_EPIDURAL_PLANE must be 1 or 2')
             if plane == '2':
-                if os.environ.get('RESECTIONLAB_NATIVE_PEEL') not in ('2', '3'):
+                if setting('RESECTIONLAB_NATIVE_PEEL') not in ('2', '3'):
                     raise ValueError('RESECTIONLAB_NATIVE_EPIDURAL_PLANE=2 needs PEEL=2 or 3')
                 entry.update(bondReleaseRevision=2, bondReleaseClass=1 + INTERFACE_CLASSES.index('dura'))
         if tool['effect'] in ('probe', 'navigate'):
@@ -259,14 +261,14 @@ def _instrument_input(engine, name, tool):
             # Sensing electrodes are not powered coagulators.
             entry['electrodePowerW'] = 0.
         index = params['operativeToolProfileV1']
-        if name == 'navigation_pointer' and os.environ.get('RESECTIONLAB_NATIVE_POINTER') == '2':
+        if name == 'navigation_pointer' and setting('RESECTIONLAB_NATIVE_POINTER') == '2':
             # The native scene freezes both the revision and the actual
             # assembly. Loading a recorded scene never consults the switch.
             from .surgical_tool_profiles import PROFILE_INDEX, NAVIGATION_BALL_RADIUS_MM
             index = PROFILE_INDEX[name]
             entry.update(pointerGeometryRevision=2, radiusMm=NAVIGATION_BALL_RADIUS_MM,
                          readoutRadiusMm=NAVIGATION_BALL_RADIUS_MM)
-        if os.environ.get('RESECTIONLAB_NATIVE_FOOTPLATE') == '2':
+        if setting('RESECTIONLAB_NATIVE_FOOTPLATE') == '2':
             from .surgical_tool_profiles import PROFILE_INDEX
             if index == PROFILE_INDEX['craniotome_router']:
                 index = PROFILE_INDEX['craniotome_dura_guard']
@@ -277,15 +279,15 @@ def _instrument_input(engine, name, tool):
                                      innerRadius=flat.inner_radius(engine), outerRadius=flat.outer_radius(engine),
                                      openBore=flat.open_bore(engine))
         entry['toolShape'] = shape
-        cups = os.environ.get('RESECTIONLAB_NATIVE_CUP_SEAT')
+        cups = setting('RESECTIONLAB_NATIVE_CUP_SEAT')
         if sum(p['form'] == 'gripping-cup' for p in shape['parts']) == 2:
             if cups in ('2', '3'):
                 entry['cupSeatRevision'] = int(cups)
-            if os.environ.get('RESECTIONLAB_NATIVE_CUP_RELEASE') == '2':
+            if setting('RESECTIONLAB_NATIVE_CUP_RELEASE') == '2':
                 entry['cupReleaseRevision'] = 2
         # ASSUMED existing grasp defaults for the whole patch. No measured
         # jaw stiffness or clinical force limit is implied by this choice.
-        if os.environ.get('RESECTIONLAB_NATIVE_APERTURE') == '2' and shape['maxAperture'] > 0:
+        if setting('RESECTIONLAB_NATIVE_APERTURE') == '2' and shape['maxAperture'] > 0:
             blunt = {'electrode', 'serrated-jaw', 'gripping-cup', 'fine-jaw', 'clip-seat',
                      'dressing-jaw', 'needle-jaw'}
             if sum(part['form'] in blunt for part in shape['parts']) == 2:
@@ -296,17 +298,17 @@ def _instrument_input(engine, name, tool):
             drive = ROTARY_DRIVES.get(part['form'])
             if drive:
                 entry.update({key: value for key, (value, _) in drive.items()})
-                if os.environ.get('RESECTIONLAB_NATIVE_ROTARY') == '3':
+                if setting('RESECTIONLAB_NATIVE_ROTARY') == '3':
                     entry['rotaryRevision'] = 3
-                if os.environ.get('RESECTIONLAB_NATIVE_ROTARY_UNLOAD') == '2':
+                if setting('RESECTIONLAB_NATIVE_ROTARY_UNLOAD') == '2':
                     entry['rotaryUnloadRevision'] = 2
-                if os.environ.get('RESECTIONLAB_NATIVE_ROTARY_CONTACT') == '2':
+                if setting('RESECTIONLAB_NATIVE_ROTARY_CONTACT') == '2':
                     entry.update(rotaryRevision=3, rotaryUnloadRevision=2, rotaryContactRevision=2)
         if 'flatTube' in shape:
             entry.update(ultrasonic_numbers(engine))
         if revision_of('BONE_SURFACE') == 2:
             entry['boneSurfaceRevision'] = 2
-        if os.environ.get('RESECTIONLAB_NATIVE_BURR_FACE') == '2':
+        if setting('RESECTIONLAB_NATIVE_BURR_FACE') == '2':
             burr = next((p for p in shape['parts'] if p['form'] == 'fluted-burr'), None)
             if burr:
                 # The same diameter and axial extent as the ball. Use the existing
@@ -316,12 +318,12 @@ def _instrument_input(engine, name, tool):
                 shape['flatTube'] = dict(start=burr['a0'], end=burr['b0'], outerRadius=r,
                                          innerRadius=.1, openBore=False)
                 entry.update(rotaryRevision=3, rotaryUnloadRevision=2, rotaryContactRevision=2, burrFaceRevision=2)
-        shoe = os.environ.get('RESECTIONLAB_NATIVE_SHOE_LEAD', '1')
+        shoe = setting('RESECTIONLAB_NATIVE_SHOE_LEAD', '1')
         if shoe not in ('1', '2'):
             raise ValueError('RESECTIONLAB_NATIVE_SHOE_LEAD must be 1 or 2')
-        if shoe == '2' and os.environ.get('RESECTIONLAB_NATIVE_ROUTER_SHOE') != '2':
+        if shoe == '2' and setting('RESECTIONLAB_NATIVE_ROUTER_SHOE') != '2':
             raise ValueError('RESECTIONLAB_NATIVE_SHOE_LEAD=2 needs ROUTER_SHOE=2')
-        if os.environ.get('RESECTIONLAB_NATIVE_ROUTER_SHOE') == '2':
+        if setting('RESECTIONLAB_NATIVE_ROUTER_SHOE') == '2':
             flute = next((p for p in shape['parts'] if p['form'] == 'side-cutter'), None)
             if flute:
                 # Assumed dimensions in mm. The closed cylinder replaces only the working
@@ -347,7 +349,7 @@ def _instrument_input(engine, name, tool):
                             part.update(a0=(x, 0., flute['a0'][2]), b0=(x, 0., r), radius=r)
                         elif part['form'] == 'guard-foot':
                             part.update(a0=(x, 0., r), b0=(r - flute['radius'] - lead, 0., r), radius=r)
-        if entry.get('rotaryRevision') == 3 and os.environ.get('RESECTIONLAB_NATIVE_ROTARY_PUNCTURE') == '2':
+        if entry.get('rotaryRevision') == 3 and setting('RESECTIONLAB_NATIVE_ROTARY_PUNCTURE') == '2':
             entry['rotaryPunctureRevision'] = 2
         if any(part['form'] in SHARP_FORMS for part in shape['parts']):
             entry.update({key: value for key, (value, _) in BLADE_WEDGE.items()})
@@ -364,7 +366,7 @@ def _instrument_input(engine, name, tool):
                 entry['strokeRevision'] = blade_stroke()
         if any(part['form'] == 'scissor-edge' for part in shape['parts']):
             entry.update({key: value for key, (value, _) in SHARP_CAPACITY.items()})
-            closing = os.environ.get('RESECTIONLAB_NATIVE_CLOSING_EDGE', '1')
+            closing = setting('RESECTIONLAB_NATIVE_CLOSING_EDGE', '1')
             if closing not in ('1', '2', '3'):
                 raise ValueError('RESECTIONLAB_NATIVE_CLOSING_EDGE must be 1, 2 or 3')
             if closing != '1':
@@ -384,7 +386,7 @@ def bone_punch_input():
     from .surgical_tool_profiles import bone_punch_assembly
     entry = dict(BONE_PUNCH, toolShape=bone_punch_assembly(), biteRevision=1,
                  biteThicknessMm=1.5, biteForceN=80., biteShearRatio=.4)
-    if os.environ.get('RESECTIONLAB_NATIVE_SHOE_LEAD') == '2':
+    if setting('RESECTIONLAB_NATIVE_SHOE_LEAD') == '2':
         entry.update(punchDimensionsRevision=2, fk948bCatalogueWidthMm=1., fk948bCatalogueOpeningMm=8.,
                      assumedFootThicknessMm=1., assumedFootReachMm=1.35, assumedPostRadiusMm=.35,
                      assumedRamAxisOffsetMm=.85, otherDimensionsAssumed=1)
@@ -415,7 +417,7 @@ def scene_inputs(engine, *, material=True, cache=None, soft=True):
         engine = copy.copy(engine)   # the caller's engine keeps its own tray
         engine.tools = table
     instruments = [_instrument_input(engine, name, tool) for name, tool in table.items()]
-    if getattr(engine, '_operative', False) and os.environ.get('RESECTIONLAB_NATIVE_BONE_PUNCH') == '1':
+    if getattr(engine, '_operative', False) and setting('RESECTIONLAB_NATIVE_BONE_PUNCH') == '1':
         instruments.append(bone_punch_input())
     grid = material_input(engine, cache=cache) if material else None
     tissue = soft_input(engine) if soft and grid is not None else None
@@ -476,7 +478,7 @@ STAY_PURCHASE = {
 
 
 def _stay_declared():
-    value = os.environ.get(STAY_ENV, '0')
+    value = setting(STAY_ENV, '0')
     if value not in ('0', '1', '2', '3', '4'):
         raise ValueError(f'{STAY_ENV} must be 0, 1, 2, 3 or 4')
     return int(value)
@@ -960,18 +962,18 @@ def soft_input(engine):
                 'tensileTearStrain': float(law['tensileTearStrain']),
                 'immersionDensityKgPerM3': CSF_DENSITY[0],
                 'provenanceJson': json.dumps(provenance, sort_keys=True)}] if soft else []
-    material_law = os.environ.get(BRAIN_LAW_ENV, 'linear-corotational')
+    material_law = setting(BRAIN_LAW_ENV, 'linear-corotational')
     if material_law not in ('linear-corotational', 'ogden-1', OGDEN_ELASTIC):
         raise ValueError(f'{BRAIN_LAW_ENV} must be linear-corotational, ogden-1 or {OGDEN_ELASTIC}')
     if regions and material_law != 'linear-corotational':
         regions[0] = ogden_brain(regions[0], scene.regions, brain_law=material_law)
     out = {'regions': regions + layer_regions(engine, set(soft))}
-    contact = os.environ.get(CONTACT_ENV, '1')
+    contact = setting(CONTACT_ENV, '1')
     if contact not in ('1', '4'):
         raise ValueError(f'{CONTACT_ENV} must be 1 or 4')
     if contact == '4':
         out['contactRevision'] = 4
-    solver = os.environ.get(SOFT_SOLVER_ENV, '1')
+    solver = setting(SOFT_SOLVER_ENV, '1')
     if solver not in ('1', '2', '3', '4', '5', '6'):
         raise ValueError(f'{SOFT_SOLVER_ENV} must be 1, 2, 3, 4, 5 or 6')
     if solver != '1':   # absent for revision 1, so earlier scenes keep their digest
@@ -1060,7 +1062,7 @@ def layer_regions(engine, brain=()):
                     **({'drawnElements': True} if law2 else {}),
                     **({'viscositySeconds': SCALP_LAW_3_VISCOSITY_S[0]} if law2 and revision_of('SCALP_LAW') == 3 else {}),
                     'provenanceJson': json.dumps(provenance, sort_keys=True)})
-        peel = os.environ.get('RESECTIONLAB_NATIVE_PEEL', '1')
+        peel = setting('RESECTIONLAB_NATIVE_PEEL', '1')
         if peel not in ('1', '2', '3'):
             raise ValueError('RESECTIONLAB_NATIVE_PEEL must be 1, 2 or 3')
         if bone and peel in ('2', '3'):

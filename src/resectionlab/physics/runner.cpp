@@ -105,7 +105,7 @@ struct LocalTable {
     const MaterialGrid& grid;
 
     // 0 air, 1 stationary bone, -1 any other or unknown material.
-    int sample(Vec3 p, bool pristine = false) const {
+    int sample(Vec3 p, bool pristine = false, const Contact* moved = nullptr) const {
         const auto v = scene.to_voxel(p);
         const auto& shape = scene.shape();
         const double a[] = {v.x, v.y, v.z};
@@ -123,22 +123,32 @@ struct LocalTable {
         if (pristine && mask != grid.rest_mask(cell) &&
             stop_body(scene, {grid.label(cell), Met::Still}) == StopBody::Bone) return -1;
         if (!(mask >> bit & 1u)) return 0;
-        if (grid.owner(cell)) return -1;
+        // A reflected scalp is absent here only when the fitted patch is
+        // known to be clear of posed bodies. Never invent an intact table.
+        if (grid.owner(cell)) {
+            const bool lifted = pristine && moved && moved->posed_cell(cell)
+                                && stop_body(scene, {grid.label(cell), Met::Still}) == StopBody::Scalp;
+            return lifted ? 0 : -1;
+        }
         return stop_body(scene, {grid.label(cell), Met::Still}) == StopBody::Bone ? 1 : -1;
     }
 
     // Fit height above the shaft-normal plane at uncut first hits surrounding
     // this contact. Reject a one-sided or ill-conditioned patch and high relief.
-    double angle(const Pose& p, double step) const {
+    double angle(const Pose& p, double step, const Contact* contact) const {
         const auto x = rotate(p.quaternion, {1.,0.,0.}), y = rotate(p.quaternion, {0.,1.,0.});
         const auto z = rotate(p.quaternion, {0.,0.,1.});
+        // Reject the whole reading if a posed body could obstruct one of
+        // the 49 rays. moved_near includes the half diagonal of each cell.
+        const Contact* moved = contact && contact->moved_body_revision() >= 2 ? contact : nullptr;
+        if (moved && !moved->moved_near({{p.position - z*6., p.position + z*6.}}, {3.6}).empty()) return -1.;
         double n=0., sx=0., sy=0., sz=0., xx=0., yy=0., xy=0., xz=0., yz=0., zz=0.;
         for (int i=-4; i<=4; ++i) for (int j=-4; j<=4; ++j) {
             if (i*i+j*j > 16) continue;
             const double u=.9*i, v=.9*j;
             const auto ray = p.position + x*u + y*v;
             for (double h=-6.; h<=6.; h+=step) {
-                const int hit = sample(ray+z*h,true);
+                const int hit = sample(ray+z*h,true,moved);
                 if (!hit) continue;
                 // A ray starting in bone has not observed a surface.
                 if (hit > 0 && h > -6.) {
@@ -216,7 +226,7 @@ void margin_reading(const World& world, int slot, const Pose& pose, const HandCo
         bone=true;
         if (shoe>=0 && m.solid==shoe) v.footAgainst=true;
     }
-    if (burr && bone) v.tableAngle=table.angle(pose,step);
+    if (burr && bone) v.tableAngle=table.angle(pose,step,world.find<Contact>());
     if (foot<0 || post<0) return;
     const auto caps=posed(shape,pose,v.aperture);
     const auto& f=caps[foot];
@@ -304,9 +314,34 @@ HandView view_of(const World& world, int slot) {
             v.stopForce = c.contact && (c.stiff || c.tool) ? norm(c.force) : 0.;
             margin_reading(world, slot, tool, c, v);
             v.stiffForce = c.stop.forceN;
+            // A sweep can stop just short of the sample it met. Project that
+            // witness onto the corresponding solid at the accepted pose.
+            std::vector<ToolSolid> solids;
+            const auto locate = [&](std::size_t index, const StopWitness& met) {
+                if (!met.sample) return;
+                if (solids.empty()) solids = tool_solids(shape, tool, v.aperture);
+                double nearest = std::numeric_limits<double>::infinity();
+                Vec3 point;
+                for (std::size_t i = 0; i < solids.size(); ++i) {
+                    if (met.solid >= 0 && i != static_cast<std::size_t>(met.solid)) continue;
+                    Vec3 normal;
+                    const double gap = clearance(solids[i], *met.sample, &normal);
+                    if (std::abs(gap) < nearest && norm(normal) > 0.) {
+                        nearest = std::abs(gap);
+                        point = *met.sample - normal * gap;
+                    }
+                }
+                if (!std::isfinite(nearest)) return;
+                const bool shaft = met.kind == Met::Limit
+                    ? dot(tool.position - point, rotate(tool.quaternion, Vec3{0., 0., 1.})) > STOP_TIP_MM
+                    : (index & 1u) != 0;
+                v.stopPoints[index] = HandView::Mark{point, met.label, shaft};
+            };
             for (std::size_t end = 0; end < 2; ++end) {
                 v.stop[end] = stop_body(world.scene(), c.stop.tissue[end]);
                 v.stop[2 + end] = stop_body(world.scene(), c.stop.tool[end]);
+                locate(end, c.stop.tissue[end]);
+                locate(2 + end, c.stop.tool[end]);
             }
         }
     }
@@ -359,7 +394,7 @@ static void tools_of(const World& world, Frame& frame) {
     }
 }
 
-Runner::Runner(std::unique_ptr<World> world, bool real_time, bool measure_latency, bool prime, bool pose_lane)
+Runner::Runner(std::unique_ptr<World> world, bool real_time, bool measure_latency, bool prime, bool pose_lane, int input_admission)
     : world_(std::move(world)), real_time_(real_time), pose_lane_(pose_lane), measure_latency_(measure_latency) {
     if (!world_) throw std::invalid_argument("PHYSICS_RUNNER_INVALID: no world");
 #if defined(__APPLE__) && defined(__aarch64__)
@@ -384,10 +419,15 @@ Runner::Runner(std::unique_ptr<World> world, bool real_time, bool measure_latenc
     dwell_waits_ = reference_path("native-dwell-waits");
     on_schedule_ = reference_path("native-tick-on-schedule");
     timed_inputs_ = !reference_path("native-input-immediate");
-    const auto* admission = std::getenv("RESECTIONLAB_NATIVE_INPUT_ADMISSION");
-    stop_on_debt_ = timed_inputs_ && admission && (std::string(admission) == "4" || std::string(admission) == "5") &&
+    if (input_admission && (input_admission < 2 || input_admission > 6))
+        throw std::invalid_argument("PHYSICS_RUNNER_INVALID: input admission");
+    // Only a controlled mailbox comparison supplies the optional override.
+    const auto requested = std::to_string(input_admission);
+    const auto* admission = input_admission ? requested.c_str() : world_->scene().setting("RESECTIONLAB_NATIVE_INPUT_ADMISSION");
+    stop_on_debt_ = timed_inputs_ && admission && (std::string(admission) == "4" || std::string(admission) == "5" || std::string(admission) == "6") &&
         !reference_path("native-input-block-all") && !reference_path("native-timed-release");
-    unload_on_debt_ = stop_on_debt_ && std::string(admission) == "5";
+    priority_unload_ = stop_on_debt_ && std::string(admission) == "6";
+    unload_on_debt_ = priority_unload_ || (stop_on_debt_ && std::string(admission) == "5");
     rate_ = world_->clock().rateHz;
     if (prime) {
         const auto t0 = std::chrono::steady_clock::now();
@@ -443,8 +483,9 @@ InputAdmission Runner::input_status(std::optional<double> wall) {
     return admission_;
 }
 
-std::int64_t Runner::post(Command command, std::optional<double> input_wall) {
+std::int64_t Runner::post(Command command, std::optional<double> input_wall, bool unloading) {
     Item item;
+    item.unloading = priority_unload_ && unloading;
     const bool tracked = real_time_ && command.kind == Command::Kind::SetGoal && command.goal.steering_v2();
     // A tracked acquisition can predate runner creation. Its actual age
     // still counts, even if it waits in the episode's startup mailbox.
@@ -473,6 +514,47 @@ std::int64_t Runner::post(Command command, std::optional<double> input_wall) {
     return mail_.back().seq;
 }
 
+// Admission 6. An overdue hand may disengage at the next boundary even
+// behind another hand's scheduled input. Never advance that other input.
+// A pending exchange, press or motion of the disengaging hand must neither
+// run early nor take effect after the stop. Retire it as a logged cancellation.
+bool Runner::take_disengagement(std::vector<Item>& items, double boundary) {
+    using Kind = Command::Kind;
+    const auto urgent = [&](const Item& i) {
+        if (i.read || i.snapshot) return false;
+        const auto& c = i.command;
+        if (c.kind == Kind::Stop || c.kind == Kind::Pause || c.kind == Kind::Reset) return true;
+        if (c.kind == Kind::CancelGoal)
+            return !c.reason.empty() || (i.input_wall - boundary) * rate_ + 1e-8 >= 1.;
+        return c.kind == Kind::SetGoal &&
+            (i.unloading || c.goal.kind == GoalKind::Release || c.goal.kind == GoalKind::LetGo ||
+             c.goal.kind == GoalKind::Deactivate ||
+             (c.goal.kind == GoalKind::Withdraw && (i.input_wall - boundary) * rate_ + 1e-8 >= 1.));
+    };
+    const auto stop = std::find_if(mail_.begin(), mail_.end(), urgent);
+    if (stop == mail_.end()) return false;
+    const auto end = stop->seq;
+    const auto& c = stop->command;
+    const int slot = c.kind == Kind::CancelGoal ? c.slot : c.kind == Kind::SetGoal ? c.goal.slot : -1;
+    auto keep = mail_.begin();
+    for (auto it = mail_.begin(); it != stop; ++it) {
+        auto& pending = *it;
+        const auto& old = pending.command;
+        const bool goal = !pending.read && !pending.snapshot && old.kind == Kind::SetGoal;
+        const bool cancel = !pending.read && !pending.snapshot && old.kind == Kind::CancelGoal;
+        if (slot < 0 || (goal && old.goal.slot == slot) || (cancel && old.slot == slot)) {
+            if (goal) pending.cancelledBy = end;
+            items.push_back(std::move(pending));
+        } else {
+            if (keep != it) *keep = std::move(pending);
+            ++keep;
+        }
+    }
+    items.push_back(std::move(*stop));
+    mail_.erase(keep, std::next(stop));
+    return true;
+}
+
 void Runner::take_ready(std::vector<Item>& items) {
     // This boundary precedes the tick due at anchor + (revision - anchor_revision) / rate.
     // Keep the rest in sequence, including a release already waiting behind a press. While
@@ -484,6 +566,13 @@ void Runner::take_ready(std::vector<Item>& items) {
     while (!mail_.empty()) {
         if (!paused_ && mail_.front().input_wall > boundary) {
             if (!stop_on_debt_) break;
+            if (priority_unload_) {
+                if (!take_disengagement(items, boundary)) break;
+                const auto& taken = items.back().command;
+                if (taken.kind == Command::Kind::SetGoal &&
+                    (taken.goal.kind == GoalKind::Release || taken.goal.kind == GoalKind::Deactivate)) break;
+                continue;
+            }
             // A key-up can be seconds in the future on the debt clock. Consume it and any
             // pending motion of that hand together, without sampling an obsolete velocity
             // (e.g. lifting a fine-control modifier just before the direction key).
@@ -513,9 +602,10 @@ void Runner::take_ready(std::vector<Item>& items) {
         items.push_back(std::move(mail_.front()));
         mail_.pop_front();
         // A queued key-up must not erase a deliberate one-tick release before it
-        // runs. Only split an overdue release and its own trailing cancellation.
+        // runs. Admission 6 also protects the one-tick power-off operation.
         const auto& last = items.back().command;
-        if (unload_on_debt_ && !paused_ && last.kind == Command::Kind::SetGoal && last.goal.kind == GoalKind::Release &&
+        if (unload_on_debt_ && !paused_ && last.kind == Command::Kind::SetGoal &&
+            (last.goal.kind == GoalKind::Release || (priority_unload_ && last.goal.kind == GoalKind::Deactivate)) &&
             !mail_.empty() && mail_.front().command.kind == Command::Kind::CancelGoal &&
             mail_.front().command.slot == last.goal.slot &&
             (mail_.front().input_wall - boundary) * rate_ + 1e-8 >= stop_debt) break;
@@ -658,6 +748,18 @@ bool Runner::apply(std::vector<Item>& items) {
         }
         if (stop) continue;   // nothing after a stop is applied (or logged)
         auto& c = item.command;
+        if (item.cancelledBy) {
+            // The requested goal never enters Hands. Publish its terminal
+            // outcome, and record the actual world operation for exact replay.
+            const int slot = c.goal.slot;
+            skipped_goals_.push_back({slot_name(slot), kind_name(c.goal.kind), "cancelled",
+                                      "DISENGAGING", item.seq, item.cancelledBy});
+            c = {};
+            c.kind = Command::Kind::CancelGoal;
+            c.slot = slot;
+            c.reason = "DISENGAGING";
+            item.sample_deadline.reset();
+        }
         const auto now = clock::now();
         bool reset = false;
         switch (c.kind) {
@@ -709,7 +811,13 @@ bool Runner::apply(std::vector<Item>& items) {
                 break;
             case Command::Kind::Stop: stop = true; break;
         }
-        if (!c.expiredInputSeq) last_applied_ = item.seq;
+        if (!c.expiredInputSeq) {
+            if (!priority_unload_) last_applied_ = item.seq;
+            else if (item.seq == last_applied_ + 1) {
+                last_applied_ = item.seq;
+                while (applied_ahead_.erase(last_applied_ + 1)) ++last_applied_;
+            } else applied_ahead_.insert(item.seq);
+        }
         {
             std::lock_guard<std::mutex> lock(log_mu_);
             if (item.sample_deadline)
@@ -780,6 +888,10 @@ void Runner::run_tick() {
     frame->outcomes = std::move(result.outcomes);
     frame->events = std::move(result.events);
     frame->holdEnds = std::move(result.holdEnds);
+    if (!skipped_goals_.empty()) {
+        frame->events.insert(frame->events.end(), skipped_goals_.begin(), skipped_goals_.end());
+        skipped_goals_.clear();
+    }
     frame->lastAppliedInputSeq = last_applied_;
     const double workMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
     frame->tickMs = workMs + pendingReadLateMs_;
@@ -810,8 +922,29 @@ void Runner::run_tick() {
         stats_.softFallbacks += fallbacks;
         stats_.softRejectedSettles = rejected;
         stats_.softColdRestarts += cold;
+        if (real_time_ && timed_inputs_) admission_.observe(frame->behindTicks);
         if (measure_latency_) {
             timing["revision"] = static_cast<double>(revision);
+            timing["activeWall"] = frame->tickEndWall - stats_.pausedWallSeconds;
+            timing["behindTicks"] = static_cast<double>(frame->behindTicks);
+            timing["admissionBlocked"] = admission_.blocked;
+            timing["admissionRevision"] = input_admission_revision();
+            // Thermal.advance is inside cutting. Keep the historical inclusive
+            // family time and expose the subset for exclusive cost tables.
+            if (const auto* cutting = world_->find<Cutting>()) timing["thermalMs"] = cutting->timing().heatMs;
+            if (const auto* soft = world_->find<Soft>())
+                for (std::size_t i = 0; i < soft->region_count(); ++i) {
+                    const auto& report = soft->report(static_cast<int>(i));
+                    timing["softElements"] += static_cast<double>(report.elements);
+                    timing["softRebuilds"] += report.topologyChanged;
+                    timing["softTopologyMs"] += report.topologyMs;
+                    timing["softContacts"] += report.activeContacts;
+                }
+            for (const auto& hand : frame->hands) {
+                timing[hand.slot + "ReactionN"] = hand.tissueReaction;
+                timing[hand.slot + "Inserted"] = hand.inserted;
+                timing[hand.slot + "Removed"] = static_cast<double>(hand.removedSubSamples);
+            }
             timing["softFallbacks"] = static_cast<double>(fallbacks);
             timing["softRejectedSettles"] = static_cast<double>(rejected);
             // Diagnostics of the failure policy this tick, summed over regions (not state).
@@ -846,7 +979,6 @@ void Runner::run_tick() {
             timings_.push_back(std::move(timing));
         }
         stats_.ticks = revision;
-        if (real_time_ && timed_inputs_) admission_.observe(frame->behindTicks);
         stats_.readLateMs += pendingReadLateMs_;
         stats_.readDelayedTicks += pendingReadLateMs_ > 0.;
         pendingReadMs_ = pendingReadLateMs_ = 0.;
@@ -872,6 +1004,10 @@ void Runner::publish_control() {
     frame->outcomes = std::move(flushed.outcomes);
     frame->events = std::move(flushed.events);
     frame->holdEnds = std::move(flushed.holdEnds);
+    if (!skipped_goals_.empty()) {
+        frame->events.insert(frame->events.end(), skipped_goals_.begin(), skipped_goals_.end());
+        skipped_goals_.clear();
+    }
     frame->lastAppliedInputSeq = last_applied_;
     frame->tickStartWall = frame->tickEndWall = since_start(clock::now());
     frame->paused = paused_;

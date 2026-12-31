@@ -583,7 +583,7 @@ def replay_once(recording, workers=4, permute=False, restore_at=None, detail=Tru
     the starting world and then each completed tick. True ends the segment.
     """
     import pickle
-    from resectionlab import physics_world
+    from resectionlab import physics_world, simulation_profile
     native = physics_world.module()
     if native is None:
         raise SystemExit('the native physics world is not available: ' + str(physics_world.unavailable_reason()))
@@ -591,9 +591,9 @@ def replay_once(recording, workers=4, permute=False, restore_at=None, detail=Tru
     meta = json.loads((recording / 'recording.json').read_text())
     with open(recording / 'scene.pkl', 'rb') as stream:
         inputs = pickle.load(stream)
-    scene = native.Scene(*inputs)
-    if scene.digest != meta['sceneDigest']:
-        raise SystemExit(f'scene digest {scene.digest} differs from the recorded {meta["sceneDigest"]}')
+    scene = simulation_profile.replay_scene(native, inputs, meta)
+    if metadata is not None and 'simulationProfile' in meta:
+        metadata.update(simulationProfile=meta['simulationProfile'], profiledSceneDigest=scene.profile_digest)
     baseline = (recording / 'baseline.bin').read_bytes()
     rate = float(meta['rateHz'])
     # Before empty Rigid was explicit, Contact 6 accompanied three
@@ -613,7 +613,7 @@ def replay_once(recording, workers=4, permute=False, restore_at=None, detail=Tru
 
     world = fresh(baseline)
     if override:
-        changed_scene, baseline = override_start(world, inputs, meta, override)
+        changed_scene, baseline = override_start(world, simulation_profile.replay_inputs(inputs, meta), meta, override)
         if changed_scene is not None:
             scene = changed_scene
         world = fresh(baseline)

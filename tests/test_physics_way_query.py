@@ -59,7 +59,12 @@ def test_the_sweep_reports_where_a_way_first_touches_and_what_it_is_in_the_milli
     # the way runs 45 mm to the target 2 mm below the surface: the first touch of soft material lies within 4 mm of its end, the block (past 0.7 mm) at the last step
     assert 41. <= a['firstSoftMm'] <= 45. and a['blockedAtMm'] >= a['firstSoftMm'] and 0.7 < a['maxSoftMm'] < 1.2
     assert a['label'] == a['firstSoftLabel'] and a['label'] != 0 and a['steps'] >= 90
+    for key in ('firstSoft', 'blockedAt'):
+        assert a[key+'Cell'] >= 0 and np.isfinite(a[key+'Ras']).all()
+        points = [scene['w'].grid.sample_centre(a[key+'Cell'], i) for i in range(64)]
+        assert np.any(np.all(np.isclose(points, np.asarray(a[key+'Ras']), atol=1e-9, rtol=0), axis=1))
     open_way = scene['rest'][(2, -1)]
+    assert 'blockedAtCell' not in open_way and 'blockedAtRas' not in open_way
     assert open_way['clear'] is True and open_way['blockKind'] is None and 0. < open_way['maxSoftMm'] <= .7
 
 

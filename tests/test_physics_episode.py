@@ -452,7 +452,14 @@ def test_latency_batches_cover_every_tick_and_every_encoded_frame(thermal, monke
     assert [t['revision'] for t in ticks] == list(range(1, summary['ticks'] + 1))
     for tick in ticks:
         assert tick['hands'] >= 0 and tick['publish'] >= 0
-        assert sum(t for k, t in tick.items() if k not in ('revision', 'tickMs', 'endWall')) == pytest.approx(tick['tickMs'])
+        # Heat is timed inside cutting. Admission, reaction and workload
+        # counters travel with each tick but do not represent durations.
+        assert tick['admissionRevision'] == summary['inputAdmissionRevision']
+        assert tick['behindTicks'] >= 0 and tick['admissionBlocked'] in (0, 1)
+        assert 0 <= tick['activeWall'] <= tick['endWall']
+        assert 0 <= tick.get('thermalMs', 0) <= tick.get('cutting', 0)
+        assert sum(tick.get(k, 0.) for k in ('hands', 'publish', 'soft', 'materialGrid', 'contact', 'cutting',
+                                             'fluid', 'rigid', 'attach', 'stay', 'grasp', 'readLateMs')) == pytest.approx(tick['tickMs'])
     timing = next(e for e in events if e['kind'] == 'inputTiming' and e['inputSeq'] == seq)
     assert timing['tickEndEpochMs'] == pytest.approx(
         batches[0]['epochMs'] + 1000 * ticks[timing['revision'] - 1]['endWall'], rel=0, abs=.001)
@@ -643,6 +650,25 @@ def test_the_hands_of_a_recording_drive_a_live_episode_at_their_own_ticks(tmp_pa
     posts.clear()
     owner._replay_inputs(runner, str(tmp_path))
     assert not posts
+
+
+@pytest.mark.parametrize('shift', [0., .163, -.164])
+def test_native_mailbox_preserves_acquisition_age_after_a_clock_adjustment(monkeypatch, shift):
+    owner = NativeEpisodeRunner('clock', real_time=True)
+    posts = []
+
+    def capture(item, *, input_wall):
+        posts.append(input_wall)
+        return len(posts)
+
+    owner._runner = SimpleNamespace(post=capture, input_status=lambda: dict(behindTicks=0, blocked=False, warnTicks=4))
+    owner._epoch_start, owner._monotonic_start = 300., 10.
+    monkeypatch.setattr(time, 'monotonic', lambda: 30.)
+    monkeypatch.setattr(time, 'time', lambda: 320. + shift)
+    goal = dict(kind='steer', slot='right', velocityMmPerSecond=[0., 5., 0.])
+    for age in (.070, .130, -.005):
+        owner.post('setGoal', goal=goal, inputEpochMs=(time.time()-age)*1000)
+    assert posts == pytest.approx([19.93, 19.87, 20.], abs=1.e-8)
 
 
 def test_native_mailbox_keeps_the_gesture_clock_without_the_latency_meter():
@@ -2046,6 +2072,39 @@ def test_first_removal_credit_is_opt_in_and_reversible(monkeypatch):
     monkeypatch.setenv('RESECTIONLAB_NATIVE_UNIT_WINDOW', '1')
     monkeypatch.setattr(module.reference_paths, 'REFERENCE_PATHS', {'episode-single-credit'})
     assert module._native_unit_policy() == (1, False)
+
+
+@pytest.mark.parametrize('reference', [False, True])
+def test_pose_lane_does_not_silently_spend_the_first_removal_reservation(monkeypatch, reference):
+    from resectionlab import reference_paths
+    monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', {'episode-pose-window-only'} if reference else set())
+    owner = SimpleNamespace(_measure_latency=False, episode_id='e', unit_window=2,
+                            removal_credit=True, pose_lane=True, applied_sequence=lambda seq: seq)
+    runner = SimpleNamespace(take_poses=lambda serial: [dict(serial=serial, revision=serial, lastAppliedInputSeq=serial)])
+    packets = []
+    pub = _Publication(owner, None, runner, None, lambda kind, data: packets.append((kind, pub.frame['revision'])),
+                       None, 'start', 0, 40)
+    pub._pose = lambda frame, applied, skipped, independent=False: b'p' * 8
+    pub._send_fields = lambda revision, bundled=False: b'f' * 8
+    pub.publisher = SimpleNamespace(coalesced_frames=0, current={}, ack=lambda r: True, last_sent=0)
+
+    def tick(revision, seq, removed=0):
+        pub.frame = dict(serial=revision, revision=revision, control=False, paused=False,
+                         outcomes=[dict(slot='right', inputSeq=seq, removedSubSamples=removed)])
+        before = pub.last_cut_input.copy()
+        pub._drain_poses(pub.frame)
+        assert pub.last_cut_input == before  # a peek cannot consume the first loss
+        pub._unit(pub.frame, seq)
+
+    tick(1, 11)
+    tick(2, 12)  # one occupied slot, second reserved
+    tick(3, 12, 2)  # first removal, carried in the UNIT
+    tick(4, 12, 4)  # both occupied
+    pub.outstanding.remove(1)
+    tick(5, 13, 1)  # a new cut before the whole pair has drained
+    assert pub.outstanding == {3} and pub.extra_cuts == 1 and pub.pose_overflows == 0
+    assert packets == ([(stream.UNIT, 1), (stream.UNIT, 3), (stream.POSE, 4)] if reference else
+                       [(stream.UNIT, 1), (stream.POSE, 2), (stream.UNIT, 3), (stream.POSE, 4), (stream.POSE, 5)])
 
 
 @pytest.mark.parametrize('credits', [(1, 3), (3, 1)])

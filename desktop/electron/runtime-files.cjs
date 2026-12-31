@@ -15,7 +15,7 @@ const runtimeFiles = Object.freeze([
   'observed-landmark-contract.cjs', 'patient-catalog.cjs', 'persistent-passive.cjs',
   'prefix-assets.cjs', 'prefix-engine.cjs', 'prefix-pipeline.cjs', 'prefix-resources.cjs',
   'preload.cjs', 'public-contact-authority.cjs', 'public-contact.cjs', 'python.cjs',
-  'rehearsal-unsaved.cjs', 'sandbox-hand-sources.cjs', 'sandbox-worlds.cjs', 'secondary-display.cjs', 'security.cjs', 'sidecar.cjs',
+  'rehearsal-unsaved.cjs', 'sandbox-hand-sources.cjs', 'sandbox-worlds.cjs', 'secondary-display.cjs', 'security.cjs', 'sidecar.cjs', 'simulation-profile.cjs',
   'study-engine-recording.cjs', 'surgical-episode-ipc.cjs', 'surgical-timeout.cjs', 'workspace-session.cjs',
 ]);
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');

@@ -377,6 +377,7 @@ WayAnswer way_query(const World& world, const WayRequest& request) {
             if (!answer.clear) break;
             double stiff_depth = 0., soft_depth = 0.;
             std::uint16_t stiff_label = 0, soft_label = 0;
+            WayAnswer::Witness stiff, soft_hit;
             for (const auto& row : rows) {
                 const bool far = segment_distance(position, row.a, row.b) > DISTAL_MM;
                 if (row.radius <= 0. || far != handle) continue;
@@ -386,21 +387,22 @@ WayAnswer way_query(const World& world, const WayRequest& request) {
                 for (; it != samples.end() && it->s <= high; ++it) {
                     const double depth = row.radius - segment_distance(it->p, row.a, row.b);
                     if (it->stiff) {
-                        if (depth > stiff_depth) { stiff_depth = depth; stiff_label = it->label; }
+                        if (depth > stiff_depth) { stiff_depth = depth; stiff_label = it->label; stiff = {it->cell, it->p}; }
                     } else if (depth > soft_depth) {
                         soft_depth = depth;
                         soft_label = it->label;
+                        soft_hit = {it->cell, it->p};
                     }
                 }
             }
             answer.maxStiffMm = std::max(answer.maxStiffMm, stiff_depth);
             answer.maxSoftMm = std::max(answer.maxSoftMm, soft_depth);
-            if (stiff_depth > request.touchMm && (answer.firstStiffMm < 0. || t < answer.firstStiffMm)) { answer.firstStiffMm = t; answer.firstStiffLabel = stiff_label; }
-            if (soft_depth > request.touchMm && answer.firstSoftMm < 0.) { answer.firstSoftMm = t; answer.firstSoftLabel = soft_label; }
+            if (stiff_depth > request.touchMm && (answer.firstStiffMm < 0. || t < answer.firstStiffMm)) { answer.firstStiffMm = t; answer.firstStiffLabel = stiff_label; answer.firstStiff = stiff; }
+            if (soft_depth > request.touchMm && answer.firstSoftMm < 0.) { answer.firstSoftMm = t; answer.firstSoftLabel = soft_label; answer.firstSoft = soft_hit; }
             if (stiff_depth > request.blockMm) {
-                answer.clear = false; answer.blockKind = "stiff"; answer.label = stiff_label; answer.blockedAtMm = t;
+                answer.clear = false; answer.blockKind = "stiff"; answer.label = stiff_label; answer.blockedAtMm = t; answer.block = stiff;
             } else if (!request.softYields && soft_depth > request.blockMm) {
-                answer.clear = false; answer.blockKind = "soft"; answer.label = soft_label; answer.blockedAtMm = t;
+                answer.clear = false; answer.blockKind = "soft"; answer.label = soft_label; answer.blockedAtMm = t; answer.block = soft_hit;
             }
             if (!answer.clear) break;
         }

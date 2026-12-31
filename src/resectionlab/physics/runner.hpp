@@ -28,6 +28,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -103,6 +104,8 @@ struct HandView {
     StopBody overloadBody = StopBody::None;
     std::string overloadTool;
     std::array<StopBody, 4> stop{};
+    struct Mark { Vec3 point; std::uint16_t label; bool shaft; };
+    std::array<std::optional<Mark>, 4> stopPoints{};   // RAS+ mm on the actual instrument, never archived
     // Cutting (unit P2b): what the tool removed this tick, the law that acted (or why a driven law removed nothing) and
     // the engaged edge length of a sharp part.
     std::int64_t removedSubSamples = 0, removedCells = 0;
@@ -177,7 +180,7 @@ public:
     // ``prime`` (S4 START-UP): the world's first activation and settle run here, before the baseline is taken and
     // before the first paced tick (``prime_ms`` reports their wall time), so tick 1 is an ordinary tick.
     Runner(std::unique_ptr<World> world, bool real_time, bool measure_latency = false, bool prime = true,
-           bool pose_lane = false);
+           bool pose_lane = false, int input_admission = 0);
     std::uint32_t projection_revision() const { return projectionRevision_; }
     std::uint32_t moved_body_revision() const { return movedBodyRevision_; }
     double recovery_speed() const { return recoverySpeed_; }
@@ -192,8 +195,10 @@ public:
     // Thread safe. Returns the command's input sequence (1, 2, ... per runner). Never blocks on a tick.
     // input_wall: event seconds from this runner's start. Paced goals default to the native receipt time.
     // An unpaced recording uses its logged revisions directly and supplies no wall times.
-    std::int64_t post(Command command, std::optional<double> input_wall = std::nullopt);
-    int input_admission_revision() const { return unload_on_debt_ ? 5 : stop_on_debt_ ? 4 : timed_inputs_ ? 2 : 1; }
+    // Only the validated episode admission path may mark a motion as unloading.
+    // The original wall timestamp still owns tracked sample expiry.
+    std::int64_t post(Command command, std::optional<double> input_wall = std::nullopt, bool unloading = false);
+    int input_admission_revision() const { return priority_unload_ ? 6 : unload_on_debt_ ? 5 : stop_on_debt_ ? 4 : timed_inputs_ ? 2 : 1; }
     InputAdmission input_status(std::optional<double> wall = std::nullopt);
     // Unpaced only: drain + tick, n times (stops early while paused or after stop); returns ticks run.
     std::uint64_t step(std::uint64_t n);
@@ -248,6 +253,8 @@ private:
     struct Item {
         std::int64_t seq = 0;
         double input_wall = 0.;
+        bool unloading = false;
+        std::int64_t cancelledBy = 0;
         std::optional<double> sample_deadline;  // live acquisition + 120 ms, independent of admission policy
         Command command;
         std::shared_ptr<std::promise<std::string>> snapshot;   // internal snapshot request (not logged)
@@ -256,6 +263,7 @@ private:
     };
 
     void loop();
+    bool take_disengagement(std::vector<Item>& items, double boundary);
     void take_ready(std::vector<Item>& items);   // caller holds mail_mu_
     bool apply(std::vector<Item>& items);   // returns true on stop
     void run_tick();
@@ -323,6 +331,11 @@ private:
     bool timed_inputs_ = true;  // native-input-immediate restores application at the next mailbox drain
     bool stop_on_debt_ = false;
     bool unload_on_debt_ = false;
+    bool priority_unload_ = false;
+    // A later input may have stopped one hand while the other still waits
+    // for its own boundary. The published watermark covers a contiguous prefix.
+    std::set<std::int64_t> applied_ahead_;
+    std::vector<GoalEvent> skipped_goals_;
     bool fresh_ = false;        // a goal no tick has answered; a dwell alone asks for nothing new and may be about to be replaced
     double pendingReadMs_ = 0., pendingReadLateMs_ = 0.;
     std::mutex offline_mu_;   // unpaced reads and stepping, and reads after a stop, share the caller-owned world

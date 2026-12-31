@@ -98,7 +98,7 @@ class StreamFrameReader {
 const REHEARSAL_TIMING_PREFIX = 'RESSECTIONLAB_REHEARSAL_TIMING ';
 const REHEARSAL_TIMING_SCHEMA = 'resectionlab.rehearsal-timing.v1';
 const TIMED_SIDE_OPERATIONS = new Set(['saveCase', 'loadCase', 'anatomySavePackage', 'anatomyOpen']);
-const OPERATIONS = new Set(['compareSurgicalAnatomy','prepareSurgicalEnvironment','openBoundSurgicalReplay','compareBoundSurgicalReplays','inspectNativeWallSource','closeNativeWallSource','importSurgicalScene','surgicalRehearsal','surgicalLiveLoop','liveInput','sandboxWorkingSite','surgicalEpisode','episodeInput','inspectMaterialSection','createSurgicalFixture','createRehearsal','inspectRehearsal','stepRehearsal','compareRehearsal','anatomySavePackage','anatomySaveView','anatomyComponents','anatomyAttachedVesselReview','anatomyVesselGapReview','anatomyGraph','anatomyCreate','anatomyReconstruct','anatomyPlan','anatomyRemoval','anatomySection','anatomyLocalAlignment','anatomyCtaArterialCoverage','anatomyOpen','anatomyView','anatomyEdit','anatomySample','anatomyRegister','anatomyImport','anatomyInspectIntake','anatomyImportBatch','anatomyPrepare','anatomyExport','ping', 'publicContactFamilyAvailability', 'executePublicContactFamilyEpisode', 'executePublicSurfaceContactEpisode', 'inspectDevelopmentEpisodeComparison', 'executeDevelopmentEpisode', 'executePersistentPassiveEpisode', 'evaluateDevelopmentEpisodeVascular', 'createSyntheticCase', 'loadCase', 'importNifti', 'importDisplaySeries', 'importDiagnosticLayer', 'importStructuralEvidence', 'saveCase', 'generateRoutes', 'generateNativeRoutes', 'inspectRefinement', 'inspectAxisPlanning', 'inspectObservedLandmarkUpdate', 'cancel', 'inspectEvidence', 'operativeSourceSurfaces', 'trainPatient', 'nativeTraining', 'listRuns', 'replayTraining', 'exportCandidate', 'shutdown']);
+const OPERATIONS = new Set(['compareSurgicalAnatomy','prepareSurgicalEnvironment','openBoundSurgicalReplay','compareBoundSurgicalReplays','inspectNativeWallSource','closeNativeWallSource','importSurgicalScene','surgicalRehearsal','surgicalLiveLoop','liveInput','sandboxWorkingSite','sandboxReachMap','surgicalEpisode','episodeInput','inspectMaterialSection','createSurgicalFixture','createRehearsal','inspectRehearsal','stepRehearsal','compareRehearsal','anatomySavePackage','anatomySaveView','anatomyComponents','anatomyAttachedVesselReview','anatomyVesselGapReview','anatomyGraph','anatomyCreate','anatomyReconstruct','anatomyPlan','anatomyRemoval','anatomySection','anatomyLocalAlignment','anatomyCtaArterialCoverage','anatomyOpen','anatomyView','anatomyEdit','anatomySample','anatomyRegister','anatomyImport','anatomyInspectIntake','anatomyImportBatch','anatomyPrepare','anatomyExport','ping', 'publicContactFamilyAvailability', 'executePublicContactFamilyEpisode', 'executePublicSurfaceContactEpisode', 'inspectDevelopmentEpisodeComparison', 'executeDevelopmentEpisode', 'executePersistentPassiveEpisode', 'evaluateDevelopmentEpisodeVascular', 'createSyntheticCase', 'loadCase', 'importNifti', 'importDisplaySeries', 'importDiagnosticLayer', 'importStructuralEvidence', 'saveCase', 'generateRoutes', 'generateNativeRoutes', 'inspectRefinement', 'inspectAxisPlanning', 'inspectObservedLandmarkUpdate', 'cancel', 'inspectEvidence', 'operativeSourceSurfaces', 'trainPatient', 'nativeTraining', 'listRuns', 'replayTraining', 'exportCandidate', 'shutdown']);
 
 function timingText(value) {
   return typeof value === 'string' && value.length <= 128 ? value : undefined;
@@ -133,16 +133,7 @@ class Sidecar extends EventEmitter {
     }
     const command = executable || python;
     const args = executable ? ['--transfer-dir', transferDir] : ['-u', '-m', 'resectionlab.desktop_bridge', '--transfer-dir', transferDir];
-    // A tracked blade can leave a sustained load even after a dropout.
-    // Use the recorded unloading policy so a lift or withdrawal can relieve
-    // it while admission still blocks new work. Respect explicit overrides.
-    if (process.argv.includes('--hands') && process.argv.includes('--hand-sources'))
-      env.RESECTIONLAB_NATIVE_INPUT_ADMISSION ??= '5';
-    // A loaded blade can spend most of a tick iterating the original
-    // balance. Opt new Hands scenes into the direct solve independently
-    // of the pen speed. The instrument declaration travels with the scene.
-    if (process.argv.includes('--hands') && process.argv.includes('--edge-balance-2'))
-      env.RESECTIONLAB_NATIVE_EDGE_BALANCE ??= '2';
+    require('./simulation-profile.cjs').applyLaunchProfile(env);
     if (this.rehearsalTiming) args.push('--rehearsal-timing');
     if (this.streamAvailable) args.push('--stream-fd', '3');
     if (runDir) args.push('--run-dir', runDir);

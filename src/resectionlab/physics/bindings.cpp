@@ -352,6 +352,14 @@ py::dict hand_dict(const HandView& v) {
     }
     d["stiffForceN"] = v.stiffForce;
     d["stopBodies"] = py::make_tuple(int(v.stop[0]), int(v.stop[1]), int(v.stop[2]), int(v.stop[3]));
+    if (std::any_of(v.stopPoints.begin(), v.stopPoints.end(), [](const auto& p) { return p.has_value(); })) {
+        py::list marks;
+        for (const auto& m : v.stopPoints) {
+            if (m) marks.append(py::make_tuple(m->point.x, m->point.y, m->point.z, m->label, m->shaft));
+            else marks.append(py::none());
+        }
+        d["stopPoints"] = marks;
+    }
     d["removedSubSamples"] = v.removedSubSamples;
     d["removedCells"] = v.removedCells;
     d["cutLaw"] = v.cutLaw.empty() ? py::object(py::none()) : py::object(py::str(v.cutLaw));
@@ -689,6 +697,14 @@ py::dict way_dict(const WayAnswer& a) {
     d["name"] = a.name; d["label"] = a.label; d["blockedAtMm"] = a.blockedAtMm;
     d["firstSoftMm"] = a.firstSoftMm; d["firstSoftLabel"] = a.firstSoftLabel;
     d["firstStiffMm"] = a.firstStiffMm; d["firstStiffLabel"] = a.firstStiffLabel;
+    const auto sample = [&](const std::string& key, const WayAnswer::Witness& hit) {
+        if (hit.cell < 0) return;
+        d[py::str(key + "Cell")] = hit.cell;
+        d[py::str(key + "Ras")] = xyz(hit.ras);
+    };
+    sample("firstSoft", a.firstSoft);
+    sample("firstStiff", a.firstStiff);
+    sample("blockedAt", a.block);
     d["maxSoftMm"] = a.maxSoftMm; d["maxStiffMm"] = a.maxStiffMm;
     d["minGapMm"] = std::isinf(a.minGapMm) ? py::object(py::none()) : py::object(py::float_(a.minGapMm));
     d["cells"] = a.cells; d["samples"] = a.samples; d["softSamples"] = a.softSamples; d["steps"] = a.steps; d["ms"] = a.ms;
@@ -781,11 +797,16 @@ std::optional<FluidSceneInput> parse_fluid(const py::object& o) {
 std::shared_ptr<Scene> make_scene(py::array_t<std::uint16_t, py::array::c_style | py::array::forcecast> labels,
                                   py::array_t<double, py::array::c_style | py::array::forcecast> affine,
                                   py::list regions, py::list instruments, py::object material, py::object soft,
-                                  py::object gravity, py::object fluid) {
+                                  py::object gravity, py::object fluid, py::object profile) {
     if (labels.ndim() != 3) throw py::value_error("PHYSICS_SCENE_INVALID: labels must be 3D");
     if (affine.ndim() != 2 || affine.shape(0) != 4 || affine.shape(1) != 4)
         throw py::value_error("PHYSICS_SCENE_INVALID: affine must be 4x4");
     SceneInput in;
+    if (!profile.is_none()) {
+        auto& launch = in.profile.emplace();
+        launch.name = profile["name"].cast<std::string>();
+        launch.values = profile["values"].cast<decltype(launch.values)>();
+    }
     if (!gravity.is_none()) {
         const auto g = gravity.cast<std::array<double, 3>>();
         in.gravityRasMPerS2 = Vec3{g[0], g[1], g[2]};
@@ -1003,7 +1024,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
     py::class_<Scene, std::shared_ptr<Scene>>(m, "Scene")
         .def(py::init(&make_scene), py::arg("labels"), py::arg("affine"), py::arg("regions"), py::arg("instruments"),
              py::arg("material") = py::none(), py::arg("soft") = py::none(), py::arg("gravityRasMPerS2") = py::none(),
-             py::arg("fluid") = py::none())
+             py::arg("fluid") = py::none(), py::arg("profile") = py::none())
         .def_property_readonly("section_fits", [](const Scene& s) {
             py::dict out;
             for (const auto& [label, f] : s.section_fits())
@@ -1073,7 +1094,8 @@ PYBIND11_MODULE(_physics_cpp, m) {
             const auto& shape = shape_of(s, name);
             return tool_dict(shape, swept(shape, tool_pose(a), tool_pose(b), x0, x1), nullptr);
         })
-        .def_property_readonly("digest", &Scene::digest);
+        .def_property_readonly("digest", &Scene::digest)
+        .def_property_readonly("profile_digest", &Scene::profile_digest);
 
     // The field store of the runner, exposed for tests of its merge rules and of the stream encoder.
     py::class_<Publication>(m, "Publication")
@@ -2614,14 +2636,14 @@ PYBIND11_MODULE(_physics_cpp, m) {
 
     py::class_<Runner>(m, "Runner")
         .def(py::init([](const std::shared_ptr<Scene>& scene, py::object hands, double rate_hz, bool real_time,
-                         py::object snapshot, bool measure_latency, bool prime, bool pose_lane) {
+                         py::object snapshot, bool measure_latency, bool prime, bool pose_lane, int input_admission) {
                  auto world = make_world(scene, hands, rate_hz);
                  if (!snapshot.is_none()) world->restore(snapshot.cast<std::string>());
                  py::gil_scoped_release release;
-                 return std::make_unique<Runner>(std::move(world), real_time, measure_latency, prime, pose_lane);
+                 return std::make_unique<Runner>(std::move(world), real_time, measure_latency, prime, pose_lane, input_admission);
              }), py::arg("scene"), py::arg("hands") = py::none(), py::arg("rate_hz") = DEFAULT_RATE_HZ,
              py::arg("real_time") = true, py::arg("snapshot") = py::none(), py::arg("measure_latency") = false,
-             py::arg("prime") = true, py::arg("pose_lane") = false)
+             py::arg("prime") = true, py::arg("pose_lane") = false, py::arg("input_admission") = 0)
         .def_property_readonly("prime_ms", &Runner::prime_ms)
         .def_property_readonly("body_soft_revision", &Runner::body_soft_revision)
         .def_property_readonly("contact_parameters", [](const Runner& r) {
@@ -2644,11 +2666,11 @@ PYBIND11_MODULE(_physics_cpp, m) {
             return py::dict("behindTicks"_a=status.behindTicks, "blocked"_a=status.blocked,
                             "warnTicks"_a=InputAdmission::warnTicks, "refuseTicks"_a=InputAdmission::refuseTicks);
         }, py::arg("wall") = py::none())
-        .def("post", [](Runner& r, py::handle command, std::optional<double> input_wall) {
+        .def("post", [](Runner& r, py::handle command, std::optional<double> input_wall, bool unloading) {
             Command c = parse_command(command);
             py::gil_scoped_release release;
-            return r.post(std::move(c), input_wall);
-        }, py::arg("command"), py::arg("input_wall") = py::none())
+            return r.post(std::move(c), input_wall, unloading);
+        }, py::arg("command"), py::arg("input_wall") = py::none(), py::arg("unloading") = false)
         .def("step", &Runner::step, py::arg("n") = 1, py::call_guard<py::gil_scoped_release>())
         .def("stop", &Runner::stop, py::call_guard<py::gil_scoped_release>())
         .def("frame", [](const Runner& r) { return frame_dict(r.frame()); })

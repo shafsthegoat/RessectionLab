@@ -165,6 +165,33 @@ test('preload sends only matched synchronous receipt fields and preserves acquis
   assert.deepEqual(structuredClone(replies),[[1,'anchored'],[2,{status:'anchored',anchor,view}],[3,'steered']]);
 });
 
+test('local clock corrections preserve fresh, stale and future acquisitions across the IPC queue',async()=>{
+  const page=new EventTarget(), handlers=new Map(), sent=[];
+  const ipcRenderer={on:(name,fn)=>handlers.set(name,fn),send(){},
+    invoke:(name,args)=>sent.push([name,args.inputEpochMs])};
+  const origin=1_700_000_000_000;
+  let api,pose,frame,step=0,now=1000.5;
+  const preload=await fs.readFile(path.join(__dirname,'preload.cjs'),'utf8');
+  vm.runInNewContext(preload,{
+    process:{argv:['--rl-hand-sources','--rl-episode-stream']},window:page,CustomEvent,
+    performance:{timeOrigin:origin,now:()=>now},Date:{now:()=>Math.floor(origin+step+now)},
+    require:()=>({ipcRenderer,contextBridge:{exposeInMainWorld(_name,value){api=value;}}})
+  });
+  page.addEventListener('sandbox-hand-sample',e=>{pose=e.detail;});
+  page.addEventListener('sandbox-hands',e=>{frame=e.detail;});
+  for(step of [0,163,-164,0])for(const age of [20,121,-5]){
+    const epochMs=origin+now+step-age;
+    handlers.get('research:hand-sample')(null,1,{...v2(1,'take'),epochMs});
+    handlers.get('research:hands-frame')(null,{epochMs});
+    assert.equal(frame.epochMs,epochMs);
+    assert.equal(now-frame.acquisitionAt,age);
+    assert.equal(now-pose.inputAt,age);
+    now+=35;
+    api.episodeInput({inputEpochMs:origin+pose.inputAt});
+    assert.deepEqual(sent.at(-1),['research:episodeInput',epochMs]);
+  }
+});
+
 test('two private sockets preserve clock, tool, power and independent source lifetimes',local,async t=>{
   const {directory,connect,got,sources}=await setup(t);
   assert.equal((await fs.stat(directory)).mode & 0o777, 0o700);
@@ -270,4 +297,15 @@ test('a stalled receiver cannot build up a stream of old commands or block its m
   await new Promise(r=>setImmediate(r));
   assert.ok(!got.some(r=>r.active));
   assert.equal(got.filter(r=>r.kind==='end'&&r.slot==='left').length,1);
+});
+
+test('generated Hands takes default to fast steering without changing undeclared inputs',()=>{
+  const {handsSteering,resolveSteering}=require('./sandbox-hand-sources.cjs');
+  assert.equal(handsSteering(['--hands'],''),2);
+  assert.equal(handsSteering(['--hands','--steering-1'],''),1);
+  assert.equal(handsSteering(['--hands','--steering-2'],'other, native-steering-1 '),1);
+  assert.equal(handsSteering(['--sandbox'],''),1);
+  const old={kind:'take',speedMmPerSecond:15};
+  assert.equal(resolveSteering(old),false);
+  assert.deepEqual(old,{kind:'take',speedMmPerSecond:15});
 });

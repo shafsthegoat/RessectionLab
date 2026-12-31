@@ -115,7 +115,7 @@ def _drill_scene(monkeypatch, *, scalp=False):
     soft = dict(regions=bone.pw.layer_regions(SimpleNamespace(scene=SimpleNamespace(regions=regions))))
     if scalp:
         labels[:, :, 18:20] = 3
-        regions.append(dict(id=3, material='scalp', densityKgPerM3=1050.))
+        regions.append(dict(id=3, material='scalp', densityKgPerM3=1050., interfaceClass=1.))
     bit = device('cranial_drill')
     return bone.native.Scene(labels, np.eye(4), regions, [bit], MATERIAL, soft, [0., 0., 0.]), labels
 
@@ -146,6 +146,36 @@ def test_unpowered_angle_sees_past_cleared_cover_but_never_uses_a_cut_floor(monk
             assert 'tableAngleDeg' not in hand
         else:
             assert hand['tableAngleDeg'] == pytest.approx(tilt, abs=1.)
+
+
+def test_unpowered_angle_skips_only_confirmed_displaced_cover(monkeypatch):
+    import numpy as np
+    import pytest
+    import test_physics_bone as bone
+    from test_physics_grasp import goal
+
+    scene, labels = _drill_scene(monkeypatch, scalp=True)
+    for mode in ('reflected', 'no pose', 'unrelated pose', 'beside tip'):
+        w = bone.native.World(scene)
+        cells = np.flatnonzero(labels == 3)
+        for cell in cells:
+            w.grid.set_owner(int(cell), 1)
+        centres = np.array(np.unravel_index(cells, labels.shape), float).T + [50., 0., 0.]
+        if mode == 'unrelated pose':
+            cells, centres = cells[:1], centres[:1]
+        if mode == 'beside tip':
+            centres[0] = [20.5, 10., 17.]
+        if mode != 'no pose':
+            w.contact.set_moved_bodies(centres, cells)
+        goal(w, 'exchange', instrument='cranial_drill')
+        goal(w, 'place', pose=bone.cut.pose([17., 10., 17.], bone.cut.DOWN))
+        bone.advance(w, [0., 0., -5.], 42)
+        hand = w.hands()[1]
+        assert hand['contact'] and not hand['active']
+        if mode == 'reflected':
+            assert hand['tableAngleDeg'] == pytest.approx(0., abs=1.)
+        else:
+            assert 'tableAngleDeg' not in hand
 
 
 def test_rotary_injury_preserves_every_source_tick_when_publications_are_skipped(monkeypatch):

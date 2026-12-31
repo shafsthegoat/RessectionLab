@@ -118,7 +118,10 @@ struct Met {
     Kind kind = None;
     int solid = -1;                  // index in tool_solids for this tick's tissue probe, never archived
 };
-using Ends = std::array<Met, 2>;      // at the tip, along the shaft
+struct StopWitness : Met {
+    std::optional<Vec3> sample;       // the winning tissue sample or point on the opposing body
+};
+using Ends = std::array<StopWitness, 2>;      // at the tip, along the shaft
 constexpr double STOP_TIP_MM = 3.;    // met by the tip: within this of it along the shaft (physics_clearance.TIP_MM)
 // What a hand's tool met in the last tick. A report, never state: no archive holds it and a restored world has none until it ticks.
 struct Stops {
@@ -193,6 +196,7 @@ public:
     void set_moved_bodies(std::vector<MovedCell> cells, std::uint32_t revision = 3);
     // Those with a sample that can lie within ``radii[i]`` of segment i.
     std::vector<MovedCell> moved_near(const std::vector<std::pair<Vec3, Vec3>>& segments, const std::vector<double>& radii) const;
+    bool posed_cell(std::int64_t cell) const;
     std::uint32_t moved_body_revision() const { return moved_.empty() ? 1 : movedRevision_; }
     // Diagnostics of the last tick (not state): Contact family wall time (ms), the rows per hand, the stiff samples
     // considered and the substeps run.
@@ -308,6 +312,7 @@ private:
     std::vector<MovedCell> moved_;                                        // state
     struct MovedGroup { Vec3 centre; double radius; std::size_t end; };   // derived: a ball about each run of 64
     std::vector<MovedGroup> movedGroups_;
+    std::vector<std::int64_t> posedCells_;   // derived membership for margin readings, never state
     bool apertureLaw_ = false;
     bool declaredRecovery_ = true;
     bool factorSolver_ = false, recover_ = true, bodyReaction_ = true, unloadOnly_ = true;
