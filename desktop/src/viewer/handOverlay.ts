@@ -16,6 +16,36 @@ type Registration = {slot:HandSlot; desk?:ReturnType<typeof deskMapping>; target
 type Drawn = Map<string,{group:THREE.Group;instrument?:string}>;
 const sides = ['left','right'] as const;
 
+// A 50 mm grid and two marks in paper coordinates. The dark border keeps
+// the pivot and the far edge readable over bright tissue and the white rim.
+function planeGuides(){
+  const common={transparent:true,depthTest:false,depthWrite:false,toneMapped:false};
+  const lines:number[]=[];
+  for(const x of [-.25,0,.25])lines.push(x,-.5,0,x,.5,0);
+  for(const y of [-1/6,1/6])lines.push(-.5,y,0,.5,y,0);
+  const grid=new THREE.LineSegments(new THREE.BufferGeometry().setAttribute('position',
+    new THREE.Float32BufferAttribute(lines,3)),new THREE.LineBasicMaterial({...common,color:0xffffff,opacity:.38}));
+  grid.renderOrder=59.1;
+  function marks(border:number,color:number,order:number){
+    const pivot=new THREE.Shape();
+    pivot.absarc(0,0,4+border,0,2*Math.PI);
+    const top=new THREE.Shape();
+    const width=9+border;
+    top.moveTo(-width,69);
+    top.lineTo(0,75+border);
+    top.lineTo(width,69);
+    top.lineTo(width,65-border);
+    top.lineTo(0,71-border);
+    top.lineTo(-width,65-border);
+    const geometry=new THREE.ShapeGeometry([pivot,top]).scale(1/200,1/150,1);
+    const mesh=new THREE.Mesh(geometry,new THREE.MeshBasicMaterial({...common,color,side:THREE.DoubleSide,opacity:.98}));
+    mesh.material.forceSinglePass=true;
+    mesh.renderOrder=order;
+    return mesh;
+  }
+  return [grid,marks(1.5,0x172026,59.2),marks(0,0x7cdcbc,59.3)];
+}
+
 /** The four white crosses on the paper, in desk millimetres. Keep the paper
  * at z=0 even if the mean of the four tip measurements is slightly above it. */
 function workArea(){
@@ -38,14 +68,22 @@ function workArea(){
   const hidden=new THREE.LineSegments(edges,new THREE.LineDashedMaterial({...common,color:0xe5ebef,
     depthFunc:THREE.GreaterDepth,opacity:.78,dashSize:.035,gapSize:.025}));
   hidden.computeLineDistances();
-  const parts=[fill,behind,rim,hidden];
+  const guides=planeGuides();
+  const parts=[fill,behind,rim,hidden,...guides];
+  fill.renderOrder=behind.renderOrder=58;
+  rim.renderOrder=hidden.renderOrder=59;
   for(const part of parts){
-    part.renderOrder=part.geometry===sheet?58:59;
     part.raycast=()=>{};
     group.add(part);
   }
+  for(const part of guides)part.visible=false;
   const origin=new THREE.Vector3(),x=new THREE.Vector3(),y=new THREE.Vector3(),normal=new THREE.Vector3();
-  function place(desk:ReturnType<typeof deskMapping>,[cx,cy]:Point3){
+  function place(desk:ReturnType<typeof deskMapping>,[cx,cy]:Point3,editing=false){
+    if(guides[0].visible!==editing){
+      for(const part of guides)part.visible=editing;
+      fill.material.opacity=editing ? .22 : .15;
+      behind.material.opacity=editing ? .22 : .08;
+    }
     origin.set(...desk.point([cx,cy,0]));
     x.set(...desk.point([cx+100,cy,0])).sub(origin).multiplyScalar(2);
     y.set(...desk.point([cx,cy+75,0])).sub(origin).multiplyScalar(2);
@@ -55,10 +93,11 @@ function workArea(){
     group.visible=true;
   }
   function dispose(){
-    sheet.dispose();edges.dispose();
     for(const part of parts)part.material.dispose();
+    sheet.dispose();edges.dispose();
+    for(const part of guides)part.geometry.dispose();
   }
-  return {group,place,dispose};
+  return {group,guides,place,dispose};
 }
 
 // Display bands in simulator newtons. No ring for an unknown reading.
@@ -244,7 +283,7 @@ export class HandOverlay {
           return assembly?{...tool,assembly}:tool;
         });
         this.tray.draw(catalog,trayDesk,neutral,this.station?.hover);
-      }else this.board.place(desk,neutral);
+      }else this.board.place(desk,neutral,this.station?.editingPlane);
     }
     if(age>120){
       this.group.visible=this.board.group.visible||this.tray.group.visible||!!this.resting.size||

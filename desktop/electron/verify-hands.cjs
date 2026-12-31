@@ -30,6 +30,111 @@ const meter = (steady || process.argv.includes('--measure')) && require('./measu
 const measurement = path.join(out,'meter');
 if (meter) meter.configure(measurement,fast?2:1);
 const drain = meter && meter.monitor(app,measurement,()=>main.sidecarPids());
+/** Adjust the desk while a marked scalpel is in air. Exercise live control
+ * routing and the drawn native result, independent of the mapping helper. */
+async function checkPlane({win,js,send,capture,write,pose,wrist,view,after,Vector3}){
+  const click=async selector=>{
+    assert(await js(`(()=>{const button=document.querySelector(${JSON.stringify(selector)});
+      if(!button||button.disabled)return false;button.click();return true})()`),selector);
+    await delay(70);
+  };
+  const open=()=>click('.hands-open-plane');
+  const done=()=>click('.hands-plane footer button:last-child');
+  const set=async values=>js(`(()=>{
+    for(const [id,value] of Object.entries(${JSON.stringify(values)})){
+      const el=document.getElementById('plane-'+id);
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,String(value));
+      el.dispatchEvent(new Event('input',{bubbles:true}));
+    }
+    return true;
+  })()`);
+  const equip=async()=>{
+    await write('take','not-armed');
+    await click('[aria-label="Place Scalpel in pen A"]');
+    await delay(900);
+    const tool=await drawnHand(js,'right');
+    assert(tool?.inserted&&tool.visible&&tool.instrument==='scalpel',await js('document.querySelector(".hands-panel").innerText'));
+    return tool;
+  };
+  const pos=hand=>new Vector3(...hand.position);
+  await open();
+  await write('take','not-armed');
+  assert(await js('document.activeElement.id==="plane-depth"'));
+  for(const type of ['keyDown','keyUp'])await send('Input.dispatchKeyEvent',
+    {type,key:'ArrowRight',code:'ArrowRight',windowsVirtualKeyCode:39});
+  assert.equal(await js('document.querySelector("#plane-depth").valueAsNumber'),1);
+  await click('[data-axis="depth"] button:last-child');
+  assert.equal(await js('document.querySelector("#plane-depth").valueAsNumber'),2);
+  await set({x:18,y:12,depth:15,tilt:30,roll:-12,turn:20});
+  assert.deepEqual(await js('Array.from(document.querySelectorAll(".hands-plane input"),e=>e.valueAsNumber)'),[15,18,12,30,-12,20]);
+  for(const [w,h] of [[1050,720],[1440,900]]){
+    win.setContentSize(w,h);
+    await delay(450);
+    assert(await js(`(()=>{const e=document.querySelector('.hands-plane'),r=e.getBoundingClientRect();
+      return innerWidth===${w}&&innerHeight===${h}&&e.scrollWidth<=e.clientWidth&&r.top>0&&r.bottom<=innerHeight})()`));
+    await capture('work-plane-'+w);
+  }
+  // Look at depth obliquely. The camera must not redefine either the
+  // original registration or the work plane while the user inspects it.
+  const field='document.querySelector("[data-accepted-tools][data-steer-projection]")';
+  const projection=()=>js(field+'.dataset.steerProjection');
+  const initial=await projection();
+  const {x,y}=await js(`(()=>{const r=${field}.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()`);
+  const mouse=(type,dx)=>send('Input.dispatchMouseEvent',{type,x:x+dx,y,button:'left',buttons:type==='mouseReleased'?0:1,clickCount:1});
+  await mouse('mousePressed',0);
+  for(let dx=10;dx<=90;dx+=10){await mouse('mouseMoved',dx);await delay(20);}
+  await mouse('mouseReleased',90);
+  await delay(350);
+  assert.notEqual(await projection(),initial,'Drag should let the operator inspect depth');
+  await capture('work-plane-orbit');
+  assert(pos(await drawnHand(js,'right')).distanceTo(pos(after))<.01,'Preview moved the engine tool');
+  await click('.hands-plane footer button:first-child');
+  assert(await js('document.activeElement.matches(".hands-open-plane")'));
+  await open();
+  const neutral='Array.from(document.querySelectorAll(".hands-plane input")).every(e=>e.valueAsNumber===0)';
+  assert(await js(neutral),'Cancel must restore the previous plane');
+  await set({x:3,y:2,depth:2,turn:90});
+  await done();
+  const shifted=await equip();
+  const inward=new Vector3(...view.target).sub(pos(view)).normalize();
+  const right=inward.clone().cross(new Vector3(...view.up)).normalize();
+  const up=right.clone().cross(inward);
+  // The pen is at (-5,0,12) in the original patient-mm basis.
+  // A clockwise quarter turn then (3,2,-2) maps it to (3,7,10).
+  const expected=pos(after).addScaledVector(right,8).addScaledVector(up,7).addScaledVector(inward,2);
+  assert(pos(shifted).distanceTo(expected)<.05,'Pickup did not use the adjusted work plane');
+  const {anchor}=await write('take','anchored');
+  assert(pos(anchor).distanceTo(expected)<.05);
+  for(let i=0;i<9;i++){
+    await delay(33);
+    pose.position[0]++;
+    await write('sample','steered');
+  }
+  await delay(40);
+  await write('end','ended');
+  await delay(200);
+  const moved=await drawnHand(js,'right');
+  const errorMm=pos(moved).distanceTo(expected.addScaledVector(up,-3));
+  console.log({planeMotionErrorMm:errorMm});
+  assert(errorMm<.5,'Motion did not follow the turned plane');
+  await open();
+  pose.position[0]-=9;
+  await click('[aria-label="Reset work plane"]');
+  assert(await js(neutral));
+  await done();
+  assert(pos(await equip()).distanceTo(pos(after))<.05,'Reset must recover the initial pose');
+  if(process.argv.includes('--pen-cut')){
+    // 5 mm deeper at 3:1 lets the same cut happen with the real tip 15 mm
+    // farther above the desk. Keep the whole original stroke unchanged.
+    await open();
+    await set({depth:5});
+    pose.position[2]+=15;
+    for(const p of wrist)p[2]+=15;
+    await done();
+    assert(pos(await equip()).distanceTo(pos(after))<.05,'Lower plane did not extend reach');
+  }
+}
+
 async function exercise(win) {
   const {Vector3} = await import('three');
   const wc = win.webContents, js = code => wc.executeJavaScript(code);
@@ -156,6 +261,8 @@ async function exercise(win) {
       const errorMm=delta.distanceTo(right.multiplyScalar(10));
       console.log({before,after,anchor,errorMm});
       assert(errorMm<=.5,'30 mm of desk travel must move the drawn scalpel by 10 mm');
+      if(process.argv.includes('--work-plane'))
+        await checkPlane({win,js,send,capture,write,pose,wrist,view,after,Vector3});
       if(process.argv.includes('--pen-cut')){
         const removal=()=>js('window.__episodeHarness.lastDrawnFrame.removal');
         const air=await removal();
@@ -179,13 +286,20 @@ async function exercise(win) {
           }else assert.equal(status,'steered');
         }
         await write('end','ended');
-        await delay(800);
-        const cut=await removal();
+        // Feedback is emitted at contact. The new wall can take longer
+        // than the next few pose frames to reach the display.
+        let cut,confirmed=false;
+        for(let i=0;i<100;i++){
+          confirmed ||= await js(feedback);
+          cut=await removal();
+          if(confirmed && (cut?.cells>0||cut?.subSamples>0))break;
+          await delay(50);
+        }
         await capture('cut');
-        console.log({air,cut,restarts,drawn:await drawnHand(js,'right')});
+        console.log({air,cut,restarts,deskHeightMm:pose.position[2],drawn:await drawnHand(js,'right')});
         // The native field reports cells. Some fields also report sub-samples independently.
         assert(cut?.cells>0||cut?.subSamples>0,'No visible removal during draw');
-        assert(await js(feedback),'Missing confirmation for the mounted scalpel');
+        assert(confirmed,'Missing confirmation for the mounted scalpel');
       }
       socket.end();
       clearInterval(frames);tracker.end();

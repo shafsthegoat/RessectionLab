@@ -7,6 +7,7 @@ export type Carrier=Pen|'bare-hand';
 export type Mounted={carrier:Carrier; instrument:string};
 export type StationState={
   area?:import('./hands-position').WorkArea;
+  editingPlane?:boolean;
   tray:boolean; hover?:string;
   mounts:Partial<Record<HandSlot,Mounted>>;
   resting:Partial<Record<Pen,SurgicalPose & {instrument:string}>>;
@@ -14,6 +15,7 @@ export type StationState={
 export const emptyStation=():StationState=>({tray:false,mounts:{},resting:{}});
 const stations=new WeakMap<Window,StationState>();
 export const stationState=(win:Window)=>stations.get(win);
+export const toolsParked=(station?:StationState)=>!!(station?.tray || station?.editingPlane);
 export function publishStation(win:Window,state?:StationState){
   if(state)stations.set(win,state);
   else stations.delete(win);
@@ -24,7 +26,7 @@ export function publishStation(win:Window,state?:StationState){
  * inherit the tool of a different marker sharing that wrist. */
 export function acceptsTake(state:StationState|undefined,take:HandSample,instrument?:string|null){
   const owner=state?.mounts[take.slot];
-  if(state?.tray)return false;
+  if(toolsParked(state))return false;
   const identity=take.source==='bare-hand'?'bare-hand':take.pen;
   if(identity)return owner?.carrier===identity && owner.instrument===instrument;
   // Original device/replay takes and bare jaw control remain independent.

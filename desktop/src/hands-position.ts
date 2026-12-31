@@ -1,4 +1,4 @@
-import {Matrix4,Quaternion,Vector3} from 'three';
+import {Euler,Matrix4,Quaternion,Vector3} from 'three';
 import type {SurgicalPose} from './surgical-types';
 import type {HandsFrame} from './hands-protocol';
 import type {Point3} from './viewer/coordinates';
@@ -12,15 +12,55 @@ export function restingPen(pose:SurgicalPose,center:Point3){
     (z<=12 && Math.abs(x-center[0])<=100 && y>center[1]+75);
 }
 
-export type WorkArea={
-  center:Point3; scale:number; view:ViewerCameraState;
-  anchor:SurgicalPose; desk:ReturnType<typeof deskMapping>;
+/** Patient mm along the original right, up and inward axes, then degrees. */
+export type PlaneOffsets={x:number;y:number;depth:number;tilt:number;roll:number;turn:number};
+export const neutralPlane:PlaneOffsets=Object.freeze({x:0,y:0,depth:0,tilt:0,roll:0,turn:0});
+export const planeLimits:PlaneOffsets=Object.freeze({x:150,y:150,depth:150,tilt:90,roll:90,turn:180});
+const planeKeys=Object.keys(planeLimits) as (keyof PlaneOffsets)[];
+
+type Registration={anchor:SurgicalPose;view:ViewerCameraState};
+export type WorkArea=Registration & {
+  center:Point3; scale:number; desk:ReturnType<typeof deskMapping>;
+  original:Registration; offsets:PlaneOffsets;
 };
 
-function mapping(center:Point3,scale:number,anchor:SurgicalPose,view:ViewerCameraState):WorkArea{
+function adjustedRegistration(original:Registration,offsets:PlaneOffsets,height:number):Registration{
+  const {x,y,depth,tilt,roll,turn}=offsets;
+  if(!x&&!y&&!depth&&!tilt&&!roll&&!turn)return original;
+  const {anchor,view}=original;
+  const axes=new Quaternion(...anchor.quaternion);
+  const tip=new Vector3(...anchor.position).add(new Vector3(x,y,-depth).applyQuaternion(axes));
+  if(!tilt&&!roll&&!turn)return {anchor:{...anchor,position:tip.toArray()},view};
+
+  // Intrinsic XYZ: lift the far edge, lift the right edge, then turn
+  // clockwise around the resulting plane normal.
+  const rad=Math.PI/180;
+  const rotation=new Quaternion().setFromEuler(new Euler(tilt*rad,-roll*rad,-turn*rad,'XYZ'));
+  const basis=axes.clone().multiply(rotation).normalize();
+  const normal=new Vector3(0,0,1).applyQuaternion(basis);
+  // The paper is at z=0 even if the calibrated center is above it.
+  tip.addScaledVector(new Vector3(0,0,1).applyQuaternion(axes),-height).addScaledVector(normal,height);
+  // The v2 receipt reconstructs the desk axes from this view alone.
+  const distance=new Vector3(...view.position).distanceTo(new Vector3(...view.target));
+  return {
+    anchor:{position:tip.toArray(),quaternion:basis.toArray()},
+    view:{target:tip.toArray(),position:tip.clone().addScaledVector(normal,distance).toArray(),
+      up:new Vector3(0,1,0).applyQuaternion(basis).toArray()}
+  };
+}
+
+function mapping(center:Point3,scale:number,original:Registration,offsets:PlaneOffsets):WorkArea{
+  const {anchor,view}=adjustedRegistration(original,offsets,center[2]/scale);
   // Identity in the cube frame maps to the desk axes in patient RAS.
   const desk=deskMapping({position:center,quaternion:[0,0,0,1],scale},anchor,view);
-  return {center,scale,anchor,view,desk};
+  return {center,scale,anchor,view,desk,original,offsets};
+}
+
+/** Absolute edits always start from the first registration, including reset. */
+export function adjustDesk(area:WorkArea,offsets:PlaneOffsets):WorkArea{
+  if(planeKeys.some(k=>!Number.isFinite(offsets?.[k])||Math.abs(offsets[k])>planeLimits[k])||
+     planeKeys.every(k=>offsets[k]===area.offsets[k]))return area;
+  return mapping(area.center,area.scale,area.original,Object.freeze({...offsets}));
 }
 
 /** One physical desk per calibrated episode. Changing magnification, selected
@@ -30,7 +70,7 @@ export function registerDesk(frame:HandsFrame,previous?:WorkArea,field:{camera:{
   const center=frame.calibration.center;
   if(!center||!(frame.scale>0))return;
   if(previous && center.every((v,i)=>v===previous.center[i])){
-    return previous.scale===frame.scale?previous:mapping(previous.center,frame.scale,previous.anchor,previous.view);
+    return previous.scale===frame.scale?previous:mapping(previous.center,frame.scale,previous.original,previous.offsets);
   }
   if(!field)return;
   const eye=new Vector3(...field.camera.position),focus=new Vector3(...field.camera.target);
@@ -44,7 +84,7 @@ export function registerDesk(frame:HandsFrame,previous?:WorkArea,field:{camera:{
   const depth=hit?hit.distance+3:eye.distanceTo(focus);
   if(!Number.isFinite(depth)||depth<=0)return;
   const position=eye.addScaledVector(inward,depth).toArray();
-  return mapping([...center],frame.scale,{position,quaternion:basis.toArray()},view);
+  return mapping([...center],frame.scale,{anchor:{position,quaternion:basis.toArray()},view},neutralPlane);
 }
 
 /** A pen uses exactly the same transform for pickup and motion. Native PLACE

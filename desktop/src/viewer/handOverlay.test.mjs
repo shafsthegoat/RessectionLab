@@ -29,7 +29,7 @@ test('Hands alone shows a translucent, non-pickable desk at focus before a take,
       assert.ok(Math.abs(span.x*width/(span.y*height)-4/3)<1e-10);
     }
   }
-  const faces=board.children.filter(c=>c.isMesh);
+  const faces=board.children.filter(c=>c.isMesh&&c.visible);
   assert.deepEqual(faces.map(f=>f.material.depthFunc),[LessEqualDepth,GreaterDepth]);
   assert(faces[0].material.opacity>faces[1].material.opacity);
   const disposed=new Set();
@@ -43,6 +43,53 @@ test('Hands alone shows a translucent, non-pickable desk at focus before a take,
   assert.deepEqual(ray.intersectObject(board),[]);
   overlay.dispose();
   for(const part of board.children)assert(disposed.has(part.geometry)&&disposed.has(part.material));
+});
+
+test('editing reveals the grid, pivot and far edge on a translated and tilted desk',()=>{
+  const overlay=new HandOverlay(),{group:board,guides}=overlay.board;
+  const camera=new PerspectiveCamera(),focus=new Vector3();
+  camera.position.z=300;
+  const frame=calibrated(),center=frame.calibration.center;
+  const pen={position:[108,115,60],quaternion:[0,0,0,1],pen:'A'};
+  frame.pens.right=pen;
+  frame.hands=[{slot:'right',confidence:.95,landmarks:Array.from({length:21},(_,i)=>[108+i,115,60])}];
+  const area=registerDesk(frame,undefined,{camera:{position:[0,0,300],target:[0,0,0],up:[0,1,0]}},()=>null);
+  overlay.frame=frame;
+  overlay.enabled=true;
+  overlay.station={area,resting:{}};
+  const draw=()=>overlay.draw(camera,focus,new Map(),true);
+  draw();
+  const behind=board.children.find(c=>c.material.depthFunc===GreaterDepth&&c.isMesh);
+  const opacity=behind.material.opacity;
+  assert(guides.every(g=>!g.visible));
+
+  const view={position:[14,-30,0],target:[0,0,0],up:[0,0,1]};
+  const anchor={...area.anchor,position:[10,-12,30]};
+  const desk=deskMapping({position:center,quaternion:pen.quaternion,scale:frame.scale},anchor,view);
+  overlay.station={area:{...area,anchor,view,desk},resting:{},editingPlane:true};
+  draw();
+  assert(guides.every(g=>g.visible&&!g.material.depthTest&&!g.material.depthWrite));
+  assert(behind.material.opacity>opacity);
+  assert.equal(guides[0].geometry.attributes.position.count,10);
+  const mint=guides.find(g=>g.material.color.getHex()===0x7cdcbc);
+  const marks=mint.geometry.attributes.position;
+  const vertices=Array.from({length:marks.count},(_,i)=>new Vector3().fromBufferAttribute(marks,i));
+  assert(vertices.some(p=>p.x===0&&p.y===.5));
+  assert(vertices.some(p=>p.y<0&&p.y>-.05));
+  for(const x of [-.5,0,.5])for(const y of [-.5,0,.5]){
+    close(world(board,x,y),new Vector3(...desk.point([center[0]+200*x,center[1]+150*y,0])));
+  }
+  const {cursor,points}=overlay.hands.right;
+  assert(cursor.visible);
+  close(cursor.position,new Vector3(...desk.point(pen.position)));
+  for(const [i,p] of points.entries())close(p,new Vector3(...desk.point(frame.hands[0].landmarks[i])));
+  const ray=new Raycaster(camera.position,world(board,0,0).sub(camera.position).normalize());
+  assert.deepEqual(ray.intersectObject(board),[]);
+  overlay.station.editingPlane=false;
+  draw();
+  assert(guides.every(g=>!g.visible));
+  assert.equal(behind.material.opacity,opacity);
+  overlay.dispose();
 });
 
 test('pen motion, selection, stream resets and orbit never move the registered desk or either hand frame',()=>{
@@ -194,7 +241,7 @@ test('the tray receives the field click, a set-down marker persists, and closing
   const pane={contains:()=>true,getBoundingClientRect:()=>({width:520,height:440,left:10,top:10})};
   overlay.bind(win,()=>{},()=>pane);
   win.dispatchEvent(new CustomEvent('sandbox-hands',{detail:calibrated()}));
-  const station=emptyStation(),catalog=[{id:'scalpel',name:'Scalpel',geometry:'blade',radiusMm:1,parameters:{}}];
+  const station=emptyStation(),catalog=[{id:'scalpel',name:'Scalpel',geometry:'blade',radiusMm:1,shaftRadiusMm:.8,workingLengthMm:40,parameters:{}}];
   station.tray=true;
   station.resting.A={instrument:'scalpel',position:[1,2,3],quaternion:[0,0,0,1]};
   publishStation(win,station);

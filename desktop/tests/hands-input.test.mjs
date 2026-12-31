@@ -21,10 +21,11 @@ function bench(t) {
   const unbindCamera=bindHandsCamera(win,()=>cameras.at(-1)??initial,s=>cameras.push(s));
   t.after(()=>{unbind();unbindCamera();});
   t.mock.method(Date,'now',()=>epoch);
-  function key(code,up=false,{repeat=false,editable=false,trusted=true}={}) {
+  function key(code,up=false,{repeat=false,editable=false,trusted=true,plane=false}={}) {
     class Key extends Event {
       get isTrusted(){return trusted;}
-      get target(){return {closest:selector=>editable?selector.includes('textarea'):selector.includes('button,summary')};}
+      get target(){return {closest:selector=>plane?selector==='.hands-plane':
+        editable?selector.includes('textarea'):selector.includes('button,summary')};}
     }
     const e=Object.assign(new Key(up?'keyup':'keydown',{cancelable:true}),{code,repeat});
     win.dispatchEvent(e);
@@ -45,6 +46,16 @@ function bench(t) {
   assert.deepEqual(commands.splice(0),[{kind:'clutch',enabled:false}]);
   return {key,frame,draw,commands,cameras,selection,win,stops:()=>stops,frozen:unbind.frozen};
 }
+
+test('plane controls retain keyboard navigation during clutch without applying a tool',t=>{
+  const b=bench(t);
+  assert.ok(b.key('KeyC'));
+  assert.ok(!b.key('ArrowRight',false,{plane:true}));
+  assert.ok(!b.key('Enter',false,{plane:true}));
+  assert.ok(b.key('ArrowRight'));
+  assert.ok(b.key('Space',false,{plane:true}));
+  assert.deepEqual(b.commands,[{kind:'clutch',enabled:true}]);
+});
 
 test('right, away and lift move the camera rather than shifting its focus, even from a straight view',()=>{
   const horizontal=orbitMicroscope(initial,[40,0,0]);

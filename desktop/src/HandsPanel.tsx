@@ -192,7 +192,7 @@ export function HandsSettings({frame,onControl,hideAtTip,onHideAtTip}:Settings) 
         Right pedal · Hold <kbd>Space</kbd> to apply.<br/>
         <kbd>X</kbd> extract · <kbd>Tab</kbd> switch selected hand.</p>
       <p className="surgical-note">Hold <kbd>C</kbd> + <kbd>Space</kbd> and move the pen in your right hand to orbit. Push or pull to zoom.</p>
-      <p className="surgical-note">The pale rectangle shows the 200 × 150 mm desk area. It stays fixed to the patient. Tab selects the hand for pedals. Dashed edges sit behind anatomy.</p>
+      <p className="surgical-note">The pale rectangle shows the 200 × 150 mm desk area. It stays fixed to the patient until you change its depth, position or angle in Work plane. Tab selects the hand for pedals. Dashed edges sit behind anatomy.</p>
       <p className="surgical-note">Lay a pen flat or rest its tip on the far tray beyond the far crosses to stop moving the tool. Pinch with your bare left thumb and index finger to close forceps. Spread them to open.</p>
       <p className="surgical-note">Simulator tip load · display bands<br/>
         <span style={{color:'#80c8ef'}}>Blue</span> · Below 0.005 N<br/>

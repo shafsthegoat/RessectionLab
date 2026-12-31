@@ -1,4 +1,4 @@
-import {acceptsTake,stationState} from './hands-routing.ts';
+import {acceptsTake,stationState,toolsParked} from './hands-routing.ts';
 import {restingPen} from './hands-position.ts';
 import type {HandsFrame} from './hands-protocol';
 import {bindHandsKeys} from './hands-input';
@@ -569,7 +569,7 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
   }
 
   function keyDown(event: KeyboardEvent) {
-    if(stationState(window)?.tray)return;
+    if(toolsParked(stationState(window)))return;
     if (event.target === event.currentTarget) lineSteering.free = event.altKey;
     if (event.target !== event.currentTarget || event.metaKey || event.ctrlKey || (event.altKey && latest.current.armed === undefined)) return;
     reconcile();
@@ -713,7 +713,7 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
     const unbindKeys=armed && control && bindHandsKeys(window,control,()=>{
       const {c}=latest.current, slot=c.slot as EpisodeSlot;
       const stream=hand(slot).stream;
-      return {slot,anchored:!!stream?.desk && !stream.expired && stream.take.source!=='bare-hand' && !stationState(window)?.tray,
+      return {slot,anchored:!!stream?.desk && !stream.expired && stream.take.source!=='bare-hand' && !toolsParked(stationState(window)),
         held:handHolds(c.sandbox.handState(slot),c.view?.episodeDisplay?.hands[slot],heldWhat(c.view,slot))};
     },()=>stopAll(performance.now()));
     const state = live.current, element = pad.current;
@@ -752,7 +752,10 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
         Math.hypot(x - press.origin[0], y - press.origin[1]) <= endpointMaxPixels;
     };
     const wheel = (event: WheelEvent) => {
-      if(stationState(window)?.tray || (unbindKeys && unbindKeys.frozen())){event.preventDefault();event.stopImmediatePropagation();return;}
+      // While editing, leave navigation to the viewer's camera controls.
+      const station=stationState(window);
+      if(station?.editingPlane)return;
+      if(station?.tray || (unbindKeys && unbindKeys.frozen())){event.preventDefault();event.stopImmediatePropagation();return;}
       if (!event.deltaY || event.ctrlKey || event.metaKey || !directlyOnSurface(event) || (event.buttons & 2)) return;
       if (latest.current.blocked && latest.current.c.pendingCommand !== 'liveLoop') return;
       event.preventDefault();
@@ -781,7 +784,10 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
       if (s.rebase || s.wheelAt - s.sentAt >= 16) updateInput(s, s.wheelAt, 0, s.rebase);
     };
     const pointerDown = (event: PointerEvent) => {
-      if(stationState(window)?.tray || (unbindKeys && unbindKeys.frozen())){event.preventDefault();event.stopImmediatePropagation();return;}
+      // While editing, leave navigation to the viewer's camera controls.
+      const station=stationState(window);
+      if(station?.editingPlane)return;
+      if(station?.tray || (unbindKeys && unbindKeys.frozen())){event.preventDefault();event.stopImmediatePropagation();return;}
       if (event.button !== 0 || !event.isPrimary || !directlyOnSurface(event)) return;
       // OrbitControls also listens on the pane. Claim the primary gesture in
       // capture phase while steering is armed. The other mouse buttons stay with the camera.
@@ -895,7 +901,7 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
           const actual=c.sandbox.handState(slot);
           const station=stationState(window);
           const marker=frame.pens[slot],center=frame.calibration.center;
-          const freePinch=!station||(!station.tray && station.mounts.left?.carrier!=='bare-hand' &&
+          const freePinch=!station||(!toolsParked(station) && station.mounts.left?.carrier!=='bare-hand' &&
             marker && center && marker.pen===station.mounts[slot]?.carrier && !restingPen(marker,center));
           const forceps=freePinch && actual?.inserted && c.view?.catalog.some(t=>t.id===actual.instrument && t.geometry==='forceps');
           const maxMm=forceps ? c.view?.nativeWorldV1?.assembliesV1?.find(t=>t.instrument===actual.instrument)?.maxAperture || null : null;
@@ -978,7 +984,10 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
       };
       if (row.kind === 'take') {
         if (!displayed?.inserted || !displayed.visible || displayed.instrument !== toolOf(slot)) return receipt('not-visible');
-        const view = area?.view ?? (row.v === 2 ? handView(viewport?.dataset.steerProjection) : undefined);
+        // A pinch moves relative to its original grasp, in the same axes as
+        // the board. Only marked pens have an absolute calibrated tool pose.
+        const deskView = row.source==='bare-hand' ? station?.area?.view : area?.view;
+        const view = deskView ?? (row.v === 2 ? handView(viewport?.dataset.steerProjection) : undefined);
         if (row.v === 2 && !view) {
           if (stream?.take.source === source) interruptStream(s,inputAt);
           return receipt('unavailable');

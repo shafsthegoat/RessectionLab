@@ -1,10 +1,11 @@
-import {useLayoutEffect,useReducer,useRef} from 'react';
-import {ChevronDown,Grid2X2} from 'lucide-react';
+import {useLayoutEffect,useReducer,useRef,type Ref} from 'react';
+import {ChevronDown,Grid2X2,Layers} from 'lucide-react';
 import type {PenTools} from './HandsPanel';
 import type {HandsFrame} from './hands-protocol';
 import {HandsOperation,markers,operating,penSlot} from './hands-operation';
 import {restingPen} from './hands-position';
 import {toolGroups} from './sandbox';
+import {HandsPlane} from './HandsPlane';
 import './HandsOperating.css';
 
 type Props=PenTools & {frame:HandsFrame;latest:()=>HandsFrame|null};
@@ -24,11 +25,21 @@ export function HandsOperating(props:Props){
     refresh();
     return ()=>{operation.current=null;op.dispose();};
   },[episode]);
-  return <OperatingControls {...props} op={operation.current}/>;
+  const planeButton=useRef<HTMLButtonElement>(null),wasEditing=useRef(false);
+  const editing=!!operation.current?.state.editingPlane;
+  useLayoutEffect(()=>{
+    if(!editing && wasEditing.current)planeButton.current?.focus();
+    wasEditing.current=editing;
+  },[editing]);
+  return <OperatingControls {...props} op={operation.current} planeButton={planeButton}/>;
 }
 
-export function OperatingControls({c,assignments,frame,op}:Pick<Props,'c'|'assignments'|'frame'> & {op:HandsOperation|null}){
+export function OperatingControls({c,assignments,frame,op,planeButton}:Pick<Props,'c'|'assignments'|'frame'> & {op:HandsOperation|null;planeButton?:Ref<HTMLButtonElement>}){
   const {sandbox:s}=c;
+  const area=op?.state.area;
+  if(op?.state.editingPlane && area)return <HandsPlane op={op} offsets={area.offsets}/>;
+  const depth=area?.offsets.depth??0;
+  const adjusted=area && Object.values(area.offsets).some(Boolean);
   const ready=!!op && !op.frozen && operating(c) && !frame.replaying && !frame.error && !!frame.calibration.center;
   const tools=toolGroups(c.view?.catalog??[]).flatMap(group=>group.tools);
   const name=(id?:string)=>tools.find(t=>t.id===id)?.short;
@@ -47,12 +58,16 @@ export function OperatingControls({c,assignments,frame,op}:Pick<Props,'c'|'assig
     op?.frozen?'Tools paused. Release the clutch or press and release C to resume.':
     open?frame.recording?'Click a tool for pen '+op.target+'. Stop recording to use a bare hand.':
       'Click a tool for pen '+op.target+' or open your fingers over a tool and pinch to pick it up.':
+    op?.planeParked?'Lift the pen clear of tissue, then click Place here to reconnect.':
     lastCut?'Pen '+lastCut+' cut simulated tissue. Lift clear before moving to another spot. Hold C to pause.':
     blade?'The scalpel follows the pen. Draw along the blade edge on the simulated scalp to cut, even with Space released. Hold C to pause.':
     bare?name(op?.state.mounts[bare]?.instrument)+' in '+bare+' hand. Open your fingers to set it down.':
       'Lift the pen above the paper and equip a tool. Lay the pen flat to stop.';
   return <div className="hands-operating">
-    <header><h2>Instruments</h2><span>{frame.scale}:1</span></header>
+    <header><h2>Instruments</h2><span>
+      {adjusted && (depth?Math.abs(depth)+' mm '+(depth>0?'deeper':'shallower')+' · ':'Plane adjusted · ')}
+      {frame.scale}:1
+    </span></header>
     {markers.map(pen=>{
       const pending=slots.find(slot=>op?.pending[slot]?.carrier===pen);
       const mounted=slots.find(slot=>op?.state.mounts[slot]?.carrier===pen);
@@ -90,10 +105,18 @@ export function OperatingControls({c,assignments,frame,op}:Pick<Props,'c'|'assig
       </div>;
     })}
     <div className="hands-legend"><span>Left</span><span>Right</span>Rings show pen tips</div>
-    <button type="button" className="hands-open-tray" disabled={!open&&(!ready||!tools.length)} aria-pressed={!!open}
-      onClick={()=>op?.tray(!open)}>
-      <Grid2X2 size={15} aria-hidden="true"/>{open?'Close tray':'3D tool tray'}
-    </button>
+    <div className="hands-options">
+      <button type="button" className="hands-open-tray" disabled={!open&&(!ready||!tools.length)} aria-pressed={!!open}
+        onClick={()=>op?.tray(!open)}>
+        <Grid2X2 size={15} aria-hidden="true"/>{open?'Close tray':'3D tool tray'}
+      </button>
+      <button type="button" className="hands-open-plane" ref={planeButton} disabled={!area||!!open||frame.recording||frame.replaying||!!frame.error}
+        title={frame.recording||frame.replaying?'Stop recording or replay to adjust the plane.':
+          open?'Close the tray to adjust the plane.':'Park tools and adjust the work plane'}
+        onClick={()=>op?.editPlane()}>
+        <Layers size={15} aria-hidden="true"/>Work plane
+      </button>
+    </div>
     <p className={warning?'surgical-warning':'surgical-note'} role="status">{warning||hint}</p>
   </div>;
 }

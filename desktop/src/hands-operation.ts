@@ -1,5 +1,5 @@
 import {HandsGrip,gripSource} from './hands-grip.ts';
-import {pickupPose,registerDesk,restingPen} from './hands-position.ts';
+import {adjustDesk,pickupPose,registerDesk,restingPen,type PlaneOffsets,type WorkArea} from './hands-position.ts';
 import {emptyStation,publishStation,type Pen,type Carrier,type Mounted} from './hands-routing.ts';
 import {trayHit} from './viewer/handsTray.ts';
 import type {HandSlot,HandsFrame} from './hands-protocol';
@@ -22,6 +22,9 @@ export function operating(c:SurgicalController){
 }
 
 type OwnerMap=Partial<Record<HandSlot,Mounted>>;
+// Switching to Sandbox and back must not move the paper. Retain only the
+// committed mapping for this window's last episode, never tool ownership.
+const registrations=new WeakMap<Window,{episode:string;camera:HandsFrame['camera'];date?:string;area:WorkArea}>();
 type Port={
   win:Window; controller:()=>SurgicalController; latest:()=>HandsFrame|null;
   assign:(pen:Pen,id:string)=>void; changed:()=>void;
@@ -35,10 +38,15 @@ export class HandsOperation {
   private grip:HandsGrip;
   private residents:OwnerMap={};
   frozen=false;
+  planeParked=false;
   private seen:Partial<Record<Pen,number>>={};
   private keyIndex=-1;
   private disposed=false;
   private place:typeof pickupPose;
+  private beforeEdit?:WorkArea;
+  private readonly episode?:string;
+  private readonly camera?:HandsFrame['camera'];
+  private readonly calibrationDate?:string;
   readonly state=emptyStation();
   readonly pending:OwnerMap={};
   readonly cutAt:Partial<Record<HandSlot,number>>={};
@@ -111,8 +119,12 @@ export class HandsOperation {
       this.state.hover=catalog[this.keyIndex].id;
       this.emit();
     },options);
-    const initial=port.latest();
-    if(initial)this.state.area=registerDesk(initial);
+    const initial=port.latest(),saved=registrations.get(win);
+    this.episode=port.controller().episode?.episodeId;
+    this.camera=initial?.camera;
+    this.calibrationDate=initial?.calibration.date;
+    if(initial)this.state.area=registerDesk(initial,saved && saved.episode===this.episode &&
+      saved.camera===this.camera && saved.date===this.calibrationDate?saved.area:undefined);
     publishStation(win,this.state);
   }
   private emit(){
@@ -140,11 +152,15 @@ export class HandsOperation {
   }
   dispose(){
     this.disposed=true;
+    const area=this.beforeEdit??this.state.area;
+    if(area && this.episode && this.camera)registrations.set(this.port.win,
+      {area,episode:this.episode,camera:this.camera,date:this.calibrationDate});
     this.abort.abort();this.interrupt();
     for(const slot of sides)if(this.state.mounts[slot])this.release(slot);
     publishStation(this.port.win);
   }
   tray(open:boolean,pen=this.target){
+    if(this.state.editingPlane)return;
     this.target=pen;
     this.state.tray=open;
     this.keyIndex=-1;
@@ -155,6 +171,39 @@ export class HandsOperation {
       for(const slot of sides)this.cancelJob(slot);
       this.port.win.document.dispatchEvent(new CustomEvent('hands-park'));
     }
+    this.emit();
+  }
+  editPlane(){
+    const frame=this.port.latest(),s=this.port.controller().sandbox;
+    if(!this.state.area || this.state.editingPlane || this.state.tray || !frame || frame.error ||
+        frame.recording || frame.replaying || frame.calibration.state!=='passed')return;
+    for(const slot of sides){
+      const hand=s.handState(slot);
+      if(hand?.grip || hand?.held || this.pending[slot] || s.handBusy(slot)){
+        this.message=hand?.grip || hand?.held?'Release the hold before moving the plane.':
+          'Wait for the tool change to finish.';
+        this.emit();return;
+      }
+    }
+    // Stop every input source before publishing a different pose. Keep the
+    // actual instruments still, even if the pens move while using the panel.
+    this.beforeEdit=this.state.area;
+    this.state.editingPlane=true;
+    this.message='';
+    for(const slot of sides)this.release(slot);
+    this.interrupt();
+  }
+  previewPlane(offsets:PlaneOffsets){
+    if(!this.beforeEdit || !this.state.area)return;
+    this.state.area=adjustDesk(this.state.area,offsets);
+    this.emit();
+  }
+  finishPlane(apply:boolean){
+    if(!this.beforeEdit)return;
+    if(!apply)this.state.area=this.beforeEdit;
+    this.beforeEdit=undefined;
+    this.state.editingPlane=false;
+    this.planeParked=markers.some(pen=>this.resting(pen));
     this.emit();
   }
   resting(pen:Pen){
@@ -178,7 +227,7 @@ export class HandsOperation {
   }
   choose(pen:Pen,id:string){
     const c=this.port.controller();
-    if(this.frozen||!c.view||!c.view.catalog.some(t=>t.id===id)||!operating(c))return;
+    if(this.frozen||this.state.editingPlane||!c.view||!c.view.catalog.some(t=>t.id===id)||!operating(c))return;
     const slot=sides.find(slot=>this.residents[slot]?.carrier===pen);
     const hand=slot&&c.sandbox.handState(slot);
     if(hand?.grip||hand?.held){
@@ -225,6 +274,7 @@ export class HandsOperation {
     const copy=hand?.inserted && previous && previous.instrument===hand.instrument &&
       previous.carrier!==gripSource && previous.carrier!==carrier?
       {pen:previous.carrier,pose:{instrument:hand.instrument,position:hand.position,quaternion:hand.quaternion}}:null;
+    this.planeParked=false;
     this.pending[slot]=job;
     this.message='';
     this.release(slot);
@@ -248,6 +298,11 @@ export class HandsOperation {
     this.emit();
   }
   private frame(frame:HandsFrame|null){
+    if(this.state.editingPlane){
+      if(frame && !frame.error && !frame.replaying && !frame.recording && frame.calibration.state==='passed' &&
+          this.state.area?.scale===frame.scale)return;
+      this.finishPlane(false);
+    }
     if(!frame||frame.error||frame.replaying||frame.calibration.state!=='passed'){
       if(this.state.tray||Object.keys(this.waiting).length||sides.some(slot=>this.pending[slot]||this.grip.held(slot)))
         this.interrupt();

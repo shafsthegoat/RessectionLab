@@ -1723,8 +1723,11 @@ Version 2 uses the same connection, clock, sequence and ownership rules. Use
 A successful version 2 take returns `{seq,status:"anchored",anchor:{position,quaternion},view:{position,target,up}}`.
 Values use RAS+ mm, xyzw rotation and a unitless up direction. For a marked
 live pen the anchor is the measured pose mapped through the shared registered
-desk and the view is the one frozen at registration. For other takes they
-are the drawn tool pose and the current camera. Other replies contain only `seq` and `status`. A
+desk. The view supplies the axes of the accepted
+[work plane](desktop-workflow.md#adjust-the-work-plane), including any tilt
+and turn. A bare-hand tray pickup uses the drawn tool pose and those same
+axes. Other takes use the drawn tool pose and the current camera.
+Other replies contain only `seq` and `status`. A
 neutral take establishes coordinates without moving the tool. The separate take action attempts a grip.
 Neither can change tools. The renderer admits a marked take only after the
 [Hands picker](desktop-workflow.md#pick-up-and-set-down-instruments) has confirmed a
@@ -1742,7 +1745,11 @@ For desk input use board millimetres with x right, y away and z up. Both
 marked pens use one desk-to-RAS transform per calibrated episode. Render,
 placement and motion share its origin and basis. Scale divides translation
 only. A new take after clutch or tracking loss retains the registration.
-Unmarked input freezes screen right, up and the direction toward the viewer
+Plane offsets are absolute patient millimeters along the initial desk axes.
+Rotations pivot at the center of the paper. Opening the editor parks both
+tools and blocks takes until the editor closes. Neither accepting nor
+canceling an edit reattaches a tool. Recording and replay disable edits.
+Legacy unmarked input freezes screen right, up and the direction toward the viewer
 at the take and maps relative to the drawn anchor. End unmarked input before
 moving the camera and take again afterwards.
 

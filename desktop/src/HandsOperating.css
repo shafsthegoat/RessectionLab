@@ -18,13 +18,14 @@
   font-variant-numeric: tabular-nums;
 }
 .hands-setup summary span { float: right; }
-.hands-marker button, .hands-operating .hands-open-tray { min-height: 31px; min-width: 0; }
+.hands-marker button, .hands-options button { min-height: 31px; min-width: 0; }
 .hands-operating .hands-picker { width: 100%; text-align: left; }
 .hands-picker span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .hands-picker svg { flex-shrink: 0; }
 .hands-place { display: flex; gap: 6px; }
 .hands-place > button { flex: 1 1 auto; }
-.hands-operating .hands-open-tray { display: flex; gap: 7px; align-items: center; justify-content: center; }
+.hands-options { display: flex; gap: 6px; }
+.hands-operating .hands-options button { flex: 1; padding: 5px 3px; display: flex; gap: 5px; align-items: center; justify-content: center; }
 .hands-operating .hands-place > button:first-child, .hands-operating .hands-open-tray[aria-pressed=true],
 .hands-operating .hands-picker[aria-expanded=true] { color: var(--teal); border-color: color-mix(in srgb,var(--teal) 42%, transparent); }
 .hands-operating > p { min-height: 3em; margin: 0; }

@@ -199,6 +199,27 @@ the tip room to engage before it reaches the real paper. The rectangle has
 no collision surface. Changing scale resizes it about the same center and
 disconnects the tools. Lift the pens clear and equip them again.
 
+#### Adjust the work plane
+
+1. Lift the tips clear, release any hold and click **Work plane** beside
+   **3D tool tray** in Hands. Close the tray and stop recording or replay
+   first. Both instruments stay where you left them during the adjustment.
+2. Click **Deeper** to reach farther into the model without moving the
+   paper or camera. Each click moves the plane 1 mm in the patient volume.
+   At 3:1, moving the plane 5 mm deeper lets the pen reach the same point
+   15 mm higher above the paper, with the original angles.
+3. Use **Side to side** and **Back / forward** to shift the center. All
+   three directions follow the original registration, even after you orbit.
+   **Tilt far edge**, **Tilt right edge** and **Turn** rotate the paper
+   about its center. Drag a slider for large moves or click a button for
+   1 mm or 1°. The grid and arrow mark the paper and its far edge.
+   Drag the 3D view to inspect the angle from the side.
+4. **Done** keeps the preview for this calibrated session. **Cancel**
+   returns to the last accepted position. **Reset plane** previews the
+   original position and angles. After leaving the editor, lift the pen
+   clear of simulated tissue and click **Place here** to reconnect it.
+   Pick up bare-hand tools again from the tray.
+
 #### Pick up and set down instruments
 
 1. Hold Pen A over the center, tip 3–5 cm above the paper and pointing down.

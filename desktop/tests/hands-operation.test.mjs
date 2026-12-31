@@ -50,7 +50,7 @@ test('the transport accepts marker identity only on physical desk takes, and a w
   assert(!acceptsTake(state,{slot:'left'},'cusa'));
 });
 
-test('the real controller places a tool without a prior working point, then only its mounted marker can steer it',async()=>{
+for(const action of ['Set down','Work plane'])test('only the mounted marker can steer a placed tool until '+action,async()=>{
   const b=await bench({handsMode:true,inserted:false});
   let op;
   try{
@@ -74,11 +74,21 @@ test('the real controller places a tool without a prior working point, then only
     sample(2,take);
     sample(3,{kind:'sample',position:[116,83,30],quaternion:nib.quaternion});
     assert.deepEqual(receipts,['not-armed','anchored','steered']);
-    op.park('A');
+    if(action==='Work plane'){
+      op.editPlane();
+      assert(op.state.editingPlane);
+      op.previewPlane({...op.state.area.offsets,depth:8,tilt:45});
+    }else op.park('A');
     await b.settle();
     assert.equal(b.said('right').at(-1),'cancel');
     sample(4,take);
     assert.equal(receipts.at(-1),'not-armed');
+    if(action==='Work plane'){
+      op.finishPlane(true);
+      sample(5,take);
+      assert.equal(receipts.at(-1),'not-armed');
+      assert.equal(b.said('right').at(-1),'cancel');
+    }
     assert.equal(b.c().sandbox.handState('right').inserted,true);
   }finally{op?.dispose();b.close();}
 });
@@ -304,5 +314,101 @@ test('a single scalpel pickup follows wireless Pen A through a draw, expiry and 
     assert.equal(b.goals('right','place').length,1);
     op.park('A');await b.settle();
     assert.equal(next('sample',126,6).status,'not-owner');
+  }finally{op?.dispose();b.close();}
+});
+
+test('editing parks both pens, blocks all takes and cancels queued pickup without moving any native tool',async t=>{
+  const {op,feed,requests,hands,win}=setup(t);
+  const view={camera:{position:[0,0,300],target:[0,0,0],up:[0,1,0]}};
+  const start=op.state.area=registerDesk(frame(),undefined,view,()=>({distance:204}));
+  const pens={right:nib,left:{...nib,pen:'B'}};
+  feed(pens);
+  op.choose('A','scalpel');op.choose('B','forceps');
+  op.editPlane();
+  assert(!op.state.editingPlane,'cannot edit in the middle of placement');
+  for(const r of requests)r.finish();
+  await Promise.resolve();
+  hands.left.grip=true;
+  op.editPlane();
+  assert(!op.state.editingPlane);
+  assert.match(op.message,/Release the hold/);
+  hands.left.grip=false;
+  const parked=[];
+  win.document.addEventListener('hands-park',e=>parked.push(e.detail.slot));
+  op.editPlane();
+  assert.deepEqual(parked,['left','right']);
+  assert.deepEqual(op.state.mounts,{});
+  assert(op.state.editingPlane);
+  for(const extra of [{pen:'A'},{source:'bare-hand'},{}])
+    assert(!acceptsTake(op.state,{slot:'right',...extra},'scalpel'));
+  op.previewPlane({...start.offsets,depth:12,turn:90});
+  assert.deepEqual(op.state.area.desk.point(center),[0,0,81]);
+  op.choose('A','scalpel');
+  op.tray(true);
+  assert(!op.state.tray);
+  feed(pens);
+  assert.equal(requests.length,2);
+  op.finishPlane(true);
+  const committed=op.state.area;
+  assert.equal(committed.offsets.depth,12);
+  assert(!op.state.editingPlane);
+  assert(!acceptsTake(op.state,{slot:'right',pen:'A'},'scalpel'));
+  op.editPlane();
+  op.previewPlane(start.offsets);
+  op.finishPlane(false);
+  assert.equal(op.state.area,committed);
+  feed({});
+  op.choose('A','scalpel');
+  assert(op.waiting.A);
+  op.editPlane();
+  feed(pens);
+  assert.deepEqual(op.waiting,{});
+  op.finishPlane(true);
+  feed(pens);
+  assert.equal(requests.length,2);
+});
+
+test('a tracking error, recording or replay cancels the preview and prevents a new one',t=>{
+  const {op,feed}=setup(t);
+  const view={camera:{position:[0,0,300],target:[0,0,0],up:[0,1,0]}};
+  const start=op.state.area=registerDesk(frame(),undefined,view,()=>({distance:204}));
+  for(const change of [{error:'Camera lost'},{recording:true},{replaying:true}]){
+    feed({});
+    op.editPlane();
+    op.previewPlane({...start.offsets,depth:7});
+    assert.equal(op.state.area.offsets.depth,7);
+    feed({},[],change);
+    assert(!op.state.editingPlane);
+    assert.equal(op.state.area,start);
+    op.editPlane();
+    assert(!op.state.editingPlane);
+  }
+});
+
+test('only the committed plane returns to the same episode and calibration, without reviving a mount',async()=>{
+  const b=await bench({handsMode:true,right:'scalpel',inserted:false});
+  let op;
+  try{
+    const current=frame({right:nib});
+    current.calibration.date='2026-12-30T10:00:00Z';
+    const open=()=>b.operation({latest:()=>current,assign(){}});
+    op=await open();
+    const original=op.state.area;
+    op.editPlane();
+    op.previewPlane({...original.offsets,depth:11,tilt:-7});
+    op.finishPlane(true);
+    const committed=op.state.area;
+    op.editPlane();op.previewPlane(original.offsets);
+    op.dispose();
+    document.querySelector().dataset.steerProjection=JSON.stringify({position:[120,0,0],target:[0,0,0],up:[0,0,1]});
+    op=await open();
+    assert.equal(op.state.area,committed);
+    assert.deepEqual(op.state.mounts,{});
+    assert(!op.state.editingPlane);
+    op.dispose();
+    current.calibration.date='2026-12-30T10:05:00Z';
+    op=await open();
+    assert.deepEqual(op.state.area.offsets,original.offsets);
+    assert.notDeepEqual(op.state.area.view,original.view);
   }finally{op?.dispose();b.close();}
 });

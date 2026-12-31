@@ -89,7 +89,7 @@ test('calibrated pens, scale and overlay settings remain visible with the record
   assert.match(ready.markup,/Pen A · IDs 0–4 · RMS 0.80 mm · Untracked.*Pen B · IDs 10–14 · RMS 0.90 mm · left hand/);
   assert.match(ready.markup,/Left pedal.*<kbd>C<\/kbd>.*Middle pedal.*<kbd>G<\/kbd>.*Right pedal.*<kbd>Space<\/kbd>.*<kbd>X<\/kbd> extract/);
   assert.match(ready.markup,/<kbd>C<\/kbd> \+ <kbd>Space<\/kbd>.*right hand to orbit.*zoom/);
-  assert.match(ready.markup,/200 × 150 mm desk area.*stays fixed to the patient.*Tab.*Dashed edges/);
+  assert.match(ready.markup,/200 × 150 mm desk area.*stays fixed to the patient.*Work plane.*Tab.*Dashed edges/);
   assert.match(ready.markup,/far tray.*beyond the far crosses.*bare left thumb and index finger.*forceps/);
   assert.match(ready.markup,/Blue.*Below 0.005 N.*Amber.*0.005 N to below 0.1 N.*Red.*0.1 N or more.*No ring · Unknown/);
   const scale=ready.controls('select')[1];
@@ -121,6 +121,7 @@ test('Hands puts direct placement and per-marker tray selection above tracking d
   const markup=renderToStaticMarkup(tree);
   assert.match(markup,/Pen A.*Equip Scalpel.*Pen B.*Forceps.*Place here.*3D tool tray/);
   assert.doesNotMatch(markup,/Bring|<select|Sandbox|settings/);
+  assert.match(markup,/3D tool tray.*Work plane/);
   const buttons=n=>Array.isArray(n)?n.flatMap(buttons):!n?.props?[]:n.type==='button'?[n.props]:buttons(n.props.children);
   const button=label=>buttons(tree).find(p=>p['aria-label']===label);
   button('Place Scalpel in pen A').onClick();
@@ -145,6 +146,24 @@ test('Hands puts direct placement and per-marker tray selection above tracking d
   assert.match(renderToStaticMarkup(OperatingControls(props)),/Pen A cut simulated tissue/);
   props.op.cutAt.right-=4500;
   assert.doesNotMatch(renderToStaticMarkup(OperatingControls(props)),/cut simulated tissue/);
+});
+
+test('the work plane editor supplies six labelled axes, units and an explicit return path',()=>{
+  const offsets={x:6,y:-2,depth:12,tilt:15,roll:-30,turn:90};
+  const props={frame:{...frame,calibration:{step:'check',state:'passed',center:[0,0,0]}},
+    c:{sandbox:{native:true,mode:'operate',status:{run:'running'},toolChanges:{}}},
+    assignments:{},op:{resting:()=>false,pending:{},waiting:{},failed:{},
+      state:{area:{offsets},mounts:{},resting:{},editingPlane:true}}};
+  const markup=renderToStaticMarkup(OperatingControls(props));
+  assert.equal(markup.match(/type="range"/g).length,6);
+  for(const value of ['12 mm deeper','6 mm right','2 mm back','15° up','30° down','90° clockwise'])
+    assert.ok(markup.includes('aria-valuetext="'+value+'"'));
+  assert.match(markup,/Reset work plane.*Shallower.*Deeper.*Tilt far edge.*Tilt right edge.*Cancel.*Done/);
+  assert.doesNotMatch(markup,/Equip Scalpel|Choose a tool|3D tool tray/);
+  props.op.state.editingPlane=false;
+  assert.match(renderToStaticMarkup(OperatingControls(props)),/12 mm deeper/);
+  props.frame.recording=true;
+  assert.match(renderToStaticMarkup(OperatingControls(props)),/hands-open-plane" disabled/);
 });
 
 test('the inspector samples the newest frame and drops pending readings on disconnect and unmount',()=>{

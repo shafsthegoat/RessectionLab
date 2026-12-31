@@ -60,6 +60,7 @@ export function bindHandsKeys(win:Window, send:(command:HandsControl)=>void,
   win.addEventListener('keydown',e=>{
     if(!enabled || !e.isTrusted || (!controls.has(e.code) && !(clutch && manual.has(e.code))))return;
     const target=e.target as Element|null;
+    if(manual.has(e.code) && target?.closest?.('.hands-plane'))return;
     if (!clutch && (e.metaKey || e.ctrlKey || e.altKey ||
         target?.closest?.('textarea,[contenteditable=true],input:not([type=checkbox]):not([type=range]):not([type=button])')))return;
     // The last mouse click can leave a button, select or checkbox focused.

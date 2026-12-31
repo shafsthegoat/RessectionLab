@@ -149,7 +149,7 @@ matching pens to wrists. The [adapter](resectionlab_tracker/adapter.py)
 compares successive capture times and successive processing times separately.
 A frame older than 100 ms is ineligible. Camera silence, a gap over 100 ms
 or a lost pen interrupts the stroke. The next valid take uses the same
-[fixed work area](../docs/desktop-workflow.md#pick-up-and-set-down-instruments).
+[registered work area](../docs/desktop-workflow.md#adjust-the-work-plane).
 The 20 ms sampling grid uses bracketed poses. If an older grid point would
 leave less than 20 ms for delivery, the adapter can send the measured endpoint
 and restart the grid there. It never predicts a future pen position.
