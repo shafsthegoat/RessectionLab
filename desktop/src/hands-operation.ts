@@ -1,5 +1,5 @@
 import {HandsGrip,gripSource} from './hands-grip.ts';
-import {pickupPose,restingPen} from './hands-position.ts';
+import {pickupPose,registerDesk,restingPen} from './hands-position.ts';
 import {emptyStation,publishStation,type Pen,type Carrier,type Mounted} from './hands-routing.ts';
 import {trayHit} from './viewer/handsTray.ts';
 import type {HandSlot,HandsFrame} from './hands-protocol';
@@ -41,6 +41,8 @@ export class HandsOperation {
   private place:typeof pickupPose;
   readonly state=emptyStation();
   readonly pending:OwnerMap={};
+  readonly cutAt:Partial<Record<HandSlot,number>>={};
+  readonly movingAt:Partial<Record<HandSlot,number>>={};
   readonly waiting:Partial<Record<Pen,string>>={};
   readonly failed:Partial<Record<Carrier,HandSlot>>={};
   target:Pen='A';
@@ -64,7 +66,22 @@ export class HandsOperation {
       },
       sample:detail=>win.dispatchEvent(new CustomEvent('sandbox-hand-sample',{detail})),
     });
-    win.addEventListener('sandbox-hand-receipt',e=>this.grip.receipt((e as CustomEvent).detail),options);
+    win.addEventListener('sandbox-hand-receipt',e=>{
+      const detail=(e as CustomEvent).detail;
+      this.grip.receipt(detail);
+      const slot=detail.slot as HandSlot;
+      if(detail.status==='steered' && this.state.mounts[slot])this.movingAt[slot]=performance.now();
+    },options);
+    win.document.addEventListener('surgical-episode-removal',event=>{
+      const {episodeId,removed}=(event as CustomEvent).detail;
+      if(episodeId!==port.controller().episode?.episodeId)return;
+      for(const {slot,cells,subSamples} of removed){
+        const side=slot as HandSlot;
+        if(this.state.mounts[side]?.instrument==='scalpel' && (cells>0||subSamples>0)){
+          this.cutAt[side]=performance.now();
+        }
+      }
+    },options);
     win.addEventListener('sandbox-hands',e=>this.frame((e as CustomEvent).detail),options);
     win.addEventListener('hands-tray-hover',e=>{
       if(!this.state.tray)return;
@@ -94,6 +111,8 @@ export class HandsOperation {
       this.state.hover=catalog[this.keyIndex].id;
       this.emit();
     },options);
+    const initial=port.latest();
+    if(initial)this.state.area=registerDesk(initial);
     publishStation(win,this.state);
   }
   private emit(){
@@ -108,6 +127,8 @@ export class HandsOperation {
   }
   private release(slot:HandSlot){
     delete this.state.mounts[slot];
+    delete this.movingAt[slot];
+    delete this.cutAt[slot];
     this.port.win.document.dispatchEvent(new CustomEvent('hands-park',{detail:{slot}}));
   }
   interrupt(){
@@ -198,7 +219,8 @@ export class HandsOperation {
       return fail('Lift pen '+carrier+' with your '+other+' hand to pick up its tool.');
     if(carrier!==gripSource && this.grip.held(slot))this.grip.cancel(slot);
     if(hand?.grip||hand?.held)return fail('Release the hold before changing tools.');
-    const destination=this.place(frame,point,rotation);
+    this.state.area??=registerDesk(frame);
+    const destination=this.place(frame,point,rotation,this.state.area);
     if(!destination)return fail('Keep the tip in view and try placing again.');
     const copy=hand?.inserted && previous && previous.instrument===hand.instrument &&
       previous.carrier!==gripSource && previous.carrier!==carrier?
@@ -234,6 +256,17 @@ export class HandsOperation {
     const c=this.port.controller();
     if(this.frozen||!this.port.win.document.hasFocus()||!operating(c)){
       this.grip.cancel();return;
+    }
+    if(!this.state.area || this.state.area.scale!==frame.scale){
+      const previous=this.state.area;
+      this.state.area=registerDesk(frame,previous);
+      if(previous){
+        // A scale edit must never sweep an attached blade to a new depth.
+        for(const slot of sides){this.cancelJob(slot);this.release(slot);}
+        this.grip.cancel();
+        this.message='Scale changed. Lift the pen and equip its tool again.';
+      }
+      if(this.state.area!==previous)this.emit();
     }
     for(const slot of sides){
       const job=this.pending[slot];

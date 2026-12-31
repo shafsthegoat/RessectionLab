@@ -89,7 +89,7 @@ test('calibrated pens, scale and overlay settings remain visible with the record
   assert.match(ready.markup,/Pen A · IDs 0–4 · RMS 0.80 mm · Untracked.*Pen B · IDs 10–14 · RMS 0.90 mm · left hand/);
   assert.match(ready.markup,/Left pedal.*<kbd>C<\/kbd>.*Middle pedal.*<kbd>G<\/kbd>.*Right pedal.*<kbd>Space<\/kbd>.*<kbd>X<\/kbd> extract/);
   assert.match(ready.markup,/<kbd>C<\/kbd> \+ <kbd>Space<\/kbd>.*right hand to orbit.*zoom/);
-  assert.match(ready.markup,/200 × 150 mm desk area.*until a pen anchors it.*Tab.*Dashed edges/);
+  assert.match(ready.markup,/200 × 150 mm desk area.*stays fixed to the patient.*Tab.*Dashed edges/);
   assert.match(ready.markup,/far tray.*beyond the far crosses.*bare left thumb and index finger.*forceps/);
   assert.match(ready.markup,/Blue.*Below 0.005 N.*Amber.*0.005 N to below 0.1 N.*Red.*0.1 N or more.*No ring · Unknown/);
   const scale=ready.controls('select')[1];
@@ -133,6 +133,18 @@ test('Hands puts direct placement and per-marker tray selection above tracking d
   props.op.waiting.B='forceps';
   props.op.state.mounts.left={carrier:'A',instrument:'scalpel'};
   assert.match(renderToStaticMarkup(OperatingControls(props)),/Set down.*Lift pen into view.*Cancel/);
+  props.op.state.mounts={right:{carrier:'A',instrument:'scalpel'}};
+  props.frame.pens={right:{pen:'A',position:[1,2,30],quaternion:[1,0,0,0]}};
+  props.op.movingAt={right:performance.now()};
+  props.assignments.A='scalpel';
+  const armed=renderToStaticMarkup(OperatingControls(props));
+  assert.match(armed,/Following · right.*Reposition.*Set down/);
+  assert.match(armed,/The scalpel follows the pen.*even with Space released/);
+  assert.doesNotMatch(armed,/cut simulated tissue/);
+  props.op.cutAt={right:performance.now()};
+  assert.match(renderToStaticMarkup(OperatingControls(props)),/Pen A cut simulated tissue/);
+  props.op.cutAt.right-=4500;
+  assert.doesNotMatch(renderToStaticMarkup(OperatingControls(props)),/cut simulated tissue/);
 });
 
 test('the inspector samples the newest frame and drops pending readings on disconnect and unmount',()=>{

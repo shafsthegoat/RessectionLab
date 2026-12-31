@@ -1721,9 +1721,11 @@ Version 2 uses the same connection, clock, sequence and ownership rules. Use
 | Inactive sample | `action` (`"take"`, `"release"` or `"extract"`), from a deliberate key or pedal press only |
 
 A successful version 2 take returns `{seq,status:"anchored",anchor:{position,quaternion},view:{position,target,up}}`.
-These are the drawn tool and camera in RAS+ mm, with xyzw rotation and a
-unitless up direction. Other replies contain only `seq` and `status`. A
-neutral take anchors the input. The separate take action attempts a grip.
+Values use RAS+ mm, xyzw rotation and a unitless up direction. For a marked
+live pen the anchor is the measured pose mapped through the shared registered
+desk and the view is the one frozen at registration. For other takes they
+are the drawn tool pose and the current camera. Other replies contain only `seq` and `status`. A
+neutral take establishes coordinates without moving the tool. The separate take action attempts a grip.
 Neither can change tools. The renderer admits a marked take only after the
 [Hands picker](desktop-workflow.md#pick-up-and-set-down-instruments) has confirmed a
 matching native instrument, slot and marker. Opening the picker ends tool
@@ -1736,11 +1738,21 @@ and receipt path, with no power, jaw or action requests. The renderer releases
 on open fingers, tracking loss, clutch or loss of focus. A display-only
 floating copy after a wrist changes tools carries no contact or force state.
 
-For desk input use board millimetres with x right, y away and z up. The page
-freezes screen right, screen up and the direction toward the viewer at the
-take. It divides the change in position by the scale once, rotates it into
-that basis and adds the anchor. Relative rotations use those same axes,
-without scaling. End before moving the camera and take again afterwards.
+For desk input use board millimetres with x right, y away and z up. Both
+marked pens use one desk-to-RAS transform per calibrated episode. Render,
+placement and motion share its origin and basis. Scale divides translation
+only. A new take after clutch or tracking loss retains the registration.
+Unmarked input freezes screen right, up and the direction toward the viewer
+at the take and maps relative to the drawn anchor. End unmarked input before
+moving the camera and take again afterwards.
+
+At 120 ms from acquisition, cancel outstanding motion and clear the target.
+For an inactive marked pen with no jaw or action, the renderer retains only
+the registration until 120 ms from receipt. This lets a fresh frame already
+in processing continue the stroke. Both the next acquisition gap and the age
+of the next frame must still be at most 120 ms. No movement or pedal request
+continues on the expired sample. Powered, jaw and action timeouts require a
+fresh neutral take.
 
 **Faster steering, opt-in.** Only a version 2 take can declare
 `steeringRevision:2`. That take requests 60 mm/s by default (5 and 15 remain

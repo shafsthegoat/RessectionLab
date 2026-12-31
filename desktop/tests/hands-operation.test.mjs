@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {bench} from './hand-bench.mjs';
 import {acceptsTake,emptyStation,stationState} from '../src/hands-routing.ts';
-import {pickupPose,restingPen} from '../src/hands-position.ts';
+import {pickupPose,registerDesk,restingPen} from '../src/hands-position.ts';
 import {HandsOperation} from '../src/hands-operation.ts';
 import bridge from '../electron/sandbox-hand-sources.cjs';
 
@@ -14,15 +14,20 @@ const send=(win,key,detail)=>win.dispatchEvent(new CustomEvent(key,{detail}));
 
 test('the visible surface, desk offsets and actual pen angle determine a fresh placement on an intact case',()=>{
   const view={camera:{position:[0,0,300],target:[0,0,0],up:[0,1,0]}};
-  const place=pickupPose(frame(),nib.position,nib.quaternion,view,(eye,axis)=>{
-    assert.deepEqual(eye,[5,1,300]);
+  const area=registerDesk(frame(),undefined,view,(eye,axis)=>{
+    assert.deepEqual(eye,[0,0,300]);
     assert.deepEqual(axis,[0,0,-1]);
     return {distance:204};
   });
-  assert.deepEqual(place.position,[5,1,106]);
+  const place=pickupPose(frame(),nib.position,nib.quaternion,area);
+  assert.deepEqual(place.position,[5,1,103]);
   assert.deepEqual(place.quaternion,nib.quaternion);
   assert.equal(pickupPose(frame(),nib.position,undefined,null),null);
-  assert.equal(pickupPose(frame(),nib.position,undefined,view,()=>({distance:2})),null);
+  assert.equal(registerDesk(frame(),undefined,view,()=>({distance:NaN})),undefined);
+  const next=registerDesk(frame({}, {scale:1}),area,null);
+  assert.deepEqual(next.desk.point(center),area.desk.point(center));
+  assert.deepEqual(next.desk.point(nib.position),[15,3,123]);
+  assert.equal(registerDesk(frame(),area,null),area);
   const resting={...nib,quaternion:[Math.SQRT1_2,0,0,Math.SQRT1_2],position:[115,83,5]};
   assert.ok(restingPen(resting,center));
   assert.ok(restingPen({...nib,position:[115,156,11]},center));
@@ -87,7 +92,7 @@ function setup(t){
   win.document=Object.assign(new EventTarget(),{hasFocus:()=>true});
   win.addEventListener('sandbox-hand-sample',event=>samples.push(event.detail));
   const hands={left:{},right:{}},catalog=[{id:'scalpel'},{id:'forceps'}];
-  const c={view:{catalog},selectSlot(slot){c.slot=slot;},sandbox:{
+  const c={episode:{episodeId:'active'},view:{catalog},selectSlot(slot){c.slot=slot;},sandbox:{
     native:true,status:{run:'running'},mode:'operate',handBusy:()=>false,
     handState:slot=>hands[slot],cancelBring:slot=>cancels.push(slot),
     equipHandsTool:(slot,instrument,pose)=>new Promise(resolve=>{
@@ -204,4 +209,100 @@ test('choosing both tools before lifting either pen keeps both requests independ
   assert.equal(op.state.mounts.right.carrier,'B');
   op.park('A');
   assert.equal(op.state.mounts.right.carrier,'B');
+});
+
+test('cut feedback requires a mounted scalpel and a positive removal from this episode',async t=>{
+  const {op,feed,requests,win}=setup(t);
+  const effect=(slot,cells,episodeId='active')=>send(win.document,'surgical-episode-removal',{
+    episodeId,removed:[{slot,cells,subSamples:0}]});
+  feed({right:nib});
+  op.choose('A','scalpel');
+  effect('right',1);
+  requests[0].finish();await Promise.resolve();
+  effect('right',0);
+  effect('right',1,'prior');
+  effect('left',1);
+  assert.deepEqual(op.cutAt,{});
+  effect('right',1);
+  assert.equal(op.cutAt.right,performance.now());
+  op.park('A');
+  assert.deepEqual(op.cutAt,{});
+});
+
+test('a scale edit keeps the registration center and disconnects both pens',async t=>{
+  const {op,feed,requests}=setup(t);
+  const view={camera:{position:[0,0,300],target:[0,0,0],up:[0,1,0]}};
+  const area=op.state.area=registerDesk(frame(),undefined,view,()=>({distance:204}));
+  const pens={right:nib,left:{...nib,pen:'B'}};
+  feed(pens);
+  op.choose('A','scalpel');op.choose('B','forceps');
+  for(const r of requests)r.finish();
+  await Promise.resolve();
+  assert.equal(Object.keys(op.state.mounts).length,2);
+  feed(pens,[],{scale:1});
+  assert.deepEqual(op.state.mounts,{});
+  assert.deepEqual(op.state.area.desk.point(center),area.desk.point(center));
+  assert.deepEqual(op.state.area.desk.point(nib.position),[15,3,123]);
+});
+
+test('a single scalpel pickup follows wireless Pen A through a draw, expiry and a fresh take on the same desk',async t=>{
+  const b=await bench({handsMode:true,right:'scalpel',inserted:false});
+  let op;
+  try{
+    const receipts=[];
+    window.addEventListener('sandbox-hand-receipt',e=>receipts.push(e.detail));
+    document.addEventListener('operative-surface-probe',e=>{
+      // Center ray hits z=3. The tool clearance probe sees no obstruction.
+      if(e.detail.origin?.[2]===100)e.detail.reply({distance:97});
+    });
+    op=await b.operation({latest:()=>frame({right:nib}),assign(){}});
+    op.choose('A','scalpel');await b.settle();
+    const place=b.goals('right','place').at(-1);
+    assert.deepEqual(place.pose.position,[5,1,10]);
+    b.pose({right:{inserted:true,...place.pose}});
+    b.end('right','place');await b.settle();
+    const drawn={...place.pose,instrument:'scalpel',inserted:true,visible:true};
+    send(document,'anatomy-frame',{engineFrame:{slots:{right:drawn}}});
+    let at=1000,seq=0;
+    t.mock.method(performance,'now',()=>at);
+    t.mock.timers.enable({apis:['setTimeout']});
+    function next(kind,x,z=30,delay=40,active=false){
+      at+=delay;t.mock.timers.tick(delay);
+      const extra=kind==='take'?{pen:'A',frame:'desk',scale:3,steeringRevision:2,speedMmPerSecond:60}:{};
+      send(window,'sandbox-hand-sample',{v:2,source:'camera',slot:'right',seq:++seq,
+        inputAt:at-86,tMs:at,kind,active,jawOpeningMm:null,position:[x,83,z],quaternion:nib.quaternion,...extra});
+      return receipts.at(-1);
+    }
+    assert.equal(next('take',115).status,'anchored');
+    // The previous command expires during processing, but both the current
+    // camera sample and the gap between acquisitions are fresh.
+    for(let i=1;i<=12;i++){
+      const result=next('sample',115,30-i*2);
+      assert.equal(result.status,'steered');
+      assert.deepEqual(result.target.position.slice(0,2),[5,1]);
+      assert.ok(Math.abs(result.target.position[2]-(30-i*2)/3)<1e-9);
+      await b.settle();
+    }
+    const moves=b.goals('right','move');
+    assert.equal(moves.length,12);
+    assert(moves.every(g=>g.speedMmPerSecond===60 && g.parameters.poseSampleRevision===2 && !g.apply));
+    assert.deepEqual(moves.at(-1).pose.position,[5,1,2]);
+    assert.equal(next('sample',118,6,25,true).status,'steered');
+    await b.settle();
+    assert.equal(b.goals('right','move').at(-1).apply,true);
+    at+=35;t.mock.timers.tick(35);await b.settle();
+    assert.equal(b.said('right').at(-1),'cancel');
+    assert.equal(next('sample',119,6).status,'not-owner');
+    document.querySelector().dataset.steerProjection=JSON.stringify({position:[200,0,0],target:[0,0,0],up:[0,0,1]});
+    assert.equal(next('take',121,6).status,'anchored');
+    assert.deepEqual(next('sample',124,6).target.position,[8,1,2]);
+    at+=121;t.mock.timers.tick(121);await b.settle();
+    assert.equal(receipts.at(-1).status,'watchdog');
+    assert.equal(b.said('right').at(-1),'cancel');
+    assert.equal(next('sample',125,6).status,'not-owner');
+    assert.equal(next('take',125,6).status,'anchored');
+    assert.equal(b.goals('right','place').length,1);
+    op.park('A');await b.settle();
+    assert.equal(next('sample',126,6).status,'not-owner');
+  }finally{op?.dispose();b.close();}
 });

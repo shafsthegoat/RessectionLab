@@ -162,9 +162,10 @@ replay and key bindings. The Sandbox rail item keeps its own settings.
 New tools start with power off. At 3:1, 30 mm across the desk requests 10 mm across the view.
 The tracker defaults to the original 15 mm/s command cap. For the opt-in
 60 mm/s law, see [version 2 takes](episode-stream-contract.md#two-local-hand-sources).
-The translucent hands show estimates. A faint target appears when the selected
+The yellow outline shows the estimated right hand and cyan shows the left.
+A matching hollow ring marks each visible, held pen tip. A faint target appears when the selected
 instrument falls more than 1 mm behind its request. The solid tool shows the
-engine result. Hide hands over tool tips keeps the working ends visible.
+engine result. **Hide hands over tool tips** is optional.
 
 During calibration, look for the **middle square** of the taped checkerboard.
 Plant Pen A’s tip on its bottom left corner inside the thin mint ring.
@@ -186,34 +187,39 @@ needs the right corner after desk registration.
 **Redo pen** replaces the current fit if the mount moved. **Hide preview**
 restores the anatomy view.
 
-After both tips pass, a pale rectangle in the Hands 3D view
-shows the 200 × 150 mm paper surface between the white crosses. The edge is
-solid in front of anatomy and dashed behind it. At 3:1 it spans 66.7 × 50 mm
-in the scene. Until a pen anchors, the rectangle previews the desk around
-the microscope focus. With two anchored pens, **Tab** selects whose mapping
-to show. Each pen keeps its own registration until released.
+After both tips pass, the pale rectangle marks the 200 × 150 mm work area
+between the crosses. The outline is solid in front of anatomy and dashed
+behind it. At 3:1 it spans 66.7 × 50 mm. Both pens use the same patient-space
+position and axes, even after tracking loss, switching pens, zoom or orbit.
+The board moves **on screen** with the anatomy when the view changes.
 
-For example, anchoring a tip 60 mm above the paper at 3:1 puts the plane
-20 mm behind the tool tip along the viewing direction at that instant.
-The plane is a visual guide only. It does not change reach, block a tool,
-or move tissue. Height and tilt have no separate controls.
+At registration the center sits 3 mm inside the first displayed surface along
+the central viewing ray, or at microscope focus if the ray misses. This gives
+the tip room to engage before it reaches the real paper. The rectangle has
+no collision surface. Changing scale resizes it about the same center and
+disconnects the tools. Lift the pens clear and equip them again.
 
 #### Pick up and set down instruments
 
-1. Hold A over the middle of the paper with the tip raised and angled toward
-   the desk. Keep the cube and wrist visible. Click **Equip Scalpel** on Pen A.
+1. Hold Pen A over the center, tip 3–5 cm above the paper and pointing down.
+   Keep the cube and wrist visible. Click **Equip Scalpel** once. Move slowly
+   in air and look for **Following · right** when using your right hand.
+   Watch the solid blade follow the ring. Lower it to the simulated scalp,
+   then draw along the blade edge. **Contact can cut with Space released**,
+   including on withdrawal. **Pen A cut simulated tissue** appears only after
+   the engine reports removal. Lift clear before moving to another spot.
    The same action works on Pen B. You can also choose before lifting the pen.
    **Lift pen into view** waits for that marker. **Cancel** clears the request.
 2. For another tool, click that pen’s instrument name or **Choose a tool**.
    Click a model in the 3D tray, or use the arrow keys and Enter. The tray
-   stops tool input while open. Placement uses the pen angle and visible
-   surface, including on an intact head with no prior working point.
-   **Place here** moves the assigned instrument to the current pen.
+   stops tool input while open. Placement uses the current tip and angle
+   in the fixed desk frame. **Place here** reconnects an assigned instrument.
+   **Reposition** places an equipped instrument again at the measured tip.
    If the engine refuses placement, lift clear of tissue and other tools
    and retry. Release any mechanical hold first.
 3. To leave a tool floating, lay the pen flat or rest its tip just past the
    far crosses. The instrument stays at the last accepted pose. Lift the
-   marker in the same hand to resume from a fresh neutral position. Choose
+   marker in the same hand near the last position to resume. Choose
    **Set down** to keep it disconnected until **Place here**. If another
    instrument takes over that wrist, the old pen’s floating copy is visual only.
 4. With a free hand, open **3D tool tray**. Spread thumb and index finger
@@ -230,14 +236,14 @@ visible through a short image gap. Neither holds an input active.
 **Camera & calibration → Keys, pedals and load** shows the pedal bindings C, G and Space from left
 to right. Hold C first, then Space, and move the right pen to orbit the
 microscope. Lift or lower to change magnification. Release both to resume.
-Tip rings show simulated reaction force in newtons. Blue is below 0.005,
+The separate outer rings on the solid tools show simulated reaction force in newtons. Blue is below 0.005,
 amber from 0.005 to below 0.1, red from 0.1. No ring means no reading.
 These are display bands only.
 
-Hold C to freeze both tools and reposition. Release to take fresh neutral
-positions. On the selected hand Space applies while held, G requests a take or
+Hold C to freeze both tools. Bring the pens back near the tools before
+releasing C. Tracking resumes in the same desk coordinates. On the selected hand Space applies while held, G requests a take or
 release and X requests extraction. Press Escape to stop, then press and
-release C to re-anchor. A tracking gap ends motion and power but leaves a
+release C to resume. A tracking gap ends motion and power but leaves a
 mechanical hold intact. Changing back to Sandbox removes the overlay and
 stops tracker control. [Record and replay](../tracker/README.md#recording-and-replay)
 use local, time-stamped inputs. The [socket contract](episode-stream-contract.md#two-local-hand-sources)

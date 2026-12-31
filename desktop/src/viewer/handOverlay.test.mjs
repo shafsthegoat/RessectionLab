@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {Group,PerspectiveCamera,Vector3,Matrix4,Raycaster,GreaterDepth,LessEqualDepth} from 'three';
+import {registerDesk} from '../hands-position.ts';
 import {HandOverlay} from './handOverlay.ts';
 import {deskMapping} from '../desk-mapping.mjs';
 
@@ -44,33 +45,40 @@ test('Hands alone shows a translucent, non-pickable desk at focus before a take,
   for(const part of board.children)assert(disposed.has(part.geometry)&&disposed.has(part.material));
 });
 
-test('board corners follow the selected pen at desk z=0, frozen at take even after orbit or zoom',()=>{
+test('pen motion, selection, stream resets and orbit never move the registered desk or either hand frame',()=>{
   const overlay=new HandOverlay(),board=overlay.board.group,focus=new Vector3();
   const camera=new PerspectiveCamera(),unit=[0,0,0,1];
-  const anchor={position:[10,20,30],quaternion:unit},pen={position:[108,115,60],quaternion:unit,scale:3};
+  const pen={position:[108,115,60],quaternion:unit,pen:'A'};
   const view={position:[0,0,300],target:[0,0,0],up:[0,1,0]};
-  const left=deskMapping(pen,anchor,view);
-  const right=deskMapping({...pen,scale:5},anchor,{...view,position:[72,-212,133]});
+  const frame={...calibrated(),pens:{right:pen},hands:[{slot:'right',confidence:.95,
+    landmarks:Array.from({length:21},(_,i)=>[108+i,115,60])}]};
+  const area=registerDesk(frame,undefined,{camera:view},()=>({distance:204}));
   overlay.enabled=true;
-  overlay.registers={left:{desk:left},right:{desk:right}};
-  overlay.frame={...calibrated(),pens:{left:{...pen,pen:'B'},right:{...pen,pen:'A'}}};
+  overlay.station={area,mounts:{right:{carrier:'A'},left:{carrier:'B'}},resting:{}};
+  overlay.frame=frame;
   const draw=slot=>overlay.draw(camera,focus,new Map(),true,undefined,slot);
   camera.position.z=300;
   draw('left');
-  close(world(board,(108-119)/200,(115-92)/150),new Vector3(10,20,10));
-  const corners=desk=>{
+  const corners=()=>{
     for(const x of [-.5,.5])for(const y of [-.5,.5])
-      close(world(board,x,y),new Vector3(...desk.point([119+200*x,92+150*y,0])));
+      close(world(board,x,y),new Vector3(200*x/3,150*y/3,93-.7/3));
   };
-  corners(left);
+  corners();
+  const cursor=overlay.hands.right.cursor;
+  assert(cursor.visible);
+  close(cursor.position,new Vector3(...area.desk.point(pen.position)));
+  close(overlay.hands.right.points[0],cursor.position);
   camera.position.set(12,78,122);focus.set(4,5,6);camera.lookAt(focus);
-  overlay.frame.scale=1;
-  draw('left');corners(left);
-  draw('right');corners(right);
-  delete overlay.frame.pens.left; // Left wrist can still be registered for a pinch.
-  draw('left');corners(right);
+  const changed=deskMapping(pen,{position:[-37,2,5],quaternion:unit},view);
+  overlay.registers.right={desk:changed};
+  pen.position=[138,115,30];
+  draw('right');corners();
+  close(cursor.position,new Vector3(...area.desk.point(pen.position)));
+  close(overlay.hands.right.points[0],new Vector3(...area.desk.point([108,115,60])));
+  delete overlay.frame.pens.right;
   delete overlay.registers.right;
-  draw('right');close(world(board,0,0),focus.clone().addScaledVector(camera.getWorldDirection(new Vector3()),.7));
+  draw('left');corners();
+  assert(!cursor.visible);
   overlay.dispose();
 });
 

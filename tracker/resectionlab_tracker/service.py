@@ -299,7 +299,6 @@ class Service:
             if complete:
                 self._stop(now)
                 self.last_status = 0
-        self.adapter.expire(now)
         # StereoVision reads both latest-frame slots and brackets the primary
         # acquisition with the secondary clock. Never read either camera twice.
         source = self.vision if self.secondary else self.camera
@@ -307,6 +306,9 @@ class Service:
         now = epoch_ms()
         if frame and -1 <= now - frame[0] <= 120:
             return self.status(self._process(*frame))
+        # A waiting frame gets its own freshness and gap checks in frame().
+        # Only use the last capture's absolute deadline in camera silence.
+        self.adapter.expire(now)
         if self.last_frame and now - self.last_frame > LOSS_MS:
             self.hands, self.pens = [], {}
             self.fps = self.last_frame = 0

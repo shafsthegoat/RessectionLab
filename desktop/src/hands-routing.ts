@@ -6,6 +6,7 @@ export type Pen='A'|'B';
 export type Carrier=Pen|'bare-hand';
 export type Mounted={carrier:Carrier; instrument:string};
 export type StationState={
+  area?:import('./hands-position').WorkArea;
   tray:boolean; hover?:string;
   mounts:Partial<Record<HandSlot,Mounted>>;
   resting:Partial<Record<Pen,SurgicalPose & {instrument:string}>>;

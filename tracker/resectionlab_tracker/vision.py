@@ -1,5 +1,7 @@
 """External tracker facade. No video devices are opened by this module."""
 
+from concurrent.futures import ThreadPoolExecutor
+
 import cv2 as cv
 
 from .calibrate import Calibration
@@ -14,6 +16,7 @@ class Vision:
         self.setup = Calibration(directory, camera.serial, camera.size)
         self.pens = Pens()
         self.hands = Hands(model, backend)
+        self.marker_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="pen")
 
     @property
     def calibration(self):
@@ -31,8 +34,12 @@ class Vision:
         if setup.state == "busy" or setup.passed:
             gray = cv.cvtColor(bgr, cv.COLOR_BGR2GRAY)
             if setup.passed:
-                poses = self.pens.detect(epoch_ms, gray, setup.k, setup.distortion, setup.to_desk)
+                # Keep the video model on the calling thread. Join this
+                # frame's independent marker solve before associating wrists.
+                detection = self.marker_worker.submit(self.pens.detect, epoch_ms, gray,
+                                                      setup.k, setup.distortion, setup.to_desk)
                 hands = self.hands.process(epoch_ms, bgr, setup)
+                poses = detection.result()
                 costs["primary"] = getattr(self.hands, "inference_ms", None)
                 pens = held_pens(hands, self.pens.tips(epoch_ms, poses, setup.offsets), setup.status.get("center"))
             else:
@@ -51,6 +58,7 @@ class Vision:
         return {"hands": hands, "pens": pens, "calibration": setup.status, "handInferenceMs": costs}
 
     def close(self):
+        self.marker_worker.shutdown()
         self.hands.close()
 
 

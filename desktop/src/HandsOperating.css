@@ -38,3 +38,7 @@
 .hands-operating .hands-marker .hands-select[aria-pressed=true] { color: var(--teal); }
 .hands-operating .hands-marker .hands-select:hover { border-color: var(--line); }
 .sandbox-controls[aria-label="Hands controls"] .sandbox-status { min-height: 2lh; }
+.hands-legend { display:flex; align-items:center; gap:9px; color:var(--muted); font-size:11px; }
+.hands-legend span { display:inline-flex; align-items:center; gap:4px; color:#5ee8ff; }
+.hands-legend span + span { color:#ffd329; }
+.hands-legend span::before { content:''; width:7px; height:7px; border:2px solid; border-radius:50%; }

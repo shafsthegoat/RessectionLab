@@ -143,6 +143,17 @@ check** to reach these controls. Repeat the desk step if the camera moves.
 Use [Hands mode](../docs/desktop-workflow.md#hands-in-sandbox)
 to operate. The panel shows which camera, calibration and hands are available.
 
+After calibration the single-camera tracker solves the markers and hand
+landmarks concurrently on the same frame. It joins both results before
+matching pens to wrists. The [adapter](resectionlab_tracker/adapter.py)
+compares successive capture times and successive processing times separately.
+A frame older than 100 ms is ineligible. Camera silence, a gap over 100 ms
+or a lost pen interrupts the stroke. The next valid take uses the same
+[fixed work area](../docs/desktop-workflow.md#pick-up-and-set-down-instruments).
+The 20 ms sampling grid uses bracketed poses. If an older grid point would
+leave less than 20 ms for delivery, the adapter can send the measured endpoint
+and restart the grid there. It never predicts a future pen position.
+
 ## Stereo calibration and measurement
 
 Use the one-camera route for the first phone trial. The optional stereo

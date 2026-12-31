@@ -1,4 +1,5 @@
 import json
+from threading import Event, get_ident
 from types import SimpleNamespace
 
 import numpy as np
@@ -90,3 +91,35 @@ def test_a_resting_pen_by_the_wrist_does_not_mask_the_pen_in_use():
     for rest in [flat, dict(flat, position=[0, 80, 8], quaternion=[1, 0, 0, 0])]:
         assert held_pens(hands, {"A": rest}, center) == {"right": rest}
         assert held_pens(hands, {"A": rest, "B": lifted}, center) == {"right": lifted}
+
+
+def test_marker_detection_overlaps_hand_model_and_joins_on_same_capture(tmp_path, monkeypatch):
+    caller = get_ident()
+    markers_started, hand_started = Event(), Event()
+
+    def hands(at, bgr, calibration):
+        assert get_ident() == caller
+        hand_started.set()
+        assert markers_started.wait(2)
+        return [dict(slot="right", landmarks=[[at, 0, 0]]*21, confidence=.95)]
+
+    def markers(at, gray, *args):
+        markers_started.set()
+        assert hand_started.wait(2)
+        return {"A": Pose(np.eye(3), np.array([at, 0., 0.]))}
+
+    monkeypatch.setattr(vision, "Hands", lambda *args: SimpleNamespace(process=hands, close=lambda: None))
+    camera = SimpleNamespace(serial="sample", size=(640, 480))
+    v = vision.Vision(tmp_path, camera, None)
+    try:
+        v.setup.step = "check"
+        v.setup.finish("Checked")
+        v.setup.offsets = {"A": [0., 0., 0.]}
+        v.pens.detect = markers
+        for at in (10, 310):
+            markers_started.clear()
+            hand_started.clear()
+            result = v.process(at, np.zeros((480, 640, 3), np.uint8))
+            assert result["pens"]["right"]["position"] == [at, 0, 0]
+    finally:
+        v.close()

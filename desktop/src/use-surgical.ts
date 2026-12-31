@@ -780,8 +780,8 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
         if(stopped!==null)setClockS(stopped);
       },
       onEffects:(effects,receivedAt)=>{
-        // The hidden harness judges a cutting step on the engine's own removal counters, as they arrive.
-        if(measure&&ownsEpisode(owner)){
+        // The Hands indicator and verifier both require an actual removal reported by the engine.
+        if((measure||document.documentElement.dataset.handsMode)&&ownsEpisode(owner)){
           const removed=effects.filter(e=>(e.removedSubSamples??0)>0||(e.removedCells??0)>0).map(e=>({slot:e.slot,subSamples:e.removedSubSamples??0,cells:e.removedCells??0}));
           if(removed.length)liveDetail('surgical-episode-removal',{episodeId:owner.run.id,removed,at:receivedAt});
         }

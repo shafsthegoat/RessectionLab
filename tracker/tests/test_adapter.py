@@ -107,6 +107,62 @@ def test_missing_frames_expire_after_100_ms_and_old_frames_cannot_restart(stream
     assert rows[-1]["kind"] == "take"
 
 
+def test_delayed_fresh_captures_keep_one_take_and_space_follows_motion(stream):
+    adapter, rows = stream
+    # At 30 Hz with 85 ms latency the previous capture is already over
+    # 100 ms old, even though both the camera and inference are continuous.
+    adapter.frame(0, {"right": pen()}, 85)
+    adapter.apply("right", True, 90)
+    for at, lag in [(33, 87), (67, 86), (117, 94), (150, 83), (183, 92)]:
+        adapter.frame(at, {"right": pen(at / 20)}, at + lag)
+    assert [r["kind"] for r in rows] == ["take"] + ["sample"] * 5
+    assert [r["epochMs"] for r in rows] == [0, 33, 67, 117, 150, 183]
+    assert [r["position"][0] for r in rows] == pytest.approx([0, 1.65, 3.35, 5.85, 7.5, 9.15])
+    assert [r["active"] for r in rows] == [False, False, False, True, True, True]
+    adapter.apply("right", False, 276)
+    assert not rows[-1]["active"] and rows[-1]["position"] == rows[-2]["position"]
+
+
+def test_delayed_steering_respects_caps_and_reanchors_after_stale_frame(stream):
+    adapter, rows = stream
+    adapter.frame(0, {"right": pen()}, 87)
+    adapter.apply("right", True, 88)
+    for at in [33, 67, 117]:
+        adapter.frame(at, {"right": pen(99, 90)}, at + 90)
+    assert [r["position"][0] for r in rows] == pytest.approx([0, 3, 6, 9])
+    turns = Rotation.from_quat([r["quaternion"] for r in rows]).magnitude()
+    assert np.rad2deg(turns) == pytest.approx([0, 15, 30, 45])
+    assert rows[-1]["active"]
+    adapter.frame(150, {"right": pen(110)}, 251)
+    assert rows[-1]["kind"] == "end"
+    adapter.frame(183, {"right": pen(120)}, 270)
+    assert rows[-1]["kind"] == "end"
+    adapter.frame(267, {"right": pen(150)}, 350)
+    assert rows[-1]["kind"] == "take" and not rows[-1]["active"]
+
+
+@pytest.mark.parametrize("at,now", [(101, 160), (80, 175)])
+def test_gap_in_capture_or_processing_requires_neutral_take(stream, at, now):
+    adapter, rows = stream
+    adapter.frame(0, {"right": pen()}, 70)
+    adapter.apply("right", True, 71)
+    adapter.frame(at, {"right": pen(20)}, now)
+    assert [r["kind"] for r in rows] == ["take", "end", "take"]
+    assert not rows[-1]["active"]
+
+
+def test_missing_marker_cancels_an_unpowered_move_without_drift(stream):
+    adapter, rows = stream
+    adapter.frame(0, {"right": pen()}, 0)
+    adapter.frame(20, {"right": pen(18)}, 20)
+    adapter.frame(40, {}, 40)
+    adapter.frame(60, {}, 60)
+    assert [r["position"][0] for r in rows] == [0, 3, 3]
+    assert not rows[-1]["active"]
+    adapter.frame(80, {"right": pen(60)}, 80)
+    assert [r["kind"] for r in rows[-2:]] == ["end", "take"]
+
+
 def test_controls_apply_once_never_power_a_prepress_sample_and_release_immediately(stream):
     adapter, rows = stream
     right = {"right": pen()}

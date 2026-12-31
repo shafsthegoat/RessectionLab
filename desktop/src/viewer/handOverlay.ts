@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import {deskMapping} from '../desk-mapping.mjs';
+import {registerDesk,restingPen,type WorkArea} from '../hands-position.ts';
+import {skeleton} from './handSkeleton.ts';
 import type {HandSlot,HandsFrame} from '../hands-protocol';
 import type {SurgicalPose,SurgicalView} from '../surgical-types';
 import {stationState,type StationState,type Pen} from '../hands-routing.ts';
@@ -31,10 +33,10 @@ function workArea(){
   fill.material.forceSinglePass=true;
   const behind=new THREE.Mesh(sheet,fill.material.clone());
   behind.material.depthFunc=THREE.GreaterDepth;
-  behind.material.opacity=.045;
+  behind.material.opacity=.08;
   const rim=new THREE.LineSegments(edges,new THREE.LineBasicMaterial({...common,color:0xffffff,opacity:.8}));
   const hidden=new THREE.LineSegments(edges,new THREE.LineDashedMaterial({...common,color:0xe5ebef,
-    depthFunc:THREE.GreaterDepth,opacity:.48,dashSize:.035,gapSize:.025}));
+    depthFunc:THREE.GreaterDepth,opacity:.78,dashSize:.035,gapSize:.025}));
   hidden.computeLineDistances();
   const parts=[fill,behind,rim,hidden];
   for(const part of parts){
@@ -64,25 +66,6 @@ export function loadColour(n?:number) {
   return n==null || !Number.isFinite(n) || n<0 ? null : n<.005 ? 0x80c8ef : n<.1 ? 0xf9c462 : 0xff695f;
 }
 
-function skeleton(side:HandSlot) {
-  const material=new THREE.MeshBasicMaterial({color:side==='left'?0x86cde1:0xead3a9,
-    transparent:true,opacity:.36,depthWrite:false,depthTest:false,toneMapped:false});
-  const joints=new THREE.InstancedMesh(new THREE.SphereGeometry(1.25,10,7),material,21);
-  const bones=new THREE.InstancedMesh(new THREE.CapsuleGeometry(.75,1,4,8),material,20);
-  for(const mesh of [joints,bones]){
-    mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    mesh.frustumCulled=false;
-    mesh.renderOrder=60;
-    mesh.visible=false;
-  }
-  const points=Array.from({length:21},()=>new THREE.Vector3());
-  const ring=new THREE.Mesh(new THREE.RingGeometry(.81,1,40),
-    new THREE.MeshBasicMaterial({depthWrite:false,depthTest:false,transparent:true,opacity:.88,toneMapped:false}));
-  ring.renderOrder=61;
-  ring.visible=false;
-  return {joints,bones,points,material,ring};
-}
-
 /** Physical desk positions only. A landmark never changes the realized instrument. */
 export class HandOverlay {
   readonly group = new THREE.Group();
@@ -91,7 +74,7 @@ export class HandOverlay {
   station?:StationState;
   private resting=new Map<Pen,ReturnType<typeof floatingInstrument>&{id:string}>();
   private recent:Partial<Record<HandSlot,{at:number;opacity:number}>>={};
-  private anchors:Partial<Record<HandSlot,Registration['desk']>>={};
+  private preview?:WorkArea;
   readonly hands={left:skeleton('left'),right:skeleton('right')};
   frame:HandsFrame|null=null;
   // Timestamp only if both skeletons contributed geometry to this submission.
@@ -105,7 +88,7 @@ export class HandOverlay {
     this.group.name='Tracked hands';
     this.group.visible=false;
     this.group.add(this.board.group,this.tray.group);
-    for(const side of sides)this.group.add(this.hands[side].bones,this.hands[side].joints,this.hands[side].ring);
+    for(const side of sides)this.group.add(...this.hands[side].parts);
   }
 
   bind(win:Window, invalidate:()=>void, pane?:()=>HTMLElement|undefined) {
@@ -155,17 +138,15 @@ export class HandOverlay {
       if(!this.enabled)return;
       const detail=(event as CustomEvent<Registration>).detail;
       if(!detail.desk)delete this.registers[detail.slot];
-      else {
-        this.registers[detail.slot]=detail;
-        if(this.station?.mounts[detail.slot] && this.station.mounts[detail.slot]?.carrier!=='bare-hand')this.anchors[detail.slot]=detail.desk;
-      }
+      else this.registers[detail.slot]=detail;
       invalidate();
     },options);
   }
 
   private lastCamera?:THREE.PerspectiveCamera;
   private resetDisplay(){
-    this.anchors={};this.recent={};
+    this.preview=undefined;this.recent={};
+    for(const hand of Object.values(this.hands))hand.hide();
     this.tray.group.visible=this.board.group.visible=false;
     for(const item of this.resting.values())item.dispose();
     this.resting.clear();
@@ -200,7 +181,7 @@ export class HandOverlay {
   }
 
   draw(camera:THREE.PerspectiveCamera, target:THREE.Vector3, drawn:Drawn, active:boolean,
-       loads?:Record<string,{reactionN?:number}>, selected?:string, view?:SurgicalView) {
+       loads?:Record<string,{reactionN?:number}>, _selected?:string, view?:SurgicalView) {
     this.bothHandsEpochMs=null;
     this.board.group.visible=false;
     this.tray.group.visible=false;
@@ -212,7 +193,8 @@ export class HandOverlay {
     if(this.resting.size || this.station?.resting.A || this.station?.resting.B)this.showResting(view);
     const tips:THREE.Vector3[]=[];
     for(const side of sides){
-      const {joints,bones}=this.hands[side];
+      const {joints,bones,cursor}=this.hands[side];
+      cursor.visible=false;
       // Fade a briefly missed mesh at its last position. Display only, never
       // fed back into input, grip confidence or completed-frame measurements.
       const last=this.recent[side];
@@ -240,40 +222,55 @@ export class HandOverlay {
       this.group.visible=sides.some(side=>this.hands[side].ring.visible);
       return;
     }
-    // Without a pen, register the measured work area around the microscope focus.
+    // The tray alone follows the camera. Neither wrist owns the desk.
     const neutral=frame.calibration.center;
     const unit:[number,number,number,number]=[0,0,0,1];
     const trayOpen=this.station?.tray && !!view;
+    const current={position:camera.position.toArray(),target:target.toArray(),up:camera.up.toArray()};
+    // A preview may draw before the calibrated controls mount. Freeze it too.
+    if(!this.station?.area && neutral && !frame.error && this.preview?.scale!==frame.scale){
+      this.preview=registerDesk(frame,this.preview,{camera:current});
+    }
+    const desk=this.station?.area?.desk??this.preview?.desk;
     const height=2*camera.position.distanceTo(target)*Math.tan(camera.fov*Math.PI/360);
-    const scale=trayOpen?Math.max(200/camera.aspect,150)/(.92*height):frame.scale;
-    const fallback=neutral && deskMapping({position:neutral,quaternion:unit,scale},
-      {position:target.toArray(),quaternion:unit},
-      {position:camera.position.toArray(),target:target.toArray(),up:camera.up.toArray()});
-    if(neutral && fallback && !frame.error && frame.calibration.state==='passed' &&
+    const trayDesk=trayOpen && neutral && height>0 ? deskMapping(
+      {position:neutral,quaternion:unit,scale:Math.max(200/camera.aspect,150)/(.92*height)},
+      {position:target.toArray(),quaternion:unit},current):undefined;
+    if(neutral && desk && !frame.error && frame.calibration.state==='passed' &&
         (frame.calibration.step==='volume'||frame.calibration.step==='check')){
-      // Takes can be independently clutched. Show one physical pen's exact
-      // transform, never an average of two takes or a bare wrist's pinch.
-      const preferred=selected==='left'?'left':'right';
-      const pen=(slot:HandSlot)=>this.station?.mounts[slot]?.carrier==='bare-hand'?undefined:this.station?.mounts[slot]?
-        this.registers[slot]?.desk??this.anchors[slot]:frame.pens[slot] && this.registers[slot]?.desk;
-      if(trayOpen){
+      if(trayOpen && trayDesk){
         const catalog=view.catalog.map(tool=>{
           const assembly=view.nativeWorldV1?.assembliesV1?.find(row=>row.instrument===tool.id);
           return assembly?{...tool,assembly}:tool;
         });
-        this.tray.draw(catalog,fallback,neutral,this.station?.hover);
-      }else this.board.place(pen(preferred)??pen(preferred==='left'?'right':'left')??fallback,neutral);
+        this.tray.draw(catalog,trayDesk,neutral,this.station?.hover);
+      }else this.board.place(desk,neutral);
     }
     if(age>120){
       this.group.visible=this.board.group.visible||this.tray.group.visible||!!this.resting.size||
         sides.some(side=>this.hands[side].ring.visible||this.hands[side].joints.visible);
       return;
     }
+    // Show the measured pen separately from the engine's solid instrument,
+    // including before pickup. A hollow center keeps contact visible.
+    if(desk && neutral && this.board.group.visible){
+      for(const slot of sides){
+        const marker=frame.pens[slot];
+        if(!marker || restingPen(marker,neutral))continue;
+        const {cursor}=this.hands[slot];
+        cursor.position.set(...desk.point(marker.position));
+        const depth=-projected.copy(cursor.position).applyMatrix4(camera.matrixWorldInverse).z;
+        if(depth<=0)continue;
+        cursor.visible=true;
+        cursor.quaternion.copy(camera.quaternion);
+        cursor.scale.setScalar(depth*Math.tan(camera.fov*Math.PI/360)*.021);
+      }
+    }
     for(const {slot,landmarks,confidence} of frame.hands){
-      const transform=trayOpen?fallback:this.registers[slot]?.desk??(this.station?.mounts[slot]?this.anchors[slot]:null)??fallback;
+      const transform=trayDesk??desk;
       if(!transform)continue;
       const {joints,bones,points,material}=this.hands[slot];
-      const opacity=.12+.27*confidence,previous=this.recent[slot];
+      const opacity=.62+.34*confidence,previous=this.recent[slot];
       const dt=previous?frame.epochMs-previous.at:Infinity;
       material.opacity=previous&&dt>=0&&dt<120?opacity+(previous.opacity-opacity)*Math.exp(-dt/80):opacity;
       this.recent[slot]={at:frame.epochMs,opacity:material.opacity};
@@ -302,7 +299,7 @@ export class HandOverlay {
         const length=axis.subVectors(p,parent).length();
         if(length<1e-5)continue;
         scratch.quaternion.setFromUnitVectors(up,axis.normalize());
-        scratch.scale.set(1,length/2.5,1);
+        scratch.scale.set(1,length,1);
         scratch.updateMatrix();bones.setMatrixAt(links++,scratch.matrix);
       }
       joints.count=count;bones.count=links;
@@ -314,10 +311,6 @@ export class HandOverlay {
   dispose(){
     this.events.abort();this.group.removeFromParent();
     this.resetDisplay();this.tray.dispose();this.board.dispose();
-    for(const {bones,joints,material,ring} of Object.values(this.hands)){
-      ring.geometry.dispose();ring.material.dispose();
-      for(const mesh of [bones,joints]){mesh.dispose();mesh.geometry.dispose();}
-      material.dispose();
-    }
+    for(const hand of Object.values(this.hands))hand.dispose();
   }
 }

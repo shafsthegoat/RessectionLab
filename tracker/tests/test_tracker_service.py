@@ -352,6 +352,37 @@ def test_camera_gates_steering_and_discovery_is_cached(tmp_path, monkeypatch):
     assert camera.closed
 
 
+def test_waiting_frame_gets_freshness_check_before_expiring_camera(tmp_path, monkeypatch):
+    clock = [1055]
+    monkeypatch.setattr(service, "epoch_ms", lambda: clock[0])
+    frames = iter([(1000, None), (1050, None), (1100, None), None])
+    ready = dict(step="check", state="passed", message="Ready")
+
+    def process(at, image):
+        clock[0] = at + 85
+        pen = dict(pen="A", position=[(at - 1000) / 20, 0, 0], quaternion=[0, 0, 0, 1])
+        return dict(hands=[], pens={"right": pen}, calibration=ready)
+
+    tracker = Service(options(tmp_path), lambda: [], None, None)
+    tracker.camera = SimpleNamespace(name="Desk", latest=lambda: next(frames))
+    tracker.vision = SimpleNamespace(process=process)
+    sent = []
+    tracker.adapter.send = lambda slot, row: sent.append(row) or {
+        "take": "anchored", "sample": "steered", "end": "ended"}[row["kind"]]
+    tracker.control(dict(kind="clutch", enabled=False), 950)
+    tracker.tick()
+    tracker.control(dict(kind="apply", slot="right", enabled=True), 1090)
+    for received in (1105, 1155):
+        clock[0] = received
+        tracker.tick()
+    assert [r["kind"] for r in sent] == ["take", "sample", "sample"]
+    assert sent[-1]["active"] and sent[-1]["position"] == [5, 0, 0]
+    clock[0] = 1201
+    assert tracker.tick()["pens"] == {}
+    assert sent[-1]["kind"] == "end"
+    tracker.close()
+
+
 def test_recording_and_replay_run_without_camera_and_restart_neutral(sockets, monkeypatch):
     clock = [1000]
     monkeypatch.setattr(service, "epoch_ms", lambda: clock[0])

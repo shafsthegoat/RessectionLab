@@ -110,6 +110,7 @@ class ReturnPath {
 
 export class HandStream {
   timer?: ReturnType<typeof setTimeout>;
+  expired = false;
   at: number;
   get direct() { return directTake(this.take); }
   readonly desk?: ReturnType<typeof deskMapping>;
@@ -125,11 +126,12 @@ export class HandStream {
   sampleParameters?: {steeringRevision?: 2; poseSampleRevision: 2; poseSampleAxes: number; poseSampleSeq: number};
   // Return 2 also bounds the native spring release at each pose it asks for (physics/contact.cpp RELEASE).
   readonly goalParameters?: {trackedReturnRevision: 2};
-  constructor(readonly take: HandSample, readonly anchor: SurgicalPose, view?: ViewerCameraState) {
+  constructor(readonly take: HandSample, readonly anchor: SurgicalPose, view?: ViewerCameraState,
+              registeredDesk?: ReturnType<typeof deskMapping>) {
     this.at = take.inputAt;
     if (take.frame === 'desk') {
       if (!view) throw Error('Desk input needs a camera at take');
-      this.desk = deskMapping(take,anchor,view);
+      this.desk = registeredDesk ?? deskMapping(take,anchor,view);
     }
     this.last = this.zero = take.position ? take : anchor;
     this.requested = anchor;

@@ -63,6 +63,7 @@ export async function bench({right='tumor_forceps',left='cusa',traySeed={jawOpen
   const view={stateId:'editable',steppingModelV1:{revision:3,worldClockHz:40},scene:{sceneId:'scene',shape:source.shape,resolutionMm:[1,1,1],affine,regions},
     operativeExposureV1,catalog:[tool('tumor_forceps','grasp','forceps'),tool('cusa','remove','cusa'),tool('brain_retractor','retract','retractor')],
     slots:{left:{...hand,instrument:left},right:{...hand,instrument:right,parameters:{...traySeed}}},metrics:{elapsedSeconds:0},removed:[],moved:[],history:[],flapComponents:[],...(episodeDisplay?{episodeDisplay}:{})};
+  if(right==='scalpel'||left==='scalpel')view.catalog.push(tool('scalpel','incise','blade'));
   const result={caseHash:'case',branchId:'episode',position:1,branches:[{id:'episode',steps:1}],view,outcome:null,
     practiceEpisode:{episodeId:'episode',parent:{branchId:'main',position:0,stateId:'editable',checkpointSeal:'seal'}}};
   const posted=[],listeners=[];let stream=null;

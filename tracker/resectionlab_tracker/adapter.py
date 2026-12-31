@@ -63,6 +63,7 @@ class Hand:
     pen: str | None = None
     measured: Pose | None = None
     acquired: float = 0
+    processed: float = 0
     sent: Pose | None = None
     sent_at: float = 0
     next_at: float = 0
@@ -183,9 +184,9 @@ class Adapter:
             self._end(slot, at)
 
     def frame(self, epoch_ms, pens, now, *, hands=(), center=None):
-        """Emit only grid times bracketed by measured poses, with a fresh take after loss."""
-        self.expire(now)
+        """Use only bracketed poses or the fresh measured endpoint, never extrapolation."""
         if self.clutched or not 0 <= now - epoch_ms <= LOSS_MS:
+            self.expire(now)
             return
         left = next((hand["landmarks"] for hand in hands
                      if hand["slot"] == "left" and hand["confidence"] >= .5), None)
@@ -207,23 +208,34 @@ class Adapter:
                 h.jaw.clear()
             if not pen:
                 if h.sent is not None:
+                    if now - h.acquired > LOSS_MS:
+                        self._end(slot, epoch_ms)
+                        continue
+                    # One inactive, stationary sample cancels any outstanding
+                    # move as well as power while the marker is missing.
+                    first_miss = not h.missing
                     h.missing = True
                     h.action = h.press_at = None
                     h.pinch.reset()
                     h.jaw.clear()
-                    if h.powered:
-                        self._sample(slot, max(now, h.sent_at), h.sent)
+                    if first_miss:
+                        self._sample(slot, max(epoch_ms, h.sent_at), h.sent)
                 continue
             if epoch_ms < h.sent_at:
                 continue
             pose = Pose.measured(pen)
-            if h.sent is not None and (h.missing or h.pen != pen["pen"] or epoch_ms - h.acquired > LOSS_MS):
+            # Compare captures to captures and completions to completions.
+            # At 85 ms latency even a continuous 30 Hz stream would expire
+            # on every frame if we compared now to the previous capture.
+            if h.sent is not None and (h.missing or h.pen != pen["pen"] or
+                                       epoch_ms - h.acquired > LOSS_MS or now - h.processed > LOSS_MS):
                 self._end(slot, epoch_ms)
                 h = self.hands[slot]
             if h.sent is None:
                 self._take(slot, pen["pen"], pose, epoch_ms)
             if h.sent is None:
                 continue
+            h.processed = now
             if h.pen == "pinch":
                 pose = h.sent
             if slot == jaw_slot and self.jaws[slot] is not None and h.press_at is None and h.action is None:
@@ -234,6 +246,12 @@ class Adapter:
                     h.jaw.append((epoch_ms, opening))
             if epoch_ms <= h.acquired:
                 continue
+            # Leave at least one grid period for delivery when possible.
+            # If interpolation would spend that time on older points, use
+            # this capture directly and resume the grid from there.
+            if epoch_ms - h.sent_at >= PERIOD_MS and now - h.next_at > LOSS_MS - PERIOD_MS:
+                pending.append((epoch_ms, slot, pose))
+                h.next_at = epoch_ms + PERIOD_MS
             while h.next_at <= epoch_ms:
                 if h.next_at > h.sent_at:
                     fraction = (h.next_at - h.acquired) / (epoch_ms - h.acquired)

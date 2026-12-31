@@ -1,5 +1,5 @@
 'use strict';
-// Real, hidden app. Use a prepared start with a visible, inserted right tool.
+// Real, hidden app. --pen-follow starts intact, other motion checks need an inserted right tool.
 const {app, BrowserWindow} = require('electron');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -91,6 +91,106 @@ async function exercise(win) {
       return;
     }
     await until('document.querySelector(".hands-panel")?.innerText.includes("30.0 fps")');
+    if(process.argv.includes('--pen-follow')){
+      assert(fast,'Use --steering-2 for the marked-pen exercise');
+      const pose={position:[-45,0,36],quaternion:[0,Math.cos(.28),0,-Math.sin(.28)]};
+      frame.pens={right:{pen:'A',...pose}};
+      // A curled right hand holding the pen. Coordinates are desk mm.
+      frame.hands=[frame.hands[1]];
+      const wrist=frame.hands[0].landmarks=[
+        [45,-68,60], [6,-47,54], [-23,-35,55], [-33,-22,57], [-30,-7,58],
+        [1,10,90], [-19,19,84], [-31,13,70], [-31,5,60],
+        [20,10,86], [6,19,68], [-12,15,53], [-22,3,50],
+        [36,5,80], [27,13,64], [15,8,48], [3,-3,44],
+        [50,-4,69], [49,1,56], [39,-3,44], [29,-14,40],
+      ];
+      await delay(500);
+      const equip='document.querySelector(\'[aria-label="Place Scalpel in pen A"]\')';
+      await until(equip+'?.disabled===false');
+      await js(equip+'.click()');
+      await delay(1200);
+      const before=await drawnHand(js,'right');
+      assert(before?.visible&&before.inserted&&before.instrument==='scalpel',
+        await js('document.querySelector(".hands-operating").innerText'));
+      for(const [w,h] of [[1050,720],[1440,900]]){
+        win.setContentSize(w,h);
+        await until(`innerWidth===${w} && innerHeight===${h}`);
+        await delay(450);
+        await capture('equipped-'+w);
+      }
+      const socket=net.connect(path.join(directory,'right.sock'));
+      const lines=createInterface({input:socket})[Symbol.asyncIterator]();
+      socket.setTimeout(3000,()=>socket.destroy(Error('No reply')));
+      let seq=0;
+      const write=async (kind,expected)=>{
+        const row={v:2,kind,seq:++seq,epochMs:Date.now()-70,
+          ...kind==='take'&&{frame:'desk',pen:'A',scale:3,steeringRevision:2,speedMmPerSecond:60},
+          ...kind!=='end'&&{...pose,active:false,jawOpeningMm:null}};
+        socket.write(JSON.stringify(row)+'\n');
+        const reply=JSON.parse((await lines.next()).value);
+        assert.equal(reply.seq,seq);
+        if(expected)assert.equal(reply.status,expected,JSON.stringify(reply));
+        return reply;
+      };
+      const {anchor,view}=await write('take','anchored');
+      for(let i=0;i<36;i++){
+        if(i===15){
+          await delay(200);
+          const stale=await write('sample');
+          assert(['gap','not-owner'].includes(stale.status),'Motion stream survived a tracking gap');
+          const resumed=await write('take','anchored');
+          assert.deepEqual(resumed.view,view);
+          assert.equal((await drawnHand(js,'right')).instrument,'scalpel');
+        }
+        await delay(33);
+        if(i<30){pose.position[0]++;for(const p of wrist)p[0]++;}
+        await write('sample',i<30?'steered':'unchanged');
+      }
+      await write('end','ended');
+      await capture('following');
+      const after=await drawnHand(js,'right');
+      assert(after?.visible&&after.serial>before.serial);
+      const vec=a=>new Vector3(...a);
+      const right=vec(view.target).sub(vec(view.position)).cross(vec(view.up)).normalize();
+      const delta=vec(after.position).sub(vec(before.position));
+      const errorMm=delta.distanceTo(right.multiplyScalar(10));
+      console.log({before,after,anchor,errorMm});
+      assert(errorMm<=.5,'30 mm of desk travel must move the drawn scalpel by 10 mm');
+      if(process.argv.includes('--pen-cut')){
+        const removal=()=>js('window.__episodeHarness.lastDrawnFrame.removal');
+        const air=await removal();
+        assert(air && !air.cells && !air.subSamples,'Free motion must leave the intact tissue untouched');
+        const feedback='document.querySelector(".hands-operating").innerText.includes("Pen A cut simulated tissue")';
+        assert(!await js(feedback));
+        await write('take','anchored');
+        let restarts=0;
+        for(let i=0;i<64;i++){
+          await delay(33);
+          const axis=i<34?2:0,step=i<34?-1:1;
+          pose.position[axis]+=step;
+          for(const p of wrist)p[axis]+=step;
+          const {status}=await write('sample');
+          // Surface reconstruction can stall the page past the delivery
+          // deadline. The tracker resumes with a neutral take, never PLACE.
+          if(status==='gap'||status==='not-owner'){
+            assert(++restarts<=3,'Repeated tracking gaps during contact');
+            await delay(33);
+            await write('take','anchored');
+          }else assert.equal(status,'steered');
+        }
+        await write('end','ended');
+        await delay(800);
+        const cut=await removal();
+        await capture('cut');
+        console.log({air,cut,restarts,drawn:await drawnHand(js,'right')});
+        // The native field reports cells. Some fields also report sub-samples independently.
+        assert(cut?.cells>0||cut?.subSamples>0,'No visible removal during draw');
+        assert(await js(feedback),'Missing confirmation for the mounted scalpel');
+      }
+      socket.end();
+      clearInterval(frames);tracker.end();
+      return;
+    }
     const ready = frame.calibration;
     showTouches = async w=>{
       frame.calibration={step:'tips',state:'busy',message:'Pen A · Keep the tip planted. Rock the cube gently left and right.',
@@ -307,8 +407,9 @@ async function exercise(win) {
 }
 app.once('browser-window-created',(_,win)=>win.webContents.once('did-finish-load',()=>
   exercise(win).then(async ()=>{
-    if (meter) {
+    if (meter || process.argv.includes('--pen-follow'))
       await win.webContents.executeJavaScript("window.__resectionlabEndSession('Hands verification complete')");
+    if (meter) {
       await drain(win.webContents);
       meter.reports(measurement);
     }

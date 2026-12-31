@@ -713,7 +713,7 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
     const unbindKeys=armed && control && bindHandsKeys(window,control,()=>{
       const {c}=latest.current, slot=c.slot as EpisodeSlot;
       const stream=hand(slot).stream;
-      return {slot,anchored:!!stream?.desk && stream.take.source!=='bare-hand' && !stationState(window)?.tray,
+      return {slot,anchored:!!stream?.desk && !stream.expired && stream.take.source!=='bare-hand' && !stationState(window)?.tray,
         held:handHolds(c.sandbox.handState(slot),c.view?.episodeDisplay?.hands[slot],heldWhat(c.view,slot))};
     },()=>stopAll(performance.now()));
     const state = live.current, element = pad.current;
@@ -939,7 +939,10 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
         return receipt('gap');
       }
       const take=row.kind==='take'?row:stream?.take;
-      if(take && !acceptsTake(stationState(window),take,toolOf(slot))){
+      const station=stationState(window);
+      const area=take?.pen ? station?.area : undefined;
+      if(take && (!acceptsTake(station,take,toolOf(slot)) ||
+         (take.pen && (!area || area.scale!==(take.scale??3))))){
         if(stream?.take.source===source)interruptStream(s,inputAt);
         return receipt('not-armed');
       }
@@ -950,15 +953,32 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
       }
       const watchdog = (owner: HandStream) => {
         clearTimeout(owner.timer);
-        owner.timer = setTimeout(() => {
-          if (s.stream !== owner) return;
+        owner.expired=false;
+        const end=()=>{
+          if(s.stream!==owner)return;
           interruptStream(s,inputAt+gapMs);
           receipt('watchdog');
+        };
+        owner.timer = setTimeout(() => {
+          if (s.stream !== owner) return;
+          // Wireless capture and processing can consume most of a sample's
+          // lifetime. Stop the goal on time, but keep an unpowered pen's
+          // registration for the next in-flight frame. Both acquisition
+          // age and inter-sample gap must still pass the checks above.
+          if(!owner.take.pen || owner.active || owner.jaw!==null || row.action)return end();
+          owner.expired=true;
+          s.inputAt=inputAt+gapMs;
+          release(s);
+          s.owner=null;
+          s.sent='';
+          signalActivity();
+          window.dispatchEvent(new CustomEvent('sandbox-hand-registration',{detail:{slot}}));
+          owner.timer=setTimeout(end,Math.max(0,now+gapMs-performance.now()));
         },Math.max(0,inputAt+gapMs-performance.now()));
       };
       if (row.kind === 'take') {
         if (!displayed?.inserted || !displayed.visible || displayed.instrument !== toolOf(slot)) return receipt('not-visible');
-        const view = row.v === 2 ? handView(viewport?.dataset.steerProjection) : undefined;
+        const view = area?.view ?? (row.v === 2 ? handView(viewport?.dataset.steerProjection) : undefined);
         if (row.v === 2 && !view) {
           if (stream?.take.source === source) interruptStream(s,inputAt);
           return receipt('unavailable');
@@ -969,9 +989,12 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
         s.sent = '';
         unpivot(s);
         signalActivity();
-        const anchor = poseOf(displayed);
+        // Physical pens use the patient-space registration even after a
+        // dropout. Re-anchoring at the lagging accepted pose loses travel.
+        // A take only establishes coordinates. No motion is sent here.
+        const anchor = area?.desk.pose(row) ?? poseOf(displayed);
         s.streamAt = inputAt;
-        s.stream = new HandStream(row,anchor,view);
+        s.stream = new HandStream(row,anchor,view,area?.desk);
         if(s.stream.desk)window.dispatchEvent(new CustomEvent('sandbox-hand-registration',{detail:{slot,desk:s.stream.desk}}));
         watchdog(s.stream);
         window.dispatchEvent(new CustomEvent('sandbox-hand-anchor',{detail:{source,slot,seq,inputAt,...poseOf(anchor)}}));
