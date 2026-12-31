@@ -13,15 +13,38 @@ when selected explicitly. Rehearse and saved practice use the Python engine.
 [pause, resume and reset contract](../episode-stream-contract.md#pause-resume-and-reset). Research prototype: nothing
 here is clinical validation.
 
+[Compare reach](../rehearsal-performance/37-prepared-reach.md) in a
+prepared, assisted field compares two tool directions at the starting
+tumour outline. Of 300 direction pairs, 30 reversed order on the
+original preparation and 26 on v3e2 when estimated vessel outlines
+changed by 1 or 2 mm. The preselected pair retained its order on each
+field. At least one direction changed access at 327 of 1,502 points
+on the earlier start and 356 of 1,328 on v3e2. In the
+[six unpowered CUSA visits](../rehearsal-performance/37-prepared-reach.md#three-physical-checks-at-both-window-sizes),
+the simulator reached the predicted open point and stopped on the
+estimated vein within 0.05 mm of both predicted stops at both window
+sizes. This checks agreement with rigid geometry. Vascular completeness
+and tract coverage remain UNKNOWN.
+
 ## Hands in Sandbox
 
 [Phase 0](../episode-stream-contract.md#two-local-hand-sources) · On December 30 the 49.93 Hz socket check moved the drawn right tool 10.00 mm screen-right for 30 mm on the desk at 3:1. Private receipts are in `qc/hands-in-sandbox-20261230/phase0/drive1/` on the [local drive](../local-storage-ledger.md).
 
-[Phase 1](../../tracker/README.md) · The intact PTNT_9458 v3d start showed two synthetic hands at 1050 × 720 and 1440 × 900. See `phase1/intact1/`. With the tracker connected and the camera off, the same start reached the camera selector in about 75 seconds (`phase5/intact-meter2/`). During a recorded physical attempt on December 31, the tracker reported at least one hand on all 1,647 processed frames in the 52-second contact interval. Only 271 had Pen A associated with a wrist. The session also reached 250 ticks of lag. These observations predate the changes to marker recovery and [freehand scalpel controls](../desktop-workflow.md#pick-up-and-set-down-instruments). A repeat with physical markers and a camera-to-screen latency measurement are still pending.
+[Sandbox profiles](../desktop-workflow.md#sandbox-profiles) · The header identifies the running profile. Native recordings keep its full settings. The direct blade solver remains an explicit choice.
+
+[Prepared-exposure latency](../rehearsal-performance/35-realtime-rehearsal.md#display-latency) · The native depth reader now checks the submitted camera, scene and tool before displaying a measurement. Independent poses and first-removal credit remain opt-in. Neither these options nor deferring the depth query met the 100 ms clocks. Even the quiet wide run measured 165.9 ms for motion and 154.6 ms for physical change at p95.
+
+[Single-pen setup](../rehearsal-performance/35-realtime-rehearsal.md#single-pen-and-surface-placement) · The tracker can verify Pen A alone and preview its motion while the case loads. Six hidden picks on the intact scalp placed the paper centre 0.25 mm above the displayed skin. Four made contact on descent. All six made contact on a short draw without changing depth. The synthetic saved-fit sequence took under 3 s with the head ready. Opening the case took about 75 s.
+
+[Hands measurements](../rehearsal-performance/35-realtime-rehearsal.md) · The meter separates native tick rate, changed tool poses, completed frames and tracker observations. The first two 1050 × 720 H1 replays held the scalpel under load for 20 seconds and ended withdrawn. Free motion reached 52.2 and 67.7 ms at p95. Visible physical effects took 189.8 and 185.7 ms. Both measurements are indicative. The synthetic pen did not reproduce the December 31 physical lockout. That take has native commands and camera measurements but no wire recording. Only 271 of 1,647 frames in the contact interval associated Pen A with a wrist. A physical repeat and camera-to-screen timing remain open.
 
 **Hands response under load, December 31.** In the recorded physical session, 176 moves expired before their first tick and the engine refused 79 commands while behind. For the final 3,150 ticks, an offline six-worker replay took 21.02 ms per tick at the median and 22.28 ms at p95. Repeating the commands at the same ticks with [edge balance revision 2](../../tracker/README.md#install-and-run) took 7.80 and 10.62 ms respectively. The original scene reproduced its recorded final bytes and digest. The direct solver changes the physical result and its separate repeat matched its own final bytes and digest. These are offline timings without live camera load.
 
-The [freehand desktop check](../agent-index.md#build-and-test) used the same intact start, synthetic Pen A poses timestamped 70 ms before sending, 3:1 scale, steering revision 2 and edge balance revision 2. The blade travelled 10.00 mm on a diagonal 30 mm desk draw with a deliberate 170 ms interruption. The p95 absolute error along the stroke at receipt was 0.42 mm. The main connected opening spanned all twenty 0.5 mm intervals. Both window sizes showed the cut. One of 139 moves expired before its first tick. The engine accumulated no whole ticks of lag and refused no commands. Replay after a restore at tick 450 matched the 907-tick digest. This bypasses the camera and tracker. A physical repeat is still needed.
+[Disengagement](../rehearsal-performance/35-realtime-rehearsal.md#disengagement-under-debt) · With 80 ticks of controlled debt, admission 6 began a lift or withdrawal at the next boundary even when the other hand had pending work. A short lift can leave residual pressure. The card reads the drawn tool and reports a refused command until the next successful placement. The hand skeleton is hidden by default while operating.
+
+[Intact scalp](../rehearsal-performance/35-realtime-rehearsal.md#intact-scalp-execution) · With opt-in edge balance 2, admission 6 and tracked steering 2, three quiet H1 runs at both window sizes held 39.8–40.2 Hz, 16.49–17.92 ms tick p95, at least 30 completed frames/s and zero backlog. Motion and physical change still took 160–171 and 189–199 ms at p95 over the full exercise. Sheet 2 alone missed the tick budget. The original blade contact is still available.
+
+[Scalp strokes](../rehearsal-performance/35-realtime-rehearsal.md#ten-cuts-with-one-mounted-scalpel) · The direct blade solve and steering revision 2 gave 0.49 mm p95 along-path error on a 10 mm draw interrupted for 170 ms. In separate ten-cut runs at both sizes, one surface placement and one fixed depth adjustment gave ten connected openings and ten clean lifts. Physics held 39.7–40.4 Hz with at most one tick of debt. The longer runs missed the display target at 27.6 and 25.3 completed frames/s. The large-window timing is indicative. These are synthetic socket inputs. A physical repeat remains open.
 
 [Phase 2](../../tracker/README.md#pedals-and-pinch) · Zero false releases in a five-minute synthetic pinch hold with injected noise and gaps. Clutched orbit changed the drawn view without applying a tool. See both layouts in `phase2/keys/` (orbit at 1440 × 900). The owner’s pedal and tissue test is pending.
 
@@ -82,10 +105,13 @@ unless a row says otherwise. Recordings, films, scores and reviews are on the ow
 | 4 Both films | **FAIL** | A 1x side-by-side film of the two scalp incisions and a five-minute demo exist, assembled with plain `ffmpeg`; they cannot show drilling, bone flap, dura, two-tool work or extraction on reviewed code and say so on screen. |
 | 5 Sustain it | **FAIL (indicative)** | A 30-minute session on the prepared exposure stopped itself at 767 active seconds (four cuts in a row took no tissue). Within them: tick p95 28.5 ms against 25, sliding rate 33.5 to 43.1 Hz against 40 within 1 % (the first third holds), 29.2 to 46.2 completed frames per second against 30, no input lost or unexplained in 1,989 commands, 297 of 27,860 frames with an older wall, 649 commands accepted and 424 refused while behind. Intact scalp stage: tick p95 30.8 to 33.1 ms, worst windows 32.1 Hz and 16.8 fps. Response clocks NOT MEASURED (the stock operator gives no input times). Warmed Resets (19 in one process, the same short cut before each): 0.90 to 1.03 s to the first frame of the baseline state, every one back on the baseline state id, summed footprint 4,119 MiB after the first and 4,082 MiB after the tenth (3,790 to 4,604 on the way), within both limits but without the per-process method the gate asks for. Two hours across Resets NOT MEASURED. |
 
-Open defects found on December 27 that any film must disclose: on the prepared exposure `_dural_sheet`
-(`surgical_source_surfaces.py`) draws one continuous dural sheet whether or not the engine holds dura cells there, so
-a drawn flap can lie over tumour and stop nothing; a free piece beside other loose pieces is frozen by the collision
-pass's round budget; a soft piece released on bone sinks up to 0.8 mm into it (separation revision 3, unreviewed).
+The [prepared-field check](../rehearsal-performance/36-surface-agreement.md)
+now tests drawn dura against the retained samples and reflected flap. The
+December 27 films predate this change. New captures still show grid steps.
+Some grazing rays on moving cortex disagree with the resting grid. Sparse
+vessel evidence in v3e2 remains UNVERIFIED. A free piece beside other loose
+pieces can still freeze at the collision pass's round budget. A soft piece
+released on bone can sink up to 0.8 mm into it (separation revision 3, unreviewed).
 Independent review of the forceps, free-piece drawing, operator and film-tool work is pending.
 
 ## Foundation gates (goal of December 22, 2026)

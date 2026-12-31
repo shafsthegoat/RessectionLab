@@ -145,6 +145,23 @@ Choose **Withdraw tool**, then **Save** to write the practice episode to its own
 
 The [local storage ledger](local-storage-ledger.md) locates the frozen sources, recordings, state checks and measured response times. [Recreate the cranial control](#reproduce-continuous-rehearsal).
 
+### Sandbox profiles
+
+Add `--profile research` or `--profile rehearse` to the desktop launch.
+**Research** keeps the existing Sandbox defaults. **Rehearse** uses the same
+tissue laws and adds [prompt disengagement](rehearsal-performance/35-realtime-rehearsal.md#disengagement-under-debt)
+and [faster tracked steering](rehearsal-performance/35-realtime-rehearsal.md#pen-response)
+on takes that declare it. Slower takes keep their limit. A `--hands` launch
+defaults to Rehearse. Other launches default to Research. The profile
+does not change the separate **Rehearse** workflow for saved practice.
+
+The header shows the running episode's profile. Individual environment
+settings take precedence. See **Source and model details** in Sandbox or
+**Tools & settings** in Hands for overrides. A continued world keeps its
+profile. A new practice takes the launch settings. [Native recordings](episode-stream-contract.md#5-instruments-at-start)
+carry the [resolved settings](../src/resectionlab/simulation_profile.py)
+so replay can use the original choices.
+
 ### Hands in Sandbox
 
 Choose **Hands** in the rail to use the current Sandbox episode with tracked
@@ -161,16 +178,17 @@ For a first scalpel pass, [pick up the pen and draw freehand](#pick-up-and-set-d
 **Tools & settings** holds the 3D tray, work plane, tracking display, camera,
 calibration, scale, recording, replay and key bindings. The Sandbox rail item keeps its own settings.
 New tools start with power off. At 3:1, 30 mm across the desk requests 10 mm across the view.
-For faster pen response, start the tracker with `--steering-revision 2`
-(60 mm/s instead of 15) and the Hands desktop with `--edge-balance-2`.
-The latter opts new scenes into a different blade solver that can change
+New tracker takes use 60 mm/s steering. Select `--steering-revision 1` for
+15 mm/s. The optional desktop flag `--edge-balance-2` selects a different
+blade solver for new scenes that can change
 how the edge settles against tissue. See [launch options](../tracker/README.md#install-and-run)
 and [version 2 takes](episode-stream-contract.md#two-local-hand-sources).
 **Show tracking** displays estimated hands in yellow on the right and cyan
-on the left. A hollow ring marks each measured tip. A stationary open arc
-fades within 230 ms of a missed observation. The solid tool shows the
-engine result. The marked scalpel has no second target blade. Other tools
-show a faint target when trailing by more than 1 mm. **Hide hands over
+on the left. During setup a hollow ring marks a measured tip and an open
+arc fades within 230 ms of a missed observation. With a tool mounted,
+the solid tool shows the drawn engine pose. A small marker shows the
+requested tip when it is more than 1 mm away, including with tracking
+graphics hidden. **Hide hands over
 tool tips** is on by default. In Hands, scroll to zoom and drag the field
 to orbit, including in Operate. The registered plane and tool stay put.
 
@@ -180,20 +198,44 @@ Keep two cube faces outlined in blue and gently rock the cube from side
 to side, about 2–3 cm in total. Keep the tip on that printed corner.
 When the ring moves, keep your grip and tilt. Slide the tip along the
 arrow to the very next crossing, 35 mm away. Hold it in the center of
-the ring for about 0.6 seconds. At the Pen B prompt, choose **Use Pen A
-only** for a single scalpel or repeat with Pen B. The outer crosses already
-define the work area.
+the ring for about 0.6 seconds. With a single camera this completes
+Pen A. To add another, open **Tools & settings → Calibration → Add Pen B**.
+**Use Pen A only** cancels B. Stereo still prompts for B after A.
+When the other pen moves beside a stationary requested pen, the single-camera
+tracker names it and waits for the requested pen to move. The outer crosses
+already define the work area.
 
 The live preview follows processed frames up to 60 Hz. The left corner
 locates the tip relative to the cube. The right corner checks it independently
-within 2 mm. A missed check shows the difference along the three desk axes
-below the image. If you went a square too far, follow the arrow back.
+within 2 mm. The single-camera tracker reuses a saved fit after one
+right-ring check. If that verification misses, the message explains why
+the pen needs a fresh pivot. During a new fit, a missed check shows the
+difference along the three desk axes below the image. If you went a square too far, follow the arrow back.
 For a small miss, lift the tip about 1 cm and retouch the same crossing.
 After three unsuccessful placements, follow the ring back to the left
-to refit just this pen. A pen saved with the current cube model only
-needs the right corner after desk registration.
+to refit just this pen.
 **Redo pen** replaces the current fit if the mount moved. **Hide preview**
 restores the anatomy view.
+
+#### Pick a place on the head
+
+**Camera** tracks intrinsics, **Pen A** the verified tip and **Patient**
+the chosen place. During a Hands launch, move the verified pen above the
+paper. **Tracking check** shows its desk position and height while the
+head loads. Tools stay off. The tissue model notice refers to the simulator.
+
+1. In **Operate**, with the tools set down and clear, choose **Pick place
+   on head**. Click a visible scalp patch in the 3D pane, or choose **Use
+   view centre**. Escape cancels. A miss leaves the prior placement alone.
+2. Inspect the paper grid, centre mark and far-edge arrow. The centre of
+   the paper maps 0.25 mm out from the displayed surface along its local
+   normal. This distance describes the selected point only. The blade has
+   width and the scalp curves away from the plane.
+3. Lift Pen A above the centre and choose **Equip Scalpel**. The pick
+   itself never mounts a tool. A tap at paper height can miss the
+   simulated skin. On a short draw, look for actual contact or removal.
+   **Change place** requires setting down the tools again. The registration stays fixed through a cut. Manual
+   [work plane](#adjust-the-work-plane) adjustments start at the last pick.
 
 With tracking visible, the pale rectangle marks the 200 × 150 mm work area
 between the crosses. The outline is solid in front of anatomy and dashed
@@ -201,7 +243,7 @@ behind it. At 3:1 it spans 66.7 × 50 mm. Both pens use the same patient-space
 position and axes, even after tracking loss, switching pens, zoom or orbit.
 The board moves **on screen** with the anatomy when the view changes.
 
-At registration the center sits 3 mm inside the first displayed surface along
+Without a pick the initial center sits 3 mm inside the first displayed surface along
 the central viewing ray, or at microscope focus if the ray misses. This gives
 the tip room to engage before it reaches the real paper. The rectangle has
 no collision surface. Changing scale resizes it about the same center and
@@ -234,8 +276,15 @@ disconnects the tools. Lift the pens clear and equip them again.
 1. Start in **Operate** at 3:1 with the original work plane. Hold Pen A
    3–5 cm above the center of the paper, pointing down. Show the wrist and
    two cube faces. Click **Equip Scalpel**. Scroll to zoom. Tracking graphics
-   are off by default in single-pen sessions and when a marked scalpel
-   is mounted. Use **Tools & settings → Show tracking** to display them.
+   are visible for pickup and hidden by default while a tool is mounted. Use **Tools & settings → Show tracking** to display them.
+
+   **Following** means the drawn tip moved closer to the request and
+   is within 1 mm. **Held by tissue** means the tip is farther away
+   and the engine reports resistance. **Cutting** needs a recent
+   removal. **Delayed** warns at four ticks behind. Stop drawing and
+   lift. With **Tracking lost**, bring the pen back into view or use
+   **Withdraw**. Wait for **Withdrawn** before changing tools.
+   A refusal stays with the pen until the next successful placement.
 
    Move the pen in air first and watch the solid blade. All three directions,
    tilt and roll are free. The cube's rotation around the pen turns the edge.
@@ -318,6 +367,15 @@ then **Prepare for rehearsal**. Open saved practice packages in **Rehearse**.
 - **Pause and Resume** (K). Pause cancels every goal and deactivates the tools that were only active for a gesture. Held tissue and retractors stay. Resume continues with no catch-up. After a visit to another tab the session reads simply **Paused**, with **Resume**.
 - **Release after steering.** With `RESECTIONLAB_NATIVE_STEER_RELEASE=2`, a live velocity goal records `steerReleaseRevision=2`. Cancelling the steer releases the hand’s stored translation load where the tool stopped. With `RESECTIONLAB_NATIVE_STEER_RELEASE=3` the hand also yields to the first passive recoil at the end of that tick, unless new input has taken over. With `RESECTIONLAB_NATIVE_STEER_RELEASE=4`, cancelling free steering or an unpowered position approach also drops angular demand and ends any remaining blade stroke at the achieved pose. The contact solve still determines tool motion and tissue response. A retained grip, attached instrument, tension line, explicit pressure request or tracked pose keeps its usual behavior. Older recordings keep their original load on cancellation. For offline contact checks, `contact.surface_shifts(grid, ids)` returns the skull and covering corrections in RAS mm for the given 64 × cell + sample indices at the current grid revision. Add soft displacement only for labels solved by that region.
 - **Inspect cut** (key I or the button under Pause and Reset; never on its own). A failed inspection message clears when either hand resumes work. The operative camera flies to the near-axis view of the latest cut whose sight lines reach its floor through the drawn opening (the displayed wall, pial patch and pia; while it is on, an instrument in the hand that holds no tissue is not drawn, and the panel says so; one that holds tissue, a stay and an instrument left in the field are); the same request again returns to the view it left. Any hand input also ends it and returns to the working view the user had, with every instrument drawn again as soon as the returning view is clear of their bodies (letting go of a key pressed earlier does not end it): a steering key, Space, Enter, G, X, F or a pointer Bring, L, a tray change, Let go or Withdraw (R2, December 21; [`inspectionExit.ts`](../desktop/src/viewer/inspectionExit.ts)). Orbiting, the wheel and panning keep it. If no near-axis view reaches the floor it says so and the view stays where it is. The camera never moves while a steering key or the pointer is down. **A cut through the scalp** (December 28, native; with a drill or craniotome in the hand the bone's cut comes first) is shown from end to end in a pane of any shape, or 52 mm of a longer one around the tool, and then the panel says so, looking along the cut's own walls and with the same way up as the working view. The lamp then stands off the view along the cut, so neither lip shades the floor. A 5 mm bar gives the scale at the depth looked at, and the panel says the cut's length and its least and greatest depth. All of it is read from the drawn wall ([`cutLineOf`](../desktop/src/viewer/cutInspection.ts)). The lips of a fresh scalp cut stand 0.2 to 0.5 mm apart, so its floor cannot be seen: draw one lip aside with the hook and look again, or go by what the blade was stopped on. **Assisted** alone writes the depth in mm beside the cut at even steps and says how much of it reaches the bone.
+- **Contact marks.** A small gold circle locates a tip stop and a diamond
+  locates a shaft stop. Each follows the accepted instrument on screen.
+  A dashed outline means the stopping structure cannot be confirmed there.
+  The card identifies covering tissue, an instrument in front, a point
+  outside the frame or UNKNOWN visibility.
+  A previous shaft stop can stay on the card after the load lifts.
+  The live force and marker belong to the current view only.
+  [What the drawing can verify](rehearsal-performance/36-surface-agreement.md)
+  depends on the opening and the evidence for each tissue.
 - **What stopped the tip last** (December 28, native). When a tool goes on from something stiff its tip was stopped on, the selected hand's card keeps it with the distance travelled since: *Last stopped by estimated bone 10 mm back*, and after the tool has come out *10 mm before it left the tissue*, or *Stopped by estimated bone until it left the tissue*. It says no more than the hand met: only what the card calls *stopped on* at the tip renews it. The distance is a straight one across the shaft. Touching tissue again after standing clear, or another instrument, forgets it ([`lastStop`](../desktop/src/sandbox-touch.ts)).
 - **Reset.** The inline confirmation says that reset discards everything done in this session. It restores the prepared start retained when the Sandbox opened, under a new episode, and restarts the idle episode. The clock returns to zero and every hold is gone. It works while paused, with a goal active, and repeatedly. While this question or the World switch's is up both hands are put down, the tool keys wait and the keyboard is on **Keep working**, so Space or Enter answers without changing anything; steer again with a fresh key or drag. The panel says *Opening the prepared field…* while the world loads and *Resetting…* during a reset.
 - **Scalp hook and stay suture.** Space takes a bite or releases the line. Before parking, *Line in hand* reports the tissue force on that displayed line. A blank reading can mean the tool and line came from different frames. Check again before changing the pull. G parks the instrument or takes it back. Check the edge for motion even when the line carries a load.
@@ -401,7 +459,7 @@ On this engine a held translation sends one velocity until the direction or powe
 
 Run `.venv/bin/python scripts/sandbox_material_ledger.py RECORDING --out OUT --phase NAME=TICK` on a trusted local recording produced with `RESECTIONLAB_NATIVE_RECORD_DIR`. Use the matching native build and the recording's law declarations. Replay uses the inputs to reproduce the final digest. The ledger reads the resulting grid, archived rigid source samples and poses, grasp, cutting and crumb records. It scores the baseline, final and each named tick. Add `--every-tick` for a JSON Lines tally. Run a full replay through the machine lock.
 
-`RESECTIONLAB_NATIVE_REPLAY_INPUTS=RECORDING` (development) gives a live Sandbox episode in the app the hand commands of such a recording, each at its tick, so that the page can be measured twice on the same work. The episode is an ordinary live one: it does not reproduce the recorded digest.
+`RESECTIONLAB_NATIVE_REPLAY_INPUTS=RECORDING` (development) gives a live Sandbox episode in the app the hand commands of such a recording, each at its tick, so that the page can be measured twice on the same work. This starts a fresh world with the current launch profile for a comparison. Use `scripts/native_tick_trace.py RECORDING --replay --out REPORT.json` to restore the recorded profile and check the final digest.
 
 The report records `insideRuleRevision`. The default `--inside-rule 1` keeps the frozen envelope. For rigid fragments, `--inside-rule 2` also tests air filled by the envelope that connects by faces to the outside of the original image. A sample there counts as outside only if the nearest retained stationary material sample is scalp skin and a segment to the nearest retained stationary bone sample meets skin first. All tied witnesses must agree. The search requires bone within 16 mm. The scene must identify *Scalp skin* as soft tissue. The report lists the recognized IDs in `exteriorSkinLabels`. Without such a label the original rule applies. A supplied `--head` mask always takes precedence. This check uses the fixed grid, so it cannot establish contact with moving or deformed skin. It leaves the whole-piece rest requirement, loose crumbs, aspirated material and replay unchanged.
 
@@ -434,12 +492,57 @@ For development only, `RESECTIONLAB_NATIVE_START_EDITS` accepts a JSON list of R
 
 What the renderer then draws for a native episode (unit D2): the liquid as level surfaces in the open space it occupies, coloured by its blood share, wounds bleeding at their current position and coagulated beds, rigid bodies moving with their pose, and scalp and dura sheets following the soft deformation ([viewer contract](../desktop/src/viewer/docs/03-native-world-liquid-wounds-bodies-and-deforming.md#native-world-liquid-wounds-bodies-and-deforming-sheets-unit-d2)).
 
-**Try: see it, cannot reach it, lean in, reach it** (PTNT_9458, prepared exposure; hidden app at 1050×720 and 1440×900; [record](rehearsal-performance/34-accessibility-demonstrated-physically-x2.md#what-the-cusa-can-reach-at-the-tumour-margin)). The right hand holds the CUSA when the Sandbox opens.
+### Compare reach at the prepared start
 
-1. **See it.** Tumour is drawn at the upper-left corner of the exposed cortical strip, just under the reflected dural edge (RAS −0.8, 20.4, 95.8; a model estimate). The view does not colour tumour apart from cortex. The purple band across the left half of the opening is the model's vein (on the contrast scan, a venous sinus); tools cannot move it.
-2. **Cannot reach it from here.** Put the pointer there and press **F**. The card reads *The right instrument stopped 6 mm short of the working point, where it was on estimated vein at the tip: the offered way does not get past it. Steer it by hand or point at another place.* Hold **W**: *stopped on estimated vein at the tip* with the vein's own force, and the tip goes no further (4.6 to 5.5 mm from the place).
-3. **Lean in.** Hold **S** to back out, hold **Shift**+**Right** about 2 s and then **Shift**+**Up** about 1.3 s (about 60 degrees in the opening view). Orbit (**Shift**+right-drag) until you look roughly along the shaft, so that the arrows move the tip across it, line the tip up with the place and feed with **W**. The tip arrives beside the place and touches tumour rim. The CUSA is off: removal there has not been checked. (The hidden check makes the same key presses, but it lines the tip up from the engine's accepted tip position and the tissue's displacement, which the screen does not give as numbers.)
-4. **A shaft that limits.** At RAS 17.4, 17.4, 89.3 the straight way arrives. Leaning there toward the bone rim, the turn stops about 9 degrees short and the card names *Skull cortical bone against the shaft*.
+In **Sandbox**, open a prepared field. Choose **Assisted** under
+**Field and anatomy display**. On the selected hand, insert a tool
+and leave it inactive. Open **Compare reach** below the hand cards.
+
+1. Choose **Save direction** for B. Tilt the instrument with **Shift**
+   and the arrow keys for A. **Replace B** updates the saved direction
+   for this session. Reset discards it.
+2. Choose **Pause & compare**, or **Compare** while paused. Both
+   directions use the selected tool and its current aperture. Each is
+   tested against the opening at the start, even after tissue changes.
+3. Blue circles are reached by both. Amber triangles point up for A
+   only or down for B only. Violet squares mean neither. A white ring
+   marks a result that changes with vessel size. Slashed squares mean
+   UNKNOWN. Drag to rotate, use the wheel to zoom and **Hide front** to
+   expose deeper points. A direction seen end-on is labelled in words.
+4. Choose a place to link the three source slices and read the first
+   stiff stop, its distance and the first vessel change that flips the
+   answer. **Next sensitive place** steps through changes.
+   **Directions and model details** gives the variants and evidence.
+   It flags a vessel label that disappears under shrinkage.
+5. **Back to paused field** or **Escape** restores the prior cursor
+   and microscope. Choose **Resume** when ready to operate again.
+
+The [measurements and commands](rehearsal-performance/37-prepared-reach.md)
+cover one rigid instrument with soft tissue taken to yield. A reachable
+coordinate may lie under a layer of cortex or have no retained tumour
+sample. Vessel coverage, tracts and functional effects are UNKNOWN.
+The comparison does not predict removal, tissue motion or safety.
+
+### Try two angles with the CUSA
+
+On the original PTNT_9458 prepared exposure the right hand starts
+with the CUSA. See the [two-window check](rehearsal-performance/36-surface-agreement.md)
+for the results and recorded differences in aim.
+
+1. **Find the place.** The upper-left corner of the exposed cortical
+   strip under the folded dural edge is near RAS+ (−0.8, 20.4, 95.8)
+   mm. The purple band is the model's vein estimate.
+2. **Approach straight.** Point there and press **F**. The tool can
+   stop short on the estimated vein. With **W** the card shows a tip
+   stop about 5.5 mm from the landmark.
+3. **Lean in.** Back out with **S**. Try **Shift+Right** for about
+   2 seconds and **Shift+Up** for 1.3 seconds in the opening view.
+   Orbit with **Shift+right-drag** until looking along the shaft.
+   Align with the arrows and feed with **W**. A change of aim under
+   half a millimetre can change whether the tip gets past the vein.
+4. **Watch the shaft.** Near (17.4, 17.4, 89.3) the folded dura
+   stopped the straight approach. In a turn toward the bone rim the
+   shaft met folded scalp outside the field of view.
 5. **How much room there is.** Leave a tool at rest, switched off, touching or clear of the surface, and press **Measure working space** on its card. The card then says the working space about the tip where it rests (which may be short of the place pointed at), for example *Working space at the tip 728 mm³, 184 mm³ without leaning on tissue · limited most by estimated vein*: the [volume of surgical freedom](rehearsal-performance/34-accessibility-demonstrated-physically-x2.md#working-space-at-the-place) about the shaft as it stands, first with only bone, dura, vessels and other instruments stopping it, then also without leaning into brain or tumour. Where nothing is met in any direction, the card says so in place of what limits it. It is measured only when asked. It is given up after 1.5 s or once a tool is used, and the card then says it was not measured, and why. The measure reads only the cells of tissue near each part of the tool (`RESECTIONLAB_REFERENCE_PATHS=working-space-whole-capsules` keeps the query of whole capsules, with the same answers).
 
 After **Inspect cut** (I), any hand input or **I** again returns the view.
