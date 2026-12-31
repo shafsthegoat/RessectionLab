@@ -517,3 +517,63 @@ test('only the committed plane returns to the same episode and calibration, with
     assert.notDeepEqual(op.state.area.view,original.view);
   }finally{op?.dispose();b.close();}
 });
+
+test('a refusal stays on its own hand until a successful placement, and receipts cannot make it follow',async t=>{
+  const {op,feed,requests,win}=setup(t);
+  const refuse=(episodeId,slot)=>send(win.document,'surgical-episode-goal',{
+    episodeId,slot,goal:'move',status:'refused',reason:'SIMULATION_BEHIND'});
+  feed({right:nib});op.choose('A','scalpel');requests[0].finish();await Promise.resolve();
+  send(win,'sandbox-hand-receipt',{slot:'right',status:'steered'});
+  assert.equal(op.feedback.readings.right,undefined);
+  refuse('prior','right');refuse('active','left');
+  assert.deepEqual(op.refusals,{});
+  send(win,'sandbox-hand-receipt',{slot:'right',status:'gap'});
+  assert.match(op.refusals.A,/gap in tracking/);
+  send(win,'sandbox-hand-receipt',{slot:'right',status:'not-owner'});
+  send(win,'sandbox-hand-receipt',{slot:'right',status:'anchored'});
+  assert.match(op.refusals.A,/Skipped input while/);
+  refuse('active','right');
+  assert.match(op.refusals.A,/Simulation behind/);
+  assert.equal(op.refusals.B,undefined);
+  feed({right:nib});
+  op.choose('A','scalpel');
+  assert.match(op.refusals.A,/Simulation behind/);
+  requests[1].finish();await Promise.resolve();
+  assert.deepEqual(op.refusals,{});
+});
+
+test('a surface pick never equips, a miss preserves the previous registration and load locks both editors',async t=>{
+  const {op,feed,win,requests,hands}=setup(t);
+  feed({right:nib});
+  assert.ok(op.canPick());
+  const view={camera:{position:[0,0,300],target:[0,0,0],up:[0,1,0]}};
+  const area=registerDesk(frame(),undefined,view,()=>({distance:204}));
+  op.pickMode(true);
+  assert.ok(op.state.picking);
+  op.choose('A','scalpel');
+  assert.equal(requests.length,0);
+  op.pickSurface(114,215,(_,x,y)=>{assert.deepEqual([x,y],[114,215]);return area;});
+  assert.equal(op.state.picking,false);
+  assert.equal(op.state.area,area);
+  op.pickMode(true);
+  op.pickSurface(115,216,()=>undefined);
+  assert.equal(op.state.area,area);
+  assert.match(op.message,/visible surface/);
+  win.dispatchEvent(Object.assign(new Event('keydown'),{key:'Escape'}));
+  assert.equal(op.state.picking,false);
+  op.choose('A','scalpel');
+  assert.equal(op.canPick(),false);
+  requests[0].finish();await Promise.resolve();
+  assert.equal(op.canPick(),false);
+  hands.right.contact=true;
+  op.park('A');
+  op.pickMode(true);
+  assert.equal(op.state.picking,false);
+  op.editPlane();
+  assert.ok(!op.state.editingPlane);
+  assert.match(op.message,/Lift clear/);
+  feed({right:nib});
+  assert.equal(op.state.area,area);
+  hands.right.contact=false;
+  assert.equal(op.canPick(),true);
+});

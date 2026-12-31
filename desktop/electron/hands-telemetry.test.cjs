@@ -16,6 +16,8 @@ test('status is geometry only, controls have an independent narrow schema',()=>{
     {pens:{left:{position:[0,0,0],quaternion:[0,0,0,0],pen:'A'}}},
     {calibration:{...frame().calibration,checkMm:null}}])assert(!validFrame({...frame(),...bad}));
   assert(validControl({kind:'singlePen'}));
+  assert(validControl({kind:'addPen'}));
+  assert(!validControl({kind:'addPen',pen:'A'}));
   assert(!validControl({kind:'singlePen',pen:'B'}));
   assert(validControl({kind:'calibrate',step:'desk'}));
   assert(validControl({kind:'apply',slot:'right',enabled:false}));

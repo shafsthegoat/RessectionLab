@@ -113,7 +113,7 @@ export class HandsGrip {
     if(!frame || frame.error || frame.replaying ||
         frame.calibration.step!=='check' || frame.calibration.state!=='passed')return this.cancel();
     // Same acquisition epoch as the socket bridge, independent of delivery jitter.
-    const at=frame.epochMs-performance.timeOrigin, age=performance.now()-at;
+    const at=frame.acquisitionAt??(frame.epochMs-performance.timeOrigin), age=performance.now()-at;
     if(!Number.isFinite(at) || age < -1 || age>lossMs || at<=this.at)return this.cancel();
     if(at-this.at>lossMs || frame.scale!==this.scale || frame.camera!==this.camera)this.cancel();
     this.at=at;

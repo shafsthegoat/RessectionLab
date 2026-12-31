@@ -18,3 +18,26 @@
 .hands-panel .pen-board svg { display: block; width: min(100%, 236px); margin: 0 auto; text-anchor: middle; fill: currentColor; font: 600 14px system-ui; }
 .hands-panel .pen-board progress { display: block; width: 100%; height: 6px; accent-color: var(--teal); }
 .hands-panel .pen-board + p { min-height: 3em; }
+
+.hands-progress {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(3,minmax(0,1fr));
+  gap: 6px;
+  font-size: 12px;
+  padding-block: 4px 9px;
+  border-bottom: 1px solid var(--line);
+}
+.hands-progress dt { font-weight: 550; }
+.hands-progress dd { margin: 0; color: var(--muted); }
+.hands-progress dd[data-ready=true], .hands-preview output { color: var(--teal); }
+.hands-preview { margin: 0; font-size: 13px; font-variant-numeric: tabular-nums; }
+.hands-preview figcaption { font-weight: 550; }
+.hands-preview svg { display: block; width: min(100%,280px); margin: 7px auto; fill: none; stroke: var(--line); }
+.hands-preview rect { fill: #10181e; stroke: var(--muted); }
+.hands-preview g { stroke: var(--teal); stroke-width: 2px; }
+.hands-preview circle + circle { fill: var(--teal); }
+.hands-preview p { margin: 4px 0 8px; }
+.hands-startup { display: grid; height: 100vh; align-items: start; justify-content: center; overflow-y: auto; padding: 5vh 20px; }
+.hands-startup main { width: min(360px,80vw); }
+.hands-startup h1 { font-size: 18px; margin: 12px; }

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import {tipGapMm} from '../hands-feedback.ts';
 import {deskMapping} from '../desk-mapping.mjs';
 import {registerDesk,restingPen,type WorkArea} from '../hands-position.ts';
 import {skeleton} from './handSkeleton.ts';
@@ -117,7 +118,6 @@ export class HandOverlay {
   private resting=new Map<Pen,ReturnType<typeof floatingInstrument>&{id:string}>();
   private recent:Partial<Record<HandSlot,{at:number;opacity:number;wrist:Point3}>>={};
   private sightings:Partial<Record<HandSlot,{at:number;pen:Pen;desk:WorkArea['desk']}>>={};
-  private ghostSlot?:string;
   private preview?:WorkArea;
   readonly hands={left:skeleton('left'),right:skeleton('right')};
   frame:HandsFrame|null=null;
@@ -153,6 +153,15 @@ export class HandOverlay {
     };
     update();
     win.addEventListener('hands-station',update,options);
+    // Inspect the actual submitted guides and live cursor. A faded trace
+    // is never a current tip, even if the last registration survives.
+    win.addEventListener('hands-preview-probe',event=>{
+      const {slot,reply}=(event as CustomEvent).detail;
+      if(!this.group.visible||!this.board.group.visible||!sides.includes(slot))return;
+      const cursor=this.hands[slot as HandSlot].cursor;
+      reply({paper:new THREE.Vector3().setFromMatrixPosition(this.board.group.matrix).toArray(),
+        tip:cursor.visible?cursor.position.toArray():null});
+    },options);
     const pointAtTray=(event:PointerEvent)=>{
       const click=event.type==='pointerdown';
       const field=pane?.();
@@ -184,7 +193,6 @@ export class HandOverlay {
       const detail=(event as CustomEvent<Registration>).detail;
       if(!detail.desk){
         delete this.registers[detail.slot];
-        if(this.ghostSlot===detail.slot)this.ghostSlot=undefined;
       }
       else this.registers[detail.slot]=detail;
       invalidate();
@@ -193,7 +201,7 @@ export class HandOverlay {
 
   private lastCamera?:THREE.PerspectiveCamera;
   private resetDisplay(){
-    this.preview=undefined;this.recent={};this.sightings={};this.ghostSlot=undefined;
+    this.preview=undefined;this.recent={};this.sightings={};
     for(const hand of Object.values(this.hands))hand.hide();
     this.tray.group.visible=this.board.group.visible=false;
     for(const item of this.resting.values())item.dispose();
@@ -221,28 +229,11 @@ export class HandOverlay {
     }
   }
 
-  ghost(slot:string, drawn:Drawn) {
-    const side=slot as HandSlot;
-    const request=this.registers[side]?.target;
-    const tip=drawn.get(slot)?.group;
-    // A marked scalpel already shows the measured tip. A second blade
-    // flickering in and out as the tracking error crosses 1 mm obscures
-    // the incision. Give other requested tools a smaller exit threshold.
-    const mount=this.station?.mounts?.[side];
-    const markedBlade=mount?.instrument==='scalpel' && mount.carrier!=='bare-hand';
-    const threshold=this.ghostSlot===slot ? .65 : 1;
-    if(trackingVisible(this.frame,this.station) && !markedBlade && this.enabled && request && tip?.visible && !tip.userData.parked &&
-       tip.position.distanceToSquared(projected.set(...request.position))>threshold*threshold){
-      this.ghostSlot=slot;
-      return request;
-    }
-    this.ghostSlot=undefined;
-    return null;
-  }
-
-  private drawCursors(camera:THREE.PerspectiveCamera,frame:HandsFrame,desk:WorkArea['desk'],neutral:Point3,now:number){
+  private drawCursors(camera:THREE.PerspectiveCamera,frame:HandsFrame,desk:WorkArea['desk'],neutral:Point3,now:number,drawn:Drawn){
     const fresh=now-frame.epochMs<=120;
     for(const side of sides){
+      // The mounted hand already has one gap marker on its request.
+      if(this.station?.mounts?.[side] && drawn.get(side)?.group.visible){delete this.sightings[side];continue;}
       const marker=fresh && frame.pens[side];
       const {cursor,trace,fadeTrace}=this.hands[side];
       const last=this.sightings[side];
@@ -307,6 +298,19 @@ export class HandOverlay {
         const depth=-projected.copy(tip.position).applyMatrix4(camera.matrixWorldInverse).z;
         if(depth<=0)continue;
         if(this.hideAtTip&&!trayOpen)tips.push(tip.position.clone().project(camera));
+        const mount=this.station?.mounts?.[side],pen=frame?.pens?.[side];
+        const target=this.registers[side]?.target;
+        if(target && frame && !frame.error && age>=-1 && age<=120 && !trayOpen &&
+            (!mount || mount.carrier==='bare-hand'||pen?.pen===mount.carrier) &&
+            tip.position.distanceToSquared(projected.set(...target.position))>tipGapMm**2){
+          const requestDepth=-projected.applyMatrix4(camera.matrixWorldInverse).z;
+          if(requestDepth>0){
+            cursor.position.set(...target.position);
+            cursor.quaternion.copy(camera.quaternion);
+            cursor.scale.setScalar(requestDepth*Math.tan(camera.fov*Math.PI/360)*.014);
+            cursor.visible=true;
+          }
+        }
         const colour=loadColour(loads?.[side]?.reactionN);
         if(colour!==null){
           ring.visible=true;
@@ -316,7 +320,7 @@ export class HandOverlay {
         }
       }
     }
-    // A marked scalpel needs only the instrument and load in the field.
+    // Load and the requested tip remain visible with the skeleton hidden.
     // An explicit display choice wins, except when handling the tray or plane.
     if(!trackingVisible(frame,this.station)){
       this.recent={};this.sightings={};
@@ -350,9 +354,9 @@ export class HandOverlay {
           return assembly?{...tool,assembly}:tool;
         });
         this.tray.draw(catalog,trayDesk,neutral,this.station?.hover);
-      }else this.board.place(desk,neutral,this.station?.editingPlane,scalpel);
+      }else this.board.place(desk,neutral,this.station?.editingPlane||!!this.station?.area?.original?.site,scalpel);
     }
-    if(desk && neutral && this.board.group.visible)this.drawCursors(camera,frame,desk,neutral,now);
+    if(desk && neutral && this.board.group.visible)this.drawCursors(camera,frame,desk,neutral,now,drawn);
     else this.sightings={};
     if(age>120){
       this.group.visible=this.board.group.visible||this.tray.group.visible||!!this.resting.size||

@@ -1,3 +1,4 @@
+import {SimulationProfileDetails} from './SimulationProfileDetails';
 import {useLayoutEffect,useReducer,useRef,type ReactNode,type Ref} from 'react';
 import {ChevronDown,Grid2X2,Layers} from 'lucide-react';
 import type {PenTools} from './HandsPanel';
@@ -6,6 +7,7 @@ import {HandsOperation,markers,operating,penSlot} from './hands-operation';
 import {singlePen,trackingVisible} from './hands-routing';
 import {restingPen} from './hands-position';
 import {toolGroups} from './sandbox';
+import {HandsSetup} from './HandsSetup';
 import {HandsPlane} from './HandsPlane';
 import './HandsOperating.css';
 
@@ -36,7 +38,9 @@ export function HandsOperating(props:Props){
     }
     wasEditing.current=editing;
   },[editing]);
-  return <OperatingControls {...props} op={operation.current} planeButton={planeButton}/>;
+  // The inspector is refreshed at 4 Hz. The operating state must use
+  // the same fresh tracker observation as the submitted tool frame.
+  return <OperatingControls {...props} frame={props.latest()??props.frame} op={operation.current} planeButton={planeButton}/>;
 }
 
 export function OperatingControls({c,assignments,frame,op,planeButton,settings}:Pick<Props,'c'|'assignments'|'frame'|'settings'> & {op:HandsOperation|null;planeButton?:Ref<HTMLButtonElement>}){
@@ -46,7 +50,8 @@ export function OperatingControls({c,assignments,frame,op,planeButton,settings}:
   const single=singlePen(frame);
   const depth=area?.offsets.depth??0;
   const adjusted=area && Object.values(area.offsets).some(Boolean);
-  const ready=!!op && !op.frozen && operating(c) && !frame.replaying && !frame.error && !!frame.calibration.center;
+  const picking=!!op?.state.picking;
+  const ready=!picking && !!op && !op.frozen && operating(c) && !frame.replaying && !frame.error && !!frame.calibration.center;
   const tools=toolGroups(c.view?.catalog??[]).flatMap(group=>group.tools);
   const name=(id?:string)=>tools.find(t=>t.id===id)?.short;
   const scalpel=tools.find(t=>t.id==='scalpel');
@@ -64,14 +69,24 @@ export function OperatingControls({c,assignments,frame,op,planeButton,settings}:
     !frame.calibration.center?'Repeat work volume calibration.':
     s.status.run==='paused'?'Resume to pick up tools.':s.mode!=='operate'?'Switch to Operate to pick up tools.':
     op?.frozen?'Tools paused. Release the clutch or press and release C to resume.':
+    picking?'Click the scalp in the 3D view to place the centre of your paper.':
     open?frame.recording?'Click a tool for pen '+op.target+'. Stop recording to use a bare hand.':
       'Click a tool for pen '+op.target+' or open your fingers over a tool and pinch to pick it up.':
     op?.planeParked?'Lift the pen clear of tissue, then click Place here to reconnect.':
     lastCut?'Pen '+lastCut+' cut simulated tissue. Lift clear before moving to another spot. Hold C to pause.':
     blade?'Draw along the blade edge, then lift. Contact cuts even with Space released.':
     bare?name(op?.state.mounts[bare]?.instrument)+' in '+bare+' hand. Open your fingers to set it down.':
+    area?.original?.site&&!adjusted?'Paper centre is 0.25 mm above the selected surface. Lift the pen before placing a tool.':
       'Hold the pen 3–5 cm above the paper. Keep the cube and wrist in view.';
   return <div className="hands-operating">
+    <HandsSetup frame={frame} area={area}/>
+    {!open&&!slots.some(s=>op?.state.mounts[s])&&<div className="hands-place">
+      <button type="button" className="hands-pick" aria-pressed={picking}
+        disabled={!picking&&!op?.canPick?.()} onClick={()=>op?.pickMode(!picking)}>
+        {picking?'Cancel':area?.original?.site?'Change place':'Pick place on head'}
+      </button>
+      {picking&&<button type="button" onClick={()=>op?.pickCentre()}>Use view centre</button>}
+    </div>}
     <header><h2>{single&&assignments.A==='scalpel'?'Scalpel':'Instruments'}</h2><span>
       {adjusted && (depth?Math.abs(depth)+' mm '+(depth>0?'deeper':'shallower')+' · ':'Plane adjusted · ')}
       {frame.scale}:1
@@ -85,21 +100,28 @@ export function OperatingControls({c,assignments,frame,op,planeButton,settings}:
       const waiting=op?.waiting[pen];
       const tool=tools.find(t=>t.id===assignments[pen]);
       const selected=open&&op.target===pen;
-      const recent=mounted && !slot && performance.now()-(op?.visibleAt?.[mounted]??-Infinity)<230;
-      const following=mounted && ready && !open && performance.now()-(op?.movingAt?.[mounted]??-Infinity)<230;
+      const side=mounted??op?.residentSlot?.(pen);
+      const reading=side?op?.feedback?.readings[side]:undefined;
+      const missing=mounted && (!tracking||slot!==mounted||Date.now()-frame.epochMs>120);
+      const shown=reading?.state==='Withdrawn'||reading?.state==='Delayed'?reading:
+        missing?{state:'Tracking lost',sentence:'Show the pen in your '+mounted+' hand again or withdraw.'}:reading;
+      const active=!!mounted && ready && !open;
+      const outside=!mounted && shown?.state==='Withdrawn';
       const state=pending?'Placing…':waiting?'Lift pen into view':mounted?
-        (!ready||open?'Paused':recent||tracking&&slot===mounted?
-          (following?'Following · '+mounted:mounted+' hand'):
-        slot&&slot!==mounted?'Use '+mounted+' hand':pose?'Resting':'Show wrist + pen'):
-        op?.failed[pen]?'Not placed':op?.resting(pen)?'Set down':tracking?slot+' hand':'Not in view';
+        (active?(shown?.state??'Waiting')+' · '+mounted:'Paused'):
+        op?.failed[pen]?'Not placed':outside?'Withdrawn':op?.resting(pen)?'Set down':tracking?slot+' hand':'Not in view';
+      const refusal=op?.refusals?.[pen];
       const suggested=tool??scalpel;
       const selectedHand=mounted&&c.slot===mounted;
       const resident=op?.bladeSlot(pen);
-      return <div className="hands-marker" key={pen} role="group" aria-label={'Pen '+pen}>
+      return <div className="hands-marker" key={pen} data-hand-state={active||outside?shown?.state:undefined}
+          data-hand-slot={side} role="group" aria-label={'Pen '+pen}>
         <div><strong>Pen {pen}</strong>{mounted&&(!single||!selectedHand)?
           <button type="button" className="hands-select" aria-label={'Select pen '+pen+' for pedals'}
             aria-pressed={!!selectedHand} onClick={()=>c.selectSlot(mounted)}>
-            {selectedHand&&!following?'Selected · ':''}{state}</button>:<span>{state}</span>}</div>
+            {state}</button>:<span>{state}</span>}</div>
+        {(active||outside)&&shown&&<span className="hands-reading">{shown.sentence}</span>}
+        {refusal&&<span className="surgical-warning hands-refusal">{refusal}</span>}
         {(!single||tool&&tool.id!==scalpel?.id)&&<button type="button" className="hands-picker" disabled={!ready||!!pending||!tools.length}
           aria-label={'Change instrument for pen '+pen} aria-expanded={!!selected}
           onClick={()=>op?.tray(!selected,pen)}>
@@ -123,6 +145,7 @@ export function OperatingControls({c,assignments,frame,op,planeButton,settings}:
     <p className={warning?'surgical-warning':'surgical-note'} role="status">{warning||hint}</p>
     <details className="hands-setup" open={open||frame.recording||frame.replaying||!!frame.error||undefined}>
       <summary>Tools &amp; settings</summary>
+          <SimulationProfileDetails profile={c.view?.nativeWorldV1?.simulationProfile}/>
       <div className="hands-legend">
         <label><input type="checkbox" checked={showTracking}
           disabled={!op||!!open} onChange={e=>op?.showTracking(e.currentTarget.checked)}/>Show tracking</label>
@@ -133,7 +156,7 @@ export function OperatingControls({c,assignments,frame,op,planeButton,settings}:
           onClick={()=>op?.tray(!open)}>
           <Grid2X2 size={15} aria-hidden="true"/>{open?'Close tray':'3D tool tray'}
         </button>
-        <button type="button" className="hands-open-plane" ref={planeButton} disabled={!area||!!open||frame.recording||frame.replaying||!!frame.error}
+        <button type="button" className="hands-open-plane" ref={planeButton} disabled={!area||picking||!!open||frame.recording||frame.replaying||!!frame.error}
           title={frame.recording||frame.replaying?'Stop recording or replay to adjust the plane.':
             open?'Close the tray to adjust the plane.':'Park tools and adjust the work plane'}
           onClick={()=>op?.editPlane()}>

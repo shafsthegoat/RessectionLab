@@ -3,7 +3,8 @@ import type {Dispatch,SetStateAction} from 'react';
 import type {CalibrationStep,HandsControl,HandsFrame} from './hands-protocol';
 import type {SurgicalController} from './use-surgical';
 import {HandsOperating} from './HandsOperating';
-import {penSlot} from './hands-operation';
+import {hasHandLoad,penSlot} from './hands-operation';
+import {HandsPreview,HandsSetup} from './HandsSetup';
 import {CalibrationPreview} from './CalibrationPreview';
 import './HandsPanel.css';
 
@@ -71,6 +72,8 @@ export type PenTools = {
 type Settings = {
   frame: HandsFrame;
   onControl: (command:HandsControl)=>void;
+  loaded?:boolean;
+  previewOnly?:boolean;
   hideAtTip: boolean;
   onHideAtTip: (hide:boolean)=>void;
 };
@@ -105,7 +108,7 @@ function PenBoard({touch:t}:{touch:NonNullable<HandsFrame['calibration']['touch'
   </div>;
 }
 
-export function HandsSettings({frame,onControl,hideAtTip,onHideAtTip}:Settings) {
+export function HandsSettings({frame,onControl,hideAtTip,onHideAtTip,previewOnly,loaded}:Settings) {
   const {calibration:c, camera, cameras, recording, replaying} = frame;
   const step = c.step;
   const index = steps.indexOf(step);
@@ -113,13 +116,14 @@ export function HandsSettings({frame,onControl,hideAtTip,onHideAtTip}:Settings) 
   const checked = passed && step==='check';
   const busy = c.state==='busy';
   const playing = recording || replaying;
-  const locked = busy || playing;
+  const locked = busy || playing || loaded;
   const next = passed ? steps[index+1] : step;
   const age = c.date && calibrationAge(c.date);
   const check = c.checkMm===undefined ? null : `Tip error ${c.checkMm.toFixed(2)} mm`;
   const saved = [age,checked && check].filter(Boolean).join(' · ');
   const cameraNames = camera && !cameras.includes(camera) ? [camera,...cameras] : cameras;
   return <>
+    {loaded&&<p className="surgical-note">Lift clear before changing the camera, calibration or scale.</p>}
     <label>Camera
       <select value={camera??''} disabled={locked || !cameraNames.length}
         onChange={event=>onControl({kind:'camera',name:event.currentTarget.value})}>
@@ -156,6 +160,8 @@ export function HandsSettings({frame,onControl,hideAtTip,onHideAtTip}:Settings) 
           onClick={()=>onControl({kind:'calibrate',step})}>
           Repeat {labels[step].toLowerCase()}
         </button>}
+        {checked && c.tipMm?.A!=null && c.tipMm.B==null && <button type="button" disabled={locked}
+          onClick={()=>onControl({kind:'addPen'})}>Add Pen B</button>}
         {checked && <button type="button" disabled={locked}
           onClick={()=>onControl({kind:'calibrate',step:'intrinsics'})}>Recalibrate</button>}
       </div>}
@@ -164,6 +170,7 @@ export function HandsSettings({frame,onControl,hideAtTip,onHideAtTip}:Settings) 
     {camera && !c.touch && <div className="hands-readings">
       {(['A','B'] as const).map(pen=>{
         const residual = c.tipMm?.[pen];
+        if(checked&&pen==='B'&&residual==null)return null;
         const slot = penSlot(frame,pen);
         return <div key={pen}>
           <p>Pen {pen} · IDs {pen==='A'?'0–4':'10–14'} · {residual===undefined?'Uncalibrated':`RMS ${residual.toFixed(2)} mm`}
@@ -171,7 +178,7 @@ export function HandsSettings({frame,onControl,hideAtTip,onHideAtTip}:Settings) 
         </div>;
       })}
     </div>}
-    {(!c.touch || playing) && <>
+    {!previewOnly && (!c.touch || playing) && <>
       <label>Motion scale
         <select disabled={!checked || locked} value={frame.scale}
           onChange={event=>onControl({kind:'scale',scale:Number(event.currentTarget.value)})}>
@@ -187,7 +194,7 @@ export function HandsSettings({frame,onControl,hideAtTip,onHideAtTip}:Settings) 
           onClick={()=>onControl({kind:'replay',enabled:!replaying})}>{replaying?'Stop replay':'Replay'}</button>
       </div>
     </>}
-    {checked && <details className="hands-keys">
+    {checked && !previewOnly && <details className="hands-keys">
       <summary>Keys, pedals and load</summary>
       <p className="surgical-note">Left pedal · Hold <kbd>C</kbd> to clutch both hands.<br/>
         Middle pedal · <kbd>G</kbd> take or release.<br/>
@@ -205,7 +212,7 @@ export function HandsSettings({frame,onControl,hideAtTip,onHideAtTip}:Settings) 
   </>;
 }
 
-export function HandsPanel({available,onControl,...tools}:PenTools & {available:boolean;onControl?:Settings['onControl']}) {
+export function HandsPanel({available,onControl,startup,...tools}:PenTools & {available:boolean;startup?:boolean;onControl?:Settings['onControl']}) {
   const [frame,setFrame] = useState<HandsFrame|null>(null);
   const current = useRef<HandsFrame|null>(null);
   const [hideAtTip,setHideAtTip] = useState(true);
@@ -219,14 +226,20 @@ export function HandsPanel({available,onControl,...tools}:PenTools & {available:
     window.dispatchEvent(new CustomEvent('sandbox-hands-mode',{detail:{enabled:true,hideAtTip}}));
   },[hideAtTip]);
   const checked=frame?.calibration.step==='check' && frame.calibration.state==='passed';
-  const settings=frame && onControl && <HandsSettings frame={frame} onControl={onControl}
+  const previewOnly=startup||tools.c?.sandbox.status.run==='starting';
+  const settings=frame && onControl && <HandsSettings frame={frame} onControl={onControl} previewOnly={previewOnly}
+    loaded={checked&&!startup&&hasHandLoad(tools.c.sandbox)}
     hideAtTip={hideAtTip} onHideAtTip={setHideAtTip}/>;
   return <section className="surgical-panel hands-panel" aria-label="Hand tracking">
     {!available || !onControl
       ? <p role="status">Restart the desktop with <code>--hands --hand-sources DIR</code> and connect the tracker to the same directory.</p>
       : !frame
       ? <p role="status">Tracker disconnected. Start the tracker with <code>--sockets DIR</code> using the desktop’s hand sources directory.</p>
-      : !checked ? settings
+      : !checked||previewOnly ? <>
+        <HandsSetup frame={frame}/>
+        {checked&&<HandsPreview/>}
+        {settings}
+      </>
       : <HandsOperating {...tools} frame={frame} settings={settings} latest={()=>current.current}/>}
   </section>;
 }

@@ -424,6 +424,7 @@ export interface ResectionApi {
   inspectMaterialSection?: import("./surgical-types").SurgicalApi["inspectMaterialSection"];
   surgicalLiveLoop?: import("./surgical-types").SurgicalApi["surgicalLiveLoop"];
   liveInput?: import("./surgical-types").SurgicalApi["liveInput"];
+  sandboxReachMap?: import("./surgical-types").SurgicalApi["sandboxReachMap"];
   sandboxWorkingSite?: import("./surgical-types").SurgicalApi["sandboxWorkingSite"];
   onStream?: import("./surgical-types").SurgicalApi["onStream"];
   surgicalEpisode?: import("./surgical-types").SurgicalApi["surgicalEpisode"];

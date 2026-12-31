@@ -1,5 +1,7 @@
+import {DrawnHandFeedback} from './hands-feedback.ts';
+import {goalNote} from './sandbox.ts';
 import {HandsGrip,gripSource} from './hands-grip.ts';
-import {adjustDesk,pickupPose,registerDesk,restingPen,type PlaneOffsets,type WorkArea} from './hands-position.ts';
+import {adjustDesk,pickupPose,registerDesk,restingPen,selectSurface,type PlaneOffsets,type WorkArea} from './hands-position.ts';
 import {emptyStation,publishStation,toolsParked,type Pen,type Carrier,type Mounted} from './hands-routing.ts';
 import {trayHit} from './viewer/handsTray.ts';
 import type {HandSlot,HandsFrame} from './hands-protocol';
@@ -19,6 +21,14 @@ export function operating(c:SurgicalController){
   const s=c.sandbox;
   return !!c.view && s.native && s.status.run==='running' && !s.pausing && !s.ending && !s.resetting &&
     s.mode==='operate' && !c.pending && !c.preview;
+}
+
+export function hasHandLoad(s:SurgicalController["sandbox"]){
+  return sides.some(side=>{
+    const hand=s.handState(side);
+    return !!hand?.inserted&&(hand.contact||hand.contactLimited||hand.active||hand.held||hand.grip||
+      (hand.softReactionN??0)>0||(hand.stiffForceN??0)>0);
+  });
 }
 
 type OwnerMap=Partial<Record<HandSlot,Mounted>>;
@@ -50,9 +60,8 @@ export class HandsOperation {
   readonly state=emptyStation();
   readonly pending:OwnerMap={};
   readonly cutAt:Partial<Record<HandSlot,number>>={};
-  readonly movingAt:Partial<Record<HandSlot,number>>={};
-  // Display only. Never use this grace period for placement or steering.
-  readonly visibleAt:Partial<Record<HandSlot,number>>={};
+  readonly feedback=new DrawnHandFeedback();
+  readonly refusals:Partial<Record<Carrier,string>>={};
   readonly waiting:Partial<Record<Pen,string>>={};
   readonly failed:Partial<Record<Carrier,HandSlot>>={};
   target:Pen='A';
@@ -88,16 +97,55 @@ export class HandsOperation {
     win.addEventListener('sandbox-hand-receipt',e=>{
       const detail=(e as CustomEvent).detail;
       this.grip.receipt(detail);
-      const slot=detail.slot as HandSlot;
-      if(detail.status==='steered' && this.state.mounts[slot])this.movingAt[slot]=performance.now();
+      const carrier=this.state.mounts[detail.slot as HandSlot]?.carrier;
+      if(carrier && !['steered','unchanged','anchored','control','ended','watchdog'].includes(detail.status)){
+        // This history survives a fresh take. It must not claim that a
+        // resumed hand is still disconnected or needs another placement.
+        const reason:Record<string,string>={jump:'Skipped input after a sudden pen jump.',stale:'Skipped a late pen sample.',
+          gap:'Skipped input after a gap in tracking.','not-owner':'Skipped input while this hand lacked control.',
+          'not-armed':'Skipped input before the tool was ready.',unavailable:'The tool was unavailable.'};
+        this.refusals[carrier]=reason[detail.status]??'Pen input declined ('+detail.status+').';
+        this.port.changed();
+      }
+    },options);
+    win.addEventListener('sandbox-hand-registration',event=>{
+      const {slot,target}=(event as CustomEvent).detail;
+      this.feedback.targets[slot as HandSlot]=target?.position;
+    },options);
+    win.document.addEventListener('surgical-accepted-pose',event=>{
+      const pose=(event as CustomEvent).detail;
+      if(pose.loopId===this.episode)this.feedback.accept(pose);
+    },options);
+    win.document.addEventListener('surgical-episode-goal',event=>{
+      const goal=(event as CustomEvent).detail;
+      if(goal.episodeId!==this.episode || !['refused','rejected'].includes(goal.status))return;
+      const side=goal.slot as HandSlot;
+      const carrier=(this.pending[side]??this.state.mounts[side]??this.residents[side])?.carrier;
+      const note=goalNote(goal);
+      if(carrier && note){this.refusals[carrier]=note.text;this.port.changed();}
+    },options);
+    win.document.addEventListener('anatomy-frame',event=>{
+      const drawn=(event as CustomEvent).detail.engineFrame;
+      if(!this.episode || !drawn?.poseStateId?.startsWith('episode:'+this.episode+':'))return;
+      const frame=port.latest();
+      let changed=false;
+      for(const side of sides){
+        const tool=this.state.mounts[side]??this.residents[side];
+        if(!tool||tool.carrier===gripSource)continue;
+        const pen=frame?.pens[side];
+        const fresh=usable(frame)&&pen?.pen===tool.carrier&&!restingPen(pen,frame.calibration.center!);
+        if(this.feedback.draw(drawn,side,tool.instrument,fresh))changed=true;
+      }
+      if(changed)this.port.changed();
     },options);
     win.document.addEventListener('surgical-episode-removal',event=>{
       const {episodeId,removed}=(event as CustomEvent).detail;
       if(episodeId!==port.controller().episode?.episodeId)return;
-      for(const {slot,cells,subSamples} of removed){
+      for(const {slot,cells,subSamples,revision} of removed){
         const side=slot as HandSlot;
         if(this.state.mounts[side]?.instrument==='scalpel' && (cells>0||subSamples>0)){
           this.cutAt[side]=performance.now();
+          if(Number.isInteger(revision))this.feedback.cuts[side]=Math.max(revision,this.feedback.cuts[side]??0);
         }
       }
     },options);
@@ -116,7 +164,22 @@ export class HandsOperation {
       if(this.frozen)this.interrupt();else this.emit();
     },options);
     win.addEventListener('blur',()=>this.interrupt(),options);
+    // Consume a deliberate click in the 3D pane before the navigation
+    // handler can move the camera or the RAS cursor.
+    let down:PointerEvent|undefined;
+    win.addEventListener('pointerdown',e=>{
+      if(!this.state.picking||e.button!==0||!(e.target as Element)?.closest?.('[data-accepted-tools]'))return;
+      down=e;
+      e.preventDefault();e.stopPropagation();
+    },{...options,capture:true});
+    win.addEventListener('pointerup',e=>{
+      const from=down;down=undefined;
+      if(!this.state.picking||!from||e.pointerId!==from.pointerId)return;
+      e.preventDefault();e.stopPropagation();
+      if(Math.hypot(from.clientX-e.clientX,from.clientY-e.clientY)<=5)this.pickSurface(e.clientX,e.clientY);
+    },{...options,capture:true});
     win.addEventListener('keydown',e=>{
+      if(this.state.picking&&e.key==='Escape'){this.pickMode(false);return;}
       if(!this.state.tray||e.ctrlKey||e.metaKey||e.altKey||
          (e.target as Element|null)?.closest?.('input,select,textarea,[contenteditable=true]'))return;
       if(e.key==='Escape'){this.tray(false);return;}
@@ -140,6 +203,7 @@ export class HandsOperation {
   }
   private emit(){
     if(this.disposed)return;
+    this.state.placing=sides.some(side=>!!this.pending[side]);
     publishStation(this.port.win,this.state);
     this.port.changed();
   }
@@ -154,11 +218,11 @@ export class HandsOperation {
     this.stopInput(slot);
   }
   private stopInput(slot:HandSlot){
-    delete this.movingAt[slot];
-    delete this.visibleAt[slot];
+    this.feedback.clear(slot);
     this.port.win.document.dispatchEvent(new CustomEvent('hands-park',{detail:{slot}}));
   }
   interrupt(){
+    this.state.picking=false;
     this.grip.cancel();
     for(const slot of sides)this.cancelJob(slot);
     for(const pen of markers)delete this.waiting[pen];
@@ -178,8 +242,43 @@ export class HandsOperation {
     this.state.showTracking=enabled;
     this.emit();
   }
+  canPick(){
+    const c=this.port.controller(),frame=this.port.latest();
+    return operating(c)&&usable(frame)&&!frame.recording&&!this.frozen&&!this.state.tray&&!this.state.editingPlane&&
+      !hasHandLoad(c.sandbox)&&!sides.some(side=>this.state.mounts[side]||this.pending[side]||c.sandbox.handBusy(side))&&
+      !Object.keys(this.waiting).length;
+  }
+  pickMode(open:boolean){
+    if(open&&!this.canPick())return;
+    if(open){
+      this.grip.cancel();
+      this.port.win.document.dispatchEvent(new CustomEvent('hands-park'));
+    }
+    this.state.picking=open;
+    this.message='';
+    this.emit();
+  }
+  pickSurface(x:number,y:number,select=selectSurface){
+    if(!this.state.picking)return;
+    const frame=this.port.latest();
+    if(!frame||!this.canPick()){
+      this.pickMode(false);return;
+    }
+    const area=select(frame,x,y);
+    if(!area){
+      this.message='Choose a visible surface away from the edge of the head.';
+      this.emit();return;
+    }
+    this.state.area=area;
+    this.state.showTracking=undefined;
+    this.pickMode(false);
+  }
+  pickCentre(){
+    const rect=this.port.win.document.querySelector('[data-accepted-tools][data-steer-projection]')?.getBoundingClientRect();
+    if(rect)this.pickSurface(rect.left+rect.width/2,rect.top+rect.height/2);
+  }
   tray(open:boolean,pen=this.target){
-    if(this.state.editingPlane)return;
+    if(this.state.editingPlane||this.state.picking)return;
     this.target=pen;
     this.state.tray=open;
     this.keyIndex=-1;
@@ -194,7 +293,7 @@ export class HandsOperation {
   }
   editPlane(){
     const frame=this.port.latest(),s=this.port.controller().sandbox;
-    if(!this.state.area || this.state.editingPlane || this.state.tray || !frame || frame.error ||
+    if(!this.state.area || this.state.editingPlane || this.state.picking || this.state.tray || !frame || frame.error ||
         frame.recording || frame.replaying || frame.calibration.state!=='passed')return;
     for(const slot of sides){
       const hand=s.handState(slot);
@@ -203,6 +302,10 @@ export class HandsOperation {
           'Wait for the tool change to finish.';
         this.emit();return;
       }
+    }
+    if(hasHandLoad(s)){
+      this.message='Lift clear of tissue before moving the work plane.';
+      this.emit();return;
     }
     // Stop every input source before publishing a different pose. Keep the
     // actual instruments still, even if the pens move while using the panel.
@@ -229,6 +332,7 @@ export class HandsOperation {
     return !!this.state.resting[pen] || sides.some(slot=>this.residents[slot]?.carrier===pen &&
       !this.state.mounts[slot] && this.port.controller().sandbox.handState(slot)?.inserted);
   }
+  residentSlot(pen:Pen){return sides.find(side=>this.residents[side]?.carrier===pen);}
   bladeSlot(pen:Pen){
     const slot=sides.find(side=>this.residents[side]?.carrier===pen && this.residents[side]?.instrument==='scalpel');
     if(!slot || this.pending[slot])return;
@@ -262,7 +366,7 @@ export class HandsOperation {
   }
   choose(pen:Pen,id:string){
     const c=this.port.controller();
-    if(this.frozen||this.state.editingPlane||!c.view||!c.view.catalog.some(t=>t.id===id)||!operating(c))return;
+    if(this.frozen||this.state.editingPlane||this.state.picking||!c.view||!c.view.catalog.some(t=>t.id===id)||!operating(c))return;
     const slot=sides.find(slot=>this.residents[slot]?.carrier===pen);
     const hand=slot&&c.sandbox.handState(slot);
     if(hand?.grip||hand?.held){
@@ -351,6 +455,7 @@ export class HandsOperation {
       this.failed[carrier]=slot;
       return fail(this.message);
     }
+    delete this.refusals[carrier];
     this.residents[slot]=job;
     this.state.mounts[slot]=job;
     if(carrier===gripSource)this.grip.startReady(slot);
@@ -358,6 +463,10 @@ export class HandsOperation {
     this.emit();
   }
   private frame(frame:HandsFrame|null){
+    if(this.state.picking){
+      if(!this.canPick())this.pickMode(false);
+      return;
+    }
     if(this.state.editingPlane){
       if(frame && !frame.error && !frame.replaying && !frame.recording && frame.calibration.state==='passed' &&
           this.state.area?.scale===frame.scale)return;
@@ -384,9 +493,6 @@ export class HandsOperation {
       if(this.state.area!==previous)this.emit();
     }
     for(const slot of sides){
-      const pen=frame.pens[slot];
-      if(pen && frame.calibration.center && this.state.mounts[slot]?.carrier===pen.pen &&
-          !restingPen(pen,frame.calibration.center))this.visibleAt[slot]=performance.now();
       const job=this.pending[slot];
       if(!job||job.carrier===gripSource)continue;
       const pose=frame.pens[slot];

@@ -796,6 +796,7 @@ export default function App() {
     inspectMaterialSection:api.inspectMaterialSection,
     cancel:(requestId:string)=>api.cancel(requestId),
     ...(api.surgicalLiveLoop&&api.liveInput&&!surgicalBinding?{surgicalLiveLoop:api.surgicalLiveLoop,liveInput:api.liveInput,...(api.sandboxWorkingSite?{sandboxWorkingSite:api.sandboxWorkingSite}:{}),
+      ...(api.sandboxReachMap?{sandboxReachMap:api.sandboxReachMap}:{}),
       onEvent:(callback:(event:import('./surgical-live-loop').LiveEvent)=>void)=>api.onEvent(event=>callback(event as unknown as import('./surgical-live-loop').LiveEvent)),
       ...(api.onStream?{onStream:api.onStream}:{}),
       ...(api.surgicalEpisode&&api.episodeInput&&api.episodeFieldConsumed&&api.onStream?{surgicalEpisode:api.surgicalEpisode,episodeInput:api.episodeInput,episodeFieldConsumed:api.episodeFieldConsumed}:{})}:{}),
@@ -1812,6 +1813,16 @@ export default function App() {
     : displayedSource ? String(displayedSource.metadata.selected_modality ?? 'Source imaging') : '';
   const inspectorName = {cases: 'Cases', data: 'Scans', anatomy: 'Anatomy', research: native.binding ? 'Planning' : 'Case evidence', rehearsal: handsMode ? 'Hands' : sandbox ? 'Sandbox' : 'Rehearsal'}[workbenchTab];
 
+  const simulationProfile=workbenchTab==='rehearsal'&&sandbox&&surgical.view?.nativeWorldV1?.simulationProfile;
+  // Camera and desk setup are independent of opening a patient. Mount the
+  // tracker as soon as Hands launches, before the startup request resolves.
+  if(openingStartupWorkspace&&api?.handsLaunch&&api.handsAvailable&&!handsMode)
+    return <div className="poc-workbench hands-startup">
+      <main><h1>Hands · Opening the head…</h1>
+        <HandsPanel startup available onControl={api.handsControl}
+          c={surgical} assignments={penAssignments} onAssign={setPenAssignments}/>
+      </main>
+    </div>;
   return (
     <div data-native-series={native.binding?native.series:undefined} data-native-view-state={native.binding?JSON.stringify(native.viewState):undefined} className={`app-shell poc-workbench ${native.binding?"native-workspace":""} ${libraryOpen?"library-open":""} ${workbenchTab === "research" && !native.binding ? "research-open" : "anatomy-only"} ${casePanel ? "" : "case-panel-collapsed"}`}>
       {sourceInspectionOpen&&payload&&nativeApi&&<NativeWallSourceDialog api={nativeApi} caseHash={payload.caseHash}
@@ -1937,6 +1948,9 @@ export default function App() {
       </Dialog.Root>
       {!libraryOpen && <aside className="case-panel" id="case-evidence-panel" aria-label={inspectorName}>
         <div className="inspector-title"><h2>{inspectorName}</h2>
+          {simulationProfile&&<span className="sandbox-profile" data-profile={simulationProfile.name}>
+            {simulationProfile.name==='rehearse'?'Rehearse profile':'Research profile'}
+          </span>}
           <button className="icon-button" aria-label="Collapse case panel" onClick={()=>setCasePanel(false)}><PanelLeftClose size={16}/></button>
         </div>
         {conditionalNotice&&<p className="poc-caution" role="status">{conditionalNotice}</p>}

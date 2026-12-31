@@ -86,7 +86,10 @@ export function SurgeonViewControls({c,settings,onSettings,onFitAnatomy,sourceVo
         :c.view?.operativeExposureV1?'Active bleeding can appear red at an exposed source. Fluid pooling over the field obscures deeper tissue. Its local blood content is unknown. Granular deposits show retained debris.':'Retained mixed fluid appears as translucent patches and local sheen. Granular material marks debris. Read the field ledger for volumes in mm³.'} <AssistedOnly instead="Tissue is coloured from the scan, and the slices show the scan alone.">Linked slices retain source label colours.</AssistedOnly></p>
       {([
         ['angleDeg','Viewing angle',-70,70,1,'°'],['azimuthDeg','Angle direction',-180,180,5,'°'],['workingDistanceMm','Working distance',60,350,5,'mm'],['fieldMm','Field / magnification',12,120,1,'mm'],['focusOffsetMm','Focus plane offset',-30,30,.5,'mm'],['light','Operative light',0,6,.1,'']
-      ] as const).map(([key,label,min,max,step,unit])=><label key={key}>{label} <input aria-label={label} type="range" min={min} max={max} step={step} value={m[key]} onChange={e=>update({[key]:Number(e.target.value)})}/><output>{m[key]} {unit}</output></label>)}
+      ] as const).map(([key,label,min,max,step,unit])=><label key={key}>{label}
+        <input aria-label={label} type="range" min={min} max={max} step={step} value={m[key]} onChange={e=>update({[key]:Number(e.target.value)})}/>
+        <output>{Math.round(m[key]*10)/10}{unit==='mm'?' mm':unit}</output>
+      </label>)}
       <p className="surgical-note">Focus RAS {m.target.map(n=>n.toFixed(1)).join(', ')} mm. Drag to orbit or pan around the opening.</p>
       <FocusTarget key={m.target.join(',')} target={m.target} onApply={target=>update({target,focusOffsetMm:0})}/>
       {/* Before anything is opened this frames the planned opening. */}

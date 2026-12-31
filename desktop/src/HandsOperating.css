@@ -46,3 +46,17 @@
 .hands-marker > div:first-child { min-height: 22px; }
 .hands-legend label { display:flex; gap:5px; align-items:center; margin-right:auto; cursor:pointer; }
 .hands-legend input { margin:0; accent-color:var(--teal); }
+
+.hands-marker .hands-reading, .hands-marker .hands-refusal {
+  font-size: 12px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.hands-marker .hands-reading { color: var(--muted); min-height: 2lh; }
+.hands-marker:is([data-hand-state="Tracking lost"],[data-hand-state="Delayed"],[data-hand-state="Held by tissue"]) .hands-reading {
+  color: var(--warning, #ffd58a);
+}
+.hands-marker[data-hand-state="Cutting"] .hands-reading { color: var(--teal); }
+.hands-operating .hands-pick { width: 100%; min-height: 31px; }
+.hands-operating .hands-pick[aria-pressed=true] { color: var(--teal); border-color: currentColor; }
+.poc-workbench:has(.hands-pick[aria-pressed=true]) [data-accepted-tools] { cursor: crosshair; }

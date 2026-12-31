@@ -179,6 +179,11 @@
 .poc-workbench .app-header .workspace-heading h2 { margin: 0; padding: 4px 6px; border: 1px solid #35413b; border-radius: 4px; color: #afc1b8; font-size: 10px; font-weight: 500; line-height: 1; letter-spacing: .02em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 22ch; order: 0; }
 .inspector-title { position: sticky; top: 0; z-index: 3; display: flex; align-items: center; justify-content: space-between; flex: none; min-height: 46px; padding: 0 13px 0 16px; margin-bottom: 12px; background: var(--panel); border-bottom: 1px solid var(--line); }
 .inspector-title h2 { margin: 0; color: #e1e7e3; font-size: 15px; line-height: 1.25; font-weight: 600; letter-spacing: -.2px; }
+.inspector-title .sandbox-profile { font-size: 11px; color: #b7cac3; white-space: nowrap; }
+.sandbox-overrides { margin: 8px 0; font-size: 11px; color: #c8dad3; }
+.sandbox-overrides dl { display: grid; gap: 3px; margin: 4px 0; }
+.sandbox-overrides dl > div { display: flex; justify-content: space-between; gap: 8px; }
+.sandbox-overrides dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .poc-workbench .inspector-title .icon-button { display: grid; place-items: center; width: 30px; height: 30px; }
 .status-local { display: inline-flex; align-items: center; gap: 5px; }
 .planning-framing { display: flex; justify-content: flex-end; padding: 2px 0 5px; }

@@ -399,7 +399,7 @@ export class EpisodeRun {
         if(live.engine==='native'&&live.nativeWorld&&typeof live.nativeWorld==='object')this.fieldsView.nativeWorldV1=live.nativeWorld;
         if(wall)this.wallSubSamples=wall.subSamplesPerAxis;
         if(wall){this.wallWidth=wall.wallRowWords;this.wall=new EpisodeMaterialWall(live.engine==='native' && wall.wallLayout==='material-mask-v1'
-          ? {...wall,nativeBaselineRemoved:this.base.removed} : wall);}
+          ? {...wall,nativeBaselineRemoved:this.base.removed,nativeStartEdits:!!live.startEditsV1||!!live.startEdits} : wall);}
         for(const frame of this.earlyUnits.splice(0))this.frame(frame);
       }
       catch(cause){this.protocolError(cause);return;}

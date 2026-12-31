@@ -101,7 +101,7 @@ test('pen motion, selection, stream resets and orbit never move the registered d
     landmarks:Array.from({length:21},(_,i)=>[108+i,115,60])}]};
   const area=registerDesk(frame,undefined,{camera:view},()=>({distance:204}));
   overlay.enabled=true;
-  overlay.station={area,mounts:{right:{carrier:'A'},left:{carrier:'B'}},resting:{}};
+  overlay.station={area,showTracking:true,mounts:{right:{carrier:'A'},left:{carrier:'B'}},resting:{}};
   overlay.frame=frame;
   const draw=slot=>overlay.draw(camera,focus,new Map(),true,undefined,slot);
   camera.position.z=300;
@@ -178,9 +178,11 @@ test('two independent translucent hands share the frozen pen transform, expire a
   assert.equal(left.bones.count,20);assert.equal(right.joints.count,21);
   const matrix=new Matrix4();right.joints.getMatrixAt(10,matrix);
   assert.equal(matrix.elements[12],10);
-  assert.equal(overlay.ghost('right',drawn),null);
+  assert(!right.cursor.visible);
   target.position[0]=1.01;
-  assert.equal(overlay.ghost('right',drawn),target);
+  overlay.draw(camera,center,drawn,true);
+  assert(right.cursor.visible);
+  close(right.cursor.position,new Vector3(...target.position));
   overlay.hideAtTip=true;
   overlay.draw(camera,center,drawn,true);
   assert(right.joints.count<21 && left.bones.count<20);
@@ -321,38 +323,48 @@ test('a marked scalpel shows one blade and its load, with optional tracking over
   overlay.frame=frame;
   overlay.draw(camera,focus,drawn,true,{right:{reactionN:.12}});
   const right=overlay.hands.right;
-  assert(!right.cursor.visible && !right.bones.visible && !overlay.board.group.visible);
+  assert(right.cursor.visible && !right.bones.visible && !overlay.board.group.visible);
   assert(right.ring.visible && !overlay.bothHandsEpochMs);
   // A temporary unmount during placement must not flash the tracking layer.
   frame.calibration.tipMm={A:.8};
+  overlay.station.placing=true;
   delete overlay.station.mounts.right;
+  delete overlay.registers.right;
   overlay.draw(camera,focus,drawn,true);
   assert(!right.cursor.visible && !right.bones.visible && !overlay.board.group.visible);
-  assert.equal(overlay.ghost('right',drawn),null);
+  overlay.station.placing=false;
+  overlay.draw(camera,focus,drawn,true);
+  assert(right.bones.visible,'Show the hand again for pickup');
   overlay.station.mounts.right=mount;
+  overlay.registers.right={target};
+  mount.instrument='cusa';
+  overlay.draw(camera,focus,drawn,true);
+  assert(!right.bones.visible&&right.cursor.visible);
+  mount.instrument='scalpel';
   overlay.station.showTracking=true;
   overlay.draw(camera,focus,drawn,true);
   assert.equal(right.bones.count,5);
   assert.deepEqual(right.material.uniforms.tips.value[0].toArray(),[0,0]);
   assert(right.material.opacity>0&&right.material.opacity<.6);
   assert(right.cursor.visible);
-  close(right.cursor.position,new Vector3(...area.desk.point(pen.position)));
+  close(right.cursor.position,new Vector3(...target.position));
   const fills=overlay.board.group.children.filter(c=>c.isMesh&&!overlay.board.guides.includes(c));
   assert.equal(fills.length,2);
   assert(fills.every(c=>!c.visible));
-  assert.equal(overlay.ghost('right',drawn),null);
   mount.instrument='cusa';
   overlay.hideAtTip=false;
   overlay.draw(camera,focus,drawn,true);
   assert(fills.every(c=>c.visible));
   assert.deepEqual(right.material.uniforms.tips.value[0].toArray(),[4,4]);
-  assert.equal(overlay.ghost('right',drawn),target);
-  target.position[0]=.9;
-  assert.equal(overlay.ghost('right',drawn),target);
-  target.position[0]=.6;
-  assert.equal(overlay.ghost('right',drawn),null);
-  target.position[0]=.95;
-  assert.equal(overlay.ghost('right',drawn),null);
+  assert(right.cursor.visible);
+  for(const x of [.9,.6,1,1.001]){
+    target.position[0]=x;
+    overlay.draw(camera,focus,drawn,true);
+    assert.equal(right.cursor.visible,x>1);
+  }
+  frame.epochMs-=121;
+  overlay.draw(camera,focus,drawn,true);
+  assert(!right.cursor.visible);
   overlay.dispose();
 });
 
@@ -385,4 +397,37 @@ test('the tray receives the field click, a set-down marker persists, and closing
   publishStation(win);
   assert.equal(copy.parent,null);
   overlay.dispose();
+});
+
+test('a picked patch shows its actual paper and fresh tip before pickup, never a trace as live',async()=>{
+  const {publishStation,emptyStation}=await import('../hands-routing.ts');
+  const {selectSurface}=await import('../hands-position.ts');
+  const win=new EventTarget(),overlay=new HandOverlay(),camera=new PerspectiveCamera(),focus=new Vector3();
+  win.document={documentElement:{dataset:{handsMode:'show'}}};
+  overlay.bind(win,()=>{});
+  camera.position.z=250;
+  const frame=calibrated(),station=emptyStation();
+  frame.pens.right={pen:'A',position:[119,92,0],quaternion:[0,1,0,0]};
+  const site={point:[5,-2,9],normal:[.6,0,.8],object:'skin'};
+  station.area=selectSurface(frame,15,10,{camera:{up:[0,1,0]}},()=>site,()=>({distance:10}));
+  publishStation(win,station);
+  const read=()=>{
+    let shown;
+    win.dispatchEvent(new CustomEvent('hands-preview-probe',{detail:{slot:'right',reply:v=>{shown=v;}}}));
+    return shown;
+  };
+  const draw=()=>{
+    win.dispatchEvent(new CustomEvent('sandbox-hands',{detail:frame}));
+    overlay.draw(camera,focus,new Map(),true);
+  };
+  draw();
+  const {paper,tip}=read();
+  close(new Vector3(...paper),new Vector3(5.15,-2,9.2));
+  close(new Vector3(...tip),new Vector3(...paper));
+  assert(overlay.board.guides.every(g=>g.visible));
+  frame.pens={};
+  draw();
+  assert.equal(read().tip,null);
+  overlay.dispose();
+  assert.equal(read(),undefined);
 });

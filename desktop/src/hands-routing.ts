@@ -8,6 +8,8 @@ export type Mounted={carrier:Carrier; instrument:string};
 export type StationState={
   area?:import('./hands-position').WorkArea;
   editingPlane?:boolean;
+  placing?:boolean;
+  picking?:boolean;
   showTracking?:boolean;
   tray:boolean; hover?:string;
   mounts:Partial<Record<HandSlot,Mounted>>;
@@ -21,13 +23,13 @@ export function singlePen(frame:HandsFrame|null){
   return tips?.A!=null && tips.B==null;
 }
 export function trackingVisible(frame:HandsFrame|null,state?:StationState){
-  if(state?.tray||state?.editingPlane)return true;
-  return state?.showTracking??(!singlePen(frame)&&!markedScalpel(state));
+  if(state?.tray||state?.editingPlane||state?.picking||frame?.calibration.state==='busy')return true;
+  return state?.showTracking??(!state?.placing&&!Object.values(state?.mounts??{}).some(Boolean));
 }
 export const emptyStation=():StationState=>({tray:false,mounts:{},resting:{}});
 const stations=new WeakMap<Window,StationState>();
 export const stationState=(win:Window)=>stations.get(win);
-export const toolsParked=(station?:StationState)=>!!(station?.tray || station?.editingPlane);
+export const toolsParked=(station?:StationState)=>!!(station?.tray || station?.editingPlane || station?.picking);
 export function publishStation(win:Window,state?:StationState){
   if(state)stations.set(win,state);
   else stations.delete(win);

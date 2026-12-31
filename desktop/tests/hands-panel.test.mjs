@@ -39,9 +39,9 @@ const frame={
   hands:[],pens:{},scale:3,recording:false,replaying:false,
   calibration:{step:'camera',state:'passed',message:'Camera ready.'},
 };
-function settings(changes={}) {
+function settings(changes={},loaded=false) {
   const commands=[], hidden=[];
-  const tree=HandsSettings({frame:{...frame,...changes},onControl:command=>commands.push(command),
+  const tree=HandsSettings({loaded,frame:{...frame,...changes},onControl:command=>commands.push(command),
     hideAtTip:true,onHideAtTip:hide=>hidden.push(hide)});
   const nodes=node=>Array.isArray(node) ? node.flatMap(nodes) : React.isValidElement(node)
     ? [node,...nodes(node.props.children)] : [];
@@ -148,7 +148,8 @@ test('Hands puts direct placement and per-marker tray selection above tracking d
   assert.match(renderToStaticMarkup(OperatingControls(props)),/Set down.*Lift pen into view.*Cancel/);
   props.op.state.mounts={right:{carrier:'A',instrument:'scalpel'}};
   props.frame.pens={right:{pen:'A',position:[1,2,30],quaternion:[1,0,0,0]}};
-  props.op.movingAt={right:performance.now()};
+  props.frame.epochMs=Date.now();
+  props.op.feedback={readings:{right:{state:'Following',sentence:'The tip is moving with the pen.'}}};
   props.assignments.A='scalpel';
   const armed=renderToStaticMarkup(OperatingControls(props));
   assert.match(armed,/Following · right.*Reposition.*Set down/);
@@ -159,19 +160,18 @@ test('Hands puts direct placement and per-marker tray selection above tracking d
   props.op.cutAt.right-=4500;
   assert.doesNotMatch(renderToStaticMarkup(OperatingControls(props)),/cut simulated tissue/);
   delete props.op.waiting.B;
-  props.op.visibleAt={right:performance.now()};
   props.frame.calibration.tipMm={A:.8};
   const mounted=renderToStaticMarkup(OperatingControls(props));
   assert.match(mounted,/Scalpel.*Pen A.*Following · right/);
   assert.doesNotMatch(mounted,/Choose a tool|Pen B|hands-picker|type="checkbox" checked/);
   props.frame.pens={};
-  assert.equal(renderToStaticMarkup(OperatingControls(props)),mounted);
-  props.op.visibleAt.right-=300;
-  assert.match(renderToStaticMarkup(OperatingControls(props)),/Show wrist \+ pen/);
+  const lost=renderToStaticMarkup(OperatingControls(props));
+  assert.doesNotMatch(lost,/Following/);
+  assert.match(lost,/Tracking lost.*Show the pen in your right hand/);
   props.op.state.mounts={};
   const parked=renderToStaticMarkup(OperatingControls(props));
   assert.match(parked,/<h2>Scalpel<\/h2>.*Place here/);
-  assert.doesNotMatch(parked,/type="checkbox" checked/);
+  assert.match(parked,/type="checkbox" checked/);
   props.c.episode={inputBehind:'Simulation behind · 1.2 s'};
   assert.match(renderToStaticMarkup(OperatingControls(props)),/Simulation behind · 1.2 s.*Stop drawing.*Lift straight up/);
 });
@@ -252,4 +252,22 @@ test('calibration has no shaft estimate and reports only a completed check',asyn
   const {markup}=settings({calibration:{step:'tips',state:'busy',message:'Rock side to side',touch}});
   assert.match(markup,/circle r="10" fill="none" stroke="var\(--teal\)" stroke-width="1"/);
   assert.doesNotMatch(markup,/Shaft|Estimated tip|Height unknown/);
+});
+
+test('a checked single pen needs no second fit and offers Pen B separately',()=>{
+  const calibration={state:'passed',step:'check',tipMm:{A:.4},center:[0,0,0],message:'Pen A ready'};
+  const ready=settings({calibration});
+  assert.doesNotMatch(ready.markup,/Pen B · IDs/);
+  ready.button('Add Pen B').onClick();
+  assert.deepEqual(ready.commands,[{kind:'addPen'}]);
+  assert.ok(settings({calibration,recording:true}).button('Add Pen B').disabled);
+  const loaded=settings({calibration},true);
+  assert.ok(loaded.button('Add Pen B').disabled&&loaded.button('Recalibrate').disabled);
+  assert.ok(loaded.controls('select').every(e=>e.disabled));
+  assert.equal(loaded.button('Record').disabled,false);
+  assert.equal(settings({calibration:{...calibration,tipMm:{A:.4,B:.6}}}).button('Add Pen B'),undefined);
+  const setup=renderToStaticMarkup(OperatingControls({frame:{...frame,calibration},
+    assignments:{},c:{sandbox:{mode:'operate',status:{run:'running'}}},op:null}));
+  assert.match(setup,/Camera.*Calibrated.*Pen A.*Verified.*Patient.*Not set.*Pick place on head/);
+  assert.doesNotMatch(setup,/Pen B/);
 });

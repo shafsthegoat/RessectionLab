@@ -69,6 +69,14 @@ test('microscope optics stay fixed across maneuver actions and preserve user adj
   const restored=changes.at(-1);assert.equal(restored.operativeView,'surgeon');assert.deepEqual(restored.microscope,expected);
   assert.deepEqual(restored.camera.target,[2.5,.75,2.75]);assert.equal(JSON.stringify(settings),before);
 });
+test('orbiting the microscope keeps the compact readouts short and the stored camera precise',()=>{
+  const microscope={target:[2,1,2],outward:[0,-1,0],angleDeg:47.0312,azimuthDeg:-92.22425250998943,
+    workingDistanceMm:160,fieldMm:52.9624712875133,focusOffsetMm:-.5,light:2.1};
+  const ui=nodes(SurgeonViewControls({c:controller(),settings:{operativeView:'surgeon',microscope},
+    onSettings:()=>assert.fail('Reading the camera must not send a change')}));
+  assert.deepEqual(ui.filter(n=>n.type==='output').map(text),['47°','-92.2°','160 mm','53 mm','-0.5 mm','2.1']);
+  assert.equal(ui.find(n=>n.props['aria-label']==='Angle direction').props.value,-92.22425250998943);
+});
 test('ordinary tool scenes retain the existing microscope entry defaults',()=>{
   const c=controller(),changes=[];delete c.view.planarBladeManeuver;c.view.slots={left:{position:[11,12,13],quaternion:[0,0,0,1],inserted:true}};
   const tree=SurgeonViewControls({c,settings:{operativeView:'external'},onSettings:value=>changes.push(value)});nodes(tree).find(n=>n.type==='button'&&text(n)==='Surgeon / Microscope').props.onClick();

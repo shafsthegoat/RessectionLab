@@ -100,3 +100,47 @@ test('reject incomplete, non-finite or excessive edits as a unit and allow the l
     for(const value of [max,-max])assert.equal(edit(area,{[key]:value}).offsets[key],value);
   }
 });
+
+test('a different count of idle orbit updates leaves identical registered poses',()=>{
+  const capture=dz=>registerDesk(frame,undefined,{camera:{
+    position:[4.736338804725338,318.32800177560625,618.280981889636+dz],
+    target:[4.7363388047253,9.890194060130993,38.19383400573911],
+    up:[0,.882947592858927,-.46947156278589086]
+  }},()=>({distance:583.712}));
+  const mapped=dz=>edit(capture(dz),{depth:11}).desk.pose({position:[123,101,35],quaternion:[0,1,0,0]});
+  assert.deepEqual(mapped(0),mapped(8e-13));
+  assert.notDeepEqual(mapped(0),mapped(.001));
+});
+
+test('explicit selection places paper just outside the displayed slope and stays fixed through camera motion',async()=>{
+  const {selectSurface,paperClearanceMm}=await import('../src/hands-position.ts');
+  const sample={...frame,calibration:{center:[100,80,6]}};
+  for(const normal of [[0,0,1],[.6,0,.8],[0,-.8,.6]]){
+    const site={point:[-9,23,65],normal,object:'scalp'};
+    const add=d=>new Vector3(...site.point).addScaledVector(new Vector3(...normal),d).toArray();
+    const area=selectSurface(sample,98,67,straight,(x,y)=>{
+      assert.deepEqual([x,y],[98,67]);return site;
+    },(origin,direction)=>{
+      close(origin,add(10));close(direction,normal.map(n=>-n));
+      return {distance:10,object:'scalp'};
+    });
+    assert.deepEqual(area.offsets,neutralPlane);
+    close(area.desk.point(center),add(paperClearanceMm));
+    close(area.desk.point([100,80,6]),add(paperClearanceMm+2));
+    close(direction(area.anchor,[0,0,1]),normal);
+    assert.equal(registerDesk(sample,area,inclined,()=>assert.fail('must not pick again')),area);
+    const moved=edit(area,{depth:1});
+    close(moved.desk.point(center),add(paperClearanceMm-1));
+    close(adjustDesk(moved,neutralPlane).desk.point(center),area.desk.point(center));
+    assert.deepEqual(moved.original.site,site);
+  }
+});
+
+test('selected surface rejects a missing or inconsistent second ray, or a degenerate view',async()=>{
+  const {selectSurface}=await import('../src/hands-position.ts');
+  const point=[0,0,22],pick=()=>({point,normal:[0,0,1]});
+  for(const result of [null,{distance:NaN},{distance:9.95},{distance:11}])
+    assert.equal(selectSurface(frame,4,5,straight,pick,()=>result),undefined);
+  for(const site of [null,{point,normal:[0,0,0]},{point,normal:[0,1,0]},{point,normal:[0,0,NaN]}])
+    assert.equal(selectSurface(frame,4,5,straight,()=>site,()=>assert.fail('invalid site')),undefined);
+});
