@@ -14,7 +14,7 @@ function takePage(harvest) {
     stale: s.stale.splice(0), reduced: s.reduced.splice(0), poseHolds: s.poseHolds.splice(0), longTasks: h.longTasks.splice(0),
     ...(s.handPoses && {handPoses: s.handPoses.splice(0), handFrames: s.handFrames.splice(0)})};
   const tasks = {work: s.work?.splice(0) ?? [], stages: h.fieldStages.splice(0),
-    render: h.renderTasks.splice(0), bands: h.bandTasks.splice(0)};
+    render: h.renderTasks.splice(0), bands: h.bandTasks.splice(0), frameTiming: h.frameTiming?.splice(0) ?? []};
   if (!run?.meter.native) return {trace, tasks};
   const {id, log, meter} = run;
   // A credit has no hand or goal. Its count enters the report, its receipt
@@ -188,7 +188,7 @@ function readSessionTrace(dir, lazy=false) {
   return JSON.parse(json, (key, value) => {
     if (!value?.tracePages) return value;
     const pages = new PagedRows(dir, value.series, 0, ...value.tracePages, value.count);
-    if (lazy && ['completed','native','earlyCards','fields','stages','render','relay','work'].includes(key)) return pages;
+    if (lazy && ['completed','native','earlyCards','fields','stages','render','frameTiming','relay','work'].includes(key)) return pages;
     return Array.from(pages);
   });
 }

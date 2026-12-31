@@ -3,14 +3,21 @@
 
 // Page side: feed the run's meter with the viewer's frames (the POSE revision and FIELD revision each draws) and fences.
 const install = `(()=>{if(window.__episodeHarness)return;const h=window.__episodeHarness={frames:0,fences:0,goals:[],ends:[],holdsEnded:[],stale:{},motion:{},
-  wall:{sampledFrames:0,staleFrames:0,pendingFrames:0,maxAgeTicks:0},exchanges:[],longTasks:[],fieldStages:[],renderTasks:[],bandTasks:[]};
+  wall:{sampledFrames:0,staleFrames:0,pendingFrames:0,maxAgeTicks:0},exchanges:[],longTasks:[],fieldStages:[],renderTasks:[],bandTasks:[],frameTiming:[]};
+  const dependencies=new Map();
+  let dependencyLoop;
   document.documentElement.dataset.episodeHarness='';
   const observer=new PerformanceObserver(list=>{for(const e of list.getEntries())h.longTasks.push({at:e.startTime,ms:e.duration});});
   observer.observe({type:'longtask'});
   // A hold the engine ended by itself (lost material, clamp force), as the renderer receives it.
   window.resectionApi?.onEvent?.(e=>{if(e?.event==='live'&&e.live?.kind==='holdEnded')h.holdsEnded.push({at:performance.now(),episodeId:e.id,slot:e.live.slot,reason:e.live.reason});});
   document.addEventListener('surgical-accepted-pose',e=>{
-    const {loopId,quantum,slots,receivedAt}=e.detail;
+    const {loopId,quantum,slots,receivedAt,geometryRevision}=e.detail;
+    if(loopId!==dependencyLoop){dependencies.clear();dependencyLoop=loopId;}
+    if(Number.isInteger(geometryRevision)){
+      dependencies.set(quantum,geometryRevision);
+      if(dependencies.size>512)dependencies.delete(dependencies.keys().next().value);
+    }
     // Only --cut-revisit needs a past tip position indexed by the accepted cut revision.
     if(h.rightPoses&&slots.right?.inserted) {
       if(h.poseEpisode!==loopId){h.rightPoses.clear();h.poseEpisode=loopId;}
@@ -63,6 +70,9 @@ const install = `(()=>{if(window.__episodeHarness)return;const h=window.__episod
     h.resources={gpu:d.resources,estimatedAllocation:d.estimatedAllocation};
     const m=/^episode:[^:]+:(\\d+)(?::\\d+)?$/.exec(eng.settledStateId??'');
     run.meter.frame(d.serial,{episodeId:pose[1],cards:run.meter.native?cards(run.id):undefined,at:d.submittedAt,poseAdmittedAt:d.episodePoseAdmittedAt,frameStartedAt:d.at,poseRevision:eng.poseRevision??-1,
+      requiredGeometry:dependencyLoop===pose[1]?dependencies.get(eng.poseRevision):undefined,
+      wallFieldRevision:d.episodeWall?.episodeId===pose[1]?d.episodeWall.fieldRevision:undefined,
+      trigger:d.trigger,gpuTimingSupported:d.gpuTimingSupported,
       fieldRevision:m?Number(m[1]):eng.settledStateId?0:null,wallRevision:d.episodeWall?.wallRevision,geometryStale:d.episodeGeometryStale,
       contentRevision:d.episodeContent?.episodeId===pose[1]?d.episodeContent.revision:null,
       contentLiquidPending:!!d.fieldOptics?.liquidPending,
@@ -87,7 +97,13 @@ const install = `(()=>{if(window.__episodeHarness)return;const h=window.__episod
     }
     h.frames++;});
   document.addEventListener('anatomy-gpu',e=>{const run=globalThis.__resectionlabEpisode;if(run&&!run.finished&&e.detail.completed!==false){run.meter.fence(e.detail.serial,e.detail.completionAt);h.fences++;
-    if(h.submittedPose?.serial===e.detail.serial)h.completedPose=h.submittedPose;}});
+    const {serial,checks,duringInstall,fenceSubmittedAt,completionAt}=e.detail;
+    if(checks)h.frameTiming.push({serial,checks,duringInstall,fenceSubmittedAt,completionAt});
+    if(h.submittedPose?.serial===serial)h.completedPose=h.submittedPose;}});
+  document.addEventListener('anatomy-gpu-time',e=>{
+    const {serial,milliseconds}=e.detail;
+    if(Number.isFinite(milliseconds)&&globalThis.__resectionlabEpisode?.meter.native)h.frameTiming.push({serial,gpuMs:milliseconds});
+  });
   document.addEventListener('anatomy-gpu',e=>{const run=globalThis.__resectionlabEpisode,wall=e.detail.episodeWall;
     if(!run||run.finished||!e.detail.completed||wall?.episodeId!==run.id)return;
     if(wall.pending)h.wall.pendingFrames++;

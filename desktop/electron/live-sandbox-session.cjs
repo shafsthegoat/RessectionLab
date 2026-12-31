@@ -5,7 +5,7 @@ const {loadavg} = require('node:os');
 const {shaft} = require('./live-scenario.cjs');
 const {operatorInputClocks, archivedRemoval, stepRemovals, sessionInputRows, sessionAccounting, isBoneSurface, boneStop, wetTarget, nearbyVesselSamples, observeBleeding, mixedSessionCoverage} = require('./live-session-accounting.cjs');
 const {summarizeEpisode, installSessionRecorder} = require('./live-session-page.cjs');
-const {delay: delay_, keyCodes, SESSION_TOOLS, arrowFor, sub3, dot3, norm3, lateralOf, fieldCamera, pixelOf: projectPixel, SessionOver, arrowSolve, solve3} = require('./live-session-tools.cjs');
+const {delay: delay_, keyCodes, SESSION_TOOLS, arrowFor, sub3, dot3, norm3, lateralOf, fieldCamera, pixelOf: projectPixel, workingPixel, SessionOver, arrowSolve, solve3} = require('./live-session-tools.cjs');
 const {alignRendererClock} = require('./practice-performance-evidence.cjs');
 const {cardStop, stopsAt} = require('./live-card-stop.cjs');
 const {footprintRow, footprintRounds, processLedger} = require('./session-footprint.cjs');
@@ -47,6 +47,9 @@ async function sandboxSession(ctx) {
   if (otherWay && !target) throw Error('--places-from and --retractor name different ways');
   const knownPlaces = known?.places?.filter(row => !(otherWay || cross || resting) || !['wall drawn aside', 'shelf'].includes(row.name)) ?? null;
   if (placesFrom && !knownPlaces?.length) throw Error('no places in ' + placesFrom + ': it is not a verification run');
+  const mapWorkingView = process.argv.includes('--map-working-view');
+  if (mapWorkingView && !(known?.view?.after && resting && target))
+    throw Error('--map-working-view requires a recorded working camera, --rest and --target');
   const runKind = !placesFrom ? 'verification' : process.argv.includes('--record') || process.env.RESECTIONLAB_NATIVE_RECORD_DIR ? 'film' : 'timed';
   const {js, q, press, wait, send, ipcRows, log, appMetrics, durationS, seed, size, steps: stepFilter = null, shot = null, persist = () => {}, launch = null, film = null} = ctx;
   // With --contact-steps the session also keeps its pictures: the first wet field, loaded cut and bleeding, and the end. --operation
@@ -1085,6 +1088,23 @@ async function sandboxSession(ctx) {
     const after = await camera();
     closer = scale(after) / scale(before);
     out.view = {closer, before, after, pxPerMm: pxPerMm(after)};
+    if (mapWorkingView && !out.workingProjection) {
+      // The marked site and target were chosen in the compact window.
+      // Project once before excavation, never search the result for a more
+      // favourable site. The recorded stroke and obstacle points stay in mm.
+      const source = known.view.after, anchor = knownPlaces.find(row => row.name === 'A')?.place?.rows?.[0]?.point;
+      if (!anchor) throw Error('Missing the original RAS working plane at A');
+      const samples = [];
+      for (const {name, place} of knownPlaces) {
+        if (!place || !Number.isFinite(place.x) || !Number.isFinite(place.y)) continue;
+        const sample = workingPixel(source, after, anchor, place);
+        samples.push({name, ...sample});
+        Object.assign(place, sample.chosen);
+      }
+      const mark = workingPixel(source, after, anchor, target);
+      out.workingProjection = {from: known.size, anchorRasMm: anchor, samples, target: mark};
+      Object.assign(target, mark.chosen);
+    }
   };
   const stepA = async spec => phase('idle', 'a', async () => {
     await releaseAll();
@@ -3313,7 +3333,7 @@ async function sandboxSession(ctx) {
     out.rawTrace = {...trace, rates, inputs: rows};
     if (latency) {
       const {native, ...tasks} = await js(`(()=>{const h=window.__episodeHarness;
-        return {native:window.__sandboxSession.native,work:window.__sandboxSession.work,clock:h.clock,bands:h.bandTasks,render:h.renderTasks,stages:h.fieldStages}})()`);
+        return {native:window.__sandboxSession.native,work:window.__sandboxSession.work,clock:h.clock,bands:h.bandTasks,frameTiming:h.frameTiming,render:h.renderTasks,stages:h.fieldStages}})()`);
       if (archived) {
         for (const [name, rows] of Object.entries(archived.tasks)) tasks[name] = rows.concat(tasks[name] ?? []);
       }

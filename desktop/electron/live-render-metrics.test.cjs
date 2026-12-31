@@ -3,13 +3,26 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const {classifyInputs, measureInputAdmission, summarizeLiveRender, trialSchedule, stats, summarizeMemory} = require('./live-render-metrics.cjs');
 
+test('revision 6 includes priority lifts in admission counts and preserves unknown counters', () => {
+  const end = (revision, inputAdmission) => ({episodeId:'run',summary:{inputAdmissionRevision:revision,inputAdmission}});
+  const counts = {acceptedBehind:1,acceptedBehindByCommand:{withdraw:1},refusedBehind:0};
+  const session = {runKind:'timed',ends:[end(6,counts)],gates:[{id:'input-latency',status:'PASS'}]};
+  const admission = measureInputAdmission(session);
+  assert.equal(admission.complete,true);
+  assert.equal(admission.acceptedBehind,1);
+  assert.deepEqual(admission.episodes[0].acceptedBehindByCommand,{withdraw:1});
+  assert.equal(session.gates[0].status,'FAIL');
+  assert.equal(measureInputAdmission({ends:[end(6,{acceptedBehind:0})]}),undefined);
+  assert.equal(measureInputAdmission({ends:[end(99,counts)]}),undefined);
+});
+
 test('admission counts span episodes, expose missing episodes and fail a timed latency gate even without a match', () => {
   const end = (episodeId, acceptedBehind, refusedBehind) => ({episodeId, summary: {inputAdmissionRevision: 2,
     inputAdmission: {warnTicks: 4, refuseTicks: 40, acceptedBehind, refusedBehind}}});
   const session = {runKind: 'timed', ends: [end('first', 3, 2), end('second', 5, 0)],
     gates: [{id:'input-latency',status:'PASS'}, {id:'frames',status:'PASS'}],
     gatesWithoutProbe: [{id:'input-latency',status:'NOT MEASURED'}]};
-  session.ends[1].summary.inputAdmissionRevision = 3;
+  session.ends[1].summary.inputAdmissionRevision = 5;
   measureInputAdmission(session);
   measureInputAdmission(session);
   assert.equal(session.inputAdmission.acceptedBehind, 8);

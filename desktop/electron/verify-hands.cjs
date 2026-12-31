@@ -10,7 +10,16 @@ const {setTimeout: delay} = require('node:timers/promises');
 const {once} = require('node:events');
 const {drawnHand} = require('./sandbox-opening.cjs');
 const [pkg, out] = process.argv.slice(2);
-const fast = process.argv.includes('--steering-2');
+const fast = require('./sandbox-hand-sources.cjs').handsSteering()===2;
+const h1 = process.argv.includes('--h1');
+const series=process.argv.includes('--ten-cuts');
+const seriesStart=series?require('./measure-hands.cjs').environment():undefined;
+if(series){
+  assert(!h1&&process.argv.includes('--freehand-cut')&&fast);
+  process.env.RESECTIONLAB_HANDS_TIMING='1';
+}
+const {prepareH1,exerciseH1,azimuth,penRotation} = require('./hands-workload.cjs');
+const sizes = h1 ? [process.argv[process.argv.indexOf('--size')+1].split('x').map(Number)] : [[1050,720],[1440,900]];
 const temp = fs.mkdtempSync('/tmp/rl-hands-');
 const cleanup = () => fs.rmSync(temp,{recursive:true,force:true});
 const directory = path.join(temp,'sockets');
@@ -149,12 +158,6 @@ const drawnCut = cut => cut.subSamples>0 && cut.last>0 && cut.wall>=cut.last;
 
 // Synthetic input for the normal Equip Scalpel action. A shallow diagonal
 // with hand wobble and changing yaw, pitch and roll, then a vertical lift.
-const azimuth=Math.PI/12;
-function penRotation(yaw,tilt=.28,roll=0){
-  const c=Math.cos(tilt),s=-Math.sin(tilt);
-  return [c*Math.sin(roll-yaw/2),c*Math.cos(roll-yaw/2),
-    s*Math.sin(roll+yaw/2),s*Math.cos(roll+yaw/2)];
-}
 // test_hands_scalpel.py checks the native material along the entire draw.
 async function checkSlice({win,js,send,capture,write,pose,view,wrist,before,Vector3}){
   const field='document.querySelector("[data-accepted-tools][data-steer-projection]")';
@@ -236,6 +239,68 @@ async function checkSlice({win,js,send,capture,write,pose,view,wrist,before,Vect
   assert(Math.abs(result.across-10)<.7 && result.maxCrossTrack<.6 && result.lift<4,'Check slice travel and lift');
 }
 
+function penWriter(pose){
+  let socket,lines;
+  let seq=0;
+  // The single-stroke exercise simulates 70 ms of camera delay. The
+  // series timestamps acquisitions at the socket, including every take.
+  const write=async (kind,expected,attempt=0,epochMs=Date.now()-(series?0:70))=>{
+    const row={v:2,kind,seq:++seq,epochMs,
+      ...kind==='take'&&{frame:'desk',pen:'A',scale:3,...(fast?{steeringRevision:2,speedMmPerSecond:60}:{speedMmPerSecond:15})},
+      ...kind!=='end'&&{...pose,active:false,jawOpeningMm:null}};
+    if(!socket){
+      socket=net.connect(path.join(directory,'right.sock'));
+      lines=createInterface({input:socket})[Symbol.asyncIterator]();
+      socket.once('timeout',()=>socket.destroy(Error('No reply')));
+    }
+    socket.setTimeout(3000);
+    socket.write(JSON.stringify(row)+'\n');
+    const next=await lines.next();
+    socket.setTimeout(0); // Captures and withdrawal can take seconds with no pending request.
+    // Like the tracker, abandon this sample on a closed connection.
+    // Only a fresh neutral take on a new connection can resume.
+    if(next.done){
+      socket.destroy();socket=null;
+      console.log('Lost hand socket at',kind,seq);
+    }
+    const reply=next.done?{seq,status:'gap'}:JSON.parse(next.value);
+    assert.equal(reply.seq,seq);
+    if(kind==='take' && expected==='anchored' && reply.status==='gap' && attempt<3){
+      await delay(33);
+      return write(kind,expected,attempt+1);
+    }
+    if(expected)assert.equal(reply.status,expected,JSON.stringify(reply));
+    return reply;
+  };
+  return {write,close:()=>socket?.end()};
+}
+
+// Check what the running episode reported, including where the operator can see overrides.
+// The extra interaction stays out of timed takes.
+async function checkProfile(js,capture,width) {
+  const state=await js(`(()=>{
+    const {simulationProfile:profile,profiledSceneDigest}=window.__resectionlabEpisode.log.started.nativeWorld;
+    const title=document.querySelector('.inspector-title .sandbox-profile');
+    const box=title?.getBoundingClientRect();
+    const list=document.querySelector('.sandbox-overrides');
+    return {profile,profiledSceneDigest,text:title?.innerText,visible:box?.width>0&&box.top>=0&&box.bottom<=innerHeight,
+      overrides:list?[...list.querySelectorAll('dt')].map(el=>[el.title,el.nextElementSibling.textContent]):[]};
+  })()`);
+  const expected=require('./simulation-profile.cjs').launchProfile().name;
+  assert.equal(state.profile.name,expected);
+  assert.equal(state.text,expected==='rehearse'?'Rehearse profile':'Research profile');
+  assert(state.visible&&state.profiledSceneDigest,'Missing profile evidence');
+  assert.deepEqual(Object.fromEntries(state.overrides),state.profile.overrides);
+  fs.writeFileSync(path.join(out,'profile-'+width+'.json'),JSON.stringify(state,null,2));
+  if(!state.overrides.length)return;
+  await js(`{const list=document.querySelector('.sandbox-overrides');list.closest('details').open=true;
+    list.scrollIntoView({block:'center'});}`);
+  await delay(300);
+  await capture('profile-'+width);
+  await js(`{document.querySelector('.sandbox-overrides').closest('details').open=false;
+    document.querySelector('#case-evidence-panel').scrollTop=0;}`);
+}
+
 async function exercise(win) {
   const {Vector3} = await import('three');
   const wc = win.webContents, js = code => wc.executeJavaScript(code);
@@ -248,8 +313,14 @@ async function exercise(win) {
   };
   const capture = async name => {
     const shot=await wc.capturePage();
-    fs.writeFileSync(path.join(out,name+'.png'),shot.toPNG());
-    fs.writeFileSync(path.join(out,name+'-preview.png'),shot.resize({width:win.getContentSize()[0]}).toPNG());
+    const width=win.getContentSize()[0];
+    const save=()=>{
+      fs.writeFileSync(path.join(out,name+'.png'),shot.toPNG());
+      fs.writeFileSync(path.join(out,name+'-preview.png'),shot.resize({width}).toPNG());
+    };
+    // Keep PNG encoding and drive writes outside a live tracker stream.
+    if(name.startsWith('feedback-'))return save;
+    save();
   };
   wc.setBackgroundThrottling(false);
   wc.debugger.attach('1.3');
@@ -257,6 +328,8 @@ async function exercise(win) {
   await send('Emulation.setFocusEmulationEnabled',{enabled:true});
   await send('Emulation.setDeviceMetricsOverride',{width:0,height:0,mobile:false,deviceScaleFactor:1});
   await js(require('./live-episode-session.cjs').installScript);
+  if(process.argv.includes('--place-sites'))
+    return require('./hands-sites.cjs').checkSites({win,js,send,capture,until,directory,out,penWriter,sizes});
   await until(`document.querySelector('[data-sandbox-run="running"]') &&
     document.querySelector('.rl-viewer')?.dataset.surfacesPending==='0' && window.__episodeHarness.frames>5`);
   assert.equal(await js('window.__resectionlabEpisode.log.started.engine'),'native');
@@ -329,17 +402,19 @@ async function exercise(win) {
         [36,5,80], [27,13,64], [15,8,48], [3,-3,44],
         [50,-4,69], [49,1,56], [39,-3,44], [29,-14,40],
       ];
+      if(h1)await prepareH1(js,until,pose,wrist);
+      const placement=series?await require('./hands-incisions.cjs').prepareIncisions({win,js,send,until}):null;
       await delay(500);
       const equip='document.querySelector(\'[aria-label="Place Scalpel in pen A"]\')';
       if(freehand){
-        for(const [w,h] of [[1050,720],[1440,900]]){
+        for(const [w,h] of sizes){
           win.setContentSize(w,h);
           await delay(450);
           await capture('ready-'+w);
         }
         const start=equip;
         await until(start+'?.disabled===false');
-        assert.equal(await js('document.querySelector(".hands-legend input").checked'),false);
+        assert.equal(await js('document.querySelector(".hands-legend input").checked'),true);
         assert(!await js('document.querySelector(\'[aria-label="Pen B"]\')!==null'));
         await js(start+'.focus()');
         assert(await js('document.activeElement==='+start));
@@ -356,51 +431,33 @@ async function exercise(win) {
       const before=await drawnHand(js,'right');
       assert(before?.visible&&before.inserted&&before.instrument==='scalpel',
         await js('document.querySelector(".hands-operating").innerText'));
-      for(const [w,h] of [[1050,720],[1440,900]]){
+      for(const [w,h] of sizes){
         win.setContentSize(w,h);
         await until(`innerWidth===${w} && innerHeight===${h}`);
         await delay(450);
         await capture('equipped-'+w);
       }
-      let socket,lines;
-      let seq=0;
-      const write=async (kind,expected,attempt=0)=>{
-        const row={v:2,kind,seq:++seq,epochMs:Date.now()-70,
-          ...kind==='take'&&{frame:'desk',pen:'A',scale:3,...(fast?{steeringRevision:2,speedMmPerSecond:60}:{speedMmPerSecond:15})},
-          ...kind!=='end'&&{...pose,active:false,jawOpeningMm:null}};
-        if(!socket){
-          socket=net.connect(path.join(directory,'right.sock'));
-          lines=createInterface({input:socket})[Symbol.asyncIterator]();
-          socket.once('timeout',()=>socket.destroy(Error('No reply')));
-        }
-        socket.setTimeout(3000);
-        socket.write(JSON.stringify(row)+'\n');
-        const next=await lines.next();
-        socket.setTimeout(0); // Captures and withdrawal can take seconds with no pending request.
-        // Like the tracker, abandon this sample on a closed connection.
-        // Only a fresh neutral take on a new connection can resume.
-        if(next.done){
-          socket.destroy();socket=null;
-          console.log('Lost hand socket at',kind,seq);
-        }
-        const reply=next.done?{seq,status:'gap'}:JSON.parse(next.value);
-        assert.equal(reply.seq,seq);
-        if(kind==='take' && expected==='anchored' && reply.status==='gap' && attempt<3){
-          await delay(33);
-          return write(kind,expected,attempt+1);
-        }
-        if(expected)assert.equal(reply.status,expected,JSON.stringify(reply));
-        return reply;
-      };
+      const {write,close}=penWriter(pose);
+      if(h1){
+        await exerciseH1({js,send,frame,pose,wrist,write,capture,fast,out:measurement});
+        close();clearInterval(frames);tracker.end();
+        return;
+      }
+      if(series){
+        await require('./hands-incisions.cjs').checkIncisions({win,js,send,capture,write,pose,wrist,before,Vector3,out,
+          placement,frame,environmentStart:seriesStart});
+        close();clearInterval(frames);tracker.end();
+        return;
+      }
       const {anchor,view}=await write('take','anchored');
       if(freehand){
         await checkSlice({win,js,send,capture,write,pose,view,wrist,before,Vector3});
         frame.pens={};
-        await until('document.querySelector(".hands-operating").innerText.includes("Show wrist + pen")');
+        await until('document.querySelector(".hands-operating").innerText.includes("Tracking lost")');
         await js('document.querySelector(\'[aria-label="Withdraw scalpel for pen A"]\').click()');
         await until('window.__episodeHarness.lastDrawnFrame.slots.right.inserted===false');
         await write('take','not-armed');
-        socket.end();clearInterval(frames);tracker.end();
+        close();clearInterval(frames);tracker.end();
         return;
       }
       for(let i=0;i<36;i++){
@@ -465,7 +522,7 @@ async function exercise(win) {
         assert(drawnCut(cut),'Missing native removal or drawn wall');
         assert(confirmed,'Missing confirmation for the mounted scalpel');
       }
-      socket.end();
+      close();
       clearInterval(frames);tracker.end();
       return;
     }
@@ -603,6 +660,7 @@ async function exercise(win) {
     await until(`innerWidth===${w} && innerHeight===${h}`);
     await delay(900);
     await capture((hands?'hands-':'sandbox-')+w);
+    if(process.argv.includes('--layout-only'))await checkProfile(js,capture,w);
     if(hands){
       if(process.argv.includes('--layout-only')) await showTouches(w);
       await js(`{const el=document.querySelector('.hands-keys');el.closest('.hands-setup').open=true;el.open=true;el.scrollIntoView({block:'end'});}`);
@@ -685,7 +743,7 @@ async function exercise(win) {
 }
 app.once('browser-window-created',(_,win)=>win.webContents.once('did-finish-load',()=>
   exercise(win).then(async ()=>{
-    if (meter || process.argv.includes('--pen-follow'))
+    if (meter || process.argv.includes('--layout-only') || (process.argv.includes('--pen-follow')&&!process.argv.includes('--place-sites')))
       await win.webContents.executeJavaScript("window.__resectionlabEndSession('Hands verification complete')");
     if (meter) {
       await drain(win.webContents);

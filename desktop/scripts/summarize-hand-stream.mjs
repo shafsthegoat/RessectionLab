@@ -46,7 +46,8 @@ export function report(input,record,data){
   const effects=index(data.inputs??[],pair);
   const origins=new Map(), samples=[], totals={};
   for(const row of input){
-    const {slot,source,seq,tMs}=row,inputAt=record.origin+tMs, d=dispatch.get(key(row)),receipt=receipts.get(key(row));
+    const {slot,source,seq,tMs}=row,d=dispatch.get(key(row)),receipt=receipts.get(key(row));
+    const inputAt=d?.inputAt??record.origin+tMs;
     const status=receipt?.status??(d?'no-receipt':'not-dispatched');
     totals[status]=(totals[status]??0)+1;
     const owner=JSON.stringify([slot,source]);
@@ -124,7 +125,7 @@ export function reversals(input,record,data) {
 // parameters and refusals. The native recording also keeps execution ticks.
 export function compareCommands(first,second){
   const commands=record=>record.commands.filter(c=>c.command!=='episodeAck')
-    .map(({at,inputAt,transport,seq,...command})=>command);
+    .map(({at,inputAt,dispatchedAt,transport,seq,...command})=>command);
   const a=commands(first), b=commands(second);
   const firstDifference=Array.from({length:Math.max(a.length,b.length)},(_,i)=>i)
     .find(i=>!isDeepStrictEqual(a[i],b[i]));

@@ -243,6 +243,59 @@ test('Sandbox retains the drawn frame without collecting every accepted pose; cu
   assert.deepEqual([...h.rightPoses.keys()], [1]);
 });
 
+test('the hidden session joins geometry by loop and pose, and keeps GPU timings separate', () => {
+  const page = Object.assign(new EventTarget(), {documentElement: {dataset: {}}, querySelector: () => null,
+    querySelectorAll: () => []});
+  const frames = new Map(), fences = [], window = {};
+  const run = {id: 'a', meter: {native: true, frame: (s, f) => frames.set(s, f), fence: (...args) => fences.push(args)}};
+  require('node:vm').runInNewContext(require('./live-episode-session.cjs').installScript, {
+    document: page, window, __resectionlabEpisode: run, PerformanceObserver: class { observe() {} },
+  });
+  const send = (name, detail) => page.dispatchEvent(Object.assign(new Event(name), {detail}));
+  const pose = (quantum, geometryRevision) => send('surgical-accepted-pose', {loopId: run.id, quantum, geometryRevision, slots: {}});
+  const draw = (serial, poseRevision) => send('anatomy-frame', {serial, trigger: 'fence', gpuTimingSupported: true,
+    engineFrame: {poseStateId: 'episode:' + run.id + ':pose:' + poseRevision, poseRevision, slots: {}},
+    episodeWall: {episodeId: run.id, wallRevision: 7, fieldRevision: 8}});
+  pose(9, 8);
+  pose(10, 10);
+  draw(27, 9);
+  assert.equal(frames.get(27).requiredGeometry, 8);
+  assert.equal(frames.get(27).wallFieldRevision, 8);
+  assert.equal(frames.get(27).trigger, 'fence');
+  send('anatomy-gpu', {serial: 27, completed: true, completionAt: 120, fenceSubmittedAt: 105,
+    checks: {count: 2, firstAt: 112, lastTimeoutAt: 112}});
+  send('anatomy-gpu', {serial: 28, completed: false, completionAt: 145, checks: {}});
+  send('anatomy-gpu-time', {serial: 27, milliseconds: 11});
+  send('anatomy-gpu-time', {serial: 28, reason: 'disjoint'});
+  assert.deepEqual(fences, [[27, 120]]);
+  const timings = window.__episodeHarness.frameTiming;
+  assert.equal(timings.length, 2);
+  assert.equal(timings[0].checks.lastTimeoutAt, 112);
+  assert.equal(timings[1].gpuMs, 11);
+  run.id = 'b';
+  pose(1, 1);
+  draw(29, 9);
+  assert.equal(frames.get(29).requiredGeometry, undefined);
+  for (let q = 2; q <= 513; q++) pose(q, q);
+  draw(30, 1);
+  assert.equal(frames.get(30).requiredGeometry, undefined);
+});
+
+test('the wide operation reprojects a compact-window ray in RAS and refuses a clipped site', () => {
+  const {workingPixel} = require('./live-session-tools.cjs');
+  const camera = {position:[10, 20, 30], forward:[0, 0, -1], right:[1, 0, 0], up:[0, 1, 0], fov:90,
+    rect:[100, 50, 500, 250]};
+  const larger = {...camera, rect:[200, 80, 900, 480]};
+  const site = {x:350, y:125}, anchor = [1, 2, -70];
+  const result = workingPixel(camera, larger, anchor, site);
+  assert.deepEqual(result.chosen, {x:650, y:230});
+  assert.deepEqual(result.pointRasMm.map(Math.round), [60, 45, -70]);
+  assert.deepEqual(workingPixel(larger, camera, anchor, result.chosen).chosen, site);
+  assert.deepEqual(workingPixel(camera, {...larger, position:[20, 20, 30]}, anchor, site).chosen, {x:630, y:230});
+  assert.throws(() => workingPixel(camera, {...larger, rect:[200, 80, 300, 480]}, anchor, site), /outside/);
+  assert.throws(() => workingPixel(camera, larger, anchor, {x:110, y:300}), /outside/);
+});
+
 test('Sandbox probes select the requested hand once and send printable text only on key down', async () => {
   const {probeControls} = require('./live-session-tools.cjs');
   let selected = 'right';

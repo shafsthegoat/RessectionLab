@@ -72,6 +72,23 @@ function pixelOf(cam, point) {
   return {x: (cam.rect[0] + cam.rect[2]) / 2 + dot3(rel, cam.right) * scale, y: (cam.rect[1] + cam.rect[3]) / 2 - dot3(rel, cam.up) * scale};
 }
 
+/** Reuse a recorded screen ray at the original working depth, across
+ * pane layouts. Both cameras and the depth anchor are in RAS mm. */
+function workingPixel(from, to, anchor, pixel) {
+  const depth = dot3(sub3(anchor, from.position), from.forward);
+  const [l, t, r, b] = from.rect;
+  const scale = 2 * Math.tan(from.fov * Math.PI / 360) * depth / (b - t);
+  if (!(depth > 0 && scale > 0 && pixel.x >= l && pixel.x < r && pixel.y >= t && pixel.y < b))
+    throw Error('The recorded working pixel is outside the original view.');
+  const u = (pixel.x - (l + r) / 2) * scale, v = ((t + b) / 2 - pixel.y) * scale;
+  const point = from.position.map((value, i) => value + depth * from.forward[i] + u * from.right[i] + v * from.up[i]);
+  const projected = pixelOf(to, point), x = Math.round(projected.x), y = Math.round(projected.y);
+  if (!(dot3(sub3(point, to.position), to.forward) > 0 &&
+        x >= to.rect[0] && x < to.rect[2] && y >= to.rect[1] && y < to.rect[3]))
+    throw Error('The original working site is outside the new view.');
+  return {source: {x: pixel.x, y: pixel.y}, pointRasMm: point, chosen: {x, y}};
+}
+
 /** An independent check of the approach rule (sandbox.ts `clearanceRule`: centre disc 0.2 of the pane height; shaft 35-80 mm half-width 2.5 mm,
  * handle to 190 mm half-width 9 mm): whether the instrument whose tip is at `tip` with shaft `axis` keeps the central region around `point` clear. */
 function centreClearance(cam, point, tip, axis) {
@@ -90,4 +107,4 @@ function centreClearance(cam, point, tip, axis) {
   return {clear: margin >= 0, marginPx: Number.isFinite(margin) ? Math.round(margin) : null, radiusPx: Math.round(radius)};
 }
 
-module.exports = {delay, keyCodes, SESSION_TOOLS, arrowFor, sub3, dot3, norm3, lateralOf, dist, probeControls, fieldCamera, pixelOf, centreClearance, SessionOver, arrowSolve, solve3};
+module.exports = {delay, keyCodes, SESSION_TOOLS, arrowFor, sub3, dot3, norm3, lateralOf, dist, probeControls, fieldCamera, pixelOf, workingPixel, centreClearance, SessionOver, arrowSolve, solve3};
