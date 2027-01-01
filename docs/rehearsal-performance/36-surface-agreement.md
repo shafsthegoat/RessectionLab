@@ -168,16 +168,21 @@ separate from the three G19 camera classes.
 
 | Opening and size | Estimated vein | Soft tissue | Tumour |
 | --- | ---: | ---: | ---: |
-| Dec 13 compact | 1578 / 1676 / 1622 | 2877 / 3203 / 3230 | 35 / 71 / 65 |
-| Dec 13 wide | 1389 / 1476 / 1425 | 3144 / 3520 / 3540 | 31 / 65 / 59 |
+| Dec 13 compact | 1578 / 1676 / 1622 | 2877 / 3203 / 3232 | 32 / 71 / 63 |
+| Dec 13 wide | 1389 / 1476 / 1425 | 3143 / 3520 / 3543 | 27 / 65 / 56 |
 | v3e2 compact | 0 / 5 / 0 * | 5203 / 5683 / 5611 | 0 / 3 / 0 * |
 | v3e2 wide | 0 / 6 / 0 * | 5275 / 5864 / 5794 | 0 / 2 / 0 * |
 
 - In the earlier opening, the smooth cortex, estimated tumour and folded
   sheet can expose different first material or depth at a grazing edge.
   The tumour class fails both camera fractions. At angled C1 the disk
-  agrees on 18 of 49 rays, compared with 47 on the literal faces. The
-  first tool witness still agrees. A matching witness cannot establish
+  agrees on 35 of 49 rays, compared with 47 on the literal faces, and the
+  surface lies 0.66 mm behind the first tool witness. With the stepped
+  outline (`native-stepped-tumour`) these were 18 rays and 0.76 mm, and 35
+  and 31 camera rays agreed in place of 32 and 27. Blurring the label at
+  its half level matched more camera rays but drew the engine's own touch
+  more than 1 mm too far behind, so the
+  [outline](../../desktop/src/viewer/tumourSurface.ts) uses level 0.45. A matching witness cannot establish
   agreement across the tool face.
 - The later opening has only five and six physical vessel samples. The
   fitted lumen and the discrete estimated vein have different outlines.
@@ -185,7 +190,8 @@ separate from the three G19 camera classes.
   also falls short on some views. Keep the original evidence labels.
 - The [private measurements](../local-storage-ledger.md) are under
   `qc/realtime-round-2-20261231/10`. Use `liftFinal/dec13` for the
-  field with a raised bone flap and `surface/v3e2` for the stationary
+  field with a raised bone flap, `edge/old` and `edge/new4` of the same
+  folder's parent for the two tumour outlines and `surface/v3e2` for the stationary
   skull. The final change affected only the raised bone. Each size has
   `camera.json`, `registered.json`, `summary.json`, `table.md` and
   `app/stills`. The combined `surface/disagreements.tsv` lists every unmatched

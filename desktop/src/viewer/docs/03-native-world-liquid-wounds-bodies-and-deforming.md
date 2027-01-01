@@ -38,6 +38,15 @@ members, source labels and layer definitions agree. The
 reproduces the previous list exactly. A replacement restores the old
 signal first, including cells shared by two lists.
 
+**Tumour outline.** Where the prepared head has no tumour source surface, the Sandbox draws the voxel layer. Host
+fairing holds every vertex it shares with another brain tissue on a cell edge, which left a 1 mm staircase where the
+tumour reaches the cortex. [`tumourSurface.ts`](../tumourSurface.ts) moves each vertex onto one level of the label blurred
+by 1 mm, at most 1.2 mm from its own cell edge. The triangles stay the same, so thin parts stay drawn, and the engine's
+cells do not change. The level sets where a tool is seen to stop, so a change to it needs the
+[contact rows](../../../../docs/rehearsal-performance/36-surface-agreement.md#read-the-table). The view builds its meshes
+before the head's source surfaces arrive, so the layer is prepared once more when they do. Rehearse keeps host fairing.
+`native-stepped-tumour` selects the old outline. See the [tests](../hostSurfaceFairing.test.mjs).
+
 **Liquid.** The episode derives `fluidBodiesV2` (revision 2 with the revision-4 container) from `fluid`,
 `fluidSpeciesV1` and the wall rows: each face-connected set of wet cells is one body; a partial cell's container
 is its open sub-samples (the complement of the wall row's retained mask), any other wet cell a free voxel. The
