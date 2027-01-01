@@ -961,6 +961,97 @@ holds and releases must finish to count as a complete run. A measured
 input can still be useful evidence in a failed attempt. The report
 retains its clocks and the step's reason separately.
 
+### Page occupancy
+
+Use a separate hidden P1 run to measure scheduling. Reuse the paths
+[above](#reproduce-the-two-workloads). Keep the trace on private storage.
+The diagnostic adds work. Use uninstrumented runs for the gate.
+
+```sh
+.venv/bin/python scripts/realtime_workloads.py P1 "$P1" "$RUN/trace" \
+  --places "$EVIDENCE/01/places.json" --size 1050x720 --trace-page
+.venv/bin/python -m scripts.realtime_occupancy "$RUN/trace" > "$RUN/trace/occupancy.json"
+.venv/bin/python -m pytest tests/test_realtime_occupancy.py -q
+```
+
+The [hidden verifier](../../desktop/electron/page-occupancy.cjs) records
+Chromium scheduler tasks on the renderer main thread between two page
+clock marks. The [analyzer](../../scripts/realtime_occupancy.py) joins
+the main process post to handler entry by episode, message kind and
+revision. It uses the existing clock alignment and reports ambiguous
+task boundaries separately. The `messages` and `frames` rows contain
+start and end times on the page clock in ms. The intervals are disjoint.
+A nested draw counts once. Time waiting for a worker counts as idle
+unless the page ran another task.
+
+Use `meanTickMs` for consecutive 25 ms intervals inside the active
+windows. For each response class, `fromTickStartMs` covers 25 ms from
+the input's engine tick. `meanBusyMs` covers 25 ms from posting the
+message that supplied the drawn pose or field. The latter intervals
+may overlap. `fence.atFour` describes the task running 4 ms after flush.
+Unmatched messages and unjoined responses remain separate.
+
+The current [private receipts](../local-storage-ledger.md) are under
+`qc/realtime-round-2-20261231/10/`. The first two compact runs were
+on the same build before adding scheduler instrumentation. Both
+completed all five cycles. A star marks other machine load. Neither
+reached 100 linked physical responses. All 26,335 completed frames
+paired the pose with its geometry. No input was lost or unexplained.
+
+| Run | Motion n / p95 | Physical n / p95 | Ordinary motion n / p95 | Exchange or placement n / p95 | Tick p95 | Hz | Min fps | Peak debt |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| baseA* | 159 / 297.1 | 94 / 223.8 | 152 / 166.7 | 7 / 2110.5 | 14.40 | 39.5–40.4 | 28.3 | 3 |
+| baseB* | 153 / 211.0 | 87 / 136.9 | 146 / 130.4 | 7 / 1571.3 | 13.67 | 39.3–40.7 | 33.5 | 5 |
+
+**The page saturated during ordinary moves and physical changes.**
+Across the whole operation, including periods with little activity,
+`traceA` was 73.3% busy. The mean 25 ms interval included 4.66 ms of
+depth queries, 4.22 drawing, 3.17 installing, 1.67 preparing, 1.01
+handling or applying messages and 3.60 in fence and other tasks.
+The run was under load. The renderer trace and page marks differed
+by 0.058 ms between anchors. All 11,906 posts joined to handlers and
+all 227 linked responses joined to their publications and frames.
+
+The table uses means in ms. Slow means at least 100 ms. Task counts
+at posting are draw, depth query, fence check, other work and idle,
+in that order. Uncertain counts are included in those estimates and
+mark posts whose main-to-page clock uncertainty crossed a task boundary.
+The 4 ms checks use one page clock. No preparation or install was
+executing at the estimated posts of these responses.
+
+| Response | Events | Busy from tick / post, ms | Busy after post | Post to handler | Busy during relay | At post D / Q / F / O / I | Uncertain | First check | Depth before check | Depth at 4 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Ordinary fast | 91 | 22.6 / 23.4 | 93.6% | 7.25 | 7.16 | 40 / 9 / 2 / 29 / 11 | 36 | 8.36 | 6.15 | 84 |
+| Ordinary slow | 54 | 23.6 / 24.0 | 96.0% | 7.81 | 7.67 | 16 / 15 / 1 / 6 / 16 | 21 | 10.02 | 7.33 | 54 |
+| Physical fast | 21 | 24.2 / 24.7 | 98.7% | 8.83 | 8.76 | 10 / 7 / 0 / 3 / 1 | 6 | 8.87 | 7.29 | 21 |
+| Physical slow | 54 | 24.2 / 24.5 | 98.1% | 9.04 | 8.92 | 20 / 18 / 0 / 5 / 11 | 12 | 10.35 | 7.79 | 54 |
+| Exchange or placement slow | 7 | 19.1 / 17.0 | 68.1% | 1.17 | 1.08 | 1 / 1 / 0 / 2 / 3 | 7 | 4.76 | 2.37 | 0 |
+
+The page spent 8.92 ms of the 9.04 ms slow physical relay inside
+tasks. All 108 slow ordinary and physical frames were still computing
+depth four ms after flush. Of the 54 slow physical draws, 47 followed
+the previous fence. Mean publication delay was 21.2 ms, including
+17.1 ms waiting for credit. A busy page explains most of the relay
+and late polling in this trace. Faster responses also showed high
+occupancy, so busy time alone does not predict a miss.
+
+The [source tree](../../desktop/src/viewer/sourcePickingBvh.ts)
+requires a current matching geometry and attributes. Across a sample of one probe
+in 32, the most expensive object was the moving pial exterior
+(729 ms across 657 visits). It uses the [deformation
+atlas](../../desktop/src/viewer/nativeDisplacement.ts) to pose and
+test runs of 96 triangles on demand. The fixed skin and skull used
+bounds over triangle runs too. These paths search the list of bounds
+before testing triangles. They do not use a current source BVH.
+
+With tracing off and the same surfaces, fixed replay applied the
+same 615 units through revision 1,352 with identical hand and camera
+records. Three images matched pixel for pixel. Each of the other two
+differed at four bottom corner pixels only (maximum channel difference 4).
+See `10/stream/compare-before-untraced2.json` and the matching border
+coordinates. A first comparison (`untraced`) caught a different lighting
+radius on the reference sheet, corrected before this test.
+
 ### Independent poses
 
 [The original P1 runs](#baseline-on-the-integrated-build) measured 179.7

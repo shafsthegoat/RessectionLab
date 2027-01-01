@@ -197,7 +197,7 @@ def recalculate(root, mode):
     return json.loads(out.stdout)[0]
 
 
-def read_trace(root, *, full_ticks=False):
+def read_trace(root, *, full_ticks=False, page_work=False):
     """Retain only rows consumed below. A long trace also pages poses, render work and credit histories."""
     path = root / 'session-trace.json'
     if not path.is_file():
@@ -250,7 +250,9 @@ def read_trace(root, *, full_ticks=False):
             **({'loops': list(rows(data.get('loops'))), 'poses': list(rows(data.get('poses')))} if full_ticks else {}),
             'inputs': list(rows(data.get('inputs'))), 'latency': {'clock': latency.get('clock'), 'episodes': episodes,
             **({'frameTiming': list(rows(latency.get('frameTiming')))} if full_ticks else {}),
-            'stages': [s for s in rows(latency.get('stages')) if s.get('stage') in stages]}}
+            **({'relay': list(rows(latency.get('relay')))} if page_work else {}),
+            'stages': [s for s in rows(latency.get('stages')) if s.get('stage') in stages
+                       or (page_work and s.get('stage', '').startswith('page-'))]}}
 
 
 def summarize(root, active=None, trace=None):

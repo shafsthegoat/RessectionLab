@@ -12,10 +12,17 @@ export type EpisodeFieldSpan = {
   rendering?: boolean;
   queuedRaf?: boolean;
   workerMs?: number;
+  probePath?: string;
+  candidates?: number;
   sampleRevision?: number;
   /** Rows whose value differs from the prior unit's (deformation overlay, A12). */
   changed?: number;
 };
+
+// Only the hidden scheduler trace enables the extra callback and ray samples.
+export function tracingPage() {
+  return (globalThis as {__tracePageOccupancy?: boolean}).__tracePageOccupancy === true;
+}
 
 export function episodeFieldTimingEnabled() {
   return globalThis.document?.documentElement?.dataset?.episodeHarness !== undefined;

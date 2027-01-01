@@ -10,7 +10,7 @@ import type {AcceptedPose,StreamFrame} from './surgical-state-stream';
 import {decodeEpisodeUnit,poseGeneration,FIELD_DEFORMATION,FIELD_FLUID,FIELD_FLUID_SPECIES,FIELD_MATERIAL_WALL,FIELD_MOVED,FIELD_PIAL_POSITIONS,FIELD_REMOVED,FIELD_RIGID_BODIES,FIELD_WOUNDS} from './surgical-state-stream.ts';
 import type {SurgicalView} from './surgical-types';
 import {fieldDisplayHistory,type FieldDisplayChange} from './field-display.ts';
-import {measureEpisodeField} from './viewer/episodeFieldTiming.ts';
+import {measureEpisodeField, tracingPage} from './viewer/episodeFieldTiming.ts';
 import {engineWalls,startsAnew} from './viewer/nativeWallRecord.ts';
 import {materialBoundaryOf} from './viewer/materialBoundarySurface.ts';
 import {useReference} from './viewer/referencePaths.ts';
@@ -122,7 +122,11 @@ export class EpisodeRun {
     this.offs.push(this.api.onEvent(event=>{if(event.id===this.id&&event.event==='live'&&event.live)this.event(event.live);}));
     this.offs.push(this.api.onStream(frame=>{
       if(frame.loopId!==this.id)return;
+      const entered=tracingPage()?performance.now():undefined;
       try{this.frame(frame);}catch(cause){this.protocolError(cause);}
+      finally{
+        if(entered!==undefined)measureEpisodeField('page-handler',entered,{episodeId:this.id,revision:frame.seq,family:frame.kind});
+      }
     }));
     try{
       const summary=await this.api.surgicalEpisode({requestId:this.id,caseHash,expectedStateId,expectedEpisodeId,practiceHistory:'selected',realTime,stateStream:true,
@@ -746,6 +750,7 @@ export class EpisodeRun {
     const waitForDisplay=this.log.started.engine==='native'&&(!cut||this.log.started.fenceCutFields===true);
     if(!unit&&acknowledgement!==undefined)this.pendingDisplayAck=waitForDisplay?acknowledgement:null;
     if(unit&&view.moved)indexNativeMoves(view.moved);
+    if(unit&&tracingPage())measureEpisodeField('page-apply',unit.at,{episodeId:this.id,revision:unit.field.seq});
     this.onView(view,pose,motionOnly);
     if(!unit&&!waitForDisplay&&acknowledgement!==undefined)this.sender.ack(acknowledgement);
     measureEpisodeField('view-publication',started,{episodeId:this.id,revision:this.consumer.revision});

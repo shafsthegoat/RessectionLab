@@ -1,3 +1,4 @@
+import {measureEpisodeField, tracingPage} from './episodeFieldTiming.ts';
 import {runSize as probeRun} from './nativeRayBlocks.ts';
 import type {VertexAdjacency} from './incrementalVertexUpdate.ts';
 import * as THREE from 'three';
@@ -89,6 +90,8 @@ export class SourcePickingBvh {
       const entry=owner.entries.get(sourceGeometry);
       if(this.geometry===sourceGeometry&&entry?.tree&&sourceGeometry.boundsTree===entry.tree&&owner.current(entry)){
         owner.ready.delete(sourceGeometry);owner.ready.set(sourceGeometry,entry);owner.counters.acceleratedRaycasts++;
+        const sample=sampledRay.get(raycaster);
+        if(sample)sample.path='bvh';
         // All hits are required: a clipped nearer hit must allow a deeper one.
         const first=raycaster.firstHitOnly,near=raycaster.near,far=raycaster.far,start=hits.length;
         // The library scales local near/far by decomposed axis lengths, which
@@ -261,6 +264,8 @@ function probeBounds(geometry:THREE.BufferGeometry,position:THREE.BufferAttribut
 // still receives every hit, including those behind a clipped nearer face.
 type Probe=(mesh:THREE.Mesh,hits:THREE.Intersection[])=>void;
 const activeProbe=new WeakMap<THREE.Raycaster,Probe>();
+let probeSequence=0;
+const sampledRay=new WeakMap<THREE.Raycaster,{path:string;candidates:number}>();
 /** `Ray.intersectsBox` on the run box at boxes[b..b+5] grown by 1e-5 (`Box3.expandByScalar`), in the same operations,
  * in locals: the Box3 and the call returning a point boxed a number per test (A12). A box that the ray enters only
  * beyond `most` is left out. */
@@ -290,6 +295,7 @@ export function rayMeetsBox(ray:THREE.Ray,boxes:Float32Array,b:number,pad=1e-5,m
 export function nativeProbeHits(raycaster:THREE.Raycaster,targets:THREE.Object3D[],accept?:(hit:THREE.Intersection)=>boolean){
   const hits:THREE.Intersection[]=[],local=new THREE.Ray(),inverse=new THREE.Matrix4(),sphere=new THREE.Sphere(),along=new THREE.Vector3();
   const far=raycaster.far;
+  const sample=tracingPage()&&++probeSequence%32===1?{path:'',candidates:0}:undefined;
   const probe:Probe=(mesh,out)=>{
     const geometry=mesh.geometry,position=geometry.getAttribute('position');
     const count=geometry.index?.count??position?.count??0;
@@ -297,9 +303,11 @@ export function nativeProbeHits(raycaster:THREE.Raycaster,targets:THREE.Object3D
     if(count<probeRun*8||start%3!==0||!(position instanceof THREE.BufferAttribute)||
       !(position.array instanceof Float32Array)||position.itemSize!==3||position.normalized||
       geometry.morphAttributes.position||Array.isArray(mesh.material)){
+      if(sample){sample.path='full';sample.candidates+=Math.floor(count/3);}
       ordinaryRaycast.call(mesh,raycaster,out);
       return;
     }
+    if(sample)sample.path='bounds';
     // Same broad phase as Mesh.raycast, before reading hundreds of
     // triangle runs on an off-axis vessel or fixed piece of skull.
     if(geometry.boundingSphere){
@@ -324,6 +332,7 @@ export function nativeProbeHits(raycaster:THREE.Raycaster,targets:THREE.Object3D
         if(first<0)continue;
         const lo=Math.max(first,start),hi=Math.min(i,count,start+limit);
         if(hi>lo){
+          if(sample)sample.candidates+=Math.floor((hi-lo)/3);
           geometry.setDrawRange(lo,hi-lo);
           ordinaryRaycast.call(mesh,raycaster,out);
         }
@@ -335,13 +344,18 @@ export function nativeProbeHits(raycaster:THREE.Raycaster,targets:THREE.Object3D
   // The nearest surfaces first: most often one of them hides the rest.
   const turns=targets.map((object,place)=>({object,place,near:accept?nearest(raycaster,object,sphere):0}));
   if(accept)turns.sort((a,b)=>a.near-b.near||a.place-b.place);
+  const saved=sample&&sampledRay.get(raycaster);
+  if(sample)sampledRay.set(raycaster,sample);
   activeProbe.set(raycaster,probe);
   try{
     for(const {object,place} of turns){
       if(!object.layers.test(raycaster.layers))continue;
-      const start=hits.length;
+      const start=hits.length,at=sample?performance.now():0;
+      if(sample){sample.path='custom';sample.candidates=0;}
       if(object instanceof THREE.Mesh&&object.raycast===ordinaryRaycast)probe(object,hits);
       else object.raycast(raycaster,hits);
+      if(sample)measureEpisodeField('page-probe',at,{family:object.name||object.type,
+        probePath:sample.path,candidates:sample.candidates,rows:hits.length-start});
       if(accept)for(let i=start;i<hits.length;i++){
         order.set(hits[i],place);
         if(hits[i].distance<raycaster.far&&accept(hits[i]))raycaster.far=hits[i].distance;
@@ -349,6 +363,7 @@ export function nativeProbeHits(raycaster:THREE.Raycaster,targets:THREE.Object3D
     }
   }finally{
     raycaster.far=far;
+    if(sample){if(saved)sampledRay.set(raycaster,saved);else sampledRay.delete(raycaster);}
     if(previous)activeProbe.set(raycaster,previous);
     else activeProbe.delete(raycaster);
   }

@@ -1,5 +1,5 @@
 import {HandOverlay} from './handOverlay';
-import {episodeFieldTimingEnabled, measureEpisodeField, traceEpisodeUploads} from './episodeFieldTiming.ts';
+import {episodeFieldTimingEnabled, measureEpisodeField, tracingPage, traceEpisodeUploads} from './episodeFieldTiming.ts';
 import {episodeGeometryPending, type EpisodeDisplay} from '../surgical-episode.ts';
 import {CachedSequentialWorker, CachedSurfaceWorker, surfaceCacheEnabled} from './surfaceWorkerCache';
 import type {SurgicalView} from '../surgical-types';
@@ -1542,6 +1542,10 @@ export class VolumeRenderer {
       if(orderedUnit&&stage.ready&&this.modelStage===stage&&!this.rendering&&!this.graphicsLost&&!this.anatomyExport)this.commitModelStage(stage);
       return true;
     }catch(cause){this.failModelStage(cause instanceof Error?cause.message:String(cause),interaction,next);return false;}
+    finally{
+      // One synchronous slice, never the wait for the cortical or vessel worker.
+      if(episode&&tracingPage())measureEpisodeField('page-prepare',requestedAt,{episodeId:episode.episodeId,revision:episode.revision});
+    }
   }
   private failModelStage(message:string,interaction=this.modelStage?.interaction??null,next=this.modelStage?.next){
     if(next)this.failedModelState={next,target:interaction?.preview??interaction?.view??null};
@@ -4597,8 +4601,10 @@ export class VolumeRenderer {
     if(pace==='motion'){this.motionSerials.add(serial);if(this.motionSerials.size>16)this.motionSerials.delete(this.motionSerials.values().next().value!);}
     // Hidden timing only. The signal lies between the last unsuccessful check
     // (or fence submission) and the successful poll. Keep the poll cadence intact.
+    const trace=tracingPage();
+    if(trace)measureEpisodeField('page-draw',frameStarted,{serial});
     const checks=this.harnessExposed?{count:0,firstAt:0,lastTimeoutAt:null as number|null}:undefined;
-    const poll=(time?:number,duringInstall=false)=>{
+    const check=(time?:number,duringInstall=false)=>{
       if(this.disposed||this.graphicsLost||this.gpuSync!==sync)return;
       if(!duringInstall)this.gpuPoll=0;
       if(pace==='motion'&&time!==undefined)this.motionBudget.frame(time);
@@ -4658,6 +4664,11 @@ export class VolumeRenderer {
         else{this.controls.update();this.render('fence');}
       }}
     };
+    const poll=trace?(time?:number,duringInstall=false)=>{
+      const at=performance.now();
+      try{check(time,duringInstall);}
+      finally{measureEpisodeField('page-fence',at,{serial,family:duringInstall?'install':'timer'});}
+    }:check;
     this.rendering=false;
     if(renderedView?.nativeWorldV1&&renderedView.episodeDisplay&&nativeFirstSurface()&&!useReference('native-timer-only'))
       this.checkNativeFence=()=>poll(undefined,true);
@@ -4669,6 +4680,7 @@ export class VolumeRenderer {
     // display publication still require a successful clientWaitSync.
     if(publication&&publication.view===renderedView&&ready&&!wallStatus?.pending&&!this.sourceScene?.episodePialPending)
       this.creditInstalledUnit(publication);
+    if(trace)measureEpisodeField('page-after-flush',fenceSubmittedAt,{serial});
   }
 
   dispose(): void {

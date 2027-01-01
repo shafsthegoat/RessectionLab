@@ -71,6 +71,7 @@ const allowFallback = argv.includes('--allow-fallback');
 // --heap-sampling-collected (with --heap-sampling-from): the profile also counts objects collected since, so it gives the allocation rate by site.
 // --heap-sampling-workers (with --heap-sampling-from): the same in every worker isolate (worker-N.heapprofile, listed in live.json).
 // --draw-census-at S1,S2 (with --sandbox --session): every draw of one frame after each time (draw-census.json).
+// --trace-page (hidden Sandbox latency session): record the page scheduler and named synchronous spans.
 // --memory-dumps-at S1,S2 (with --sandbox --session): memory-infra dumps and worker heaps at those session seconds (memory-dumps.json, memory-trace.json).
 const cpuProfile = argv.includes('--cpu-profile');
 const loopMode = argv.includes('--loop');
@@ -548,6 +549,9 @@ if (saveReopen) {
   dialog.showOpenDialog = async () => ({canceled: false, filePaths: [savePath]});
 }
 
+const tracePage = argv.includes('--trace-page');
+assert(!tracePage || (sessionMode && !sessionRecord && process.env.RESSECTIONLAB_EPISODE_LATENCY === '1' &&
+  !option('--memory-dumps-at')), '--trace-page needs a hidden latency session without video or memory dumps');
 const relay = [];
 app.once('browser-window-created', (_, win) => {   // the app's own; the recorder opens another one
   if (sessionMode && process.env.RESSECTIONLAB_EPISODE_LATENCY === '1') {
@@ -2040,6 +2044,7 @@ app.once('browser-window-created', (_, win) => {   // the app's own; the recorde
               .catch(error => { report.heapSampling = {error: String(error)}; });
           }, heapFrom * 1000);
           await chooseFieldDisplay();
+          const stopPageTrace = tracePage && await require('./page-occupancy.cjs').tracePage(wc, js, output);
           report.sandboxSession = await require('./live-episode-session.cjs').sandboxSession({js, q, press, number, until, wait, send, byName, hand, shot, aim,
             ipcRows: () => report.ipc, log: (...a) => console.log(...a), appMetrics: () => liveRender.sampleMemory(app, sidecar.pids()),
             durationS: scenarioSeconds, seed: trialSeed, size: [width, height], steps: sessionSteps, record: sessionRecord, mixed: mixedSession, traceDirectory: output, relay,
@@ -2053,7 +2058,8 @@ app.once('browser-window-created', (_, win) => {   // the app's own; the recorde
             heapUsage: () => wc.debugger.sendCommand('Runtime.getHeapUsage').catch(() => null),
             resetCycles: Number(option('--reset-cycles') ?? 0), resetWarmUps, memoryWarmUpS, processes: () => ({app: app.getAppMetrics().map(m => ({pid: m.pid, type: m.type})), sidecar: sidecar.pids()}),
             heapSnapshot: argv.includes('--heap-snapshots') ? cycle => wc.takeHeapSnapshot(path.join(output, 'reset-' + cycle + '.heapsnapshot')) : undefined,
-            launch: {toRunningS: report.launchToRunningS}, film, persist: partial => { report.sandboxSession = slim(partial); persistSoon(); }});
+            launch: {toRunningS: report.launchToRunningS}, film, persist: partial => { report.sandboxSession = slim(partial); persistSoon(); }})
+            .finally(() => stopPageTrace && stopPageTrace());
           await readFieldDisplay();
           if (video) {
             if (video.finish) await video.finish();

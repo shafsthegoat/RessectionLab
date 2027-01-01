@@ -80,11 +80,16 @@ if __name__ == '__main__':
     steering.add_argument('--steering-1', action='store_true')
     steering.add_argument('--steering-2', action='store_true')
     parser.add_argument('--audit-hands', action='store_true', help='Record sidebar states and extra diagnostic captures')
+    parser.add_argument('--trace-page', action='store_true', help='P1 only. Trace the renderer scheduler and synchronous work')
     args = parser.parse_args()
     try:
         extras = [k for k in ('--steering-1', '--steering-2', '--audit-hands') if getattr(args, k[2:].replace('-', '_'))]
         if extras and args.workload == 'P1':
             parser.error('Pen options apply only to H1')
+        if args.trace_page:
+            if args.workload != 'P1':
+                parser.error('--trace-page requires P1')
+            extras.append('--trace-page')
         if args.profile:
             extras += ['--profile', args.profile]
         raise SystemExit(launch(args.workload, args.package.resolve(), args.output.resolve(), args.size,
