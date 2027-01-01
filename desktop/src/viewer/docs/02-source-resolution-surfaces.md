@@ -264,7 +264,12 @@ advanced. Compare the field and geometry revisions, both sets of
 displayed poses, activation and the other scene inputs. A separate
 change such as a lamp adjustment invalidates that comparison. View
 and projection matrices and both dimensions must still agree. Each
-unit still runs the optics composite and takes its own fence. Select
+unit still runs the optics composite and takes its own fence. A camera at rest wanders by some 1e-14 because the
+orbit controls rebuild it each frame; it is compared with the view
+that was drawn, to one part in 10^10 (`native-exact-view` asks for equal
+bits). A unit that arrives while the GPU is busy asks for its frame
+again when the fence completes. That second request changes nothing
+and no longer invalidates the picture (`native-request-again`). Select
 `RESECTIONLAB_REFERENCE_PATHS=native-unit-redraw` to force the previous
 redraw on every unit or pose. Select `native-full-redraw` to turn off
 both microscope and slice reuse. See [the pixel checks](../../../../docs/rehearsal-performance/30-first-drawn-contact-a14.md#first-drawn-contact-a14-december-20).

@@ -170,6 +170,12 @@ void main(){
   if(z[4]<uFar)vFocus=z[4];
 }`;
 
+/** The orbit controls rebuild a resting camera each frame, and its last bits wander by some 1e-14.
+ * The comparison is with the view that was drawn, so that wandering cannot add up. */
+export function sameView(a:THREE.Matrix4,b:THREE.Matrix4,slack=useReference('native-exact-view')?0:1e-10){
+  return a.elements.every((v,i)=>Math.abs(v-b.elements[i])<=slack*Math.max(1,Math.abs(v)));
+}
+
 export class MicroscopeOpticsPass {
   private target: THREE.WebGLRenderTarget | null = null;
   private readonly ranges=new NativeDrawRanges();
@@ -217,8 +223,8 @@ export class MicroscopeOpticsPass {
     // The owner of a disposed sample hangs in the scene it was disposed with.
     const warm=first&&samples&&!samples.parent;
     const reuse=native&&!first&&restRevision!==undefined&&restRevision===this.restRevision&&!context&&
-      this.target?.width===w&&this.target.height===h&&this.viewMatrix.equals(camera.matrixWorld)&&
-      this.projection.equals(camera.projectionMatrix);
+      this.target?.width===w&&this.target.height===h&&sameView(this.viewMatrix,camera.matrixWorld)&&
+      sameView(this.projection,camera.projectionMatrix);
     if (!this.target) {
       this.target = new THREE.WebGLRenderTarget(w, h, {type: THREE.HalfFloatType, depthBuffer: true, samples: 4});
       this.target.texture.userData.retainedCoverage = true;

@@ -328,7 +328,7 @@ async function exercise(win) {
   wc.debugger.attach('1.3');
   const send = (command,data) => wc.debugger.sendCommand(command,data);
   await send('Emulation.setFocusEmulationEnabled',{enabled:true});
-  await send('Emulation.setDeviceMetricsOverride',{width:0,height:0,mobile:false,deviceScaleFactor:1});
+  await send('Emulation.setDeviceMetricsOverride',{width:0,height:0,mobile:false,deviceScaleFactor:process.argv.includes('--pixel-ratio')?+process.argv[process.argv.indexOf('--pixel-ratio')+1]:1});
   await js(require('./live-episode-session.cjs').installScript);
   if(process.argv.includes('--place-sites'))
     return require('./hands-sites.cjs').checkSites({win,js,send,capture,until,directory,out,penWriter,sizes});

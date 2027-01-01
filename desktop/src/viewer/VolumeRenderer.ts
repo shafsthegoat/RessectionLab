@@ -2787,7 +2787,8 @@ export class VolumeRenderer {
       this.surgicalInteraction=interaction;this.displayWork.ghostOnlyUpdates++;
       this.presentParkedTools();
       this.updateSurgicalGhost(interaction!,view,cusaContactModel(view)?.profile.schema===SELECTIVE_CUSA_SCHEMA);
-      this.requestSurgicalRender(view);return;
+      // A request that moves no ghost leaves the picture alone: microscopeRevision compares what is drawn.
+      this.requestSurgicalRender(view,!!interaction!.onUnitInstalled&&!useReference('native-request-again'));return;
     }
     const incomingView=interaction?.preview??interaction?.view;
     const fieldDisplay=incomingView?.episodeDisplay;
@@ -4680,7 +4681,9 @@ export class VolumeRenderer {
       if(this.needsFrame||this.continuousActive()){const requested=this.needsFrame;this.needsFrame=false;if(!this.frame){
         // Do not re-enter render in the middle of an install. The next
         // frame can read the new buffers only after the whole swap.
-        if(duringInstall){this.requestRender(false);return;}
+        // A request that had to wait has already invalidated what it changed;
+        // asking again must not make an unchanged unit look like a new scene.
+        if(duringInstall){this.requestRender(false,pollEpisodeFence&&!useReference('native-request-again'));return;}
         const newerAccepted=this.posePacket?.quantum!==engineFrame?.poseRevision||this.surgicalInteraction?.view!==renderedView;
         const refreshIntervalMs=1000/60;
         // Drawing an unchanged native field again would only make the next unit or pose wait for the GPU.

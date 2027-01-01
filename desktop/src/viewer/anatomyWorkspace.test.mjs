@@ -1504,6 +1504,33 @@ test('a new native unit can resolve the same image but never reuse changed field
   r.disposed=true;
 }));
 
+test('a unit that waited for the GPU keeps its unchanged picture, a changed scene does not',()=>polled(async f=>{
+  const {r}=f,{done}=liveNative(f);
+  await Promise.resolve();
+  for(const [references,other,kept] of [[[],false,true],[[],true,false],[['native-request-again'],false,false]]){
+    window.resectionApi={viewerReferencePaths:references};
+    assert.ok(r.gpuSync,'a frame is on the GPU');
+    const held={},check=r.checkNativeFence;
+    r.resolvedUnit=held;
+    r.requestSurgicalRender(r.surgicalInteraction.view,true);
+    if(other)r.requestRender(false);
+    done();check();   // the next installation reads the fence and asks again
+    assert.equal(r.resolvedUnit===held,kept,JSON.stringify([references,other]));
+    f.tick();
+  }
+  r.disposed=true;
+}));
+
+test('the resting camera may wander in its last bits only',async()=>{
+  const {sameView}=await import('./microscopeOptics.ts');
+  const a=new THREE.Matrix4().makeTranslation(40,-60,900),b=a.clone();
+  b.elements[12]+=7e-15;b.elements[0]-=2e-16;
+  assert.ok(!a.equals(b)&&sameView(a,b));
+  assert.equal(sameView(a,b,0),false);
+  b.elements[12]+=1e-7;
+  assert.equal(sameView(a,b),false);
+});
+
 test('two unchanged native publications composite and fence twice from one anatomy image',()=>polled(async f=>{
   const {r}=f,rect={left:0,top:0,width:100,height:100},draws=[];
   const {done}=liveNative(f);

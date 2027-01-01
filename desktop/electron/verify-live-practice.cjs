@@ -1765,7 +1765,7 @@ app.once('browser-window-created', (_, win) => {   // the app's own; the recorde
       wc.setBackgroundThrottling(false); wc.debugger.attach('1.3');
       await wc.debugger.sendCommand('Emulation.setFocusEmulationEnabled', {enabled: true});
       if (await js('window.devicePixelRatio') !== 1) {
-        await wc.debugger.sendCommand('Emulation.setDeviceMetricsOverride', {width: 0, height: 0, mobile: false, deviceScaleFactor: 1});
+        await wc.debugger.sendCommand('Emulation.setDeviceMetricsOverride', {width: 0, height: 0, mobile: false, deviceScaleFactor: +(option('--pixel-ratio') ?? 1)});
         await until('window.devicePixelRatio===1');
       }
       win.setContentSize(width, height); await until(`innerWidth===${width} && innerHeight===${height}`);

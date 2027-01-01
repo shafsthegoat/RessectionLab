@@ -82,6 +82,7 @@ if __name__ == '__main__':
     steering.add_argument('--steering-1', action='store_true')
     steering.add_argument('--steering-2', action='store_true')
     parser.add_argument('--audit-hands', action='store_true', help='Record sidebar states and extra diagnostic captures')
+    parser.add_argument('--pixel-ratio', choices=['1', '2'], default='1', help='2 draws the hidden window as a Retina screen does')
     parser.add_argument('--trace-page', action='store_true', help='P1 only. Trace the renderer scheduler and synchronous work')
     args = parser.parse_args()
     try:
@@ -94,6 +95,8 @@ if __name__ == '__main__':
             if args.workload != 'P1':
                 parser.error('--trace-page requires P1')
             extras.append('--trace-page')
+        if args.pixel_ratio != '1':
+            extras += ['--pixel-ratio', args.pixel_ratio]
         if args.profile:
             extras += ['--profile', args.profile]
         raise SystemExit(launch(args.workload, args.package.resolve(), args.output.resolve(), args.size,
