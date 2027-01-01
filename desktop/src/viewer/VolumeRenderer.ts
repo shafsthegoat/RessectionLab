@@ -1271,11 +1271,14 @@ export class VolumeRenderer {
   }
   private partitionRequest(worker:Worker,reference:EngineSurfaceReference|undefined,smooth:boolean,layer:ViewerVolume['compartments'][number]):EnginePartitionRequest|undefined {
     if(!reference)return undefined;
+    // Only the Sandbox world: in Rehearse a cut rebuilds this mesh, and its wall belongs to the accepted cavity.
+    const native=!!(this.modelStage?.interaction??this.initialSurgicalInteraction??this.surgicalInteraction)?.view?.nativeWorldV1;
     const request={key:this.modelIdentity(reference),cavity:layer.cavity,
       layerRegion:layer.appearanceSource?.nativeWallCrop?reference.nativeBrainRegion:undefined,
       // A host-head rehearsal declares each layer's provenance; generated phantoms declare none.
       ...(layer.provenance&&layer.generatedFinish?{hostFairing:true,hostGroups:this.hostGroups(reference),
-        roundVessel:!!this.sourceAsset && surfaceKind(layer.kind)==='vessel' && !useReference('native-cell-faces')}:{})};
+        roundVessel:!!this.sourceAsset && surfaceKind(layer.kind)==='vessel' && !useReference('native-cell-faces'),
+        levelTumour:native && !!this.sourceAsset && layer.kind==='tumor' && !useReference('native-stepped-tumour') && !useReference('native-cell-faces')}:{})};
     if(!smooth||workerPartitions.get(worker)===reference)return request;
     workerPartitions.set(worker,reference);
     const value=reference.owner.byteLength<=MAX_ENGINE_REFERENCE_BYTES?reference:null;

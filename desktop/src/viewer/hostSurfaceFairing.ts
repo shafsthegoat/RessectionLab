@@ -16,7 +16,8 @@ export const HOST_FAIRING_POLICY = 'engine-host-display-fairing-v1';
 
 export interface HostFairingResult {positions:Float32Array;normals:Float32Array;maximumMm:number;limitMm:number;movedVertices:number;backedOffVertices:number}
 
-function neighbours(indices:Uint32Array,count:number){
+/** The vertices each vertex shares an edge with. */
+export function surfaceNeighbours(indices:Uint32Array,count:number){
   const start=new Uint32Array(count+1);
   for(let i=0;i<indices.length;i++)start[indices[i]+1]+=2;
   for(let v=0;v<count;v++)start[v+1]+=start[v];
@@ -105,7 +106,7 @@ export function fairHostSurface(raw:Float32Array,shown:Float32Array,indices:Uint
   // join inserted (no source vertex) from their prepared position, by half as much.
   const anchor=shown.slice();anchor.set(raw);
   const [[a,b,c],[d,e,f],[g,h,k]]=affine;
-  const {start,list}=neighbours(indices,count);
+  const {start,list}=surfaceNeighbours(indices,count);
   const limit=options.limitMm,limitSquared=limit*limit;
   let current=shown.slice(),next=shown.slice();
   const iterations=options.iterations??(options.vessel?40:22);
@@ -228,7 +229,7 @@ function roundFreeVessel(source: Float32Array, points: Float32Array, normals: Fl
  * the tetrahedral extraction is shaded as the surface it approximates. Only
  * neighbours within 50 degrees average in, so folds and cut edges stay crisp.
  * Fixed vertices keep their own normal. */
-function smoothHostNormals(normals:Float32Array,start:Uint32Array,list:Uint32Array,mobile:Uint8Array,iterations=8){
+export function smoothHostNormals(normals:Float32Array,start:Uint32Array,list:Uint32Array,mobile:Uint8Array,iterations=8){
   const limit=Math.cos(50*Math.PI/180),count=normals.length/3;
   let current:Float32Array=normals,next:Float32Array=normals.slice();
   const ids:number[]=[];for(let v=0;v<count;v++)if(mobile[v])ids.push(v);

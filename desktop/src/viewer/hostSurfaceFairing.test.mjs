@@ -130,3 +130,37 @@ test('a rounded oblique vessel stays inside half a physical sample and keeps the
   assert(changed>0);
   assert.deepEqual(original.smoothPositions,surface(false).smoothPositions);
 });
+
+test('the tumour of an operative head follows the smooth outline of its label, within the declared limit',async()=>{
+  const {TUMOUR_SURFACE_POLICY,TUMOUR_LIMIT_MM,TUMOUR_SIGMA_MM}=await import('./tumourSurface.ts');
+  // A tumour ball (2) inside cortex (1): every one of its faces is shared, so host fairing leaves the steps.
+  const owner=new Uint16Array(nx*ny*nz).fill(1),centre=[20,19,11],radius=7.3;
+  for(let x=0;x<nx;x++)for(let y=0;y<ny;y++)for(let z=0;z<nz;z++)if(Math.hypot(x-centre[0],y-centre[1],z-centre[2])<radius)owner[at(x,y,z)]=2;
+  owner[at(20,27,11)]=owner[at(20,28,11)]=owner[at(20,29,11)]=2; // one cell wide: thinner than the blur
+  const base=owner.slice(),mask=Uint8Array.from(owner,v=>Number(v===2));
+  const turned=[[.8,-.6,0,12],[.6,.8,0,-40],[0,0,1,7],[0,0,0,1]];
+  const surface=levelTumour=>prepareSurface(mask,shape,turned,'tumor',true,{owner,protectedRegions:[],hostFairing:true,hostGroups:[[1,2],[]],levelTumour});
+  const stepped=surface(false),level=surface(true);
+  assert.notEqual(stepped.diagnostics.policy,TUMOUR_SURFACE_POLICY);
+  assert.equal(level.diagnostics.policy,TUMOUR_SURFACE_POLICY);
+  assert.deepEqual(level.positions,stepped.positions);assert.deepEqual(level.indices,stepped.indices);assert.deepEqual(owner,base);
+  const spread=result=>{
+    let sum=0,squares=0,n=0;
+    for(let i=0;i<result.positions.length;i+=3){
+      if(result.positions[i+1]>25)continue;
+      const r=Math.hypot(...centre.map((c,a)=>result.smoothPositions[i+a]-c));sum+=r;squares+=r*r;n++;
+    }
+    return {mean:sum/n,deviation:Math.sqrt(squares/n-(sum/n)**2)};
+  };
+  const before=spread(stepped),after=spread(level);
+  assert(after.deviation<.5*before.deviation,`roughness ${before.deviation.toFixed(3)} -> ${after.deviation.toFixed(3)} mm`);
+  // The half level of a blurred ball lies sigma^2/radius inside it.
+  assert(Math.abs(after.mean-radius)<TUMOUR_SIGMA_MM**2/radius+.03,`mean radius ${before.mean.toFixed(3)} -> ${after.mean.toFixed(3)} mm`);
+  let reach=0;
+  for(let i=0;i<level.positions.length;i+=3){
+    const d=[0,1,2].map(a=>level.smoothPositions[i+a]-level.positions[i+a]);
+    assert(Math.hypot(.8*d[0]-.6*d[1],.6*d[0]+.8*d[1],d[2])<=TUMOUR_LIMIT_MM+1e-5);
+    reach=Math.max(reach,level.smoothPositions[i+1]);
+  }
+  assert(reach>28,`the thin part stays drawn (${reach.toFixed(2)})`);
+});

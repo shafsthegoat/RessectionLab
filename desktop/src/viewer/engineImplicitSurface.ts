@@ -7,6 +7,7 @@ import {surfaceKind} from './surfacePolicy.ts';
 import {indexedSurfaceNormals} from './surfaceNormals.ts';
 import {fairNativeBrainSurface,NATIVE_BRAIN_SURFACE_POLICY} from './operativeBrainFairing.ts';
 import {fairHostSurface,hostFairingMobility,HOST_FAIRING_POLICY} from './hostSurfaceFairing.ts';
+import {levelTumourSurface,TUMOUR_LIMIT_MM,TUMOUR_SURFACE_POLICY} from './tumourSurface.ts';
 
 /** The undeformed material partition is shared across every frame of an
  * accepted engine mapping. Fields derived from it are for drawing only. */
@@ -21,6 +22,8 @@ export interface EngineSurfaceReference {
   hostFairing?:boolean;
   /** Preserve the support of oblique free vessel walls on the operative host. */
   roundVessel?:boolean;
+  /** Draw the tumour on the smooth outline of its label: no other drawn mesh shares its vertices. */
+  levelTumour?:boolean;
   /** Region ids of the brain parenchyma and head-wall groups; interfaces inside a group stay shared. */
   hostGroups?:number[][];
 }
@@ -257,7 +260,13 @@ export function engineImplicitSurface(points:Float32Array,indices:Uint32Array,no
   }
   // A host head is a real 1 mm reconstruction: its gentle slopes, vessels and
   // assumed membrane would otherwise keep whole-cell terraces in the display.
-  const setup=!refined&&reference.hostFairing?hostFairingMobility(points,display.positions,owner,mask,shape,protectedIds,reference.hostGroups,affine,.9*cap):undefined;
+  const level=!refined&&!joined&&reference.levelTumour?levelTumourSurface(points,display.positions,display.smoothIndices??indices,mask,shape,affine):undefined;
+  if(level){
+    diagnostics.policy=TUMOUR_SURFACE_POLICY;
+    diagnostics.maxDisplacementMm=level.maximumMm;
+    diagnostics.displacementLimitMm=TUMOUR_LIMIT_MM;
+  }
+  const setup=!refined&&!level&&reference.hostFairing?hostFairingMobility(points,display.positions,owner,mask,shape,protectedIds,reference.hostGroups,affine,.9*cap):undefined;
   const host=setup?fairHostSurface(points,setup.start,display.smoothIndices??indices,setup.mobile,affine,
     {limitMm:(kind==='vessel'?.8:.98)*cap,vessel:kind==='vessel',
       supportLimitMm:reference?.roundVessel && kind==='vessel' ? .98*cap : undefined}):undefined;
@@ -268,11 +277,11 @@ export function engineImplicitSurface(points:Float32Array,indices:Uint32Array,no
     if(diagnostics.maxDisplacementMm>cap)throw Error(`Host display fairing exceeded the physical source bound (${host.maximumMm} > ${cap} mm)`);
   }
   diagnostics.preparationMs=performance.now()-started;
-  return {positions:host?.positions??refined?.positions??display.positions,smoothNormals:host?.normals??refined?.smoothNormals??display.smoothNormals,
+  return {positions:level?.positions??host?.positions??refined?.positions??display.positions,smoothNormals:level?.normals??host?.normals??refined?.smoothNormals??display.smoothNormals,
     smoothIndices:display.smoothIndices,diagnostics};
 }
 
-export interface EnginePartitionRequest {key:string;reference?:EngineSurfaceReference|null;cavity?:AcceptedCavity;layerRegion?:number;hostFairing?:boolean;roundVessel?:boolean;hostGroups?:number[][]}
+export interface EnginePartitionRequest {key:string;reference?:EngineSurfaceReference|null;cavity?:AcceptedCavity;layerRegion?:number;hostFairing?:boolean;roundVessel?:boolean;levelTumour?:boolean;hostGroups?:number[][]}
 export class WorkerSurfacePartition {
   private key?:string;
   private value?:EngineSurfaceReference|null;
@@ -285,7 +294,7 @@ export class WorkerSurfacePartition {
     }
     if(request.key!==this.key||this.value===undefined)throw Error('Missing shared engine display partition');
     return this.value&&(request.cavity||request.layerRegion!==undefined||request.hostFairing)?
-      {...this.value,cavity:request.cavity,layerRegion:request.layerRegion,...(request.hostFairing?{hostFairing:true,hostGroups:request.hostGroups,roundVessel:request.roundVessel}:{})}:this.value;
+      {...this.value,cavity:request.cavity,layerRegion:request.layerRegion,...(request.hostFairing?{hostFairing:true,hostGroups:request.hostGroups,roundVessel:request.roundVessel,levelTumour:request.levelTumour}:{})}:this.value;
   }
   get retainedBytes(){return this.value?.owner.byteLength??0;}
 }
