@@ -36,12 +36,12 @@ def test_p1_partial_retraction_is_not_a_complete_workload_even_when_the_clocks_f
     assert prepared_operation(session) == dict(complete=False, holds=4, releases=5, failures={'c': ['no load']})
 
 
-def test_p1_counts_the_holds_it_was_asked_for():
-    steps = {key: dict(okCount=n, ok=True) for key, n in dict(a=1, b=1, c=10, r=10).items()}
-    session = dict(steps=steps, completed=True, compared=True, retractor='upright', resting=10)
+def test_the_longer_p1_is_complete_only_with_its_second_cut():
+    steps = {key: dict(okCount=n, ok=True) for key, n in dict(a=1, b=1, c=5, r=5).items()}
+    session = dict(steps=steps, completed=True, compared=True, retractor='upright', resting=5, recut=True)
+    assert not prepared_operation(session)['complete']
+    steps['k'] = dict(okCount=1, ok=True)
     assert prepared_operation(session)['complete']
-    assert not prepared_operation(dict(session, resting=5))['complete']
-    assert not prepared_operation(dict(session, resting=0))['complete']
 
 
 def test_p1_wont_replace_the_original_geometric_start(tmp_path):

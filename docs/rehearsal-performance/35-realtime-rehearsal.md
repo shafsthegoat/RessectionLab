@@ -55,8 +55,10 @@ plane anchor and physical points are in `workingProjection`. The same
 rule applies to (600, 395). Existing physical stroke and obstacle
 points are unchanged. A clipped site fails the launch.
 
-Five holds give 79–91 linked physical responses, too few for a steady p95.
-`--holds 10` repeats the hold and release ten times and changes nothing else.
+All 79–91 linked physical responses of a run come from the 50 s in which the
+cavity is cut; holding and releasing give none, also when repeated ten times.
+`--recut` cuts the same rows deeper after the fifth release, for a steadier
+p95. The part before it is unchanged.
 
 H1 uses the real Hands sockets and the intact v3d start. The December 31
 session `phase1/live/session-caufYJbD` contains native commands and camera

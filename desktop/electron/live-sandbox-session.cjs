@@ -41,6 +41,9 @@ async function sandboxSession(ctx) {
   // `--rest N` with --target: does the hold change the card's working space? The cutter is brought to the target once, by the same rule, and left resting there switched off, with no cut made there; then N times
   // the hold, a reading, the release and a reading, with the right hand not touched again. Where the tissue carries the tool or leaves it, the record says so and nothing is corrected. With `none` the same pauses with the left hand empty.
   const resting = process.argv.includes('--rest') ? Number(process.argv[process.argv.indexOf('--rest') + 1]) : 0;
+  // `--recut` with --rest: after the last release the cavity is cut once more along the same rows, from its floor down.
+  const recut = process.argv.includes('--recut');
+  if (recut && !resting) throw Error('--recut goes with --rest');
   if (process.argv.includes('--rest') && !(resting > 0 && target && !cross)) throw Error('--rest N goes with --target and without --cross');
   // The places of a run made the other way serve the target's comparison: the same trough, without the places that way took for its hold.
   const known = placesFrom ? JSON.parse(require('node:fs').readFileSync(placesFrom, 'utf8')).sandboxSession : null, otherWay = !!known && (known.retractor ?? null) !== retractor;
@@ -80,7 +83,7 @@ async function sandboxSession(ctx) {
   const {execFileSync} = require('node:child_process');
   const wanted = id => operation ? id !== 'j' : !stepFilter || id === 'a' || stepFilter.includes(id);
   const out = {schema: 'resectionlab.sandbox-session.v1', requestedS: durationS, seed, size, record: !!ctx.record,
-    ...(ctx.mixed ? {mixed: true} : {}), ...(operation ? {operation: true, runKind, ...(placesFrom ? {placesFrom} : {}), ...(retractor ? {retractor, spaces: [], ...(target ? {target, attempts: [], ...(cross ? {cross: true} : {}), ...(resting ? {resting} : {})} : {})} : {}), places: []} : {}), steps: {}, phases: [], excluded: [], cycles: [],
+    ...(ctx.mixed ? {mixed: true} : {}), ...(operation ? {operation: true, runKind, ...(placesFrom ? {placesFrom} : {}), ...(retractor ? {retractor, spaces: [], ...(target ? {target, attempts: [], ...(cross ? {cross: true} : {}), ...(recut ? {recut} : {}), ...(resting ? {resting} : {})} : {})} : {}), places: []} : {}), steps: {}, phases: [], excluded: [], cycles: [],
     // Which fields of an --operation record chose what was done next, and which only check it afterwards.
     ...(operation ? {readings: {steering: 'the hand cards and their depth words, the drawn surfaces and camera, the tools as drawn, the clock',
       placesFrom: "the operator's own earlier choice of places, of the side the wall was drawn to and of how the retractor's handle was leaned for it, made in the verification run from the card and the picture; a timed run or a film repeats that operation and does not read the bed",
@@ -1767,6 +1770,16 @@ async function sandboxSession(ctx) {
         Object.assign(siteState, {way, cycle: k + 1});
         if (await run('c', () => stepC(spec, !k)) || unheld) await run('r', () => stepR());
       }
+      if (recut) await run('k', async () => {
+        const r = await phase('cut', 'k', async () => {
+          await cutterOut();
+          const arrival = await cutBring('k', siteState.chosen, workSurface(siteState.A0));
+          if (!arrival.ok) throw new Error(arrival.stopped ?? 'the cutter did not return to the cavity');
+          return cutAround(spec.holdCut, 'cavity at A, deeper', openCavity);
+        });
+        record('k', true, null);
+        return r;
+      });
       await cutterOut(); await inspectCut('at the end'); await sleep(4000);
       return void (out.compared = true);
     }
@@ -3363,7 +3376,7 @@ async function sandboxSession(ctx) {
     }
     for (const row of out.opening?.steps ?? []) row.evidence = archivedRemoval(sessionEpisodes, {from: row.start, to: row.end});
     out.programme = {steps: out.steps, holdKind: out.holdKind ?? null, resets: out.resets.length, resetsRequired: wanted('j') ? scenarioLib.resetPlan(durationS).length : 0,
-      leftAndReturned: !!out.leftAndReturned, revisit: !!out.steps.g?.okCount, requestedSteps: stepFilter, ...(operation ? {sequence: target ? OPERATION_STEPS.filter(step => cross || resting ? 'abcr'.includes(step.id) : step.id !== 'k') : OPERATION_STEPS} : {})};
+      leftAndReturned: !!out.leftAndReturned, revisit: !!out.steps.g?.okCount, requestedSteps: stepFilter, ...(operation ? {sequence: target ? OPERATION_STEPS.filter(step => cross || resting ? (recut ? 'abcrk' : 'abcr').includes(step.id) : step.id !== 'k') : OPERATION_STEPS} : {})};
     out.completed = !out.error && (ctx.resetCycles > 0 ? out.resetCycles?.length === out.resetWarmUps + ctx.resetCycles : out.operator ? out.operator.finished : out.compared || out.end.wallS >= durationS - 2);
     out.gates = scenarioLib.evaluateSessionGates({requestedS: durationS, runKind: out.runKind, completed: out.completed, error: out.error, programme: out.programme, total: out.total, windows: out.windows,
       backlog: out.backlog, memory: out.memory, accounting: out.accounting, firstVisibleAccounting: out.firstVisibleAccounting, fieldOrCardAccounting: out.fieldOrCardAccounting, responseAccounting: out.responseAccounting, persistence: out.persistence});
