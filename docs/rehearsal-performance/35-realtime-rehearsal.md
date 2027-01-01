@@ -1150,6 +1150,26 @@ reading cost 2.5, 2.4 and 2.4 ms. With `native-ray-runs`, which turns
 off this order and the triangle reject, it cost 4.9, 5.0 and 5.1 ms.
 The five images are pixel-identical to the build before this order.
 
+An engine unit can go to the mounted viewport without a React render
+while the hand state shown outside it is unchanged. On the fixed stream
+35% of units failed [that check](../../desktop/src/surgical-display-admission.ts),
+nearly all because a force or an outcome class had changed. The cards
+take the force from the drawn pose. The outcome is worded from the view
+only while suction grips. Both are now left out of the check, except the
+outcome under active suction. `native-hand-readings` keeps the old check.
+
+| Three alternating replays, mean | Old check | New check |
+| --- | ---: | ---: |
+| Unit to drawn pose p50 / p95, ms | 20.9 / 39.5 | 18.5 / 37.5 |
+| Unit install, ms | 8.2 | 7.2 |
+| Distinct poses drawn, of 615 | 588–589 | 584–587 |
+| Repeated frames | 226–233 | 100–118 |
+| Frames/s | 45.5 | 38.6 |
+
+The five images are pixel-identical. The lower frame rate comes from
+fewer repeated draws of a pose already shown. About three more poses per
+run shared a frame with the next one.
+
 ### Independent poses
 
 [The original P1 runs](#baseline-on-the-integrated-build) measured 179.7

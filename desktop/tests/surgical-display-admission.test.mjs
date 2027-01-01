@@ -37,6 +37,14 @@ test('native motion may bypass controls only while raster and displayed hand sta
     assert.equal(sameNativeControls(a,{...b,slots:{left:{...hand,...delta}}}),false);
   for(const delta of [{episodeId:'b'},{hands:{left:{held:true}}},{slotGeometryPending:['left']},{slotGeometryRevisions:{left:2}}])
     assert.equal(sameNativeControls(a,{...b,episodeDisplay:{...display,...delta}}),false);
+  // A new force or outcome reaches the cards with the pose. Only running suction words its outcome from the view.
+  const reading=(delta,slot={})=>({...a,slots:{left:{...hand,...slot}},episodeDisplay:{...display,hands:{left:{held:false,...delta}}}});
+  assert.equal(sameNativeControls(reading({reactionN:.1}),reading({reactionN:.2})),true);
+  assert.equal(sameNativeControls(reading({outcomeClass:'accepted'},{active:true}),reading({outcomeClass:'contact-stop'},{active:true})),true);
+  for(const delta of [{contact:true},{contactLimited:true},{grip:true},{placed:true}])
+    assert.equal(sameNativeControls(reading({reactionN:.1}),reading({reactionN:.1,...delta})),false);
+  const suction={instrument:'frazier_suction',active:true};
+  assert.equal(sameNativeControls(reading({outcomeClass:'accepted'},suction),reading({outcomeClass:'contact-stop'},suction)),false);
   for(const delta of [{moved:[]},{scene:{}},{removed:[1]},{operativeExposureV1:{}},{vesselMechanics:{}}])
     assert.equal(sameNativeControls(a,{...b,...delta}),false);
 });

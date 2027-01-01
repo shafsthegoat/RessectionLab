@@ -1,4 +1,5 @@
 import type {SurgicalView} from './surgical-types';
+import {useReference} from './viewer/referencePaths.ts';
 
 /** A renderer completion acknowledges one exact requested object in one source
  * generation. State IDs alone cannot distinguish a preview or a repeated seek. */
@@ -22,6 +23,17 @@ export class SurgicalDisplayAdmission<T extends object> {
   invalidate(){this.requested=null;this.displayed=null;}
 }
 
+/** The hand state React draws from a view. The force on a card comes with the
+ * drawn pose, and the outcome is written out only while suction grips. */
+function drawnHands(view:SurgicalView){
+  const hands=view.episodeDisplay!.hands;
+  if(useReference('native-hand-readings'))return hands;
+  return Object.entries(hands).map(([name,{reactionN:_force,outcomeClass,...shown}])=>{
+    const slot=view.slots[name];
+    return [name,shown,slot?.instrument==='frazier_suction'&&slot.active?outcomeClass:null];
+  });
+}
+
 // Match modeledVolume dependencies and every hand state shown outside
 // the viewport. Scalp line guidance reads the tip position itself.
 export function sameNativeControls(a:SurgicalView,b:SurgicalView){
@@ -30,8 +42,8 @@ export function sameNativeControls(a:SurgicalView,b:SurgicalView){
      a.vesselMechanics!==b.vesselMechanics||a.operativeExposureV1!==b.operativeExposureV1)return false;
   const prior=a.episodeDisplay,next=b.episodeDisplay;
   if(!prior||!next||prior.episodeId!==next.episodeId)return false;
-  if(JSON.stringify([prior.hands,prior.stale,prior.slotGeometryPending,prior.slotGeometryRevisions])!==
-     JSON.stringify([next.hands,next.stale,next.slotGeometryPending,next.slotGeometryRevisions]))return false;
+  if(JSON.stringify([drawnHands(a),prior.stale,prior.slotGeometryPending,prior.slotGeometryRevisions])!==
+     JSON.stringify([drawnHands(b),next.stale,next.slotGeometryPending,next.slotGeometryRevisions]))return false;
   return Object.keys(a.slots).length===Object.keys(b.slots).length&&Object.entries(a.slots).every(([name,h])=>{
     const other=b.slots[name];
     return other&&h.instrument!=='scalpel'&&h.instrument===other.instrument&&h.inserted===other.inserted&&
