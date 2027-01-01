@@ -747,10 +747,9 @@ most two levels, which repeats of one path also show.
 | sheets, after | 1050 | 22.4 | 15.7 / 25.8 | 57.8 / 33.0 | 31.2 | passes |
 | sheetsw, after | 1440 | 21.3 | 15.5 / 23.3 | 58.1 / 34.2 | 31.1 | passes |
 
-The margin is small beside the spread of the two earlier compact runs.
-Of the vertices still visited, 84% end at a new position, because about
-half the displaced cells change on every update. Skipping unchanged work
-has little left to give.
+Of the vertices still visited, 84% ended at a new position, because about
+half the displaced cells change on every update. The sheets are therefore
+now posed [where they are drawn](#posing-and-fits-off-the-main-thread).
 
 **The engine still misses the gate.** The tenth pass must stay within 15%
 of the first. The solved region keeps its size and its contact rounds. Each
@@ -1412,6 +1411,62 @@ hands and two pens, 43 of 60 frames a second, 2.3 cores. No camera frames
 have been recorded yet. `runner-three-workers`, `runner-four-workers` and
 `runner-five-workers` select the other counts, and each take records its own
 as `solveWorkers`. Evidence is under `18/`.
+
+### Posing and fits off the main thread
+
+Brief 15 moved two kinds of work off the page's main thread. The graphics
+card poses the head's sheets and cut walls
+([head displacement](../../desktop/src/viewer/docs/03-native-world-liquid-wounds-bodies-and-deforming.md)),
+and a worker fits the dura. `native-head-page` and `native-dura-page`
+select the old paths.
+
+| Fixed stream | Old | New |
+| --- | ---: | ---: |
+| Ten cuts, sheet posing, ms per update | 14.4 | 0.57 |
+| Ten cuts, all installation, s in 34 s | 12.9 | 4.2 |
+| P1, longest part of a dura fit on the page, p95 ms | 131–140 | 3.2–3.4 |
+| Long tasks, ms per second, ten cuts / P1 | 4.6–5.3 / 39–47 | 0 / 0 |
+
+On P1 these were not the two largest stages. Installing a unit takes 3.9 s
+of its stream, the field flush 2.3, and publishing the view and the depth
+rays 1.9 each.
+
+| Live ten cuts | Frames/s, pass 1 / 10 | Ratio | Min FPS | Tick p95 ms |
+| --- | ---: | ---: | ---: | ---: |
+| Old, 1050 × 720 | 56.5 / 35.4 | 0.63 | 31.7 | 19.7 |
+| New, 1050 × 720 | 67.2 / 44.3 | 0.66 | 44.8 | 19.9 |
+| New, 1440 × 900 | 66.3 / 39.3 | 0.59 | 39.7 | 18.9 |
+
+All three pass the scorer. **The tenth pass misses the brief's 80% of the
+first.** The rate drops in one step, in pass 5 or 3, and then stays level.
+
+| P1 with `--recut`, quiet, 1050 × 720 | Ordinary p95 (n) | Physical p95 (n) | Min FPS | Tick p95 ms |
+| --- | ---: | ---: | ---: | ---: |
+| Old, recutA | 103 (217) | 110 (127) | 38.2 | 11.2 |
+| New, recutB | 107 (210) | 113 (124) | 39.5 | 11.6 |
+| Old, recutC | 132 (213) | 136 (143) | 38.0 | 13.2 |
+| New, recutD | 125 (212) | 116 (128) | 37.1 | 11.9 |
+
+**Both P1 clocks still miss 100 ms, and the two paths do not differ.** Every
+run held 39.7–40.2 Hz, lost no command and drew no tool on older geometry.
+Old run recutA had 16 unexplained retractor moves, the other three none. At
+1440 × 900 (recutW) the clocks were 141 and 133 ms. One of its five holds
+formed no load, so that run is incomplete, with seven unexplained moves. H1
+gave 87 and 97 ms on a machine that was not quiet, with 23 unexplained
+moves. Earlier H1 runs had 16–78.
+
+**macOS slows the graphics card after 12–15 s of steady load.** It falls
+from its highest clock state to its lowest within about 1.5 s, on mains
+power and without a thermal warning. The same frame then takes about 25 ms
+in place of 8. Both paths do this. A frame's GPU time can therefore only be
+compared at the same clock state, and the remaining lever is less GPU work.
+
+Pictures were compared on both streams at both sizes. P1 differs by no more
+than repeats of the old path. The ten-cut views differ in at most 209
+pixels, mostly by 1–3 levels. A first version cast two moving cut walls'
+shadows from their rest position. Only pictures taken during a cut showed
+it, because the tissue is back at rest at the end of a take. Comparisons of
+posed tissue must stop the stream mid-cut. Evidence is under `15/` and `11/`.
 
 ### Independent poses
 
