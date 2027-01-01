@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import {BoneCover} from './boneCover.ts';
 import {NativeDrawRanges} from './nativeDrawRanges.ts';
 import type {NativeDisplacement} from './nativeDisplacement.ts';
 import {useReference} from './referencePaths.ts';
@@ -172,6 +173,7 @@ void main(){
 export class MicroscopeOpticsPass {
   private target: THREE.WebGLRenderTarget | null = null;
   private readonly ranges=new NativeDrawRanges();
+  private readonly cover=new BoneCover();
   private restRevision?:number;
   private readonly viewMatrix=new THREE.Matrix4();
   private readonly projection=new THREE.Matrix4();
@@ -233,7 +235,17 @@ export class MicroscopeOpticsPass {
       // the first cut will use.
       if(warm){first.frustumCulled=false;scene.add(first);}
       try{
-        if(native&&!context&&!useReference('native-all-indices'))this.ranges.render(scene,camera,atlas,draw);
+        if(native&&!context&&!useReference('native-all-indices')){
+          const target=this.target,hide=!useReference('native-draw-hidden');
+          this.ranges.render(scene,camera,atlas,draw,hide?this.cover:undefined,[w,h],()=>{
+            try{this.cover.read(renderer,scene,camera,w,h,()=>redraw?.());}
+            finally{
+              renderer.setRenderTarget(target);
+              renderer.setScissorTest(false);
+              renderer.setViewport(0,0,w/ratio,h/ratio);
+            }
+          });
+        }
         else draw();
       }finally{if(warm)samples.add(first);}
       if(native&&!this.nativeTools){
@@ -288,6 +300,7 @@ export class MicroscopeOpticsPass {
   }
   dispose() {
     this.restRevision=undefined;
+    this.cover.dispose();
     this.firstDraws=[];
     for(const material of this.nativeTools??[])material.dispose();
     this.nativeTools=undefined;

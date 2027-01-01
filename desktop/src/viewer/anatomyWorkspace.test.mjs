@@ -1538,7 +1538,7 @@ test('the native microscope keeps off-camera shadow casters and restores the edi
   original.setIndex(new THREE.BufferAttribute(ids,1));
   let drawn,fail=false;
   const pass=new MicroscopeOpticsPass(),renderer={getPixelRatio:()=>1,clear(){},setRenderTarget(){},setScissorTest(){},setViewport(){},
-    compileAsync:async()=>{},render(s){if(s===scene){drawn=mesh.geometry;if(fail)throw new Error('draw failed');}}};
+    compileAsync:async()=>{},readRenderTargetPixelsAsync:()=>Promise.reject(),render(s){if(s===scene){drawn=mesh.geometry;if(fail)throw new Error('draw failed');}}};
   const draw=(atlas)=>{
     clock+=500;
     pass.render(renderer,scene,camera,200,200,{focusDistanceMm:10,fieldMm:20},()=>{},undefined,true,undefined,undefined,atlas);

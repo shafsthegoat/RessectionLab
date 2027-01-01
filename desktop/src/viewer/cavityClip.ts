@@ -62,11 +62,14 @@ export class CavityClip {
   // cells. Positions and half floats still use the original dense layout.
   private nativeCells?: Set<number>;
   field: CavityField | null = null;
+  /** Changes whenever what is clipped may have. */
+  revision = 0;
   readonly probe: number;
   constructor(probe = 0) { this.probe = probe; this.uniforms.uCavityProbe.value = probe; }
   get level() { return this.uniforms.uCavityLevel.value; }
   /** A texture owned elsewhere (the removal-field wall's resident clip volume, updated per chunk). */
   setResident(field: CavityField, texture: THREE.Data3DTexture, level = CAVITY_LEVEL) {
+    this.revision++;
     this.nativeCells = undefined;
     if (this.ownedTexture !== texture) {
       this.ownedTexture?.dispose();
@@ -86,6 +89,7 @@ export class CavityClip {
    * bounding box is uploaded alone when the renderer can (`setTextureBoxUpload`), else the whole texture. Returns
    * what was done (for the timing log). */
   set(field: CavityField | null, level = CAVITY_LEVEL, reuse = false, region?: {lo: number[]; hi: number[]}) {
+    if (field || this.field) this.revision++;
     this.nativeCells = undefined;
     const held = this.field, texture = this.uniforms.uCavity.value;
     if (reuse && texture && texture === this.ownedTexture && field && held && held.values.length === field.values.length && held.step === field.step &&
@@ -150,6 +154,7 @@ export class CavityClip {
   patchNative(changes:Map<number,Int8Array|null>,shape:readonly number[],reset:boolean){
     if(reset)this.set(null);
     if(!changes.size)return;
+    this.revision++;
     const [,ny,nz]=shape;
     const xyz=(c:number)=>[Math.floor(c/(ny*nz)),Math.floor(c/nz)%ny,c%nz];
     const low=[Infinity,Infinity,Infinity],high=[-Infinity,-Infinity,-Infinity];

@@ -281,6 +281,23 @@ draw after a topology change or a move outside these bounds. In the live microsc
 the full meshes. [Coverage](../anatomyWorkspace.test.mjs) includes a
 hidden caster inside the lamp frustum.
 
+Anatomy behind intact bone is left out of those lists too ([BoneCover](../boneCover.ts)).
+After the eye, lamp and bone have been still for 250 ms, the opaque skull is
+drawn alone and its depth read back as 4-pixel tiles, each holding the farthest
+depth in it and its neighbours. A group of triangles is skipped only when its
+displaced box, with an extra voxel of slack, lies behind bone in every tile it
+touches. The eye and the lamp keep separate lists, so a hidden sheet can still
+cast a visible shadow. Any change to the view, the lamp, the bone's shape,
+position or material, or a drilled cut cancels the reading at once, and the
+whole frustum is drawn until the next one. Vessel batches follow the same test
+per path. Select `native-draw-hidden` to draw everything in the frustum.
+
+The bone flap is drawn before the other surfaces, so that what it covers is not
+shaded. Skin, scalp walls, dura and the fixed bone share depths with their
+neighbours, where the draw order decides the picture, and keep their turn.
+Select `native-draw-order` for the previous order. Neither changes a pixel;
+[the tests](../boneCover.test.mjs) cover what cancels a reading.
+
 The A13 reference path (`RESECTIONLAB_REFERENCE_PATHS=native-worker-first`)
 retains the installation credit through a second worker reply ([NativeBandPose](../nativeBandPose.ts)). It keeps
 the ordered rest blocks, continues the V5 field into the opening and applies the coupled

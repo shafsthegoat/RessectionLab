@@ -1,16 +1,18 @@
 import * as THREE from 'three';
+import {hiddenIn, type BoneCover} from './boneCover.ts';
 
 type Path = {
   mesh: THREE.Mesh;
   vertex: number;
   z: number;
+  box: number[];
 };
 type Pass = {
-  start: number; count: number; projection?: THREE.Matrix4; world?: THREE.Matrix4;
+  start: number; count: number; projection?: THREE.Matrix4; world?: THREE.Matrix4; cover: number;
   order: Path[]; versions: number[]; offsets: number[]; starts: number[]; counts: number[];
 };
 function newPass(start: number): Pass {
-  return {start, count: 0, order: [], versions: [], offsets: [], starts: [], counts: []};
+  return {start, count: 0, cover: 0, order: [], versions: [], offsets: [], starts: [], counts: []};
 }
 
 /** One pair of vertex buffers per opaque wall material. The camera and
@@ -29,7 +31,8 @@ class VesselDraw {
   constructor(source: THREE.Mesh[], material: THREE.Material) {
     let vertices = 0, indices = 0;
     for (const mesh of source) {
-      this.paths.push({mesh, vertex: vertices, z: 0});
+      const box = new THREE.Box3().setFromBufferAttribute(mesh.geometry.getAttribute('position') as THREE.BufferAttribute);
+      this.paths.push({mesh, vertex: vertices, z: 0, box: [...box.min.toArray(), ...box.max.toArray()]});
       vertices += mesh.geometry.getAttribute('position').count;
       indices += mesh.geometry.index!.count;
     }
@@ -55,8 +58,14 @@ class VesselDraw {
     mesh.receiveShadow = first.receiveShadow;
     mesh.renderOrder = first.renderOrder;
     mesh.layers.mask = first.layers.mask;
-    mesh.onBeforeRender = (_r, _scene, camera) => this.select(camera, this.colour);
-    mesh.onBeforeShadow = (_r, _scene, _camera, lamp) => this.select(lamp, this.lamp);
+    mesh.onBeforeRender = (_r, scene, camera) => this.select(camera, this.colour, scene?.userData.boneCover);
+    mesh.onBeforeShadow = (_r, _object, _camera, lamp) => this.select(lamp, this.lamp, this.cover);
+  }
+
+  private get cover(): BoneCover | undefined {
+    let root: THREE.Object3D = this.mesh;
+    while (root.parent) root = root.parent;
+    return root.userData.boneCover;
   }
 
   invalidate() {
@@ -64,10 +73,13 @@ class VesselDraw {
     this.mesh.visible = this.paths.some(path => path.mesh.visible);
   }
 
-  private select(camera: THREE.Camera, pass: Pass) {
+  private select(camera: THREE.Camera, pass: Pass, cover?: BoneCover) {
     const {geometry, matrixWorld} = this.mesh;
     const projection = this.projection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
-    if (!pass.projection?.equals(projection) || !pass.world?.equals(matrixWorld)) {
+    const revision = cover?.revision ?? 0;
+    if (!pass.projection?.equals(projection) || !pass.world?.equals(matrixWorld) || pass.cover !== revision) {
+      pass.cover = revision;
+      const view = revision ? pass === this.colour ? cover!.eye : cover!.lamp : undefined, place = view && new THREE.Matrix4().multiplyMatrices(projection, matrixWorld);
       (pass.projection ??= new THREE.Matrix4()).copy(projection);
       (pass.world ??= new THREE.Matrix4()).copy(matrixWorld);
       this.frustum.setFromProjectionMatrix(projection, camera.coordinateSystem, camera.reversedDepth);
@@ -76,6 +88,8 @@ class VesselDraw {
       for (const path of this.paths) {
         const {mesh} = path;
         if (!mesh.visible || (mesh.frustumCulled && !mesh.intersectsFrustum(this.frustum))) continue;
+        // A wall is never drawn off its rest here; a path that moves is given a new one.
+        if (view && hiddenIn(view, place!, path.box, 0, 0)) continue;
         if (pass === this.colour) {
           // Match Three's opaque sort within the material, including the
           // homogeneous z coordinate and the stable object-id tie break.

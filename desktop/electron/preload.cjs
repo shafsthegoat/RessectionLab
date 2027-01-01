@@ -60,7 +60,7 @@ const referencePaths = typeof process === 'undefined' ? [] :
       'native-head-in-step', 'native-soft-bind', 'native-soft-nearest', 'native-soft-bounds', 'native-content-admitted-only',
       'native-cortical-tent', 'native-depth-ray-every-call', 'native-depth-sync', 'native-ray-through', 'native-head-pose-maps', 'native-cell-pose',
       'native-sheet-stencil', 'native-whole-sheets', 'native-head-page', 'native-dura-page', 'native-far-approach', 'native-stepped-tumour', 'bone-inspection-rays', 'native-math-hypot', 'native-reset-lookups', 'episode-page-wall', 'episode-ordered-unit',
-      'native-unit-redraw', 'native-all-indices', 'native-late-flush', 'native-dura-whole', 'native-ray-runs', 'native-fence-timer', 'native-draw-before-input', 'native-hand-readings', 'native-guard-objects', 'native-correction-search'
+      'native-unit-redraw', 'native-all-indices', 'native-draw-hidden', 'native-draw-order', 'native-late-flush', 'native-dura-whole', 'native-ray-runs', 'native-fence-timer', 'native-draw-before-input', 'native-hand-readings', 'native-guard-objects', 'native-correction-search'
     ].includes(name) || (name === 'native-cell-faces' && process.argv?.includes('--rl-hidden-automation')));
 
 // Explicit benchmark startup mode only. Keep the ordinary invoke promise and
