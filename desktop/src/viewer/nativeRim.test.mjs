@@ -944,23 +944,26 @@ test('publishing only the current corrections writes the same atlas as asking ev
     process.env.RESECTIONLAB_REFERENCE_PATHS=reference?'native-override-per-vertex':'';
     try{return new NativeDisplacement(sheetMesh(),shape);}finally{process.env.RESECTIONLAB_REFERENCE_PATHS=prior;}
   };
-  const fast=make(false),slow=make(true);
-  const fastTiles=parts.map(p=>tile(p.positions)),slowTiles=parts.map(p=>tile(p.positions));
-  for(const [atlas,tiles] of [[fast,fastTiles],[slow,slowTiles]])for(const t of tiles)atlas.wall(t);
+  // `held` keeps one field, whose clamped points remember their texels until a tile is released or bound.
+  const fast=make(false),slow=make(true),held=make(false),lasting=new NativeCorticalMotion(shape,[[1,0,0],[0,1,0],[0,0,1]],{},()=>true);
+  const fastTiles=parts.map(p=>tile(p.positions)),slowTiles=parts.map(p=>tile(p.positions)),heldTiles=parts.map(p=>tile(p.positions));
+  for(const [atlas,tiles] of [[fast,fastTiles],[slow,slowTiles],[held,heldTiles]])for(const t of tiles)atlas.wall(t);
   for(const [step,amount] of [[0,1],[1,.4],[2,1.3],[3,0],[4,1]]){
     const field={};
     for(let y=6;y<=10;y++)for(let z=6;z<=10;z++)field[id(8,y,z)]=[0,amount,.1*step];
     const motion=new NativeCorticalMotion(shape,[[1,0,0],[0,1,0],[0,0,1]],field,()=>true);
-    motion.protect(parts);
+    motion.protect(parts);lasting.update(field).protect(parts);
     if(step===2){
       // A released tile returns its texels; a new one reuses them.
-      for(const tiles of [fastTiles,slowTiles])tiles[1].geometry.dispose();
+      for(const tiles of [fastTiles,slowTiles,heldTiles])tiles[1].geometry.dispose();
       fastTiles[1]=tile(parts[1].positions);slowTiles[1]=tile(parts[1].positions);
-      fast.wall(fastTiles[1]);slow.wall(slowTiles[1]);
+      heldTiles[1]=tile(parts[1].positions);
+      fast.wall(fastTiles[1]);slow.wall(slowTiles[1]);held.wall(heldTiles[1]);
     }
-    fast.publish(motion);slow.publish(motion);
+    fast.publish(motion);slow.publish(motion);held.publish(lasting);
     if(step===0)assert.ok(fast.written.size+fast.correctionCount>0,'corrections to publish');
     assert.deepEqual(fast.uniform.value.image.data,slow.uniform.value.image.data,'step '+step);
+    assert.deepEqual(held.uniform.value.image.data,slow.uniform.value.image.data,'one field, step '+step);
   }
   fast.publish();slow.publish();
   assert.deepEqual(fast.uniform.value.image.data,slow.uniform.value.image.data);
@@ -1032,6 +1035,7 @@ test('ordered motion worker returns the serial clamp and tapered sheet across a 
   const affine=[[0,-1,0,2],[1,0,0,0],[0,0,1,0],[0,0,0,1]];
   const lane=new NativeBandPose({shape,affine,rest:pial.positions,triangles:pial.triangles,labels:init.labels,regions:[7]});
   const resident=new NativeBandPose({shape,affine,rest:pial.positions,triangles:pial.triangles,labels:init.labels,regions:[7],persistent:true});
+  const columns=new NativeBandPose({shape,affine,rest:pial.positions,triangles:pial.triangles,labels:init.labels,regions:[7],persistent:true,columns:true});
   const adjacency=vertexFaceAdjacency(pial.triangles,pial.positions.length/3);
   const core=new MaterialBandCore(init),tiles=new Map();
   const {runSize}=await import('./nativeRayBlocks.ts');
@@ -1056,6 +1060,7 @@ test('ordered motion worker returns the serial clamp and tapered sheet across a 
     const result=lane.prepare(structuredClone(input));
     const fast=resident.prepare(structuredClone(input));
     assert.deepEqual({...fast,ms:0},{...result,ms:0});
+    assert.deepEqual({...columns.prepare(structuredClone(input)),ms:0},{...result,ms:0});
     const make=()=>new NativeCorticalMotion(shape,affine,rows,id=>!removed.has(id));
     const fresh=make(),admitted=make(),parts=[rim,...tiles.values()];
     fresh.protect(parts);

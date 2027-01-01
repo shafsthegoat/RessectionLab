@@ -2964,7 +2964,7 @@ export class OperativeSourceScene {
     try{
       if(!mb.guard){
         const init:PoseInit={labels:mb.owner,shape:this.shape,affine:this.affine,regions:[...this.brainRegions],rest,triangles,
-          persistent:!useReference('native-temporary-buffers'),fullReductions:useReference('native-full-reductions'),
+          persistent:!useReference('native-temporary-buffers'),columns:!useReference('native-guard-objects'),fullReductions:useReference('native-full-reductions'),
           tent:useReference('native-cortical-tent')};
         if(mb.direct||mb.engineRims)mb.guard={direct:new NativeBandPose(init),seq:0};
         else{

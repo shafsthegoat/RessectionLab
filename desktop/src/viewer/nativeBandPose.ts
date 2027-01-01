@@ -14,7 +14,7 @@ import type {MaterialBandResult} from './materialBoundaryCore.ts';
 export type GuardWall=Pick<MaterialBandResult,'positions'|'wall'>&{normals?:Float32Array};
 type Sheet={indices:Uint32Array;positions:Float32Array};
 export type PoseInit={
-  persistent?:boolean; fullReductions?:boolean; tent?:boolean;
+  persistent?:boolean; columns?:boolean; fullReductions?:boolean; tent?:boolean;
   shape:readonly number[]; affine:readonly (readonly number[])[];
   labels:Uint16Array; regions:number[]; rest:Float32Array; triangles:Uint32Array;
 };
@@ -135,7 +135,7 @@ export class NativeBandPose {
     }
     field.update(this.packed.record());
     const pieces=[this.rim,...this.tiles.values()];
-    field.protect(pieces,true,this.init.persistent);
+    field.protect(pieces,true,this.init.persistent,this.init.columns);
     const fixes:number[]=[];
     let clamped=0;
     field.eachCorrection((x,y,z,d)=>{

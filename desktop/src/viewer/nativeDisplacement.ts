@@ -641,6 +641,22 @@ export class NativeDisplacement {
     this.correctionMark=mark;this.correctionMember=member;
   }
   private readonly perVertexOverrides=useReference('native-override-per-vertex');
+  // The correction texels of the vertices at a clamped point. The field keeps the point from one unit to the next, and
+  // its vertices change only when a tile is bound or released.
+  private readonly searchCorrections=useReference('native-correction-search');
+  private readonly correctionTexels=new WeakMap<object,{tiles:number;at:number[]}>();
+  private tileRevision=0;
+  private texelsAt(point:Point):readonly number[]{
+    const held=this.correctionTexels.get(point);
+    if(held?.tiles===this.tileRevision&&!this.searchCorrections)return held.at;
+    const {x,y,z}=point,at:number[]=[];
+    const cube=this.cubes.get(this.cubeKey(Math.floor(x),Math.floor(y),Math.floor(z)));
+    if(cube)for(const {head,next,rest,lookup} of cube.runs)
+      for(let i=head;i>=0;i=next[i])
+        if(rest[3*i]===x&&rest[3*i+1]===y&&rest[3*i+2]===z)at.push(lookup[3*i+1]);
+    if(!this.searchCorrections)this.correctionTexels.set(point,{tiles:this.tileRevision,at});
+    return at;
+  }
   wall(mesh:THREE.Mesh,tile?:MaterialBandResult){
     const g=mesh.geometry;
     if(this.bindings.has(g))return;
@@ -650,6 +666,7 @@ export class NativeDisplacement {
       mesh.customDepthMaterial=this.wallDepth;
       mesh.castShadow=true;
     }
+    this.tileRevision++;
     const p=g.getAttribute('position'),lookup=new Float32Array(3*p.count);
     const cubes=new Map<number,Cube>(),next=new Int32Array(p.count);
     for(let i=0;i<p.count;i++){
@@ -692,6 +709,7 @@ export class NativeDisplacement {
     }
     const release=()=>{
       g.removeEventListener('dispose',release);
+      this.tileRevision++;
       this.releaseCubes(cubes);
       for(const cube of cubes.values()){
         const runs=cube.runs;
@@ -761,28 +779,24 @@ export class NativeDisplacement {
       const pass=++this.correctionPass;
       let count=0;
       field?.eachCorrectionAt((point,d)=>{
-        const x=point.x,y=point.y,z=point.z;
         extent=Math.max(extent,Math.abs(d.x),Math.abs(d.y),Math.abs(d.z));
-        const cube=this.cubes.get(this.cubeKey(Math.floor(x),Math.floor(y),Math.floor(z)));
-        if(!cube)return;
-        for(const {head,next,rest,lookup} of cube.runs)
-          for(let i=head;i>=0;i=next[i]){
-            if(rest[3*i]!==x||rest[3*i+1]!==y||rest[3*i+2]!==z)continue;
-            const at=lookup[3*i+1];
-            const q=field.projection(d);
-            if(q&&q[6]>0&&q[3]*q[3]+q[4]*q[4]+q[5]*q[5]>1e-30){
-              this.write(at,q[0],q[1],q[2],-q[6]);
-              this.write(at+1,q[3],q[4],q[5],0);
-            }else this.write(at,d.x,d.y,d.z,1);
-            this.ensureCorrection(at);
-            if(this.correctionMark[at]!==pass){
-              this.correctionMark[at]=pass;
-              if(count===this.correctionList.length){
-                const grown=new Int32Array(Math.max(1024,2*count));grown.set(this.correctionList);this.correctionList=grown;
-              }
-              this.correctionList[count++]=at;
+        const texels=this.texelsAt(point);
+        if(!texels.length)return;
+        const q=field.projection(d);
+        for(const at of texels){
+          if(q&&q[6]>0&&q[3]*q[3]+q[4]*q[4]+q[5]*q[5]>1e-30){
+            this.write(at,q[0],q[1],q[2],-q[6]);
+            this.write(at+1,q[3],q[4],q[5],0);
+          }else this.write(at,d.x,d.y,d.z,1);
+          this.ensureCorrection(at);
+          if(this.correctionMark[at]!==pass){
+            this.correctionMark[at]=pass;
+            if(count===this.correctionList.length){
+              const grown=new Int32Array(Math.max(1024,2*count));grown.set(this.correctionList);this.correctionList=grown;
             }
+            this.correctionList[count++]=at;
           }
+        }
       });
       const prior=this.correctionPrior,mark=this.correctionMark,member=this.correctionMember;
       for(let k=0;k<this.correctionCount;k++){

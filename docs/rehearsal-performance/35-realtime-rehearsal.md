@@ -1170,6 +1170,32 @@ The five images are pixel-identical. The lower frame rate comes from
 fewer repeated draws of a pose already shown. About three more poses per
 run shared a frame with the next one.
 
+In live strokes the unit grows to about 1 MB, and every moved cell
+changes each time. Seconds 52–61 of the same recording have that load.
+The [clamp sweep](../../desktop/src/viewer/nativeCorticalMotion.ts) that
+keeps thin wall triangles from turning over now reads its points and
+edges from columns, in the same order and with the same arithmetic.
+`native-guard-objects` selects the former objects. A clamped point
+remembers [the texels it writes](../../desktop/src/viewer/nativeDisplacement.ts)
+until a wall tile is bound or released. `native-correction-search`
+selects the former search.
+
+| Three alternating replays of 52–61 s, mean | Before | After |
+| --- | ---: | ---: |
+| Pose preparation, ms | 3.64 | 2.72 |
+| Displacement texture, ms | 2.13 | 1.67 |
+| Unit install, ms | 11.44 | 10.02 |
+| Unit to drawn pose p50 / p95, ms | 26.9 / 46.1 | 24.1 / 39.9 |
+
+At most four corner pixels differed per image, by up to 4 levels, as
+between unchanged runs. A bench with freshly allocated points showed
+no gain. It does not reproduce the scattered memory of an edited wall.
+
+Two cheaper depth searches were measured and dropped. Filling only the
+offset boxes of the blocks a ray crosses took 4.41 ms per reading
+against 4.21. Also skipping the sort after a former winner answered
+took 4.95 against 4.15.
+
 ### Independent poses
 
 [The original P1 runs](#baseline-on-the-integrated-build) measured 179.7

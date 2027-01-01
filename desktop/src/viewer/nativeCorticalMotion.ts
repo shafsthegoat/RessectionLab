@@ -92,6 +92,7 @@ class Corner extends Vector3 {
   cube?:Vector3[];
   clampDelta?:Vector3;
   pins=0;
+  slot=-1;
   next?:Corner;
   // Only the independent tile path needs this array. Its corners are immutable.
   // Pooled corners read their current coordinates directly after every rebind.
@@ -107,9 +108,61 @@ const constraints=new WeakMap<Float32Array,Sliver[]>();
  * and applies the same ordered clamps as the independent tile path. */
 class GuardBlocks {
   private points=new Map<number,Corner>();
-  private blocks=new Map<Float32Array,{list:Sliver[];stamp:number}>();
+  private blocks=new Map<Float32Array,{list:Sliver[];stamp:number;ids?:Int32Array;terms?:Float64Array}>();
   private spare:Corner[]=[];
   private stamp=0;
+  // The same points and edges in columns, so a sweep over tens of thousands of them reads memory in order.
+  // A point keeps its slot while it is pinned. Three slots per edge; t, limit and the normal (NaN without one).
+  readonly corners:(Corner|undefined)[]=[];
+  private vacant:number[]=[];
+  rest=new Float64Array(0);
+  drawn=new Float64Array(0);
+  clamped=new Uint8Array(0);
+  ids=new Int32Array(0);
+  terms=new Float64Array(0);
+  retry=new Int32Array(0);
+  count=0;
+  private readonly columns:boolean;
+  constructor(columns=false){this.columns=columns;}
+  private place(c:Corner){
+    const s=c.slot=this.vacant.pop()??this.corners.length;
+    this.corners[s]=c;
+    if(3*s>=this.rest.length){const rest=new Float64Array(Math.max(3072,6*s));rest.set(this.rest);this.rest=rest;}
+    this.rest[3*s]=c.x;this.rest[3*s+1]=c.y;this.rest[3*s+2]=c.z;
+  }
+  private gather(parts:Wall[],edges:number){
+    this.count=edges;
+    if(this.terms.length<5*edges){
+      this.ids=new Int32Array(6*edges);this.terms=new Float64Array(10*edges);this.retry=new Int32Array(2*edges);
+    }
+    if(this.drawn.length!==this.rest.length){this.drawn=new Float64Array(this.rest.length);this.clamped=new Uint8Array(this.rest.length/3);}
+    let n=0;
+    for(const part of parts){
+      const block=this.blocks.get(part.positions)!,{list}=block;
+      if(!block.ids){
+        const ids=block.ids=new Int32Array(3*list.length),terms=block.terms=new Float64Array(5*list.length);
+        list.forEach(({a,b,c,t,limit,normal},i)=>{
+          ids[3*i]=a.slot;ids[3*i+1]=b.slot;ids[3*i+2]=c.slot;
+          terms[5*i]=t;terms[5*i+1]=limit;
+          terms[5*i+2]=normal?normal.x:NaN;terms[5*i+3]=normal?normal.y:NaN;terms[5*i+4]=normal?normal.z:NaN;
+        });
+      }
+      this.ids.set(block.ids,3*n);this.terms.set(block.terms!,5*n);
+      n+=list.length;
+    }
+  }
+  /** Every pinned point's own displacement, before any clamp. */
+  sample(){
+    const {corners,rest,drawn}=this,d=new Vector3();
+    this.clamped.fill(0);
+    for(let s=0,i=0;s<corners.length;s++,i+=3){
+      const cube=corners[s]?.cube;
+      if(!cube)continue;
+      const x=rest[i],y=rest[i+1],z=rest[i+2];
+      sampleOffset(cube,x-Math.floor(x),y-Math.floor(y),z-Math.floor(z),d);
+      drawn[i]=d.x;drawn[i+1]=d.y;drawn[i+2]=d.z;
+    }
+  }
   private key(p:Vector3){
     return Math.imul(Math.floor(p.x*65536),73856093)^Math.imul(Math.floor(p.y*65536),19349663)^
       Math.imul(Math.floor(p.z*65536),83492791);
@@ -120,6 +173,7 @@ class GuardBlocks {
     const c=(this.spare.pop()??new Corner()).copy(p);
     c.cube=field.cube(Math.floor(p.x),Math.floor(p.y),Math.floor(p.z));
     c.pins=1;c.next=head;c.pass=0;c.clampDelta=undefined;
+    if(this.columns)this.place(c);
     this.points.set(key,c);
     return c;
   }
@@ -133,6 +187,7 @@ class GuardBlocks {
         else if(q.next)this.points.set(key,q.next);
         else this.points.delete(key);
         q.next=undefined;q.clampDelta=undefined;q.cube=undefined;
+        if(this.columns){this.corners[q.slot]=undefined;this.vacant.push(q.slot);}
         if(this.spare.length<4096)this.spare.push(q);
         return;
       }
@@ -160,6 +215,7 @@ class GuardBlocks {
       for(const edge of block.list)edges[n++]=edge;
     }
     edges.length=n;
+    if(this.columns)this.gather(parts,n);
   }
 }
 /** A nearly collinear triangle can reverse under an arbitrarily small
@@ -581,11 +637,11 @@ export class NativeCorticalMotion {
   /** Limit transverse motion relative to the long edge only on slivers.
    * Key by rest position, so copies on different tiles cannot separate. */
   private guardBlocks?:GuardBlocks;
-  protect(parts:Wall[],project=false,persistent=false){
+  protect(parts:Wall[],project=false,persistent=false,columns=false){
     this.pass=++nextPass;
     if(persistent!==!!this.guardBlocks||this.topology.length!==parts.length||parts.some((p,i)=>p.positions!==this.topology[i])){
       this.topology=parts.map(p=>p.positions);
-      if(persistent)(this.guardBlocks??=new GuardBlocks()).bind(parts,this.edges,this);
+      if(persistent)(this.guardBlocks??=new GuardBlocks(columns)).bind(parts,this.edges,this);
       else{this.guardBlocks=undefined;this.edges=parts.flatMap(part=>slivers(part));}
       // Rows of an earlier pass are never read (`correction` matches the pass), so a new tile keeps the index (A12);
       // it is emptied only when stale rows outnumber the live slivers.
@@ -593,6 +649,7 @@ export class NativeCorticalMotion {
       if(!persistent)this.retry=[];
       else this.retry.length=0;
     }
+    if(persistent&&columns){this.protectColumns(this.guardBlocks!,project);return;}
     const {retry}=this;
     let edges=this.edges;
     // Scalar form of the Vector3 sequence (copy/lerp, subVectors, lengthSq, cross/dot, setLength, copy/add), in the
@@ -636,6 +693,44 @@ export class NativeCorticalMotion {
         }
         retry.length=n;
         edges=retry;
+      }
+    }
+  }
+  /** The sweep of `protect` over columns: the same edges in the same order, and the same arithmetic in the same order.
+   * A clamp replaces the point's displacement where the edges after it read it. */
+  private protectColumns(blocks:GuardBlocks,project:boolean){
+    blocks.sample();
+    const {ids,terms,rest,drawn,clamped,retry,corners,count:all}=blocks;
+    let listed=all;
+    for(let pass=0;pass<12;pass++){
+      let count=0;
+      for(let k=0;k<listed;k++){
+        const i=pass?retry[k]:k,a=3*ids[3*i],b=3*ids[3*i+1],c=3*ids[3*i+2],t=terms[5*i],limit=terms[5*i+1];
+        const ax=drawn[a],ay=drawn[a+1],az=drawn[a+2];
+        const fx=ax+(drawn[b]-ax)*t,fy=ay+(drawn[b+1]-ay)*t,fz=az+(drawn[b+2]-az)*t;
+        let bx=drawn[c]-fx,by=drawn[c+1]-fy,bz=drawn[c+2]-fz;
+        if(bx*bx+by*by+bz*bz<=limit*limit)continue;
+        const nx=terms[5*i+2];
+        if(nx===nx){
+          const ex=rest[b]-rest[a]+drawn[b]-ax,ey=rest[b+1]-rest[a+1]+drawn[b+1]-ay,ez=rest[b+2]-rest[a+2]+drawn[b+2]-az;
+          const sx=rest[c]-rest[a]+drawn[c]-ax,sy=rest[c+1]-rest[a+1]+drawn[c+1]-ay,sz=rest[c+2]-rest[a+2]+drawn[c+2]-az;
+          if((ey*sz-ez*sy)*nx+(ez*sx-ex*sz)*terms[5*i+3]+(ex*sy-ey*sx)*terms[5*i+4]>0)continue;
+        }
+        const scale=1/(Math.sqrt(bx*bx+by*by+bz*bz)||1),length=limit*.95,slot=c/3;
+        const d=this.adjust(corners[slot]!);
+        clamped[slot]=1;
+        if(project){
+          const row=this.projectionRow(d);
+          row[0]=fx;row[1]=fy;row[2]=fz;row[3]=bx;row[4]=by;row[5]=bz;row[6]=length;
+        }else this.projections.delete(d);
+        bx*=scale;by*=scale;bz*=scale;bx*=length;by*=length;bz*=length;
+        d.x=drawn[c]=fx+bx;d.y=drawn[c+1]=fy+by;d.z=drawn[c+2]=fz+bz;
+        count++;
+      }
+      if(!count)break;
+      if(pass===0){
+        listed=0;
+        for(let i=0;i<all;i++)if(clamped[ids[3*i]]||clamped[ids[3*i+1]]||clamped[ids[3*i+2]])retry[listed++]=i;
       }
     }
   }
