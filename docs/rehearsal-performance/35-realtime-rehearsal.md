@@ -650,7 +650,7 @@ and 26,846 / 3,142 newly empty sub-samples of labels 1 / 2. All ten
 cuts in each run reached label 2. No other label lost material.
 The mean completed frame rate during individual passes fell from 54.6
 on the first to 29.2 on the tenth. Native p95 in those passes was 16.32
-and 18.66 ms. The missed frame limit belongs to the display path.
+and 18.66 ms. The missed frame limit belonged to the display path.
 The captures show ten parallel openings with a pale yellow interior
 in places. Several thin diagonal marks near the lower-left orientation
 control were also visible on the original single-draw capture. They
@@ -705,6 +705,65 @@ complete H1 exercise and a quiet machine. Neither field certifies the
 separate motion or physical response clocks. The series scorer exits
 with status 1 if either its material and lift checks or its extended
 timing limits fail.
+
+#### What grows with each cut
+
+Brief 11 measured each pass on the page and in the engine. The January 1
+runs kept the same plan, and every run connected ten cuts and cleared
+ten lifts.
+
+| Mean per pass | 1 | 3 | 5 | 7 | 10 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Sheet posing, ms per update | 7.3 | 14.3 | 19.4 | 25.6 | 27.0 |
+| Draw calls | 71 | 79 | 82 | 86 | 90 |
+| Triangles, millions | 4.98 | 5.02 | 5.05 | 5.08 | 5.13 |
+| Active scalp nodes, rebuild ticks | 1,290 | 1,475 | 1,746 | 2,045 | 2,178 |
+| Iterations of the longest round, median | 16 | 27 | 46 | 50 | 49 |
+| Full contact rounds per rebuild tick | 1.02 | 1.04 | 1.03 | 1.03 | 1.02 |
+| Tool contact rows, rebuild ticks | 110 | 124 | 129 | 126 | 96 |
+
+Between passes, with the blade in air, a tick stays at 0.2 ms.
+
+**The page posed every finished cut again on each update.** It now
+revisits only the vertices that a changed cell can reach
+([pose history](../../desktop/src/viewer/docs/03-native-world-liquid-wounds-bodies-and-deforming.md)).
+`native-whole-sheets` selects the old path. In two alternating pairs over
+34 s of one recorded series (`11/ten.rlus`), completed frames went from
+33.3 and 33.2 to 44.5 and 44.3 per second and posing from 23.9 to 14.4 ms.
+A full recompute after each of 24,416 sheet updates found no different
+vertex. The pictures of each pair agree except at most four pixels, by at
+most two levels, which repeats of one path also show.
+
+| Live take | Width | Tick p95 ms | Pass 1 / 10 p95 | Frames/s, pass 1 / 10 | Min FPS | Scorer |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| ten0, before | 1050 | 23.7 | 16.5 / 23.6 | 56.2 / 26.4 | 23.7 | fails |
+| tenStages, before | 1050 | 21.2 | 16.6 / 22.1 | 55.2 / 32.2 | 29.2 | fails |
+| ten0w, before | 1440 | 20.5 | 15.0 / 22.6 | 56.7 / 26.0 | 24.3 | fails |
+| sheets, after | 1050 | 22.4 | 15.7 / 25.8 | 57.8 / 33.0 | 31.2 | passes |
+| sheetsw, after | 1440 | 21.3 | 15.5 / 23.3 | 58.1 / 34.2 | 31.1 | passes |
+
+The margin is small beside the spread of the two earlier compact runs.
+Of the vertices still visited, 84% end at a new position, because about
+half the displaced cells change on every update. Skipping unchanged work
+has little left to give.
+
+**The engine still misses the gate.** The tenth pass must stay within 15%
+of the first. The solved region keeps its size and its contact rounds. Each
+iteration gains less: 0.50 decades of residual on the first pass and 0.17
+on the tenth. Lanczos values from the recorded conjugate-gradient steps
+place the loss in one connected component. The smallest eigenvalue of the
+preconditioned system falls from 0.22 to 0.012, and the count below 0.1
+rises from 0.1 to about 8, while the largest stays at 1.00. The coarse
+levels do not represent a few soft modes of the cut tissue. A simulation on
+the same spectra gives 48 iterations where the record has 50, and 22
+without the modes below 0.1. The blade's contact rows and the cuts at rest,
+which brief 11 names, are not the cause.
+
+A correction for those modes would change the last bits of every solve, so
+it needs a declared solver revision. None has been built. Halving the
+conjugate-gradient time of rebuild ticks would take the replayed p95 of
+passes 5 to 10 from 16.1–17.2 to 12.9–14.4 ms, against 8.2 on the first.
+That would not meet the 15% rule by itself.
 
 ### Disengagement on the scalp options
 
