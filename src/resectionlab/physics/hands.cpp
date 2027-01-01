@@ -149,6 +149,8 @@ GoalSpec validate_goal(const GoalInput& in) {
     };
     const auto revision = parameter("steeringRevision", 1.);
     if (revision != 1. && revision != 2.) invalid("steeringRevision");
+    const auto turnRelease = parameter("turnReleaseRevision", 1.);
+    if (turnRelease != 1. && turnRelease != 2.) invalid("turnReleaseRevision");
     if (revision == 2.) {
         // These caps never apply to clicks, withdrawal, velocity, assisted
         // strokes or pivots. A missing axis mask must not grant motion.

@@ -96,7 +96,8 @@ def _native_goal(goal, profile=None):
 
     The irrigator's flow is renamed (``flowMm3PerSecond`` becomes ``irrigationMlPerMin`` unless the goal names it); a tool
     without an irrigation part ignores the parameter. A live steer, move or withdrawal declares ``releasePush``: a tool
-    leaning on what stops it leaves at once when pulled back (physics/contact.cpp RELEASE). A live release or letGo declares
+    leaning on what stops it leaves at once when pulled back (physics/contact.cpp RELEASE). With ``RESECTIONLAB_NATIVE_TURN_RELEASE=2`` a live move
+    declares ``turnReleaseRevision`` 2: a turn to the side also leaves another instrument at once. A live release or letGo declares
     ``handBack``: a mounted instrument never vanishes from loaded tissue (physics/grasp.cpp). Recorded goals replay as recorded."""
     parameters = goal.get('parameters') or {}
     if not isinstance(parameters, dict):
@@ -129,6 +130,9 @@ def _native_goal(goal, profile=None):
             and not parameters.keys() & {'pressN', 'steerReleaseRevision'}
             and release_revision in ('2', '3', '4')):
         added['steerReleaseRevision'] = float(release_revision)
+    if (read('RESECTIONLAB_NATIVE_TURN_RELEASE') == '2' and goal.get('kind') == 'move' and not goal.get('pivot')
+            and {**added, **parameters}.get('releasePush') and 'turnReleaseRevision' not in parameters):
+        added['turnReleaseRevision'] = 2.
     if goal.get('kind') in ('release', 'letGo') and 'handBack' not in parameters:
         added['handBack'] = 1.
     flow = parameters.get('flowMm3PerSecond')

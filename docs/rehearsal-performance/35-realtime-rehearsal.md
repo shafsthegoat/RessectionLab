@@ -262,6 +262,36 @@ a held tool. The first diagnostic (`compact`) exposed an inspector stale
 by one refresh and capture I/O on the motion path. The panel now reads the
 latest sample, and the driver writes the captured images after the run.
 
+### Turning away from the other instrument
+
+In P1 the retractor's handle is leaned up beside the resting CUSA and then
+to the side. When the first lean stopped early, the second did nothing for
+about ten ticks and then jumped. Every one of the 16 such pairs in four
+quiet runs followed a turn that had ended at the force cap. That one move
+took 277–311 ms, up to five of some 145 ordinary moves in a run, and made
+most of its unexplained commands.
+
+The 16 recorded poses were placed in a recorded P1 world just before such a
+turn, and the two presses repeated. The CUSA stopped the retractor in all
+16. No stiff anatomy did. The hand's lean stood at 8.59 degrees, its torque
+cap. `releasePush` drops the part of a lean that opposes a new turn when the
+tool stands against stiff anatomy, but not when it stands against another
+instrument. The command had to walk around the old lean first.
+
+`RESECTIONLAB_NATIVE_TURN_RELEASE=2` declares `turnReleaseRevision=2` on a
+live move and applies that rule to another instrument too. It is off by
+default. A turn on into the instrument still winds up to the cap.
+
+| Same 16 poses | Ticks before the turn to the side starts | Largest turn in one tick |
+| --- | ---: | ---: |
+| Default | 11–12 | 6.56–7.14 degrees |
+| Turn release 2 | 0 | 0.90–1.13 degrees |
+
+The commanded rate is 0.75 degrees a tick. The first step is larger by the
+part of the old lean that already pointed to the new side. All 129 native
+recordings from this round and the one before, 299,437 ticks, replayed to
+their original digests. They do not carry the declaration.
+
 ## Pen response
 
 Run these from the checkout. The optional right-hand recording must start

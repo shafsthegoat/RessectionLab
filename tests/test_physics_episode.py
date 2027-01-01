@@ -1374,6 +1374,21 @@ def test_steer_release_is_recorded_only_on_opted_in_hand_motion(monkeypatch):
         assert key not in _native_goal(other).get('parameters', {})
 
 
+def test_turn_release_is_recorded_only_on_opted_in_moves(monkeypatch):
+    from resectionlab.physics_episode import _native_goal
+    move = dict(kind='move', slot='left', pose=dict(position=[1., 2., 3.], quaternion=Q))
+    key = 'turnReleaseRevision'
+    monkeypatch.delenv('RESECTIONLAB_NATIVE_TURN_RELEASE', raising=False)
+    assert key not in _native_goal(move)['parameters']
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_TURN_RELEASE', '2')
+    assert _native_goal(move)['parameters'] == {'releasePush': 1., key: 2.}
+    assert _native_goal(dict(move, parameters={key: 1.}))['parameters'][key] == 1.
+    for other in (dict(move, pivot=[0., 0., 1.]), dict(move, parameters={'releasePush': 0.}), dict(move, parameters={'pressN': 2.}),
+                  dict(move, parameters={'steeringRevision': 2}), dict(kind='steer', slot='left', velocityMmPerSecond=[0., 0., 1.]),
+                  dict(kind='apply', slot='right'), dict(kind='withdraw', slot='left')):
+        assert key not in _native_goal(other).get('parameters', {})
+
+
 def test_the_scene_keeps_the_stroke_law_and_the_bring_path_a_session_declares_and_says_neither_otherwise(monkeypatch):
     from resectionlab.physics_episode import _native_goal
     goal = {'kind': 'steer', 'slot': 'right', 'parameters': {'stroke': 4., 'releasePush': 1.}}

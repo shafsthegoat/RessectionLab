@@ -47,11 +47,16 @@ _CHOICES = {
     NATIVE + 'STAY': ('0', '1', '2', '3', '4'),
     NATIVE + 'STEER_RELEASE': ('1', '2', '3', '4'),
     NATIVE + 'SUPPORT': ('2', '1', '3', '4', '5', '6'),
+    NATIVE + 'TURN_RELEASE': ('1', '2'),
     NATIVE + 'START_EDITS': ('[]',),
     POSE_LANE: ('0', '1'),
     FLUID: (None,),
 }
 RESEARCH = MappingProxyType({key: options[0] for key, options in _CHOICES.items()})
+# Choices added after recordings already held the complete list. A recording
+# without one had its first value. At that value it stays out of the saved list,
+# so an unchanged world keeps its identity.
+_LATER = (NATIVE + 'TURN_RELEASE',)
 REHEARSE = MappingProxyType({
     **RESEARCH,
     NATIVE + 'INPUT_ADMISSION': '6',
@@ -99,6 +104,7 @@ class SimulationProfile:
             raise ValueError('Expected simulation profile research or rehearse')
         if not isinstance(self.values, Mapping) or not isinstance(self.overrides, Mapping):
             raise ValueError('Expected simulation profile values and overrides')
+        object.__setattr__(self, 'values', {**{key: RESEARCH[key] for key in _LATER}, **self.values})
         _validate(self.values)
         if any(k not in self.values or self.values[k] != v for k, v in self.overrides.items()):
             raise ValueError('Simulation profile override does not match its value')
@@ -110,7 +116,7 @@ class SimulationProfile:
 
     def scene_input(self):
         """Only effective choices affect identity. An equal explicit override is still reported."""
-        return dict(name=self.name, values=dict(self.values))
+        return dict(name=self.name, values={k: v for k, v in self.values.items() if k not in _LATER or v != RESEARCH[k]})
 
     def declaration(self):
         return dict(schema=SCHEMA, **self.scene_input(), overrides=dict(self.overrides))

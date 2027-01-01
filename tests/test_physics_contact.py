@@ -647,6 +647,46 @@ def test_a_dropped_lean_is_not_caught_up_in_one_tick(revision):
     assert revision == 2 or largest <= .175 + 1e-6
 
 
+@pytest.mark.parametrize('projection', [4, 5])
+def test_a_turn_to_the_side_leaves_the_other_tool_at_once(projection):
+    """A retractor leaned on the sucker's shaft to the force cap, then leaned to the side, stood still while the command walked around
+    the old lean. Under ``turnReleaseRevision`` 2 it leaves in its first tick at the steered speed, and still stops when turned on into it."""
+    down = Rotation.from_quat(DOWN)
+
+    def press(world, across, along, ticks, **parameters):
+        want = np.array([across, along, 1.])
+        turn, _ = Rotation.align_vectors([want / np.linalg.norm(want)], [[0., 0., 1.]])
+        turned = []
+        for _ in range(ticks):         # a held key renews its goal every tick
+            at = world.contact.hand('left')
+            world.set_goal({'kind': 'move', 'slot': 'left', 'pose': pose(at['position'], (turn * down).as_quat()), 'speedMmPerSecond': 5.,
+                            'angularDegPerSecond': 30., 'parameters': {'releasePush': 1., **parameters}})
+            world.tick()
+            hand = world.contact.hand('left')
+            turned.append(np.degrees((Rotation.from_quat(hand['quaternion']) * Rotation.from_quat(at['quaternion']).inv()).magnitude()))
+        return turned
+
+    for parameters, free in (({}, False), (dict(turnReleaseRevision=1.), False), (dict(turnReleaseRevision=2.), True)):
+        world = _tools(((10., 10., 8.),), ((7.8, 10., 8.),), projection)
+        world.tick()                   # both tools are followed before one turns
+        press(world, .5, 0., 30, **parameters)
+        hand = world.contact.hand('left')
+        assert hand['tool'] and hand['limited'] and not hand['stiff'] and hand['offsetRad'] == pytest.approx(.15)
+        held = world.snapshot()
+        turned = press(world, 0., .4, 20, **parameters)
+        assert world.tool_distance() > -1e-6
+        if free:                       # its first step includes what of the old lean pointed that way: none here
+            assert .3 < turned[0] <= .75 + 1e-6 and np.allclose(turned[1:], .75, atol=1e-6)
+        else:
+            assert max(turned[:8]) < .05
+        world.restore(held)
+        assert max(press(world, .6, 0., 10, **parameters)) < .05
+        hand = world.contact.hand('left')
+        assert hand['tool'] and hand['offsetRad'] == pytest.approx(.15) and world.tool_distance() > -1e-6
+    with pytest.raises(ValueError, match='turnReleaseRevision'):
+        press(world, 0., .4, 1, turnReleaseRevision=3.)
+
+
 def test_a_tool_slides_along_bone():
     world, top = bone_world()
     move(world, 'right', (10., 10., top + .5))

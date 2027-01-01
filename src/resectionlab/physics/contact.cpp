@@ -2200,9 +2200,11 @@ void Contact::after_hands(World& world, double dt) {
             const auto solids = tool_solids(world.tool_shape(slot), c.actual, h.aperture(world.tool_shape(slot)));
             return probe(solids, stiff_samples(world, solids, 0.), nullptr);
         };
-        if (c.offsetAngle > 1e-8 && h.goal->spec.hasPose && !h.goal->spec.hasPivot &&
-            (h.goal->spec.sample_axes().value_or(3) & 2) &&
-            (params_.projectionRevision >= 4 ? c.stiff : movedRevision_ >= 3 && !moved_.empty() && touched().moved)) {
+        const bool turns = c.offsetAngle > 1e-8 && h.goal->spec.hasPose && !h.goal->spec.hasPivot && (h.goal->spec.sample_axes().value_or(3) & 2);
+        const bool stiff = turns && (params_.projectionRevision >= 4 ? c.stiff : movedRevision_ >= 3 && !moved_.empty() && touched().moved);
+        // ``turnReleaseRevision`` 2, declared on the goal: the same against another instrument, which held a turn to the side until the
+        // command had walked around the old lean and then let it go at once. A turn on into it still winds up to the cap.
+        if (stiff || (turns && c.tool && number(h.goal->spec.parameters, "turnReleaseRevision", 1.) == 2.)) {
             // Against stiff anatomy or a flap the lean of the turn keeps only its part along the turn now asked for. A turn does not slide, so the
             // shaft would not leave it any other way, nor roll on it.
             const auto turn = [&](Quat q) {
@@ -2210,7 +2212,7 @@ void Contact::after_hands(World& world, double dt) {
                 return Vec3{d.x, d.y, d.z} * (d.w < 0. ? -2. : 2.);
             };
             const Vec3 asked = turn(h.goal->spec.pose.quaternion);
-            c.offsetAngle = norm(asked) > 1e-9 ? std::clamp(dot(turn(h.quaternion), unit(asked)), 0., c.offsetAngle) : 0.;
+            c.offsetAngle = norm(asked) > 1e-9 ? std::clamp(dot(turn(h.quaternion), unit(asked)), 0., stiff ? c.offsetAngle : INF) : 0.;
             h.quaternion = turn_toward(c.actual.quaternion, h.goal->spec.pose.quaternion, c.offsetAngle).q;
         }
         const Vec3 motion = h.position - (c.actual.position + c.offset);
