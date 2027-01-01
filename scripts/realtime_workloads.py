@@ -75,7 +75,7 @@ if __name__ == '__main__':
     parser.add_argument('output', type=Path)
     parser.add_argument('--places', type=Path)
     parser.add_argument('--recut', action='store_true',
-                        help='P1 only. Cut the cavity deeper after the holds, for at least 150 physical responses')
+                        help='P1 only. Carry the trough on above its last row after the holds, for at least 150 physical responses')
     parser.add_argument('--profile', choices=['research', 'rehearse'])
     parser.add_argument('--size', choices=['1050x720', '1440x900'], default='1050x720')
     steering = parser.add_mutually_exclusive_group()

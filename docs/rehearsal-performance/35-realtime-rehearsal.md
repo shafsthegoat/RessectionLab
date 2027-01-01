@@ -57,8 +57,8 @@ points are unchanged. A clipped site fails the launch.
 
 All 79–91 linked physical responses of a run come from the 50 s in which the
 cavity is cut; holding and releasing give none, also when repeated ten times.
-`--recut` cuts the same rows deeper after the fifth release, for a steadier
-p95. The part before it is unchanged.
+`--recut` carries the trough on above its last row after the fifth release,
+four rows in tissue not yet cut, for a steadier p95. The part before it is unchanged.
 
 H1 uses the real Hands sockets and the intact v3d start. The December 31
 session `phase1/live/session-caufYJbD` contains native commands and camera

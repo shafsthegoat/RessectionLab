@@ -41,7 +41,7 @@ async function sandboxSession(ctx) {
   // `--rest N` with --target: does the hold change the card's working space? The cutter is brought to the target once, by the same rule, and left resting there switched off, with no cut made there; then N times
   // the hold, a reading, the release and a reading, with the right hand not touched again. Where the tissue carries the tool or leaves it, the record says so and nothing is corrected. With `none` the same pauses with the left hand empty.
   const resting = process.argv.includes('--rest') ? Number(process.argv[process.argv.indexOf('--rest') + 1]) : 0;
-  // `--recut` with --rest: after the last release the cavity is cut once more along the same rows, from its floor down.
+  // `--recut` with --rest: after the last release the trough is carried on above its last row, in tissue not yet cut.
   const recut = process.argv.includes('--recut');
   if (recut && !resting) throw Error('--recut goes with --rest');
   if (process.argv.includes('--rest') && !(resting > 0 && target && !cross)) throw Error('--rest N goes with --target and without --cross');
@@ -1773,9 +1773,17 @@ async function sandboxSession(ctx) {
       if (recut) await run('k', async () => {
         const r = await phase('cut', 'k', async () => {
           await cutterOut();
-          const arrival = await cutBring('k', siteState.chosen, workSurface(siteState.A0));
-          if (!arrival.ok) throw new Error(arrival.stopped ?? 'the cutter did not return to the cavity');
-          return cutAround(spec.holdCut, 'cavity at A, deeper', openCavity);
+          // A cut from the floor of the open cavity would time the tip's way through the air. Uncut tissue answers a press at once.
+          const down = mm => mm * siteState.scale, {x, y} = siteState.chosen, place = {x, y: Math.round(y - down(CAVITY.rows * CAVITY.stepMm))};
+          const uncut = await phase('surface', null, () => surfaceGrid(14, .55, {x, y: place.y - down((CAVITY.rows - 1) / 2 * CAVITY.stepMm)}), {excluded: true});
+          const point = uncut.rows[29 * 14 + 14]?.[2];
+          siteState.uncut = uncut;
+          siteState.lanes = stripRows().slice(0, 4);   // the working view ends above them
+          out.places.push({name: 'A, carried on', at: await now(), place: {...place, rows: siteState.lanes}});
+          if (!point || siteState.lanes.length < 4) throw new Error('the picture shows too little uncut tissue above the trough');
+          const arrival = await cutBring('k', place, point);
+          if (!arrival.ok) throw new Error(arrival.stopped ?? 'the cutter did not reach the tissue above the trough');
+          return cutAround(spec.holdCut, 'trough at A, carried on', openCavity);
         });
         record('k', true, null);
         return r;
