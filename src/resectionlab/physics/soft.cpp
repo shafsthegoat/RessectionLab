@@ -1396,10 +1396,6 @@ void Soft::prime(World& world) {
     }
 }
 
-void Soft::set_interactive(bool on) {
-    for (auto* pool : {&impl_->pool, &impl_->launch, &impl_->large, &impl_->small}) (*pool)->set_interactive(on);
-}
-
 void Soft::settle(World& world, int region) {
     auto& R = region_at(impl_->regions, region);
     const auto* grid = world.find<MaterialGrid>();
