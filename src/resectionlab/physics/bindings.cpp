@@ -2829,6 +2829,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
             d["commands"] = s.commands;
             d["resets"] = s.resets;
             d["maxBehindTicks"] = s.maxBehindTicks;
+            d["solveWorkers"] = s.solveWorkers;
             d["pausedWallSeconds"] = s.pausedWallSeconds;
             d["wallSeconds"] = s.wallSeconds;
             d["simSeconds"] = s.simSeconds;

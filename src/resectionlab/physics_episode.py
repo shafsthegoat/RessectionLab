@@ -711,7 +711,7 @@ class _Recording:
             stats = runner.stats()
             meta = {'schema': 'resectionlab.native-recording.v1', **self.meta, 'revision': int(runner.revision),
                     'finalDigest': runner.digest(), 'log': runner.command_log(), **admission,
-                    'stats': {key: stats[key] for key in ('ticks', 'overruns', 'commands', 'resets', 'maxBehindTicks',
+                    'stats': {key: stats[key] for key in ('ticks', 'overruns', 'commands', 'resets', 'maxBehindTicks', 'solveWorkers',
                                                           'pausedWallSeconds', 'wallSeconds', 'simSeconds', 'tickMs')}}
             self._publish('recording.json', meta)
             if self.measure_hands:
@@ -2669,7 +2669,7 @@ class _Publication:
                    'commits': 0, 'checkpointPeriodSeconds': CHECKPOINT_PERIOD_S, 'saves': [],
                    'goalEnds': self.goal_ends, 'stateId': self.state_id, 'position': self.start_actions,
                    'startPosition': self.start_actions, 'installedStateId': None,
-                   'stats': {key: stats[key] for key in ('ticks', 'overruns', 'commands', 'resets', 'maxBehindTicks',
+                   'stats': {key: stats[key] for key in ('ticks', 'overruns', 'commands', 'resets', 'maxBehindTicks', 'solveWorkers',
                                                          'pausedWallSeconds', 'wallSeconds', 'simSeconds',
                                                          'pythonEntries', 'tickMs', 'worldReads', 'readMs',
                                                          'readMaxMs', 'readDelayedTicks', 'readLateMs')}}

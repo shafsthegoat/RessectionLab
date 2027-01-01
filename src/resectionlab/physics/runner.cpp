@@ -404,15 +404,15 @@ Runner::Runner(std::unique_ptr<World> world, bool real_time, bool measure_latenc
     if (auto* soft = world_->find<Soft>(); real_time_ && soft && soft->parameters().workers == 4) {
         int performanceCores = 0;
         std::size_t size = sizeof(performanceCores);
-        if (!reference_path("runner-four-workers") &&
-            sysctlbyname("hw.perflevel0.physicalcpu", &performanceCores, &size, nullptr, 0) == 0 &&
-            performanceCores >= 6) {
+        if (sysctlbyname("hw.perflevel0.physicalcpu", &performanceCores, &size, nullptr, 0) == 0 && performanceCores >= 6) {
             auto parameters = soft->parameters();
-            parameters.workers = 6;
+            parameters.workers = reference_path("runner-three-workers") ? 3 : reference_path("runner-four-workers") ? 4 :
+                                 reference_path("runner-five-workers") ? 5 : 6;
             soft->set_parameters(parameters);
         }
     }
 #endif
+    if (const auto* soft = world_->find<Soft>()) stats_.solveWorkers = soft->parameters().workers;
 #if defined(_WIN32)
     if (real_time_) timeBeginPeriod(1);  // paced waits otherwise end on Windows' 15.6 ms timer
 #endif

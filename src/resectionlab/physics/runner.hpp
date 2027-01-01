@@ -156,6 +156,7 @@ struct Stats {
     std::uint64_t worldReads = 0, readDelayedTicks = 0;
     double readMs = 0., readMaxMs = 0., readLateMs = 0.;
     std::int64_t maxBehindTicks = 0;
+    std::int32_t solveWorkers = 0;   // soft solve, the stepping thread included; speed only, never state
     double pausedWallSeconds = 0., wallSeconds = 0., simSeconds = 0.;
     double tickMsP50 = 0., tickMsP95 = 0., tickMsMax = 0., tickMsMean = 0.;
     std::uint64_t pythonEntries = 0;   // calls into Python made by the tick thread: none exist; the gate asserts 0
