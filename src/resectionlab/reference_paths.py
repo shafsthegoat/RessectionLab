@@ -95,6 +95,7 @@ counts. ``fluid-separate-residual`` allocates the alternate pressure start and s
 ``fluid-map-cells`` uses the sparse index and recomputes the mixture on each substep. ``fluid-eager-solids``
 draws moving solids into the fluid grid even when the field is dry.
 ``contact-fixed-scan`` restores the original pose-specific contact scan and cached material masks.
+``runner-default-priority`` leaves a paced world's stepping thread and solve workers at the default thread priority
 ``runner-four-workers`` keeps paced Sandbox episodes at four solve workers on Apple Silicon
 machines with at least six performance cores. Unpaced worlds and explicit replay sizes are unchanged.
 ``native-dwell-waits`` keeps a native ``move`` or ``steer`` waiting one tick behind an open-ended ``apply`` no tick sampled.

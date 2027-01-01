@@ -465,6 +465,7 @@ public:
     void retain(int region, const MaterialGrid&, const std::vector<std::int64_t>& cells);
     const SoftParameters& parameters() const { return params_; }
     void set_parameters(const SoftParameters& p);
+    void set_interactive(bool on);   // the solve workers of a paced world (execution only)
     // Density (kg/m^3) of each of the region's labels (parallel to its labels); all zero by default.
     void set_density(int region, const std::vector<double>& density);
     const std::vector<double>& density(int region) const;

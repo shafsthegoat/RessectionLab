@@ -3,6 +3,7 @@
 #include "contact.hpp"
 #include "cutting.hpp"
 #include "grid.hpp"
+#include "pool.hpp"
 #include "rigid.hpp"
 #include "soft.hpp"
 #include "stay.hpp"
@@ -657,6 +658,10 @@ Runner::clock::duration Runner::period() const {
 
 void Runner::loop() {
     thread_id_ = os_thread_id();
+    if (real_time_ && !reference_path("runner-default-priority")) {
+        interactive_thread(true);
+        if (auto* soft = world_->find<Soft>()) soft->set_interactive(true);
+    }
     for (;;) {
         std::vector<Item> items;
         {

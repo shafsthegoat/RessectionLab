@@ -23,7 +23,19 @@
 #include <type_traits>
 #include <vector>
 
+#if defined(__APPLE__)
+#include <pthread.h>
+#endif
+
 namespace resectionlab::physics {
+
+// Someone watches the calling thread's work in real time: macOS then prefers the fast cores and does not queue it behind
+// default-priority work. It decides when a thread runs, never what it computes.
+inline void interactive_thread([[maybe_unused]] bool on) {
+#if defined(__APPLE__)
+    pthread_set_qos_class_self_np(on ? QOS_CLASS_USER_INTERACTIVE : QOS_CLASS_DEFAULT, 0);
+#endif
+}
 
 class Pool {
 public:
@@ -86,6 +98,8 @@ public:
         quit_ = false;
         for (int i = 1; i < workers_; ++i) threads_.emplace_back([this] { loop(); });
     }
+    // The workers of a paced world run as its stepping thread does (interactive_thread).
+    void set_interactive(bool on) { interactive_.store(on, std::memory_order_relaxed); }
     bool permuted() const { return permuted_; }
     void set_permuted(bool on) { permuted_ = on; }
 
@@ -146,7 +160,9 @@ private:
 
     void loop() {
         std::uint64_t seen = generation_.load(std::memory_order_acquire);
+        bool interactive = false;
         for (;;) {
+            if (const bool on = interactive_.load(std::memory_order_relaxed); on != interactive) interactive_thread(interactive = on);
             // Spin briefly for the next run (a solve issues many short ones), then sleep.
             int spins = 0;
             while (generation_.load(std::memory_order_acquire) == seen && !quit_.load(std::memory_order_acquire)) {
@@ -191,6 +207,7 @@ private:
     bool closing_ = false;
 
     int workers_ = 0;
+    std::atomic<bool> interactive_{false};
     bool permuted_ = false;
     bool perTaskCompletion_ = false;
     bool yieldOnly_ = false;
