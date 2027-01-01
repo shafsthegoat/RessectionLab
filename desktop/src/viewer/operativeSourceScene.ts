@@ -54,6 +54,8 @@ import {SoftBreaks} from './softBreaks.ts';
 import {headKind, isMarrow, type HeadSheet, type HeadCut, type HeadSource} from './nativeHeadBand.ts';
 import {LateHeadCuts, mergeHeadDelta} from './lateHeadCuts.ts';
 import {NativeDisplacement,syncNativeTile} from './nativeDisplacement.ts';
+import {HEAD_ACROSS,HEAD_TISSUE,HeadDisplacement} from './headDisplacement.ts';
+import {MembraneWorker} from './membraneFit.ts';
 import {changedCells,NativeCorticalMotion} from './nativeCorticalMotion.ts';
 import {absentCells, movedDestinations, displacementKeys, invertAffine, nativeHeatBox, NO_TISSUE, NativeDeformation, DeformationIndex, PoseHistory, inv3, nativePose, nativeWounds, poseNativeGeometry, REST_NORMAL, REST_POSITION, type NativePose} from './nativeWorld.ts';
 import {FreeBodies, type FreeBody} from './freeBodies.ts';
@@ -542,7 +544,36 @@ export class OperativeSourceScene {
     g.computeBoundingSphere();
     g.computeBoundingBox();
   }
-  private updateRetainedHead(view: SurgicalView, removed: ReadonlySet<number>) {
+  private membrane?: {worker: MembraneWorker; keys: readonly number[]; guide: unknown; fitted?: HeadGeometry; view?: SurgicalView};
+  get membranePending() { return !!this.membrane?.worker.pending; }
+  /** The stationary dura for these cells from its worker, or undefined while the drawn one stays. The first fit is made here: nothing is
+   * drawn yet that could stay. `native-dura-page` makes every fit here. */
+  private fitMembrane(view: SurgicalView, coverage: RetainedHead, drawn: boolean): {wait?: boolean; fitted?: HeadGeometry} {
+    if (typeof Worker === 'undefined' || typeof window === 'undefined' || useReference('native-dura-page')) return {};
+    const live = coverage.wholeCells(), guide = this.voxel.get('dura'), held = this.membrane;
+    if (!live || held?.worker.failed) { held?.worker.dispose(); if (!held?.worker.failed) this.membrane = undefined; return {}; }
+    if (!drawn || !held || held.keys !== coverage.cellKeys || held.guide !== guide) {
+      held?.worker.dispose();
+      const state: NonNullable<OperativeSourceScene['membrane']> = this.membrane = {keys: coverage.cellKeys, guide, worker: new MembraneWorker(
+        {keys: Int32Array.from(coverage.cellKeys), shape: this.shape, affine: this.affine, guide: guide?.normals ? {positions: guide.positions, normals: guide.normals} : undefined}, live, (part, timing) => {
+          if (this.membrane !== state || !state.view) return;
+          const started = performance.now();
+          state.fitted = part;
+          this.updateRetainedHead(state.view, this.removedSourceCells, true);
+          state.fitted = undefined;
+          this.poseNativeHead(); this.bindNativeHeat();
+          measureEpisodeField('dura-worker-install', started, {episodeId: state.view.episodeDisplay?.episodeId, revision: state.view.episodeDisplay?.revision, ...timing});
+          this.onAsyncChange?.();
+        })};
+      return {};
+    }
+    held.view = view;
+    if (held.fitted) return {fitted: held.fitted};
+    if (!held.worker.ready || held.worker.overdue) { held.worker.forget(); return {}; }
+    held.worker.request(live);
+    return {wait: true};
+  }
+  private updateRetainedHead(view: SurgicalView, removed: ReadonlySet<number>, arrived = false) {
     const band = materialBoundaryOf(view);
     const cells = useReference('native-cell-faces'), whole = useReference('native-dura-whole');
     const prepared = !!(view.nativeWorldV1 && band?.nativeStartEdits);
@@ -559,14 +590,18 @@ export class OperativeSourceScene {
       let retained = this.retainedHead.get(name);
       if (!retained) this.retainedHead.set(name, retained = {coverage: new RetainedHead(), pieces: []});
       const body = display.displaced ? view.operativeExposureV1?.bodies[name] : undefined;
-      if (!retained.coverage.update(this.owner, labels, removed, body, band)) continue;
+      const edited = retained.coverage.update(this.owner, labels, removed, body, band);
+      if (!edited && !(arrived && name === 'dura')) continue;
       const started = performance.now();
+      const membrane = name === 'dura' && body && !cells && !whole && (!arrived || this.membrane?.fitted) ?
+        this.fitMembrane(view, retained.coverage, retained.pieces.length > 0) : {};
+      if (membrane.wait) continue;
       const source = display.intact[0];
       const {fixed, posed} = cells ? retained.coverage.build(this.shape, this.affine) :
         retained.coverage.surface(this.shape, this.affine, {
           layer: name, columnar: Math.abs(this.outwardVoxel[2]) > .999,
           motion: body ? display.transport : undefined,
-          finishSheet: name === 'dura' ? this.duraLighting() : undefined, whole
+          finishSheet: name === 'dura' ? this.duraLighting() : undefined, whole, fitted: membrane.fitted
         });
       const sheet = name === 'scalp' ? 'skin' : name === 'bone' ? 'skullOuter' : 'dura';
       const colours = new Map<number,THREE.Color>();
@@ -1292,6 +1327,17 @@ export class OperativeSourceScene {
       const now = [facing, own.version, ...(across ?? []).flatMap(a => [a, a?.version])];
       if (was?.length === now.length && now.every((x, i) => x === was[i])) continue;
       g.userData.gapOf = now;
+      if (this.headDisplacement?.follows(piece.mesh)) {
+        // The drawing measures it, from where the facing vertex rests.
+        const {vertex, piece: of} = facing, held = g.getAttribute(HEAD_ACROSS) as THREE.BufferAttribute | undefined;
+        const to = held?.count === vertex.length ? held : new THREE.BufferAttribute(new Float32Array(4 * vertex.length), 4);
+        vertex.forEach((w, v) => {
+          const at = of && across ? across[of[v]] : own;
+          if (w < 0 || !at) to.setW(v, 0); else to.setXYZW(v, at.getX(w), at.getY(w), at.getZ(w), 1);
+        });
+        if (to === held) to.needsUpdate = true; else g.setAttribute(HEAD_ACROSS, to);
+        continue;
+      }
       gapsOf(own.array, facing, gap.array as Float32Array, this.voxelMm(), across?.map(a => a?.array));
       gap.needsUpdate = true;
     }
@@ -1311,6 +1357,23 @@ export class OperativeSourceScene {
   /** Triangles between pieces of the scalp that have parted, each corner's part with its own. */
   private readonly softBreaks = new SoftBreaks();
   nativePoseStats = {posedVertices: 0, deformedCells: 0, poseMs: 0};
+  private headDisplacement?: HeadDisplacement;
+  private headStage() {
+    return typeof window === 'undefined' || useReference('native-head-page') ? undefined : this.headDisplacement ??= new HeadDisplacement(this.shape, this.voxelMm());
+  }
+  /** Draw a sheet, a patch or a cut wall of the scalp or the dura from the cells' displacements. A scalp that comes as pieces
+   * (`softField.ts`) follows those, and bone follows nothing. */
+  private stageHead(mesh: THREE.Mesh, kind: string | undefined, pieces: boolean) {
+    const stage = this.headStage(), tissue = HEAD_TISSUE[kind ?? ''];
+    if (!stage || !tissue) return false;
+    if (pieces && kind === 'scalp') { stage.unfollow(mesh); return false; }
+    const g = mesh.geometry;
+    // The page may have posed it before, by another law.
+    for (const [rest, now] of [[REST_POSITION, 'position'], [REST_NORMAL, 'normal']] as const)
+      if (g.hasAttribute(rest)) { g.setAttribute(now, g.getAttribute(rest)); g.deleteAttribute(rest); }
+    stage.follow(mesh, tissue, (this.headPatches.find(p => p.geometry === g)?.original ?? g.index)?.array);
+    return true;
+  }
   private poseNativeHead(view?: SurgicalView) {
     view ??= this.nativePoseView;
     if (!view?.nativeWorldV1) return;
@@ -1364,10 +1427,19 @@ export class OperativeSourceScene {
     const rules = new Map<string | undefined, (cell: number) => boolean>(), patches = new Set(this.headPatches.map(p => p.patch));
     const sheetStart = performance.now();
     let moved = 0;
+    // The sheets and the cut walls are posed where they are drawn (`headDisplacement.ts`); `native-head-page` poses them here.
+    const stage = this.headStage();
+    if (stage && owner) {
+      const code = (cell: number) => removed.has(cell) ? 0 : HEAD_TISSUE[kinds.get(owner[cell]) ?? ''] ?? 0;
+      stage.keep(new Set(meshes));
+      const bytes = stage.publish(pose, removed, [owner, view.scene.regions, !!soft], code, n => tissue(n === HEAD_TISSUE.scalp ? 'scalp' : 'dura'));
+      measureEpisodeField('native-head-texture', sheetStart, {...trace, rows: deformation.cells.size, bytes});
+    }
     for (const mesh of meshes) {
       const kind = meshKind.get(mesh);
       if (!rules.has(kind)) rules.set(kind, tissue(kind));
       const make = (array: Float32Array) => new THREE.BufferAttribute(array, 3);
+      if (this.stageHead(mesh, kind, !!soft)) continue;
       const n = soft && kind === 'scalp' ? poseSoftGeometry(mesh.geometry, soft, SOFT_REGION.scalp, make,
         sheets.includes(mesh) ? {parts: true, skin: true, sheet: this.sheetCut(mesh.geometry)} : {parts: true, skin: patches.has(mesh), held: this.pericranium.near})
         : poseNativeGeometry(mesh.geometry, pose, make, rules.get(kind));
@@ -1494,7 +1566,9 @@ export class OperativeSourceScene {
   private pialEpisodeDisplay?: SurgicalView['episodeDisplay'];
   private pialWorker?: {worker: Worker; seq: number; sentAt?:number; requested?: EpisodePialPacket; wanted?: EpisodePialPacket};
   private pialWorkerFailed = false;
-  get episodePialPending() { return !!this.pialWorker?.requested; }
+  private get pialRequested() { return !!this.pialWorker?.requested; }
+  /** A tool waits for the surface its tick was solved against: the pia, and the dura while its new fit is made. */
+  get episodePialPending() { return this.pialRequested || this.membranePending; }
   private stopPialWorker() { this.pialWorker?.worker.terminate(); this.pialWorker = undefined; }
 
   private queuePialWorker(packet: EpisodePialPacket, mesh: THREE.Mesh, rest: {positions: Float32Array; normals: Float32Array},
@@ -1585,7 +1659,7 @@ export class OperativeSourceScene {
         packet.ownersSha256 === prior.ownersSha256 && packet.positionsByVertexLE === prior.positionsByVertexLE))) return;
     const pristine = this.surfaces.get('pial')?.triangles;
     if (!nativeFront&&this.pialEpisodeDisplay?.corticalRevision===undefined&&packet?.episodeRows && pristine &&
-      (this.episodePialPending || largeEpisodePialEdit(prior, packet)) &&
+      (this.pialRequested || largeEpisodePialEdit(prior, packet)) &&
       this.queuePialWorker(packet, mesh, rest, pristine)) return;
     if (!packet?.episodeRows) this.stopPialWorker();
     const started = performance.now();
@@ -2519,14 +2593,14 @@ export class OperativeSourceScene {
     const wallRevision=mb.drawn?(display.corticalRevision??mb.drawn.wallRevision??0):null;
     return {episodeId:display.episodeId,fieldRevision:display.revision,wallRevision,
       ageTicks:wallRevision===null?null:Math.max(0,display.revision-wallRevision),
-      pending:this.episodePialPending||!!mb.poseWorker?.requested||mb.target.material.bandDigest!==mb.drawn?.result.digest};
+      pending:this.pialRequested||!!mb.poseWorker?.requested||mb.target.material.bandDigest!==mb.drawn?.result.digest};
   }
   /** R2: whether the drawn native band is exactly `view`'s: its band digest, displacement, removal and cut transport, with
    * no pial worker outstanding. True while a newer successor still waits for its wall or pose, because what is on
    * screen is then wholly this view's (the hidden audit's ready-content evidence on the worker-first path). */
   drawnBandIs(view: SurgicalView) {
     const drawn = this.materialBand?.drawn, material = materialBoundaryOf(view);
-    return !!drawn && !!material?.nativeCutFront && !this.episodePialPending && drawn.result.digest === material.bandDigest &&
+    return !!drawn && !!material?.nativeCutFront && !this.pialRequested && drawn.result.digest === material.bandDigest &&
       drawn.deformation === view.deformation && drawn.removed === absentCells(view) && drawn.packet === view.cutBoundaryTransportV1;
   }
   /** The material band's drawn parts (audits): the wall mesh, the pial patch and the hidden source triangles. */
@@ -2547,7 +2621,7 @@ export class OperativeSourceScene {
     let best = Infinity;
     for (const mesh of meshes) {
       mesh.updateWorldMatrix(true, false);
-      const at = mesh.geometry.getAttribute('position');
+      const drawn = this.headDisplacement?.drawn(mesh)?.position, at = drawn ? new THREE.BufferAttribute(drawn, 3) : mesh.geometry.getAttribute('position');
       for (let v = 0; v < at.count; v++) best = Math.min(best, p.fromBufferAttribute(at, v).applyMatrix4(mesh.matrixWorld).distanceToSquared(near));
     }
     return Math.sqrt(best);
@@ -2563,8 +2637,9 @@ export class OperativeSourceScene {
         const value = g.getAttribute(key);
         return value && {array: value.array, itemSize: value.itemSize, normalized: value.normalized};
       };
-      return {matrix: mesh.matrixWorld.elements, index: g.index?.array ?? null, position: attribute('position'),
-        normal: posed ? attribute('normal') : undefined, motion: posed ? attribute(CUT_WALL_MOTION) : undefined,
+      const posedHead = this.headDisplacement?.drawn(mesh), drawn = (key: 'position' | 'normal') => posedHead ? {array: posedHead[key], itemSize: 3, normalized: false} : attribute(key);
+      return {matrix: mesh.matrixWorld.elements, index: g.index?.array ?? null, position: drawn('position'),
+        normal: posed ? drawn('normal') : undefined, motion: posed ? attribute(CUT_WALL_MOTION) : undefined,
         posedNormal: posed ? attribute(CUT_WALL_NORMAL) : undefined, depth: attribute('cutDepth'), total: attribute('cutTotal')};
     };
     // The cortical band can have an empty wall throughout drilling. Use
@@ -2688,6 +2763,7 @@ export class OperativeSourceScene {
     // Only the local cut wall needs a shadow pass to screen the bed.
     // The static vault stays out of the lamp's map.
     piece.mesh.castShadow = kind === 'bone';
+    this.stageHead(piece.mesh, kind, !!this.softField);
     return piece;
   }
   /** The millimetres of one position unit of the head's sheets and walls (the grid is uniform). */
@@ -2698,6 +2774,10 @@ export class OperativeSourceScene {
   headWallSamples() {
     if(this.headSamples || useReference('native-lazy-wall'))return;
     const samples=this.headSamples=new THREE.Group(), added=this.addedPieces;
+    for(const [name,kind] of [['skin','scalp'],['dura','dura']] as const){
+      const sheet=this.headPiece(name);
+      if(sheet)this.stageHead(sheet.mesh,kind,!!this.softField);
+    }
     // Compile only clones. The ordinary sheets keep their original shader
     // and do no heat lookup before the first dose. Material.clone omits
     // onBeforeCompile and the cache key, including the preceding finishes.
@@ -3539,7 +3619,7 @@ export class OperativeSourceScene {
     const pial = this.pialSource();
     const ready = prepared && sameBandPose(prepared.target, target) ? prepared : undefined;
     if (!result.nativeUpdate && view.episodeDisplay && view.episodeDisplay.corticalRevision===undefined && !ready) {
-      if (this.episodePialPending) return;
+      if (this.pialRequested) return;
       if (result.positions.length >= 4096 * 3 && this.queueMaterialWallPose(mb,target,view,pial)) {
         measureEpisodeField('wall-pose-submit', started, {...trace, family:'materialBoundaryV1'});
         return;
@@ -4382,7 +4462,7 @@ export class OperativeSourceScene {
   private lazyFloor?:{first:THREE.Mesh;grid:unknown;limit:number;value:LazyFluidFloor};
   /** True while the removal-field wall drawn is behind the newest admitted state (a worker update in flight or
    * waiting to be sent): the deferred tier of admission is not drained. */
-  get fieldWallPending(){const fw=this.fieldWall;return this.episodePialPending||this.materialBandPending||!!fw&&(fw.inFlight>0||!!fw.target&&!this.fieldSent(fw));}
+  get fieldWallPending(){const fw=this.fieldWall;return this.pialRequested||this.materialBandPending||!!fw&&(fw.inFlight>0||!!fw.target&&!this.fieldSent(fw));}
   admittedCutWall(view:SurgicalView){
     const mb = this.materialBand;
     if (mb) {
@@ -4696,8 +4776,15 @@ export class OperativeSourceScene {
     }
     for (const {mesh,original,patch,sourceFaces} of this.headPatches) {
       if (hit.object !== patch || hit.faceIndex == null || !hit.face) continue;
-      const f = sourceFaces[hit.faceIndex], t = original.array;
-      return this.resolve({...hit,object:mesh,faceIndex:f,face:{...hit.face,a:t[3*f],b:t[3*f+1],c:t[3*f+2]}},centre);
+      const f = sourceFaces[hit.faceIndex], t = original.array, face = {...hit.face,a:t[3*f],b:t[3*f+1],c:t[3*f+2]};
+      let barycoord = hit.barycoord;
+      if (mesh.userData.nativeFollow && barycoord) {
+        // Where the point lies on the sheet at rest: the weights of the hit are those of the patch's own, smaller triangle.
+        const at = (g: THREE.BufferGeometry, i: number) => new THREE.Vector3().fromBufferAttribute(g.getAttribute('position'), i);
+        const {a, b, c} = hit.face, point = at(patch.geometry, a).multiplyScalar(barycoord.x).addScaledVector(at(patch.geometry, b), barycoord.y).addScaledVector(at(patch.geometry, c), barycoord.z);
+        barycoord = THREE.Triangle.getBarycoord(point, at(mesh.geometry, face.a), at(mesh.geometry, face.b), at(mesh.geometry, face.c), new THREE.Vector3());
+      }
+      return this.resolve({...hit,object:mesh,faceIndex:f,face,barycoord},centre);
     }
     const mesh = hit.object as THREE.Mesh, cells = mesh.userData.sourceCells as Int32Array | undefined;
     if (!cells || !hit.face) return null;
@@ -4859,6 +4946,8 @@ export class OperativeSourceScene {
     // resident clip belong to the wall, even before its first mesh arrives.
     if (this.fieldWall) this.dropFieldWall();
     this.stopPialWorker();
+    this.membrane?.worker.dispose(); this.membrane = undefined;
+    this.headDisplacement?.dispose(); this.headDisplacement = undefined;
     this.lumenBatches?.dispose();this.lumenBatches=undefined;
     const materials = new Set<THREE.Material>(this.lumenMaterials?.values());
     this.lumenMaterials=undefined;

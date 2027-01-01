@@ -205,7 +205,8 @@ test('retained shading flags opaque microscope pixels only, preserving prior fin
 
 test('draw-only culling expands for moving cortex and restores the pick index even on a failed draw',async(t)=>{
   const {NativeDrawRanges}=await import('./nativeDrawRanges.ts');
-  const ranges=new NativeDrawRanges(), scene=new THREE.Scene();
+  let ranges=new NativeDrawRanges();
+  const scene=new THREE.Scene();
   const camera=new THREE.OrthographicCamera(-2,2,2,-2,.1,100);
   const g=new THREE.BufferGeometry();
   g.setAttribute('position',new THREE.Float32BufferAttribute(
@@ -234,6 +235,16 @@ test('draw-only culling expands for moving cortex and restores the pick index ev
   draw(10);
   assert.equal(count,indices.length);
   assert.equal(mesh.geometry,g);
+  // A sheet of the head, posed where it is drawn, says itself how far it may be from its rest.
+  ranges=new NativeDrawRanges();
+  mesh.userData.retainedCortex=false;
+  let moved=0;
+  mesh.userData.headMargin=()=>moved;
+  draw(0);tick=900;draw(0);
+  assert.ok(count<indices.length);
+  moved=10;
+  draw(0);tick=1200;draw(0);
+  assert.equal(count,indices.length);
   mesh.material.dispose();g.dispose();
 });
 

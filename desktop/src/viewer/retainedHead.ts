@@ -18,6 +18,8 @@ interface DisplayOptions {
   finishSheet?: (part: HeadGeometry) => void;
   /** Fit every piece again on each change, for comparison. */
   whole?: boolean;
+  /** The stationary membrane as its worker fitted it (`membraneFit.ts`). */
+  fitted?: HeadGeometry;
 }
 
 export interface HeadGeometry {
@@ -135,6 +137,21 @@ export class RetainedHead {
     return changed;
   }
 
+  get cellKeys(): readonly number[] { return this.keys; }
+  /** For each of `cellKeys`, whether the whole cell is there and in its place. Undefined where part of one is: that surface is not
+   * the fitted membrane. */
+  wholeCells(): Uint8Array | undefined {
+    const moved = new Set(this.body?.cells), gone = new Set(this.body?.removedCells), out = new Uint8Array(this.keys.length);
+    for (let i = 0; i < out.length; i++) {
+      const key = this.keys[i];
+      if (this.absent.has(key) || gone.has(key) || moved.has(key)) continue;
+      const bits = this.masks.get(key);
+      if (bits?.some(Boolean)) return;
+      if (!bits) out[i] = 1;
+    }
+    return out;
+  }
+
   surface(shape: Shape3, affine: Affine, options: DisplayOptions = {}) {
     return this.boundary(shape, affine, options);
   }
@@ -145,7 +162,7 @@ export class RetainedHead {
   }
 
   private boundary(shape: Shape3, affine: Affine, display?: DisplayOptions) {
-    const {motion, layer, columnar, finishSheet, whole} = display ?? {};
+    const {motion, layer, columnar, finishSheet, whole, fitted} = display ?? {};
     if (whole) {
       this.sheet = new SheetPieces();
       this.leaf = undefined;
@@ -208,7 +225,7 @@ export class RetainedHead {
         }
       }
     }
-    const smooth = layer === 'dura' && this.body ? stationaryDura(this.keys, full, shape, affine, this.sheet, finishSheet) : undefined;
+    const smooth = fitted ? fitted : layer === 'dura' && this.body ? stationaryDura(this.keys, full, shape, affine, this.sheet, finishSheet) : undefined;
     if (!smooth) for (const key of this.keys) {
       if (full[key]) {
         const p = sourceVoxel(key, shape);

@@ -60,7 +60,7 @@ export class NativeDrawRanges {
     const pial=mesh.name==='source-surface:pial',follows=mesh.name==='source-surface:white'||mesh.userData.retainedCortex===true;
     if(!fixed.has(mesh.name)&&!follows&&!pial&&!mesh.userData.retainedFaces)return;
     if(source.hasAttribute('nativeLookup')&&(!atlas||!follows&&!pial))return;
-    const margin=pial?atlas?.sheetMargin:follows?atlas?.margin:0;
+    const margin=pial?atlas?.sheetMargin:follows?atlas?.margin:mesh.userData.headMargin?.()??0;
     if(margin===undefined||!Number.isFinite(margin))return;
     const rest=source.getAttribute(pial?'nativeBase':'position');
     if(!(rest instanceof THREE.BufferAttribute)||!(rest.array instanceof Float32Array)||rest.itemSize!==3)return;

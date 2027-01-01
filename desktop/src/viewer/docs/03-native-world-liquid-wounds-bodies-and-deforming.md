@@ -142,7 +142,22 @@ that no cut had hidden was drawn as a strap from the turned flap to the head. Wh
 half a millimetre along both lips.
 `native-cell-pose` restores the drawing from `deformation`. Tests: [`softField`](../softField.test.mjs), [`scalpBed`](../scalpBed.test.mjs).
 
-The head sheets are posed on the CPU for every unit that changes `deformation`, including units where only displacement
+The scalp, skull and dura sheets of a native world, their patches and the walls of their cuts stay at rest on the page and are
+posed in the vertex stage ([`headDisplacement.ts`](../headDisplacement.ts)). Each publication writes the displaced cells of each
+tissue into bricks of a texture; the shader repeats `poseVertex` on them for position and normal, and a vertex outside the box
+of displaced cells skips the lookups. The wall's lip distance (`cutGap`) is measured there too, from the resting place of the
+vertex it faces. What reads a posed point on the page asks for it: the depth ray, picking and the tool's nearest point pose
+only the runs or vertices they test ([`posedRuns.ts`](../posedRuns.ts)), with the same arithmetic as the page's own posing.
+`native-head-page` poses the sheets, patches and walls on the page, as the rest of this section describes. The
+[head tests](../headDisplacement.test.mjs) hold a port of the shader to `poseVertex`, and every ray to the page's hit.
+
+The dura that remains is fitted again in a [worker](../membraneFit.worker.ts) after an edit, with the page's own code, cells and
+normals. Until it answers the last complete surface stays drawn, and the unit's poses wait with it, so no frame mixes two
+states of the cut. The page makes the fit itself before the worker has its first surface, when it fails, and after 250 ms
+without an answer. The stage `dura-worker-install` records each wait. `native-dura-page` fits on the page.
+[Fit tests](../membraneFit.test.mjs) compare the two surfaces edit by edit.
+
+On the page path the sheets are posed for every unit that changes `deformation`, including units where only displacement
 changed (R1). The sheet stencil reads present rows through a persistent [cell-to-row page index](../nativeWorld.ts)
 (`DeformationIndex`, validated against each row's key, so no clearing between units). Scalp and dura membership is
 memoised per cell until the labels, the removal ledger or the regions change. Sheets of one tissue share that pose's
@@ -165,8 +180,7 @@ algorithm written out, so the loop no longer boxes three doubles into the builti
 `Math.hypot` exactly on 20 million random and edge triples under Node 22's and Electron 44's V8, and a test keeps
 comparing them. `native-math-hypot` calls the builtin. On a 19,881-vertex sheet with every vertex moving, the
 pose costs about 1 µs a vertex, dominated by the sampling arithmetic itself. At the 530 s fluid window of R1's
-session, 18,767 head vertices moved per unit (18 ms). Posing these sheets in the vertex stage, as the cortex
-already is, is the remaining step.
+session, 18,767 head vertices moved per unit (18 ms).
 
 #### Native wet floor bounds and texture ownership
 
