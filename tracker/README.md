@@ -292,8 +292,8 @@ clears gesture history and requires a fresh pinch before any jaw command.
 
 Record starts a neutral take. Stop recording to finalize a timestamped file
 under `recordings/`. Each `.wire` log contains all emitted packets, including
-refused neutral takes. The `.jsonl` used by Replay excludes those attempts. Add `--record-frames` only to save raw local BGR arrays,
-which consume substantial disk space. Replay can send real tool commands.
+refused neutral takes. The `.jsonl` used by Replay excludes those attempts.
+Replay can send real tool commands.
 Restore the same starting state, camera and inserted instruments first.
 Choose Replay for the latest recording or use the [hidden harness](../docs/episode-stream-contract.md#hidden-hand-trials)
 with a named file and a fresh private output directory.
@@ -305,6 +305,22 @@ desktop/node_modules/.bin/electron desktop/electron/verify-live-practice.cjs \
   --steps m --hand-stream "$FILE"
 node desktop/scripts/summarize-hand-stream.mjs "$OUT/replay"
 ```
+
+`--record-frames` also keeps the camera while recording, in a folder beside
+the take. It needs `ffmpeg`. [The recorder](resectionlab_tracker/frames.py)
+writes the grey pictures that the marker solver reads exactly (`grey.mkv`),
+a compressed colour film of every other frame (`colour.mkv`), and every other
+input of the tracker's decisions (`events.jsonl`). At 1080p and 60 frames/s
+expect 40 to 65 MB/s, so 25 to 40 GB for ten minutes. A disk that falls behind
+loses frames, never tracking time, and each loss is listed. Feed a recording
+back through the tracker and compare every row it sent:
+
+```sh
+tracker/.venv/bin/python -m resectionlab_tracker.frames "$OUT/recordings/TAKE"
+```
+
+It exits 1 at the first difference. Hand landmarks come from the recording,
+because the hand model reads colour. Stereo still saves raw `.npy` arrays.
 
 Replay reissues timestamped input. Repeat from the same start into a second
 directory. Run `node desktop/scripts/summarize-hand-stream.mjs "$OUT/second" "$OUT/replay"`

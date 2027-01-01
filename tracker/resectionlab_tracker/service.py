@@ -7,6 +7,7 @@ import socket
 import time
 
 from .adapter import Adapter, LOSS_MS, SLOTS
+from .frames import FrameLog, encoder
 from .hands import resting_pen
 from .measurements import Measurements
 from .preview import Preview
@@ -117,13 +118,24 @@ class Service:
         self.writers = Writers(options.sockets)
         if self.measurements.file:
             self.writers.round_trips = []
-        self.adapter = Adapter(self.writers.send, steering_revision=options.steering_revision)
+        self.adapter = Adapter(self._send, steering_revision=options.steering_revision)
         self.replay = None
+        self.journal = None     # with --record-frames: every input of this session's decisions
         self.camera = self.secondary = self.vision = None
         self.calibration = dict(step="camera", state="ready", message="Choose a camera.")
         self.hands, self.pens = [], {}
         self.last_frame = self.fps = self.inference_ms = self.last_status = 0
         self.error = None
+
+    def now(self):
+        now = epoch_ms()
+        return self.journal.clock(now) if self.journal else now
+
+    def _send(self, slot, row):
+        status = self.writers.send(slot, row)
+        if self.journal:
+            self.journal.sent(slot, row, status)
+        return status
 
     def _close_camera(self):
         self.preview.close()
@@ -173,6 +185,9 @@ class Service:
             if self.writers.recording:
                 self.writers.recording.close()
                 self.writers.recording = None
+            if self.journal:
+                journal, self.journal = self.journal, None
+                journal.close()
 
     def close(self):
         try:
@@ -188,6 +203,8 @@ class Service:
 
     def control(self, cmd, now):
         validate(cmd)
+        if self.journal:
+            self.journal.command(cmd, now)
         kind = cmd["kind"]
         if kind in ("clutch", "apply", "action", "singlePen", "addPen", "jaw", "scale", "record"):
             self._forget_wrist()
@@ -235,7 +252,12 @@ class Service:
                 if not self.ready() or self.adapter.clutched or self.replay:
                     raise ValueError("Finish calibration and enable Hands to record")
                 self.adapter.stop(now)
-                self.writers.recording = Recording(self.directory, self.options.record_frames)
+                frames = self.options.record_frames
+                if frames:
+                    encoder()    # refuse before anything is written
+                self.writers.recording = Recording(self.directory, frames and self.secondary is not None)
+                if frames and not self.secondary:
+                    FrameLog(self.writers.recording.path.with_suffix(""), self)
             elif not cmd["enabled"] and self.writers.recording:
                 self._stop(now)
         elif kind == "replay":
@@ -261,8 +283,8 @@ class Service:
             nonlocal delivered
             if self.replay or not self.ready():
                 return
-            self.adapter.markers_resolved(at, tips, epoch_ms(), self.calibration.get("center"))
-            now = epoch_ms()
+            self.adapter.markers_resolved(at, tips, self.now(), self.calibration.get("center"))
+            now = self.now()
             if self.adapter.can_continue(at, pens, now) and self.vision.tie.current(now):
                 delivered = pens, now
                 self.adapter.frame(at, pens, now, center=self.calibration.get("center"))
@@ -276,11 +298,11 @@ class Service:
                 slot, tip = next(iter(pens.items()))
                 result.update(penAgeAtAdapterMs=sent-at, earlyPen=True)
                 if result["pens"].get(slot, {}).get("pen") != tip["pen"]:
-                    self.adapter.stop(epoch_ms())
+                    self.adapter.stop(self.now())
                     self._forget_wrist()
                     result["pens"] = {}
             elif result.get("retainedPen"):
-                now = epoch_ms()
+                now = self.now()
                 if not self.vision.tie.current(now) or not self.adapter.can_continue(at, result["pens"], now):
                     result["pens"] = {}
                     self._forget_wrist()
@@ -299,13 +321,10 @@ class Service:
         self.pens = result["pens"] if self.ready() else {}
         recording = self.writers.recording
         if recording and recording.frames:
-            if self.secondary:
-                recording.frame(at, bgr.first_bgr)
-                recording.frame(*bgr.before, second=True)
-                recording.frame(*bgr.after, second=True)
-            else:
-                recording.frame(at, bgr)
-        now = epoch_ms()
+            recording.frame(at, bgr.first_bgr)
+            recording.frame(*bgr.before, second=True)
+            recording.frame(*bgr.after, second=True)
+        now = self.now()
         # Deliver the measured cursor with its acquisition timestamp before the tool
         # socket has to wait for an engine receipt. Prioritize loss handling
         # if either active stream is missing. Recheck age after telemetry I/O.
@@ -316,7 +335,7 @@ class Service:
                              for slot, h in self.adapter.hands.items()))
         if published:
             publish(self.status(at))
-            now = epoch_ms()
+            now = self.now()
         if not self.replay and not delivered:
             if result.get("retainedPen") and not self.vision.tie.current(now):
                 self.pens = result["pens"] = {}
@@ -352,15 +371,15 @@ class Service:
             return self._tick(publish)
         except Exception as exc:
             try:
-                self._stop(epoch_ms())
+                self._stop(self.now())
             finally:
                 self._close_camera()
             self.error = str(exc)
             self.calibration = dict(step="camera", state="failed", message=self.error)
-            return self.status(epoch_ms())
+            return self.status(self.now())
 
     def _tick(self, publish):
-        now = epoch_ms()
+        now = self.now()
         if self.replay:
             try:
                 complete = self.replay.advance(now, self.writers.send, self.adapter.jaws)
@@ -374,7 +393,9 @@ class Service:
         # acquisition with the secondary clock. Never read either camera twice.
         source = self.vision if self.secondary else self.camera
         frame = source.latest() if source else None
-        now = epoch_ms()
+        if frame and self.journal:
+            self.journal.frame(*frame)
+        now = self.now()
         if frame and -1 <= now - frame[0] <= 120:
             return self._process(*frame, publish=publish)
         # A waiting frame gets its own freshness and gap checks in frame().

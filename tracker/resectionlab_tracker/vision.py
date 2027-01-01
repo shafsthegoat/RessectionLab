@@ -12,10 +12,12 @@ from .stereo_calibrate import StereoCalibration
 
 
 class Vision:
-    def __init__(self, directory, camera, model, backend="mediapipe"):
+    journal = None      # a recording of this session, or the one being decided again
+
+    def __init__(self, directory, camera, model, backend="mediapipe", hands=None):
         self.setup = Calibration(directory, camera.serial, camera.size)
         self.pens = Pens()
-        self.hands = Hands(model, backend)
+        self.hands = hands or Hands(model, backend)
         self.tie = PenTie()
         self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="vision")
 
@@ -47,7 +49,10 @@ class Vision:
             raw = {p: (poses[p].apply(setup.offsets[p]), poses[p].rotation) for p in tips}
             center = setup.status.get("center")
             early = self.tie.continuation(epoch_ms, tips, raw, center, self.pens.ambiguous)
-            if not pending.done():
+            waiting = not pending.done()
+            if self.journal:
+                waiting = self.journal.early(waiting)
+            if waiting:
                 offer(early, tips)
         finally:
             hands = pending.result()

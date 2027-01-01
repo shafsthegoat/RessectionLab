@@ -108,6 +108,9 @@ class Hands:
             self.backend = VisionHands()
         else:
             raise ValueError("Choose mediapipe or vision")
+        self.restart()
+
+    def restart(self):
         self.filters = {side: OneEuro() for side in ("left", "right")}
 
     def _detect(self, epoch_ms, bgr):

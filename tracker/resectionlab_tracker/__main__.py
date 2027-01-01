@@ -19,7 +19,8 @@ def main():
     parser.add_argument("--steering-revision", type=int, choices=(1, 2), default=2,
                         help="Use revision 2 at 60 mm/s (default) or revision 1 at 15 mm/s")
     parser.add_argument("--record-frames", action="store_true",
-                        help="Save raw BGR arrays as timestamped .npy files while recording")
+                        help="While recording, also save the exact grey frames, a colour video and every input of the "
+                             "tracker's decisions (stereo saves raw .npy arrays)")
     parser.add_argument("--measurements", type=Path,
                         help="Write private capture timing and calibrated pen positions as JSON Lines")
     args = parser.parse_args()
