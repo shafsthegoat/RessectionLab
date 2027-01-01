@@ -37,6 +37,7 @@ import {EngineFrameTrace,type DrawnSlot,type EngineChangeKind} from './engineFra
 import {renderAnatomyPng} from './anatomyExport';
 import {GeometryByteCounter,geometryBufferBytes,renderTargetBytes} from './renderResourceEstimate';
 import {SurfaceInteractionRenderer} from './surfaceInteractionRenderer';
+import {NativeExteriorPass} from './nativeExterior';
 import {VesselSlabContext} from './vesselSlabContext';
 import {VesselDepthSeparation} from './vesselDepthSeparation';
 import {LabelTextureUpdates} from './labelTextureUpdates';
@@ -299,6 +300,7 @@ export class VolumeRenderer {
   private readonly scanVolume: ScanVolumeRenderer;
   private readonly surfaceInteraction=new SurfaceInteractionRenderer();
   private readonly microscopeOptics=new MicroscopeOpticsPass();
+  private readonly nativeExterior=new NativeExteriorPass(this.microscopeOptics.ranges,this.microscopeOptics.cover);
   private readonly labelTextureUpdates=new LabelTextureUpdates();
   private readonly picking=new SourcePickingBvh({maxInputBytes:128*1024*1024,onEvent:detail=>{
     this.canvas?.dispatchEvent(new CustomEvent('anatomy-work',{bubbles:true,detail}));
@@ -4251,7 +4253,7 @@ export class VolumeRenderer {
     const geometryBytes=geometries.bytes,textureBytes=[...new Set(textures)].reduce((sum,texture)=>{
       const data=texture.image?.data as ArrayBufferView|undefined;return sum+(data?.byteLength??0);
     },0);
-    const targetBytes=this.scanVolume.estimatedTargetBytes+this.surfaceInteraction.estimatedTargetBytes+this.vesselDepthSeparation.bytes+
+    const targetBytes=this.scanVolume.estimatedTargetBytes+this.surfaceInteraction.estimatedTargetBytes+this.nativeExterior.estimatedTargetBytes+this.vesselDepthSeparation.bytes+
       renderTargetBytes(this.environmentTarget)+[...this.sliceCaches.values()].reduce((sum,cache)=>sum+cache.estimatedTargetBytes,0);
     const instanceBytes=[...instances].reduce((sum,attribute)=>sum+attribute.array.byteLength,0);
     return {geometryBytes,instanceBytes,textureBytes,labelTextureBytes:this.labelTexture.image.data?.byteLength??0,
@@ -4327,9 +4329,14 @@ export class VolumeRenderer {
   // install, composite, fence and publish. Only its resolved microscope
   // colour and depth can survive, and only across unit/pose requests.
   private resolvedUnit?:{revision:number;view:SurgicalView;inputs:string;outcome:SurgicalInteraction['outcome']};
-  private microscopeRevision(view:SurgicalView){
+  private handsDrawn=false;
+  private microscopeRevision(view:SurgicalView):number|undefined{
     const d=view.episodeDisplay,ui=this.surgicalInteraction,prior=this.resolvedUnit;
     this.resolvedUnit=undefined;
+    const hands=!!this.trackedHands?.drawn,moving=hands||this.handsDrawn;   // and the frame that first leaves them out
+    this.handsDrawn=hands;
+    // They fade without a request, so the scene's number does not tell two such frames apart.
+    if(moving)return undefined;
     if(!d||!ui?.onUnitInstalled||ui.preview||this.surgicalGhost?.visible||this.surgicalPath?.visible||
       ui.planningOverlay||ui.flowDisplay||ui.playbackDisplay||ui.materialSection||this.surgicalFieldResources?.pending||
       useReference('native-unit-redraw'))return this.sceneRevision;
@@ -4474,17 +4481,22 @@ export class VolumeRenderer {
       slabContext=this.visibleVesselSlabContext();
       // A replay with carved removal keeps the scan volume; passive replay has no removal to carve.
       const microscope=this.workspaceSettings.microscope;
+      const unchanged=()=>renderedView?.nativeWorldV1&&renderedView.episodeDisplay&&!this.surgicalInteraction?.preview&&
+        !this.scenarios?.hasArterialPulse&&!surgicalAnimationActive&&!this.deferredPending&&!episodeWaiting&&
+        !this.interacting&&!this.requestedSourceMotion&&!this.modelStage&&!useReference('native-full-redraw')?
+        this.microscopeRevision(renderedView):undefined;
       if(!reducedResolution&&!this.scanVolume.active&&microscope&&this.microscopeTissueView()){
-        if(renderedView?.nativeWorldV1&&renderedView.episodeDisplay&&!this.surgicalInteraction?.preview&&
-           !this.scenarios?.hasArterialPulse&&!surgicalAnimationActive&&!this.deferredPending&&!episodeWaiting&&
-           !this.interacting&&!this.requestedSourceMotion&&!this.modelStage&&!useReference('native-full-redraw'))
-          resolvedMicroscope=this.microscopeRevision(renderedView);
+        resolvedMicroscope=unchanged();
         // Settled surgeon view: illustrative depth of field about the focus plane and field falloff.
         surfaceQuality=this.microscopeOptics.render(this.renderer,this.scene,this.camera,main.w,main.h,
           {focusDistanceMm:this.camera.position.distanceTo(this.controls.target),fieldMm:microscope.fieldMm,opening:this.microscopeOpening(renderedView)},()=>{viewport(this.panes.anatomy);},
           slabContext,!!(renderedView?.nativeWorldV1&&renderedView.episodeDisplay),
           resolvedMicroscope,()=>this.sourceScene?.headWallSamples(),this.sourceScene?.nativeAtlas,()=>this.requestRender());
       }
+      else if(renderedView?.nativeWorldV1&&renderedView.episodeDisplay&&!reducedResolution&&!this.scanVolume.active&&!cranialSurfaces&&
+        !slabContext&&!this.replayActive&&!this.passiveActive&&!useReference('native-exterior'))
+        surfaceQuality=this.nativeExterior.render(this.renderer,this.scene,this.camera,main.w,main.h,()=>{viewport(this.panes.anatomy);},
+          this.sourceScene?.nativeAtlas,unchanged(),()=>this.requestRender());
       else if ((this.replayActive&&!this.scanVolume.carvedCells) || this.passiveActive||(!this.scanVolume.active&&!cranialSurfaces))
         surfaceQuality=this.surfaceInteraction.render(this.renderer,this.scene,this.camera,main.w,main.h,reducedResolution,this.budget.longEdge,()=>{viewport(this.panes.anatomy);},slabContext);
       else scanQuality=this.scanVolume.render(this.scene,this.camera,main.w,main.h,reducedResolution,()=>{viewport(this.panes.anatomy);},
@@ -4785,7 +4797,7 @@ export class VolumeRenderer {
     this.corticalSignals.clear();
     this.mriTexture.dispose();
     this.scanVolume.dispose();
-    this.surfaceInteraction.dispose();this.microscopeOptics.dispose();
+    this.surfaceInteraction.dispose();this.nativeExterior.dispose();this.microscopeOptics.dispose();
     this.orientationGuide.dispose();
     this.operativeLight?.dispose();
     this.sectionCap?.dispose();

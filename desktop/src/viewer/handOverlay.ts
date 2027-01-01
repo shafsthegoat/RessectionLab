@@ -116,6 +116,12 @@ export class HandOverlay {
   readonly tray=new HandsTray();
   station?:StationState;
   private resting=new Map<Pen,ReturnType<typeof floatingInstrument>&{id:string}>();
+  /** Whether any of it is drawn. Hands, pens and traces fade on the clock, without a new sample. */
+  get drawn(){
+    let any=false;
+    this.group.traverseVisible(o=>{any||=(o as THREE.Mesh).isMesh||(o as THREE.Line).isLine||(o as THREE.Points).isPoints||(o as THREE.Sprite).isSprite;});
+    return any;
+  }
   private recent:Partial<Record<HandSlot,{at:number;opacity:number;wrist:Point3}>>={};
   private sightings:Partial<Record<HandSlot,{at:number;pen:Pen;desk:WorkArea['desk']}>>={};
   private preview?:WorkArea;

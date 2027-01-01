@@ -1499,6 +1499,13 @@ test('a new native unit can resolve the same image but never reuse changed field
   changed({},{episodeId:'reset'});
   r.requestSurgicalRender(base);changed(); // light probe
   r.requestRender(false);changed(); // non-surgical update
+  rev=image();assert.equal(image(),rev);
+  r.trackedHands={drawn:true};   // fades on the clock
+  const again=()=>r.microscopeRevision(r.surgicalInteraction.view);   // a repeated frame nothing asked for
+  assert.equal(image(),undefined);assert.equal(again(),undefined);
+  r.trackedHands.drawn=false;
+  assert.equal(again(),undefined,'the frame that first leaves the hand out');
+  assert.ok(Number.isFinite(again()));assert.equal(again(),again());
   window.resectionApi={viewerReferencePaths:['native-unit-redraw']};
   assert.notEqual(image(),image());
   r.disposed=true;

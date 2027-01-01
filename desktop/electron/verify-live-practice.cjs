@@ -1764,9 +1764,10 @@ app.once('browser-window-created', (_, win) => {   // the app's own; the recorde
       if (wallProbe || (scenario && (stills || siteBCut))) await js("document.documentElement.dataset.frozenState='live-wall-probe';null");
       wc.setBackgroundThrottling(false); wc.debugger.attach('1.3');
       await wc.debugger.sendCommand('Emulation.setFocusEmulationEnabled', {enabled: true});
-      if (await js('window.devicePixelRatio') !== 1) {
-        await wc.debugger.sendCommand('Emulation.setDeviceMetricsOverride', {width: 0, height: 0, mobile: false, deviceScaleFactor: +(option('--pixel-ratio') ?? 1)});
-        await until('window.devicePixelRatio===1');
+      const ratio = +(option('--pixel-ratio') ?? 1);   // 2 draws as a Retina screen does
+      if (await js('window.devicePixelRatio') !== ratio) {
+        await wc.debugger.sendCommand('Emulation.setDeviceMetricsOverride', {width: 0, height: 0, mobile: false, deviceScaleFactor: ratio});
+        await until(`window.devicePixelRatio===${ratio}`);
       }
       win.setContentSize(width, height); await until(`innerWidth===${width} && innerHeight===${height}`);
       assert(!win.isVisible());

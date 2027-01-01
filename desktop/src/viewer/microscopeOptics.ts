@@ -178,8 +178,8 @@ export function sameView(a:THREE.Matrix4,b:THREE.Matrix4,slack=useReference('nat
 
 export class MicroscopeOpticsPass {
   private target: THREE.WebGLRenderTarget | null = null;
-  private readonly ranges=new NativeDrawRanges();
-  private readonly cover=new BoneCover();
+  readonly ranges=new NativeDrawRanges();
+  readonly cover=new BoneCover();
   private restRevision?:number;
   private readonly viewMatrix=new THREE.Matrix4();
   private readonly projection=new THREE.Matrix4();

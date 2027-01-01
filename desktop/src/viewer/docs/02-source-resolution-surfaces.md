@@ -303,6 +303,13 @@ neighbours, where the draw order decides the picture, and keep their turn.
 Select `native-draw-order` for the previous order. Neither changes a pixel;
 [the tests](../boneCover.test.mjs) cover what cancels a reading.
 
+A live episode outside the microscope goes through the
+[exterior pass](../nativeExterior.ts): Hands opens there and enters the
+microscope when the camera is first turned. It uses the same lists and the same
+proof that nothing has changed. It draws into the pane as before and puts an
+unchanged pane back from an exact 8-bit copy. Select `native-exterior` for the
+previous direct draw.
+
 The A13 reference path (`RESECTIONLAB_REFERENCE_PATHS=native-worker-first`)
 retains the installation credit through a second worker reply ([NativeBandPose](../nativeBandPose.ts)). It keeps
 the ordered rest blocks, continues the V5 field into the opening and applies the coupled
