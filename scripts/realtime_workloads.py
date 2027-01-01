@@ -19,7 +19,7 @@ def fingerprint(file):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
-def launch(workload, package, output, size, places=None, extra=()):
+def launch(workload, package, output, size, places=None, extra=(), holds=5):
     if not package.is_file():
         raise ValueError(f'Missing {workload} start: {package}')
     flags = dict(RESSECTIONLAB_SOURCE_SURFACE_DIRS=str(package.parent),
@@ -36,8 +36,8 @@ def launch(workload, package, output, size, places=None, extra=()):
                      RESECTIONLAB_NATIVE_PROJECTION='4', RESECTIONLAB_NATIVE_INPUT_ADMISSION='5')
         entry = 'verify-live-practice.cjs'
         args = ['--sandbox', '--stepping', 'r3-40', '--size', size, '--field-display', 'assisted',
-                '--session', '--duration', '510', '--operation', '--retractor', 'upright',
-                '--places-from', str(places), '--target', '600,395', '--rest', '5']
+                '--session', '--duration', str(260 + 50 * holds), '--operation', '--retractor', 'upright',
+                '--places-from', str(places), '--target', '600,395', '--rest', str(holds)]
         if size == '1440x900':
             args.append('--map-working-view')
     elif workload == 'H1':
@@ -74,6 +74,8 @@ if __name__ == '__main__':
     parser.add_argument('package', type=Path)
     parser.add_argument('output', type=Path)
     parser.add_argument('--places', type=Path)
+    parser.add_argument('--holds', type=int, choices=[5, 10], default=5,
+                        help='P1 only. Ten holds give a percentile of the physical clock at least 150 responses')
     parser.add_argument('--profile', choices=['research', 'rehearse'])
     parser.add_argument('--size', choices=['1050x720', '1440x900'], default='1050x720')
     steering = parser.add_mutually_exclusive_group()
@@ -86,6 +88,8 @@ if __name__ == '__main__':
         extras = [k for k in ('--steering-1', '--steering-2', '--audit-hands') if getattr(args, k[2:].replace('-', '_'))]
         if extras and args.workload == 'P1':
             parser.error('Pen options apply only to H1')
+        if args.holds != 5 and args.workload != 'P1':
+            parser.error('--holds requires P1')
         if args.trace_page:
             if args.workload != 'P1':
                 parser.error('--trace-page requires P1')
@@ -93,6 +97,6 @@ if __name__ == '__main__':
         if args.profile:
             extras += ['--profile', args.profile]
         raise SystemExit(launch(args.workload, args.package.resolve(), args.output.resolve(), args.size,
-                                args.places.resolve() if args.places else None, extras))
+                                args.places.resolve() if args.places else None, extras, args.holds))
     except (ValueError, OSError) as error:
         parser.error(str(error))

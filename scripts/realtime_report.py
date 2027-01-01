@@ -27,12 +27,13 @@ def scalp_budget(hz, p95, fps, debt):
 
 
 def prepared_operation(session):
-    """Keep a timed attempt separate from a completed five-hold operation."""
+    """Keep a timed attempt separate from a completed operation of five or ten holds."""
     steps = session.get('steps', {})
     counts = {key: steps.get(key, {}).get('okCount') for key in 'abcr'}
+    asked = session.get('resting')
     completed = (session.get('completed') is True and session.get('compared') is True
-                 and session.get('retractor') == 'upright' and session.get('resting') == 5
-                 and not session.get('error') and counts == dict(a=1, b=1, c=5, r=5)
+                 and session.get('retractor') == 'upright' and asked in (5, 10)
+                 and not session.get('error') and counts == dict(a=1, b=1, c=asked, r=asked)
                  and all(steps[key].get('ok') is True for key in counts))
     return dict(complete=completed, holds=counts['c'], releases=counts['r'],
                 failures={key: row.get('reasons') for key, row in steps.items() if row.get('failCount')})

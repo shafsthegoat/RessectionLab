@@ -55,6 +55,9 @@ plane anchor and physical points are in `workingProjection`. The same
 rule applies to (600, 395). Existing physical stroke and obstacle
 points are unchanged. A clipped site fails the launch.
 
+Five holds give 79–91 linked physical responses, too few for a steady p95.
+`--holds 10` repeats the hold and release ten times and changes nothing else.
+
 H1 uses the real Hands sockets and the intact v3d start. The December 31
 session `phase1/live/session-caufYJbD` contains native commands and camera
 measurements. There was no tracker wire recording. The deterministic v2
@@ -1366,6 +1369,47 @@ each. No 60 Hz clock was built because it is a different physical
 declaration, not an exact replay. In three 40 Hz runs 0.4–0.5% of ticks
 took longer than its 16.7 ms period, up to 4.2% within ten seconds.
 Evidence is under `10r/b13*`, `10r/busy*` and `10r/stream/kw-*`.
+
+### Solve workers and the page
+
+The soft solve uses six of the machine's performance cores while the page,
+the GPU process and a tracker want them too. Three to six workers were
+compared on the same build at 1050 × 720, in alternating order. One P1 take
+of 11,648 ticks replays to the same digest with each count.
+
+| p95, ms | 6 workers | 4 workers |
+| --- | ---: | ---: |
+| P1 tick | 10.4–11.9 | 10.3–10.9 |
+| P1 ordinary response | 76–105 | 85–105 |
+| P1 physical response | 83–172 | 97–112 |
+| P1 with tracker load, tick | 14.6, 15.6 | 13.5, 14.9 |
+| P1 with tracker load, ordinary | 100, 108 | 92, 105 |
+| P1 with tracker load, physical | 121, 124 | 108, 123 |
+| H1 tick | 17.9, 19.0 | 15.0, 16.6 |
+| H1 tool / physical response | 135, 136 / 155, 170 | 131, 133 / 149, 162 |
+| H1 with tracker load, tick | 21.3, 23.7 | 21.7, 25.3 |
+| H1 with tracker load, tool / physical | 147, 154 / 177, 179 | 147, 161 / 174, 182 |
+
+**The default stays at six.** Four is a little faster in most rows, but its
+P1 clocks overlap those of six without a tracker, and one of its two H1
+runs with a tracker was worse. Three and five were not better than either:
+P1 physical 94–122 and 113–135 ms, H1 tick up to 23.3 and 19.1 ms. Two P1
+runs had unexplained retractor moves, one with three workers and one with
+four. The second failed a hold and is left out. Every H1 run had unexplained
+commands, at every count.
+
+**The page was never short of a performance core.** In ten runs sampled
+about 30 times a second, its main thread and the GPU process ran 99–100% of
+their time on performance cores. The engine gives way instead. With the
+tracker running on P1, its solve threads spent 49–67% of their time there with
+six workers and 64–86% with four. On rebuild ticks a P1 tick took 10.7 ms
+live against 7.2 in replay with six, and 9.7 against 7.8 with four.
+
+The tracker load is synthetic: the real hand model on drawn frames with two
+hands and two pens, 43 of 60 frames a second, 2.3 cores. No camera frames
+have been recorded yet. `runner-three-workers`, `runner-four-workers` and
+`runner-five-workers` select the other counts, and each take records its own
+as `solveWorkers`. Evidence is under `18/`.
 
 ### Independent poses
 

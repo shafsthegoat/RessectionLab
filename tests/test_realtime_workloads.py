@@ -36,6 +36,14 @@ def test_p1_partial_retraction_is_not_a_complete_workload_even_when_the_clocks_f
     assert prepared_operation(session) == dict(complete=False, holds=4, releases=5, failures={'c': ['no load']})
 
 
+def test_p1_counts_the_holds_it_was_asked_for():
+    steps = {key: dict(okCount=n, ok=True) for key, n in dict(a=1, b=1, c=10, r=10).items()}
+    session = dict(steps=steps, completed=True, compared=True, retractor='upright', resting=10)
+    assert prepared_operation(session)['complete']
+    assert not prepared_operation(dict(session, resting=5))['complete']
+    assert not prepared_operation(dict(session, resting=0))['complete']
+
+
 def test_p1_wont_replace_the_original_geometric_start(tmp_path):
     other = tmp_path / 'wrong.ressectionlab'
     other.write_bytes(b'not the recorded start')
