@@ -605,6 +605,7 @@
                 values.powerBounds = powerBounds;
                 values.singleGramSchmidt = singleGramSchmidt;
                 values.singleCycle = params.solverRevision == 2 && !ogden && !doubleCycle2;
+                values.strands = params.strandRevision == 1;
                 if (params.solverRevision == 3 && !fullRounds && !statics && !trial) {
                     values.schedule = &R.schedule;
                     values.stats = &rep.factor;

@@ -1689,6 +1689,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 d["contactRounds"] = p.contactRounds;
                 d["lawRevision"] = p.lawRevision;
                 d["solverRevision"] = p.solverRevision;
+                d["strandRevision"] = p.strandRevision;
                 d["sheetRevision"] = p.sheetRevision;
                 d["couplingRevision"] = p.couplingRevision;
                 d["couplingNormalNPerMm3"] = p.couplingNormalNPerMm3;
@@ -1716,6 +1717,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
                     else if (key == "couplingNormalNPerMm3") p.couplingNormalNPerMm3 = item.second.cast<double>();
                     else if (key == "couplingTangentialNPerMm3") p.couplingTangentialNPerMm3 = item.second.cast<double>();
                     else if (key == "solverRevision") p.solverRevision = item.second.cast<std::uint32_t>();
+                    else if (key == "strandRevision") p.strandRevision = item.second.cast<std::uint32_t>();
                     else if (key == "contactRounds") p.contactRounds = item.second.cast<std::int32_t>();
                     else if (key == "maxElements") p.maxElements = item.second.cast<std::int64_t>();
                     else if (key == "workers") p.workers = item.second.cast<std::int32_t>();

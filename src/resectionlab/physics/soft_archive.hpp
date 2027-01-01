@@ -3,6 +3,10 @@
 // unit with the same code and inlining.
 
 void Soft::save(Writer& w) const {
+    if (params_.strandRevision) {
+        w.u32(params_.strandRevision);
+        w.u32(step_version());
+    }
     if (params_.failureRevision >= 2) {
         w.u32(params_.failureRevision);
         w.u32(model_version());
@@ -160,6 +164,13 @@ void Soft::load(Reader& r, std::uint32_t version) {
     if (version < 1 || version > VERSION) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: soft version");
     SoftParameters params = params_;   // execution parameters (workers, task order) are not archived
     params.failureRevision = 1;
+    params.strandRevision = 0;
+    if (version == 21) {
+        params.strandRevision = r.u32();
+        version = r.u32();
+        if (params.strandRevision != 1 || nonlinear_ || version < 9 || version > 20)
+            throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: strand revision");
+    }
     if (version == 18) {
         params.failureRevision = r.u32();
         version = r.u32();

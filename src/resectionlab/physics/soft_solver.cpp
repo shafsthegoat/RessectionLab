@@ -2,6 +2,7 @@
 #include "soft_factor.hpp"
 
 #include <algorithm>
+#include <bitset>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -26,6 +27,9 @@ constexpr int POWER_STEPS = 6;
 constexpr double HI_FACTOR = 1.3, LO_RATIO = 30.;
 constexpr std::size_t COARSEST_DOFS = 150;
 constexpr int MAX_LEVELS = 8;
+constexpr double STRAND_STIFFNESS = .125;    // a weak piece has less than this share of the region's firmest
+constexpr std::size_t STRAND_NODES = 192;    // the longest strand solved as one block
+constexpr std::size_t STRAND_TASK = 400;     // factor blocks worth handing to another thread
 constexpr std::size_t PARALLEL_NODES = 600;    // smaller levels run their (same) chunks on the calling thread
 
 double now_ms() {
@@ -164,6 +168,17 @@ inline void block_row(const double* val, const std::int32_t* col, int begin, int
 
 }  // namespace
 
+// A strand: connected nodes whose every piece has lost most of its stiffness. Repeated cuts leave such
+// slivers one element wide, hanging from firm tissue. They bend and swing in ways no trilinear function of
+// the next level can follow, and a smoother that sees one node at a time settles them only slowly. Strand
+// revision 1 replaces the 3x3 blocks of their nodes by one exact block. The blocks still partition the
+// nodes, so an element still meets at most eight and A <= 8 blockdiag(A) holds unchanged (see bound).
+struct Strand {
+    std::vector<std::int32_t> nodes;        // in elimination order
+    std::vector<std::int32_t> start, below; // per node: the later nodes its column reaches (ascending)
+    std::vector<M3> L, pivot;               // blocks of that unit lower column, and the inverse of each pivot block
+};
+
 struct Level {
     std::size_t N = 0;
     std::vector<std::array<std::int32_t, 8>> pieces;
@@ -198,6 +213,11 @@ struct Level {
     std::vector<Dense> dense;
     // scratch
     std::vector<double> b, x, r, d;
+    // strand revision 1, level 0 only
+    std::vector<Strand> strands;
+    std::vector<std::int32_t> strandOf, strandPlace;    // per node: its strand or -1, and its place in that strand
+    std::vector<std::size_t> strandTasks;               // ranges of strands of similar cost
+    std::vector<double> held;                           // residual of the strand nodes inside one smoothing pass
 };
 
 // Run the fixed chunks of a level: on the pool for large levels, in order on this thread for small ones (the same
@@ -773,7 +793,18 @@ struct Solver::Impl {
             }
             first_increment(L, n, a, b, c, theta);
         }, active);
+        const bool strands = !L.strands.empty();
+        if (strands) each_strand(L, pool, active, [&](const Strand& s, double* y) {
+            sweep(s, zero ? L.b : L.r, y);
+            for (std::size_t i = 0; i < s.nodes.size(); ++i)
+                for (std::size_t k = 0; k < 3; ++k) L.d[3 * static_cast<std::size_t>(s.nodes[i]) + k] = y[3 * i + k] / theta;
+        });
         residual(L, zero ? L.b : L.r, &L.d, pool, [&](std::size_t n, double a, double b, double c) {
+            if (strands && L.strandOf[n] >= 0) {
+                L.held[3 * n] = a;
+                L.held[3 * n + 1] = b;
+                L.held[3 * n + 2] = c;
+            }
             const auto& m = L.dinv[n];
             const double z[3] = {m[0] * a + m[1] * b + m[2] * c, m[3] * a + m[4] * b + m[5] * c,
                                  m[6] * a + m[7] * b + m[8] * c};
@@ -786,6 +817,228 @@ struct Solver::Impl {
             // are still reduced in node order after the product barrier.
             if (rz) rz[n] = L.b[3 * n] * x[3 * n] + L.b[3 * n + 1] * x[3 * n + 1] + L.b[3 * n + 2] * x[3 * n + 2];
         }, active);
+        if (strands) each_strand(L, pool, active, [&](const Strand& s, double* y) {
+            sweep(s, L.held, y);
+            for (std::size_t i = 0; i < s.nodes.size(); ++i) {
+                const auto n = static_cast<std::size_t>(s.nodes[i]);
+                for (std::size_t k = 0; k < 3; ++k) x[3 * n + k] += c2 * y[3 * i + k];
+                if (rz) rz[n] = L.b[3 * n] * x[3 * n] + L.b[3 * n + 1] * x[3 * n + 1] + L.b[3 * n + 2] * x[3 * n + 2];
+            }
+        });
+    }
+
+    // ------------------------------------------------------------------------------------------------- strands
+
+    template <class Where, class F>
+    static void each_strand(Where& L, Pool& pool, const std::uint8_t* active, F&& f) {
+        const auto task = [&](std::size_t t) {
+            double y[3 * STRAND_NODES];
+            for (std::size_t s = L.strandTasks[t]; s < L.strandTasks[t + 1]; ++s)
+                if (!active || active[L.comp[L.strands[s].nodes.front()]]) f(L.strands[s], y);
+        };
+        const std::size_t tasks = L.strandTasks.size() - 1;
+        if (tasks == 1) task(0);
+        else pool.run(tasks, task);
+    }
+
+    // y = (L D L^T)^-1 b on one strand.
+    static void sweep(const Strand& s, const std::vector<double>& b, double* y) {
+        const std::size_t n = s.nodes.size();
+        for (std::size_t i = 0; i < n; ++i)
+            for (std::size_t k = 0; k < 3; ++k) y[3 * i + k] = b[3 * static_cast<std::size_t>(s.nodes[i]) + k];
+        for (std::size_t i = 0; i < n; ++i) {
+            const double a = y[3 * i], c = y[3 * i + 1], d = y[3 * i + 2];
+            for (auto k = s.start[i]; k < s.start[i + 1]; ++k) {
+                const auto& m = s.L[static_cast<std::size_t>(k)];
+                double* to = y + 3 * s.below[static_cast<std::size_t>(k)];
+                to[0] -= m[0] * a + m[1] * c + m[2] * d;
+                to[1] -= m[3] * a + m[4] * c + m[5] * d;
+                to[2] -= m[6] * a + m[7] * c + m[8] * d;
+            }
+        }
+        for (std::size_t i = n; i-- > 0;) {
+            const auto& p = s.pivot[i];
+            const double a = y[3 * i], c = y[3 * i + 1], d = y[3 * i + 2];
+            double v0 = p[0] * a + p[1] * c + p[2] * d, v1 = p[3] * a + p[4] * c + p[5] * d, v2 = p[6] * a + p[7] * c + p[8] * d;
+            for (auto k = s.start[i]; k < s.start[i + 1]; ++k) {
+                const auto& m = s.L[static_cast<std::size_t>(k)];
+                const double* from = y + 3 * s.below[static_cast<std::size_t>(k)];
+                v0 -= m[0] * from[0] + m[3] * from[1] + m[6] * from[2];
+                v1 -= m[1] * from[0] + m[4] * from[1] + m[7] * from[2];
+                v2 -= m[2] * from[0] + m[5] * from[1] + m[8] * from[2];
+            }
+            y[3 * i] = v0; y[3 * i + 1] = v1; y[3 * i + 2] = v2;
+        }
+    }
+
+    // Inverse of a pivot block. A direction whose stiffness is zero (fixed or empty), or vanished during the
+    // elimination, gets a zero row and column and is left to the other levels, as in an empty 3x3 block.
+    static M3 pivot_inverse(const M3& m, const double* before) {
+        double l[3][3] = {}, w[3][3] = {}, d[3];      // w = l / d: the eliminated row before scaling
+        for (int j = 0; j < 3; ++j) {
+            double left = m[static_cast<std::size_t>(4 * j)];
+            for (int k = 0; k < j; ++k) left -= l[j][k] * w[j][k];
+            d[j] = before[j] > 0. && left > 1e-12 * before[j] ? 1. / left : 0.;
+            for (int i = j + 1; i < 3; ++i) {
+                w[i][j] = m[static_cast<std::size_t>(3 * i + j)];
+                for (int k = 0; k < j; ++k) w[i][j] -= l[i][k] * w[j][k];
+                l[i][j] = w[i][j] * d[j];
+            }
+        }
+        // rows of the inverse unit triangle
+        const double a = -l[1][0], c = -l[2][1], b = l[1][0] * l[2][1] - l[2][0];
+        M3 out;
+        out[0] = d[0] + a * a * d[1] + b * b * d[2];
+        out[1] = out[3] = a * d[1] + b * c * d[2];
+        out[2] = out[6] = b * d[2];
+        out[4] = d[1] + c * c * d[2];
+        out[5] = out[7] = c * d[2];
+        out[8] = d[2];
+        return out;
+    }
+
+    // Group the weak nodes and order every group. Needs only the topology and the moduli.
+    void find_strands(Level& L) {
+        L.strands.clear();
+        L.strandOf.assign(L.N, -1);
+        L.strandPlace.assign(L.N, 0);
+        const auto& mu = *values.mu;
+        const double weak = STRAND_STIFFNESS * *std::max_element(mu.begin(), mu.end());
+        std::vector<std::uint8_t> open(L.N, 0);
+        for (std::size_t n = 0; n < L.N; ++n) {
+            bool all = L.mPtr[n] < L.mPtr[n + 1];
+            for (auto k = L.mPtr[n]; all && k < L.mPtr[n + 1]; ++k) all = mu[static_cast<std::size_t>(L.mPiece[static_cast<std::size_t>(k)])] < weak;
+            open[n] = all;
+        }
+        std::vector<std::int32_t> order, local(L.N, 0);
+        std::vector<std::size_t> cost;
+        using Near = std::bitset<STRAND_NODES>;
+        std::vector<Near> near;
+        for (std::size_t n = 0; n < L.N; ++n) {
+            if (!open[n]) continue;
+            // Breadth first. A group beyond the limit becomes several strands. Only the work is bounded by this.
+            order.assign(1, static_cast<std::int32_t>(n));
+            open[n] = 0;
+            for (std::size_t i = 0; i < order.size() && order.size() < STRAND_NODES; ++i) {
+                const auto m = static_cast<std::size_t>(order[i]);
+                for (auto k = L.ptr[m]; k < L.ptr[m + 1] && order.size() < STRAND_NODES; ++k) {
+                    const auto j = static_cast<std::size_t>(L.col[static_cast<std::size_t>(k)]);
+                    if (open[j]) order.push_back(static_cast<std::int32_t>(j));
+                    open[j] = 0;
+                }
+            }
+            const std::size_t size = order.size();
+            if (size < 2) continue;
+            const auto id = static_cast<std::int32_t>(L.strands.size());
+            for (std::size_t i = 0; i < size; ++i) {
+                L.strandOf[static_cast<std::size_t>(order[i])] = id;
+                local[static_cast<std::size_t>(order[i])] = static_cast<std::int32_t>(i);
+            }
+            near.assign(size, {});
+            for (std::size_t i = 0; i < size; ++i) {
+                const auto m = static_cast<std::size_t>(order[i]);
+                for (auto k = L.ptr[m]; k < L.ptr[m + 1]; ++k) {
+                    const auto j = static_cast<std::size_t>(L.col[static_cast<std::size_t>(k)]);
+                    if (j != m && L.strandOf[j] == id) near[i].set(static_cast<std::size_t>(local[j]));
+                }
+            }
+            // Minimum degree, the lowest index first among equals. Slivers are chains and trees: almost no fill.
+            Strand s;
+            std::vector<Near> reach;
+            std::vector<std::int32_t> rank(size, -1);
+            for (std::size_t step = 0; step < size; ++step) {
+                std::size_t best = size, degree = STRAND_NODES;
+                for (std::size_t i = 0; i < size; ++i)
+                    if (rank[i] < 0 && near[i].count() < degree) { best = i; degree = near[i].count(); }
+                rank[best] = static_cast<std::int32_t>(step);
+                s.nodes.push_back(order[best]);
+                const Near mine = near[best];
+                reach.push_back(mine);
+                for (std::size_t i = 0; i < size; ++i)
+                    if (mine[i]) {
+                        near[i] |= mine;
+                        near[i].reset(i);
+                        near[i].reset(best);
+                    }
+            }
+            s.start.assign(1, 0);
+            for (const auto& r : reach) {
+                const auto from = static_cast<std::ptrdiff_t>(s.below.size());
+                for (std::size_t i = 0; i < size; ++i) if (r[i]) s.below.push_back(rank[i]);
+                std::sort(s.below.begin() + from, s.below.end());
+                s.start.push_back(static_cast<std::int32_t>(s.below.size()));
+            }
+            s.L.resize(s.below.size());
+            s.pivot.resize(size);
+            for (std::size_t i = 0; i < size; ++i) L.strandPlace[static_cast<std::size_t>(s.nodes[i])] = static_cast<std::int32_t>(i);
+            cost.push_back(s.below.size() + size);
+            L.strands.push_back(std::move(s));
+        }
+        L.held.resize(3 * L.N);
+        // Share the strands out in order, a few hundred factor blocks to a task.
+        const std::size_t total = std::accumulate(cost.begin(), cost.end(), std::size_t{0});
+        const std::size_t share = std::max<std::size_t>(STRAND_TASK, total / 12 + 1);
+        L.strandTasks.assign(1, 0);
+        for (std::size_t s = 0, sum = 0; s < cost.size(); ++s)
+            if ((sum += cost[s]) >= share || s + 1 == cost.size()) {
+                L.strandTasks.push_back(s + 1);
+                sum = 0;
+            }
+    }
+
+    // Exact blocks of the current matrix. ``dirty``: only strands holding a changed node.
+    void factor_strands(Level& L, Pool& pool, const std::uint8_t* dirty) {
+        if (L.strands.empty()) return;
+        each_strand(L, pool, nullptr, [&](Strand& s, double*) {
+            if (dirty && std::none_of(s.nodes.begin(), s.nodes.end(), [&](std::int32_t n) { return dirty[n]; })) return;
+            const auto id = L.strandOf[static_cast<std::size_t>(s.nodes.front())];
+            const std::size_t n = s.nodes.size();
+            std::fill(s.L.begin(), s.L.end(), M3{});
+            const auto block = [&](std::size_t column, std::int32_t row) -> M3& {
+                const auto from = s.below.begin() + s.start[column];
+                return s.L[static_cast<std::size_t>(std::lower_bound(from, s.below.begin() + s.start[column + 1], row) - s.below.begin())];
+            };
+            const auto fixed = [&](std::size_t node, std::size_t k) { return !freeMask.empty() && freeMask[3 * node + k] == 0.; };
+            std::array<double, 3 * STRAND_NODES> before;
+            for (std::size_t i = 0; i < n; ++i) {
+                const auto m = static_cast<std::size_t>(s.nodes[i]);
+                for (auto k = L.ptr[m]; k < L.ptr[m + 1]; ++k) {
+                    const auto c = static_cast<std::size_t>(L.col[static_cast<std::size_t>(k)]);
+                    if (L.strandOf[c] != id) continue;
+                    const auto j = static_cast<std::size_t>(L.strandPlace[c]);
+                    if (j > i) continue;
+                    M3& to = j == i ? s.pivot[i] : block(j, static_cast<std::int32_t>(i));
+                    const double* v = &L.val[9 * static_cast<std::size_t>(k)];
+                    for (std::size_t a = 0; a < 3; ++a)
+                        for (std::size_t b = 0; b < 3; ++b) to[3 * a + b] = fixed(m, a) || fixed(c, b) ? 0. : v[3 * a + b];
+                }
+                for (std::size_t a = 0; a < 3; ++a) before[3 * i + a] = s.pivot[i][4 * a];
+            }
+            const auto times = [](const M3& a, const M3& b, bool turned) {      // a b, or a b^T
+                M3 c;
+                for (std::size_t i = 0; i < 3; ++i)
+                    for (std::size_t j = 0; j < 3; ++j)
+                        c[3 * i + j] = turned ? a[3 * i] * b[3 * j] + a[3 * i + 1] * b[3 * j + 1] + a[3 * i + 2] * b[3 * j + 2]
+                                              : a[3 * i] * b[j] + a[3 * i + 1] * b[3 + j] + a[3 * i + 2] * b[6 + j];
+                return c;
+            };
+            for (std::size_t i = 0; i < n; ++i) {
+                s.pivot[i] = pivot_inverse(s.pivot[i], &before[3 * i]);
+                for (auto q = s.start[i]; q < s.start[i + 1]; ++q) {
+                    const M3 old = s.L[static_cast<std::size_t>(q)];
+                    s.L[static_cast<std::size_t>(q)] = times(old, s.pivot[i], false);
+                    // Every later node this column reaches sees all those before it, in order.
+                    for (auto k = s.start[i]; k <= q; ++k) {
+                        const M3 t = times(old, s.L[static_cast<std::size_t>(k)], true);
+                        const auto row = s.below[static_cast<std::size_t>(q)], column = s.below[static_cast<std::size_t>(k)];
+                        M3& to = row == column ? s.pivot[static_cast<std::size_t>(row)] : block(static_cast<std::size_t>(column), row);
+                        for (std::size_t e = 0; e < 9; ++e) to[e] -= t[e];
+                    }
+                }
+            }
+        });
+        for (std::size_t n = 0; n < L.N; ++n)
+            if (L.strandOf[n] >= 0) L.dinv[n] = M3{};
     }
 
     // z = V-cycle(level l) applied to levels[l].b, result in levels[l].x.
@@ -1374,7 +1627,8 @@ struct Solver::Impl {
         // four levels (a box of 8^3 one-millimetre elements on far-field support alone broke down
         // at iteration 0 with the estimate). Detached pieces can also stop coarsening above the
         // dense threshold. On these fragmented meshes the power estimate can make the V-cycle indefinite.
-        if (!values.powerBounds && (levels.size() >= 4 || 3 * levels.back().N > COARSEST_DOFS)) {
+        // The estimate knows only 3x3 blocks.
+        if (!L.strands.empty() || (!values.powerBounds && (levels.size() >= 4 || 3 * levels.back().N > COARSEST_DOFS))) {
             conservative_bound(L);
             return;
         }
@@ -1734,6 +1988,11 @@ void Solver::setup(const Values& values, Pool& pool, bool ranksOnly, PatchInput*
     if (I.factor) return;
     const bool partial = ranksOnly && I.incremental;
     I.jacobi(L0, true, pool, partial ? I.fine.dirty.data() : nullptr);
+    if (!ranksOnly) {
+        if (values.strands && I.levels.size() > 1) I.find_strands(L0);
+        else L0.strands.clear();
+    }
+    I.factor_strands(L0, pool, partial ? I.fine.dirty.data() : nullptr);
     for (std::size_t l = 1; l < I.levels.size(); ++l) {
         Level& L = I.levels[l];
         if (l == 1) {

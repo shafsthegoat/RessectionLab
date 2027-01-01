@@ -121,18 +121,19 @@ def test_recorded_rehearse_keeps_the_previously_implicit_original_blade(monkeypa
         assert physics_world.revision_of('EDGE_BALANCE') == 1
 
 
-def test_a_recording_from_before_the_turn_release_still_loads_and_an_unused_one_is_not_saved():
-    key = N + 'TURN_RELEASE'
+@pytest.mark.parametrize('name,off_value,on_value', [('TURN_RELEASE', '1', '2'), ('STRANDS', '0', '1')])
+def test_a_recording_from_before_a_later_setting_still_loads_and_an_unused_one_is_not_saved(name, off_value, on_value):
+    key = N + name
     old = profiles.resolve('research', environ={}).declaration()
     assert key not in old['values']
-    assert profiles.recorded(old).native('TURN_RELEASE') == '1' and profiles.recorded(old).declaration() == old
+    assert profiles.recorded(old).native(name) == off_value and profiles.recorded(old).declaration() == old
     saved = dict(simulationProfile=old, profiledSceneDigest='saved')
     inputs = (*([None] * 8), dict(name='research', values=old['values']))
     assert profiles.replay_inputs(inputs, saved) == inputs
-    opted = profiles.resolve(environ={key: '2'})
-    assert opted.scene_input()['values'] == {**old['values'], key: '2'}
+    opted = profiles.resolve(environ={key: on_value})
+    assert opted.scene_input()['values'] == {**old['values'], key: on_value}
     assert profiles.recorded(json.loads(json.dumps(opted.declaration()))) == opted
-    off = profiles.resolve(environ={key: '1'})
+    off = profiles.resolve(environ={key: off_value})
     assert off.scene_input()['values'] == old['values'] and profiles.recorded(off.declaration()) == off
     with pytest.raises(ValueError, match='Incomplete'):
         profiles.recorded({**old, 'values': {k: v for k, v in old['values'].items() if k != N + 'GRIP'}})

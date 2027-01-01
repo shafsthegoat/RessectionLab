@@ -84,6 +84,12 @@
 // lay on its bed with a chip in its hinge that went on changing what it bears on, and was solved in every tick from then on.
 // A new world takes the scene's soft ``failureRevision`` (1 to 10; absent: 7) or RESECTIONLAB_NATIVE_FAILURE on creation.
 //
+// STRANDS 1 (Soft archive 21). RESECTIONLAB_NATIVE_STRANDS=1 on a new linear solver-1 world. Cuts side by side leave
+// slivers one element wide that hang from firm tissue. Pieces below an eighth of the region's firmest modulus whose
+// nodes touch nothing firmer form strands, and the smoother of the fine level solves each strand exactly. The equations,
+// the tolerance and the contact rules are unchanged, so results differ only within them. Every setup finds the strands
+// anew from the matrix, so nothing else is archived (soft_solver.cpp, struct Strand).
+//
 // FREE SOFT 2 (Soft archive 16). RESECTIONLAB_NATIVE_FREE_SOFT=2 on a new linear solver-1/contact-1 world.
 // A resolved free component stays in this region with the same elements and Prony state. Its (gid,anchor)
 // keys and resident element ids are archived. The latter follow the automatic cover by set union even
@@ -230,6 +236,7 @@ constexpr const char* FIELD_SOFT_PIECES = "softPiecesV1";
 struct SoftParameters {
     std::uint32_t lawRevision = 1;  // 1: S5, 2: consistent rotations, 3: material tears, 4: layer contact
     std::uint32_t contactRevision = 1;
+    std::uint32_t strandRevision = 0;  // 1: weak slivers between cuts are solved as exact blocks of the fine smoother (linear law)
     std::uint32_t solverRevision = 1;  // S8 (linear law only): 1: S5's contact rounds, 2: inexact deciding rounds, 3: lagged Cholesky, 4: synchronous Cholesky
     std::uint32_t failureRevision = 7; // new worlds; 1: historical, 2: atomic, 3: cold restart before arrest, 4: 3 with a converged flicker settle as rest and the held field's reaction after a stop, 5: 3 with the held field's reaction after a stop, 6: 5 with sheets that rest below 0.1 micrometre, 7: 6 with recovering tissue kept in the cover, 8: 7 with independent rigid corner faces on loaded elastic layers, at rest once their tissue as a whole stands still
     std::uint32_t sheetRevision = 1;   // 2: condensed elastic bricks and persistent anatomy faces for dura and scalp
@@ -422,16 +429,15 @@ class Pool;
 
 class Soft : public Family {
 public:
-    static constexpr std::uint32_t VERSION = 20;  // 20: S18 joint coupling, 19: S16 brain-dura coupling (inside 18), 18: atomic step and counters around the constitutive archive, 17: declared sheet law, 16: free deformable components
+    static constexpr std::uint32_t VERSION = 21;  // 21: strand revision around the archive below, 20: S18 joint coupling, 19: S16 brain-dura coupling (inside 18), 18: atomic step and counters around the constitutive archive, 17: declared sheet law, 16: free deformable components
     // 15: synchronous small-region factor, 14: factor-preconditioned CG  // 13: mesh contact, 12: linear law with a declared solver revision (S8), 11: regional constitutive law and Gauss-point stress history, 10: explicit law revision   // 9: resting rows adopted from the rest field (S5), 8: immersed fraction (S5), 7: rest under acting rows (S5), 6: released ties, 5: immersion, settle and rest (no gravity parameter), 4: decided regions and install ticks, 3: automatic tool regions, 2: recent solutions
 
     explicit Soft(std::shared_ptr<const Scene> scene, const MaterialGrid* grid = nullptr);
     ~Soft() override;
 
     std::string name() const override { return "soft"; }
-    std::uint32_t version() const override {
-        return params_.failureRevision >= 2 ? 18 : model_version();
-    }
+    std::uint32_t version() const override { return params_.strandRevision ? 21 : step_version(); }
+    std::uint32_t step_version() const { return params_.failureRevision >= 2 ? 18 : model_version(); }
     std::uint32_t model_version() const {
         if (params_.couplingRevision == 3) return 20;
         if (params_.couplingRevision == 2) return 19;

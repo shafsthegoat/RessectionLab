@@ -443,6 +443,69 @@ def test_a_bridge_carries_load_until_it_is_cleared():
     assert np.abs(report['dirichlet'][1]).max() < 1e-12           # nothing reaches the clamp any more
 
 
+def _comb(strands, tolerance=1e-8, workers=4):
+    """A clamped block whose upper half is cut into free-standing quills, 0.25 mm wide and 4 mm tall."""
+    size = (16, 8, 8)
+    world, soft = coupon(size, nu=.45, cells_per_element=1)
+    soft.set_parameters({'strandRevision': strands, 'tolerance': tolerance, 'workers': workers})
+    declare_all(soft, size)
+    soft.set_dirichlet('brain', 1, *face_box(size, 2, 0), (0., 0., 0.), 7)
+    clear = lambda centre, half: world.grid.clear_solid({'kind': 'box', 'centre': centre, 'half': half, 'axes': EYE}, None)
+    for x in np.arange(1., 15.):
+        clear([x + .625, 4., 6.], [.37, 9., 2.])              # one of four sub-samples of each voxel stays in x
+    for y in range(8):
+        clear([8., y + .625, 6.], [6.99, .37, 2.])            # and in y: loose quills
+    for i, x in enumerate((2.125, 5.125, 8.125, 11.125)):
+        soft.set_load('brain', 10 + i, (x, 4.125, 7.8), (2e-7, 0., -1e-7))
+    return world, soft
+
+
+def test_strands_give_the_same_answer_in_fewer_iterations():
+    """The smoother changes, not the equations: both solvers approach one converged answer, and no worker count,
+    restore or reload changes a byte."""
+    exact_world, exact = _comb(0, 1e-12)
+    tick(exact_world)
+    reference = exact.nodes('brain')['u']
+    found = {}
+    for strands in (0, 1):
+        world, soft = _comb(strands)
+        tick(world)
+        report = soft.report('brain')
+        assert report['converged']
+        found[strands] = report['iterations'], float(np.abs(soft.nodes('brain')['u'] - reference).max())
+    print('iterations and error (mm)', found, 'largest displacement', np.abs(reference).max())
+    assert found[1][0] < .75 * found[0][0]
+    assert found[1][1] < max(found[0][1], 1e-6 * np.abs(reference).max())
+
+
+def test_a_world_with_strands_is_archived_restored_and_independent_of_workers(monkeypatch):
+    world, soft = _comb(1)
+    other, _ = _comb(1, workers=1)
+    plain, _ = _comb(0)
+    tick(world, 2)
+    snap = world.snapshot()
+    plain.restore(snap)                                     # the archive carries the declaration
+    assert plain.soft.parameters['strandRevision'] == 1 and plain.snapshot() == snap
+    tick(other, 2)
+    assert other.digest() == world.digest()
+    for w in (world, plain):
+        w.soft.set_load('brain', 10, (2.125, 4.125, 7.8), (-3e-7, 0., 0.))
+    tick(world)
+    world.restore(snap)
+    for w in (world,):
+        w.soft.set_load('brain', 10, (2.125, 4.125, 7.8), (-3e-7, 0., 0.))
+    for w in (world, plain):
+        tick(w, 3)
+    assert world.digest() == plain.digest()
+    with pytest.raises(ValueError, match='strands 1'):
+        world.soft.set_parameters({'solverRevision': 2})
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_STRANDS', '1')
+    assert coupon()[1].parameters['strandRevision'] == 1
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_STRANDS', '2')
+    with pytest.raises(ValueError, match='strand revision'):
+        coupon()
+
+
 # --- persistence and determinism ----------------------------------------------------------------------------------
 
 def _loaded_world():

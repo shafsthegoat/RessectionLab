@@ -962,6 +962,13 @@ stress relax and counts strain exposure. No failed trial force or tear
 is applied. See [D2](rehearsal-performance/28-free-deformable-pieces-p3c.md#thin-stiff-layers-d2-december-20).
 Restoring older archives gives revision 1, including historical errors.
 
+`RESECTIONLAB_NATIVE_STRANDS=1` (off by default) declares strand revision 1
+on a fresh world with the linear law and solver 1. Cuts side by side leave
+slivers one element wide. The solver's fine level then solves each such
+strand exactly instead of node by node, to the same tolerance. Soft archive
+21 stores the choice and `soft.parameters()` reports it as `strandRevision`.
+See [ten cuts](rehearsal-performance/35-realtime-rehearsal.md#what-grows-with-each-cut).
+
 The started event's `nativeWorld.sheetRevision` reports the restored
 soft family's layer law. Revision 1 uses the original mean-dilatation
 elements. [Revision 2](rehearsal-performance/28-free-deformable-pieces-p3c.md#thin-stiff-layers-d2-december-20)

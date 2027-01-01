@@ -111,6 +111,7 @@ struct Values {
     bool advance = false;
     bool synchronous = false;  // solver 4: factor the current small operator
     const Compliance* dual = nullptr;
+    bool strands = false;       // strand revision 1: weak slivers are solved as exact blocks of the fine smoother
     bool singleCycle = false;   // S8 (solver revision 2): the V-cycle's sparse products read float copies of the blocks
 };
 

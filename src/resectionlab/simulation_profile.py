@@ -47,6 +47,7 @@ _CHOICES = {
     NATIVE + 'STAY': ('0', '1', '2', '3', '4'),
     NATIVE + 'STEER_RELEASE': ('1', '2', '3', '4'),
     NATIVE + 'SUPPORT': ('2', '1', '3', '4', '5', '6'),
+    NATIVE + 'STRANDS': ('0', '1'),
     NATIVE + 'TURN_RELEASE': ('1', '2'),
     NATIVE + 'START_EDITS': ('[]',),
     POSE_LANE: ('0', '1'),
@@ -56,7 +57,7 @@ RESEARCH = MappingProxyType({key: options[0] for key, options in _CHOICES.items(
 # Choices added after recordings already held the complete list. A recording
 # without one had its first value. At that value it stays out of the saved list,
 # so an unchanged world keeps its identity.
-_LATER = (NATIVE + 'TURN_RELEASE',)
+_LATER = (NATIVE + 'STRANDS', NATIVE + 'TURN_RELEASE')
 REHEARSE = MappingProxyType({
     **RESEARCH,
     NATIVE + 'INPUT_ADMISSION': '6',

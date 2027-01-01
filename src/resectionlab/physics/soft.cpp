@@ -638,6 +638,13 @@ Soft::Soft(std::shared_ptr<const Scene> scene, const MaterialGrid* grid)
             set_parameters(params);
         } else if (*law && std::string(law) != "1") invalid("sheet revision");
     }
+    if (const char* strands = scene_->setting("RESECTIONLAB_NATIVE_STRANDS"); strands && *strands) {
+        if (std::string(strands) == "1") {
+            auto params = params_;
+            params.strandRevision = 1;
+            set_parameters(params);
+        } else if (std::string(strands) != "0") invalid("strand revision");
+    }
     auto revision = input->couplingRevision.value_or(1);
     if (const char* law = scene_->setting("RESECTIONLAB_NATIVE_COUPLING"); law && *law) {
         if (law[0] < '1' || law[0] > '3' || law[1]) invalid("coupling revision");
@@ -682,6 +689,8 @@ void Soft::set_parameters(const SoftParameters& p) {
     if (scene_->soft()->solverRevision >= 5 ? p.solverRevision != scene_->soft()->solverRevision :
         p.solverRevision < 1 || p.solverRevision > 4 || (nonlinear_ && p.solverRevision != 1))
         invalid("solver revision");
+    if (p.strandRevision > 1) invalid("strand revision");
+    if (p.strandRevision && (nonlinear_ || p.solverRevision != 1)) invalid("strands 1 require the linear law and solver 1");
     if (!(p.tolerance > 0.) || !std::isfinite(p.tolerance)) invalid("tolerance");
     if (p.maxIterations < 1 || p.contactRounds < 1 || p.maxElements < 1) invalid("iteration limits");
     if (p.workers < 1 || p.workers > 64) invalid("workers (1 to 64)");
