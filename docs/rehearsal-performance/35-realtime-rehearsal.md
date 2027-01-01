@@ -1238,6 +1238,76 @@ offset boxes of the blocks a ray crosses took 4.41 ms per reading
 against 4.21. Also skipping the sort after a former winner answered
 took 4.95 against 4.15.
 
+### Before the engine finishes
+
+Brief 13 asked what fills the 30–40 ms between an input and the end of its
+tick, and for exact savings only. On the slow responses of the quiet P1
+runs at 1050 × 720 the parts were:
+
+| Part, mean ms on slow responses | Physical | Ordinary | Cause |
+| --- | ---: | ---: | --- |
+| Input to command | 1–10 | 15–22¹ | The page is inside one task |
+| Command to mailbox | 1 | 1–2 | No timer holds a command |
+| Mailbox to tick | 8–20 | 8–20 | 12.5 is the mean phase at 40 Hz |
+| Tick | 12–16 | 10–15 | Soft solve after a rebuild |
+| Tick to the tick shown | 0–20 | 0–16 | See below |
+
+¹ Runs without a retractor stall. Withdraw and other buttons are stamped
+at the press and act on release, which adds the press itself.
+
+**An input now runs before the draw.** An install, its draw and the depth
+reading were one task, and a key pressed early in it waited for all three.
+When an input is waiting as the install ends, the draw follows it as a
+`user-blocking` task. `native-draw-before-input` selects the old order.
+In three alternating pairs over 40 s of the fixed stream with random key
+presses, 1,022 and 1,090 waits had a p95 of 18.2 and 8.9 ms and a mean of
+6.0 and 4.0 ms. Every pair improved. Completed frames were 29.6–30.7/s
+before and 31.3–32.0/s after. The five images of each pair agree except at
+most four pixels, by at most 4 levels. The p95 of the live response did
+not resolve the gain.
+
+**Later ticks are not a reporting delay.** In 22 cases of four runs the
+effect shown came from a later tick than the one that took the input. In
+11 the cutter reached tissue on the later tick. In seven the first moved
+pose was never drawn because the page still held an earlier unit. In four
+the tool had reversed to exactly the position last drawn, so the picture
+had not changed. The meter is right in each.
+
+**The soft solve has no exact saving left that the live runs can show.**
+Ticks that took the input of a slow physical response, against all ticks:
+
+| Mean per tick | All, n 47,563 | Slow physical, n 46 |
+| --- | ---: | ---: |
+| Tick ms | 4.23 | 13.60 |
+| Soft ms | 3.09 | 10.75 |
+| Mesh rebuilt | 11% | 89% |
+| Elements | 1,026 | 1,987 |
+| Active contacts | 18 | 61 |
+| Contact rounds | 1.2 | 3.0 |
+| Iterations | 17 | 32 |
+
+About 53% of the busy samples are the block products of those iterations,
+which are already vectorized, divided among the workers and fused with
+their consumers. Setup of the operator is about a tenth. On 192 slow
+rebuild ticks of one take the live tick took 14.7 ms and its replay 10.8
+with the same iterations. Two changes to scheduling alone were tried
+against that difference and removed:
+
+- Interactive thread priority for the stepping thread and workers. Soft
+  time per iteration and element was 196 and 193 ns with it, 186 and 193
+  without.
+- No sleep between ticks. Alone on the machine, 480 ticks took 6.9 ms on
+  average run back to back, 9.3 paced with a sleep and 7.0 paced without
+  one. In the app the median rebuild tick was 10.4 ms in both runs with
+  it and 10.7 in both without, and neither response clock separated.
+
+**The gate still fails.** The physical p95 was 103–125 ms and the ordinary
+p95 100–129 ms in the eight runs, with 82–91 linked physical responses
+each. No 60 Hz clock was built because it is a different physical
+declaration, not an exact replay. In three 40 Hz runs 0.4–0.5% of ticks
+took longer than its 16.7 ms period, up to 4.2% within ten seconds.
+Evidence is under `10r/b13*`, `10r/busy*` and `10r/stream/kw-*`.
+
 ### Independent poses
 
 [The original P1 runs](#baseline-on-the-integrated-build) measured 179.7
