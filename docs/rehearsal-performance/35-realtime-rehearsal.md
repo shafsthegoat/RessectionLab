@@ -1109,8 +1109,9 @@ changed by more than 32 of 255 levels, all isolated pixels on outlines.
 I compared the images and the enlarged differences. The `retained-head`
 stage names the layer and the reason of each fit.
 
-Of 118,000 vertices, about 4,000 lie equally near two cells. They now
-name the one with the lower key. Both cells keep their own faces.
+Where a sample is equally near two cells, the lower key now names it.
+Before, it depended on the order of the cells. About 4,000 of 118,780
+vertices and 8,062 of 237,836 triangles therefore name the other cell.
 
 Two quiet P1 runs on both changes, `10r/fixA` and `10r/fixB`, finished
 all five holds. The repeated stalls of 1.3–1.7 s are gone. The gate
@@ -1141,6 +1142,13 @@ The hidden meter asks whether the hand cards are visible on every frame.
 That took 1.0 s of a 20 s replay. It makes measured responses slightly
 worse, not better. Searching runs in groups of 16 saved only 5% of the
 depth time and was not kept.
+
+A depth reading uses one ray along the shaft and one along the view. The
+surface that answered each last is now tested first, which shortens the
+ray before the others. In three alternating replays on one build a
+reading cost 2.5, 2.4 and 2.4 ms. With `native-ray-runs`, which turns
+off this order and the triangle reject, it cost 4.9, 5.0 and 5.1 ms.
+The five images are pixel-identical to the build before this order.
 
 ### Independent poses
 

@@ -367,7 +367,10 @@ export function nativeProbeHits(raycaster:THREE.Raycaster,targets:THREE.Object3D
   };
   const previous=activeProbe.get(raycaster),order=new Map<THREE.Intersection,number>();
   // The nearest surfaces first: most often one of them hides the rest.
-  const turns=targets.map((object,place)=>({object,place,near:accept?nearest(raycaster,object,sphere):0}));
+  // The surfaces that answered this raycaster last go before all others. The order changes only the cost:
+  // equal distances still go by the place in the list.
+  const won=accept&&!whole?answered.get(raycaster)??[]:[];
+  const turns=targets.map((object,place)=>({object,place,near:won.includes(object)?-1:accept?nearest(raycaster,object,sphere):0}));
   if(accept)turns.sort((a,b)=>a.near-b.near||a.place-b.place);
   const saved=sample&&sampledRay.get(raycaster);
   if(sample)sampledRay.set(raycaster,sample);
@@ -392,8 +395,15 @@ export function nativeProbeHits(raycaster:THREE.Raycaster,targets:THREE.Object3D
     if(previous)activeProbe.set(raycaster,previous);
     else activeProbe.delete(raycaster);
   }
-  return hits.sort((a,b)=>a.distance-b.distance||(accept?order.get(a)!-order.get(b)!:0));
+  hits.sort((a,b)=>a.distance-b.distance||(accept?order.get(a)!-order.get(b)!:0));
+  if(accept&&!whole){
+    const first=hits.find(accept)?.object;
+    // A depth reading alternates between the shaft and the view direction.
+    if(first&&won[0]!==first)answered.set(raycaster,[first,...won.filter(o=>o!==first)].slice(0,2));
+  }
+  return hits;
 }
+const answered=new WeakMap<THREE.Raycaster,THREE.Object3D[]>();
 const linear=new THREE.Matrix3(),probeSlackMm=1e-3;
 /** How far along the local ray a hit can still be within `raycaster.far`, which is measured in the world. */
 export function localReach(raycaster:THREE.Raycaster,mesh:THREE.Mesh,local:THREE.Ray){

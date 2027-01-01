@@ -236,6 +236,8 @@ test('a depth probe that wants the first accepted hit finds the same one without
   wrapped.raycast=function(ray,out){const all=[];THREE.Mesh.prototype.raycast.call(this,ray,all);for(const h of all)if(h.point.x<1)out.push(h);};
   const targets=[...shells.toReversed(),twin,wrapped];
   const row=h=>h&&[targets.indexOf(h.object),h.distance,h.faceIndex,h.point.toArray()];
+  // One raycaster for every ray, as the depth reading uses it: the order then starts with the last answers.
+  const kept=new THREE.Raycaster();
   let found=0,fewer=0;
   for(let n=0;n<300;n++){
     const from=new THREE.Vector3(random()-.5,random()-.5,random()-.5).setLength(12+20*random());
@@ -244,6 +246,9 @@ test('a depth probe that wants the first accepted hit finds the same one without
     const accept=h=>h.object!==shells[0]&&plane.distanceToPoint(h.point)>=0;
     const all=nativeProbeHits(ray,targets),some=nativeProbeHits(ray,targets,accept);
     assert.deepEqual(row(some.find(accept)),row(all.find(accept)));
+    kept.ray.copy(ray.ray);
+    assert.deepEqual(row(nativeProbeHits(kept,targets,accept).find(accept)),row(all.find(accept)));
+    assert.equal(kept.far,Infinity);
     assert.equal(ray.far,Infinity);
     found+=!!some.find(accept);fewer+=some.length<all.length;
   }
