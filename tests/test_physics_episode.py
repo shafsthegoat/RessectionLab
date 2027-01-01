@@ -655,6 +655,7 @@ def test_the_hands_of_a_recording_drive_a_live_episode_at_their_own_ticks(tmp_pa
 @pytest.mark.parametrize('shift', [0., .163, -.164])
 def test_native_mailbox_preserves_acquisition_age_after_a_clock_adjustment(monkeypatch, shift):
     owner = NativeEpisodeRunner('clock', real_time=True)
+    owner._measure_latency = True
     posts = []
 
     def capture(item, *, input_wall):
@@ -669,6 +670,7 @@ def test_native_mailbox_preserves_acquisition_age_after_a_clock_adjustment(monke
     for age in (.070, .130, -.005):
         owner.post('setGoal', goal=goal, inputEpochMs=(time.time()-age)*1000)
     assert posts == pytest.approx([19.93, 19.87, 20.], abs=1.e-8)
+    assert list(owner._arrivals.values()) == [320.] * 3    # the meter compares them with ticks on the steady clock
 
 
 def test_native_mailbox_keeps_the_gesture_clock_without_the_latency_meter():
@@ -732,7 +734,7 @@ def test_native_admission_counts_warns_blocks_and_rearms_on_the_runner_clock():
     owner.post('stopEpisode')
     assert owner._stop
     assert owner._admission()['inputAdmission'] == dict(
-        warnTicks=4, refuseTicks=40, acceptedBehind=2, acceptedBehindByCommand={'cancelGoal': 1, 'setGoal': 1},
+        warnTicks=4, refuseTicks=40, acceptedBehind=2, acceptedBehindByCommand={'cancelGoal': 1, 'setGoal': 1}, tickStart='input',
         refusedBehind=4, reason='SIMULATION_BEHIND')
     reader, _ = _publication(owner.fields)
     events = []
@@ -828,6 +830,10 @@ def test_loaded_hand_admission_and_replay(monkeypatch, cut, revision, hold):
                                     input_admission_revision=runner.input_admission_revision, post=runner.post)
     owner._publication = SimpleNamespace(frame=frame)
     assert owner._admission()['inputAdmissionRevision'] == revision
+    assert owner._admission()['inputAdmission']['tickStart'] == 'input'
+    with monkeypatch.context() as patch:
+        patch.setattr(reference_paths, 'REFERENCE_PATHS', frozenset(['native-tick-on-schedule']))
+        assert owner._admission()['inputAdmission']['tickStart'] == 'schedule'
 
     def post(goal, allowed):
         seq = owner.post('setGoal', goal=goal, inputEpochMs=1000 * wall)

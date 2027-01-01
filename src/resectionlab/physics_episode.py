@@ -865,6 +865,8 @@ class NativeEpisodeRunner:
                 'inputAdmission': {'warnTicks': status['warnTicks'], 'refuseTicks': status['refuseTicks'],
                                    'acceptedBehind': sum(self._accepted_behind.values()),
                                    'acceptedBehindByCommand': dict(self._accepted_behind),
+                                   # when a tick may begin: with a fresh input, up to a period early, or only when it is due
+                                   'tickStart': 'schedule' if reference_paths.use_reference('native-tick-on-schedule') else 'input',
                                    'refusedBehind': self._refused_behind, 'reason': 'SIMULATION_BEHIND'}}
 
     def post(self, command, *, admitted=None, **payload):
@@ -876,7 +878,11 @@ class NativeEpisodeRunner:
         measure = self._measure_latency and command in ('setGoal', 'episodeAck')
         timed = self.real_time and command in ('setGoal', 'cancelGoal')
         received = time.time() if timed or measure else None
-        arrived = received if measure else None
+        # On the steady clock of the ticks it is compared with: the system clock drifts from it by some ms in a long session.
+        arrived = None
+        if measure:
+            steady = self._monotonic_start
+            arrived = received if steady is None else self._epoch_start + time.monotonic() - steady
         input_epoch = None
         if timed:
             input_epoch = received

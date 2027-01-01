@@ -268,6 +268,7 @@ def test_rehearse_recording_replays_from_its_declaration_in_a_clean_or_conflicti
     assert meta['simulationProfile']['values'][N + 'EDGE_BALANCE'] == (blade or '2')
     assert meta['simulationProfile']['overrides'].get(N + 'EDGE_BALANCE') == blade
     assert meta['inputAdmissionRevision'] == 6
+    assert meta['inputAdmission']['tickStart'] == 'input'
     assert meta['delivery'] == dict(unitWindow=0, removalCredit=False, poseLaneVersion=0)
     assert meta['profiledSceneDigest'] == event['nativeWorld']['profiledSceneDigest']
     inputs = pickle.loads((folder / 'scene.pkl').read_bytes())

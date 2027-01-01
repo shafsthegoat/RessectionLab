@@ -1311,7 +1311,7 @@ runs at 1050 × 720 the parts were:
 | --- | ---: | ---: | --- |
 | Input to command | 1–10 | 15–22¹ | The page is inside one task |
 | Command to mailbox | 1 | 1–2 | No timer holds a command |
-| Mailbox to tick | 8–20 | 8–20 | 12.5 is the mean phase at 40 Hz |
+| Mailbox to tick | 8–20 | 8–20 | Mostly the tick already running ([split](#when-a-tick-starts)) |
 | Tick | 12–16 | 10–15 | Soft solve after a rebuild |
 | Tick to the tick shown | 0–20 | 0–16 | See below |
 
@@ -1370,6 +1370,47 @@ each. No 60 Hz clock was built because it is a different physical
 declaration, not an exact replay. In three 40 Hz runs 0.4–0.5% of ticks
 took longer than its 16.7 ms period, up to 4.2% within ten seconds.
 Evidence is under `10r/b13*`, `10r/busy*` and `10r/stream/kw-*`.
+
+### When a tick starts
+
+Brief 17 asked for an input to start its tick at once. Since December a fresh
+input has done that on an idle engine, up to one period early, and the next
+ticks return to the schedule. `native-tick-on-schedule` is the fixed grid. The
+take now declares the rule as `inputAdmission.tickStart`, and a live ten-cut
+take with early ticks replays to its recorded final digest.
+
+One run of each on a quiet machine at 1050 × 720:
+
+| Mean wait for the tick, ms | H1 grid | H1 early | P1 grid | P1 early |
+| --- | ---: | ---: | ---: | ---: |
+| All inputs but placement | 12.8 | 2.7 | 10.2 | 5.6 |
+| of it, the running tick | 2.2 | 2.6 | 1.2 | 1.5 |
+| of it, the clock | 10.6 | 0.0 | 9.0 | 4.1 |
+| Ordinary responses over 100 ms | 15.1 (5) | 6.2 (13) | 16.8 (39) | 7.7 (15) |
+| Ordinary / physical p50 | 57 / 62 | 46 / 54 | 59 / 82 | 54 / 76 |
+| Ordinary / physical p95 | 88 / 92 | 85 / 91 | 146 / 136 | 105 / 111 |
+| Drawn interval in motion, SD | 4.3 | 4.5 | 8.3 | 6.5 |
+
+Every ten-second window held 39.8–40.2 Hz and no command was lost. H1 had 17
+and 20 unexplained moves. P1's p95 varies by about 30 ms between runs of one
+build, so one pair does not establish its change.
+
+**The gate of 5 ms on slow responses still fails, and no pacing can meet it.**
+In seven early-start P1 runs those responses waited 7.7–12.9 ms. The tick
+already running took 5.0–9.1 of it and the clock 2.4–4.7. The remedy is a
+shorter tick.
+
+**A clock that follows the pen was not built.** What still waits for the clock
+is a held move on P1. The page sends one per tick, about 15 ms after the last
+tick ends, at its next screen refresh. All 477 such steps of two runs advanced
+exactly one tick. A moved clock would move those inputs with it. With 40 ticks
+against 60 refreshes the best phase still leaves a wait of 0 and 8 ms in turn.
+H1's pen sends about 25 inputs per second, and its clock wait is already 0.
+
+Before this brief an input's arrival was stamped on the system clock and its
+tick on a steady one. They drifted apart by 3.4 ms in six minutes, so waits
+in earlier tables are up to that much too short. Both now use the steady clock.
+Evidence is under `17/`.
 
 ### Solve workers and the page
 

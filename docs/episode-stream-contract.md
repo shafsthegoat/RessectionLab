@@ -1290,7 +1290,10 @@ sampled or not, with that refusal) for differential runs of recorded mailbox tra
 the schedule. Simulated time therefore leads the wall clock by at most one tick and the lead never accumulates; the step,
 the order of input and the ticks of a hand without input are unchanged. A dwell alone waits for its time, because the
 feed that replaces it usually follows within 3 ms, and so does a `cancelGoal`.
-`RESECTIONLAB_REFERENCE_PATHS=native-tick-on-schedule` starts every tick when it is due.
+`RESECTIONLAB_REFERENCE_PATHS=native-tick-on-schedule` starts every tick when it is due. `inputAdmission.tickStart` in the
+started event, the closing summary and the native recording says which rule ran: `input` or `schedule`. It is a fact about
+the take only: a recording stores the tick that applied each command, so a replay does not read it.
+`inputTiming.mailboxEpochMs` is on the ticks' steady clock; the system clock drifts from it by several ms in a long session.
 
 **Native input admission** (`started.nativeWorld.inputAdmissionRevision: 2`, also on the native recording).
 The renderer sends `inputEpochMs` with each native `setGoal` and `cancelGoal`, using the ordinary input's
