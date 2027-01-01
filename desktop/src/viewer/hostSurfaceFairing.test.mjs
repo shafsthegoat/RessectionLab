@@ -132,7 +132,7 @@ test('a rounded oblique vessel stays inside half a physical sample and keeps the
 });
 
 test('the tumour of an operative head follows the smooth outline of its label, within the declared limit',async()=>{
-  const {TUMOUR_SURFACE_POLICY,TUMOUR_LIMIT_MM,TUMOUR_SIGMA_MM}=await import('./tumourSurface.ts');
+  const {TUMOUR_SURFACE_POLICY,TUMOUR_LIMIT_MM}=await import('./tumourSurface.ts');
   // A tumour ball (2) inside cortex (1): every one of its faces is shared, so host fairing leaves the steps.
   const owner=new Uint16Array(nx*ny*nz).fill(1),centre=[20,19,11],radius=7.3;
   for(let x=0;x<nx;x++)for(let y=0;y<ny;y++)for(let z=0;z<nz;z++)if(Math.hypot(x-centre[0],y-centre[1],z-centre[2])<radius)owner[at(x,y,z)]=2;
@@ -154,8 +154,7 @@ test('the tumour of an operative head follows the smooth outline of its label, w
   };
   const before=spread(stepped),after=spread(level);
   assert(after.deviation<.5*before.deviation,`roughness ${before.deviation.toFixed(3)} -> ${after.deviation.toFixed(3)} mm`);
-  // The half level of a blurred ball lies sigma^2/radius inside it.
-  assert(Math.abs(after.mean-radius)<TUMOUR_SIGMA_MM**2/radius+.03,`mean radius ${before.mean.toFixed(3)} -> ${after.mean.toFixed(3)} mm`);
+  assert(Math.abs(after.mean-radius)<.15,`mean radius ${before.mean.toFixed(3)} -> ${after.mean.toFixed(3)} mm`);
   let reach=0;
   for(let i=0;i<level.positions.length;i+=3){
     const d=[0,1,2].map(a=>level.smoothPositions[i+a]-level.positions[i+a]);

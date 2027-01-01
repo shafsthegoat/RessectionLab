@@ -9,11 +9,14 @@ import {smoothHostNormals,surfaceNeighbours} from './hostSurfaceFairing.ts';
  * meshes meet without a gap. An operative head draws the cortex and white matter from source surfaces instead, so
  * nothing shares those vertices, and where the tumour reaches the cortex its outline was a 1 mm staircase.
  *
- * Every vertex moves to the half level of the label blurred by `TUMOUR_SIGMA_MM`, alternating with a relaxation along
+ * Every vertex moves to one level of the label blurred by `TUMOUR_SIGMA_MM`, alternating with a relaxation along
  * the mesh, and never farther than `TUMOUR_LIMIT_MM` from its own cell edge. The mesh keeps its triangles, so a part
  * thinner than the blur stays drawn. The engine's cells are not changed. */
 export const TUMOUR_SURFACE_POLICY='engine-tumour-level-v1';
 export const TUMOUR_SIGMA_MM=1;
+/** A tool stops at the outer faces of the cells. At the half level the surface lay a median 0.34 mm behind those stops on
+ * the prepared head; at this level 0.16 mm (67 rays), nearer than the stepped mesh (0.43 mm). */
+export const TUMOUR_LEVEL=.45;
 export const TUMOUR_LIMIT_MM=1.2;
 const ROUNDS=8,STEP_MM=.35,FLAT=4e-3;
 
@@ -77,7 +80,7 @@ export function levelTumourSurface(source:Float32Array,shown:Float32Array,indice
       for(let a=0;a<3;a++)physical[a]=inverse[0][a]*g[0]+inverse[1][a]*g[1]+inverse[2][a]*g[2];
       const squared=physical[0]**2+physical[1]**2+physical[2]**2,length=Math.sqrt(squared);
       if(!length)continue;
-      const wanted=-(field.at(x,y,z)-.5)/Math.max(squared,FLAT),step=Math.sign(wanted)*Math.min(Math.abs(wanted),STEP_MM/length);
+      const wanted=-(field.at(x,y,z)-TUMOUR_LEVEL)/Math.max(squared,FLAT),step=Math.sign(wanted)*Math.min(Math.abs(wanted),STEP_MM/length);
       const along=(a:number)=>step*(inverse[a][0]*physical[0]+inverse[a][1]*physical[1]+inverse[a][2]*physical[2]);
       place(current,i,x+along(0),y+along(1),z+along(2));
     }
