@@ -422,6 +422,14 @@ first contact or removal at the same sampled distances. The native
 recording replayed exactly. The calibration and scale controls are
 unavailable while the hand reports load. Withdrawal remains available.
 
+Three additional default starts (`04/post`, `post2` and `post3`)
+agreed at the first site on a 0.25 mm gap, then stopped on a pen
+gap at sequence 18, 17 and 16 respectively. The latter two round trips
+were 53.99 and 54.24 ms. The fixture timestamps the input 70 ms before
+sending. The reply times include work after receipt, so they cannot
+establish exactly when the 120 ms guard fired. None of the three
+verified the six-site exercise.
+
 ## Scalp overrun diagnosis
 
 Before comparing new options, the two largest measured costs across H1d,
@@ -632,6 +640,14 @@ show the ten cuts and the withdrawn hand at both sizes. The display
 limit still failed even though physics stayed in budget. The full
 series therefore exits 1 and remains a display regression case.
 
+Two further runs under heavy load (`05/tenMini1` and `tenWide1`) used
+the new Hands default. Every lift cleared the next crossover. The ninth
+compact cut and the first and fourth wide cuts lacked a continuous
+opening along the full path. The compact run lost 98 of 1,554 moves
+to expiry before their first tick. The wide run lost 305 of 1,486.
+Peak debts were 115 and 80 ticks respectively. Both runs missed all four
+execution limits. They are overload cases, excluded from quiet timings.
+
 A sample cancelled at its own input boundary cannot produce a first
 tick. A later expiry still permits earlier motion. The single-pass
 before and after logs had 2 of 138 and 0 of 139 moves expire before
@@ -820,15 +836,25 @@ The override appears in the running profile and recording. Replay
 uses the saved values even for earlier Rehearse recordings that used
 balance 1 implicitly.
 
-Two default H1 launches (`05/hMini2` and `hMini3`) specified no profile,
-blade or steering option. Both recorded Rehearse with balance 2 and no
-overrides. Both matched the starting bytes of `direct6` and the profiled
-scene of `headers2`. All 2,237 and 2,243 ticks replayed to the saved
-digests. On a busy machine the first completed with a 20.75 ms tick p95
-and two ticks of peak debt. The second reached 50.89 ms and 124 ticks of
-debt. Two moves were refused and the pen lost ownership before the
-stationary hold. Both withdrawals completed. Neither run qualified for
-the [quiet-machine comparison](#intact-scalp-execution).
+The default H1 launches below specified no profile, blade or steering
+option. All recorded Rehearse with balance 2 and no overrides, matched
+the starting bytes of `direct6` and the profiled scene of `headers2`,
+and replayed every tick to the saved digest.
+
+| Run under `05/` | Replayed ticks | Tick p95 ms | Peak debt | Quiet | Complete |
+| --- | ---: | ---: | ---: | --- | --- |
+| hMini2 | 2,237 | 20.75 | 2 | No | Yes |
+| hMini3 | 2,243 | 50.89 | 124 | No | No |
+| hMini4 | 2,221 | 53.19 | 50 | No | No |
+
+In `hMini3` two moves were refused and the pen lost ownership before
+the stationary hold. In `hMini4` one-minute load rose from 1.62 to 11.16.
+It skipped 519 samples and the report left 187 commands unexplained.
+The take still supplied a loaded boundary for a separate replay test.
+All 14 disengagement cases applied at the next boundary under 80 ticks
+of debt. The 1 mm lift cleared on tick 2 and withdrawal on tick 6.
+None of these runs qualified for the
+[quiet-machine comparison](#intact-scalp-execution).
 
 Sheet 2 missed the scalp budget. Failure 7 was already the default.
 The carried pool still lacks
@@ -839,15 +865,23 @@ and remain opt-in.
 The hidden [layout check](../agent-index.md#build-and-test) verified both
 the closed header and open details at 1050 × 720 and 1440 × 900.
 The header, engine event, saved declaration and replay agreed on the
-name, all 50 values and the profile-bound scene checksum. Both new
-recordings replayed exactly. The intact start had the same physical
+name, all 50 values and the profile-bound scene checksum. All four
+recordings below replayed exactly. The intact direct start had the same physical
 scene digest and byte-identical baseline as the earlier `05/direct6`
-run with the same blade law.
+run with the same blade law. The original-blade override instead matched
+the baseline of `04/default`. **Tools & settings** reported Edge balance
+1 at both window sizes. The freehand cut with no override passed all
+five [scalpel checks](../../tests/test_hands_scalpel.py). Its p95 travel
+error was 0.45 mm, with zero removal in air. The driver reacquired
+the pen ten times. This trial verifies the solver selection and cut
+but does not establish continuous tracking.
 
 | Evidence under `06/` | Launch and explicit overrides | Replayed ticks | Final digest prefix |
 | --- | --- | ---: | --- |
 | `headers1` | Research on P1 with grip 3, separation 4 and support 5 | 205 | `f4a3fc8726b7` |
-| `headers2` | Rehearse on H1 with edge balance 2 | 586 | `2dc37df85329` |
+| `headers2` | Earlier Rehearse on H1 with explicit balance 2 | 586 | `2dc37df85329` |
+| `originalBlade` | Hands with explicit balance 1 | 615 | `66e976018e99` |
+| `default-blade-pass` | Hands without overrides | 1,048 | `d6398598f620` |
 
 A synthetic Rehearse recording reached its recorded bytes in separate
 processes with a clean environment and with contradictory or invalid

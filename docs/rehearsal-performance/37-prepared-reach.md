@@ -230,6 +230,13 @@ recording replayed byte for byte with the CUSA inactive and unchanged
 material masks. The nominal counts differ slightly from the exact
 20° calculation because the controls reached a different heading.
 
+At 1440 × 900 (`09/reversalWide`) the controls reached 20.439°.
+The same change in estimated vein size reversed the order. Counts went
+from 264 versus 203 to 370 versus 409, with 589 sensitive places. The
+two calls took 1.076 s and 9.0 ms including IPC. All 12 interaction
+checks passed and the 648-tick recording replayed exactly. Both checks
+used the map only, with the tool off.
+
 ### Check the first contact
 
 The three places are fixed in advance on the registered grid. The driver
