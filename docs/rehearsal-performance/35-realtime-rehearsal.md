@@ -12,7 +12,7 @@ instruments in a prepared exposure.
 | [Disengagement](#disengagement-under-debt) | Admission 6 accepts disengagement at the next boundary, including under a forced backlog. A loaded blade can stay loaded after an input expires. |
 | [Pen response](#pen-response) | At 30 desk mm/s the selected filter lagged by 21.9 ms. Two archived intervals gave 0.297 and 0.463 patient mm RMS. Whether the pens were stationary is UNKNOWN. |
 | [Single pen](#single-pen-and-surface-placement) | With the case ready, the saved fit to first mount took under 3 s. Opening the head took about 75 s. Six sites reached contact during a short draw. |
-| [Scalp cost](#scalp-overrun-diagnosis) | [Blade balance 2](#intact-scalp-execution) met the H1 execution limits. [Ten cuts](#ten-cuts-with-one-mounted-scalpel) connected and lifted at each size. Longer runs still lost frame rate. |
+| [Scalp cost](#scalp-overrun-diagnosis) | [Blade balance 2](#intact-scalp-execution) met the H1 execution limits. [Ten cuts](#ten-cuts-with-one-mounted-scalpel) connected and lifted at each size. Ticks still slow down with each cut; [strand revision 1](#what-grows-with-each-cut), off by default, removes most of it. |
 | [Recorded profiles](#recorded-profiles) | Research retains the existing defaults. Hands starts in Rehearse with admission 6, steering 2 and direct blade balance 2. |
 | [Prepared display](#display-latency) | Both [100 ms clocks](#final-display-measurements) missed. [Stage timings](#where-the-display-time-went) separate instrument changes, ordinary motion and physical effects. |
 | [Drawing and contact](36-surface-agreement.md) | All sufficiently sampled camera classes passed. Sparse coverage and two sweeps without contact leave both openings unverified. |
@@ -789,16 +789,37 @@ on the tenth. Lanczos values from the recorded conjugate-gradient steps
 place the loss in one connected component. The smallest eigenvalue of the
 preconditioned system falls from 0.22 to 0.012, and the count below 0.1
 rises from 0.1 to about 8, while the largest stays at 1.00. The coarse
-levels do not represent a few soft modes of the cut tissue. A simulation on
-the same spectra gives 48 iterations where the record has 50, and 22
-without the modes below 0.1. The blade's contact rows and the cuts at rest,
-which brief 11 names, are not the cause.
+levels do not represent a few soft modes of the cut tissue. The blade's
+contact rows and the cuts at rest, which brief 11 names, are not the cause.
 
-A correction for those modes would change the last bits of every solve, so
-it needs a declared solver revision. None has been built. Halving the
-conjugate-gradient time of rebuild ticks would take the replayed p95 of
-passes 5 to 10 from 16.1–17.2 to 12.9–14.4 ms, against 8.2 on the first.
-That would not meet the 15% rule by itself.
+**Those modes are slivers left between neighbouring cuts.** Strand
+revision 1 solves each sliver exactly
+([what it does and how accurate it is](../simulator-qualification/05-slivers-between-cuts.md)).
+It is off unless `RESECTIONLAB_NATIVE_STRANDS=1` declares it. Each pair
+below was recorded at 1050 × 720 from one build and replayed.
+
+| Take | Iterations of the longest round, pass 1 / worst / last | Live p95 ms, pass 1 / worst / last | Replayed p95 ms, pass 1 / worst / last | Peak debt | Scorer |
+| --- | ---: | ---: | ---: | ---: | --- |
+| te0, ten cuts, today | 16 / 76 / 75 | 16.2 / 36.2 / 34.6 | 9.7 / 23.1 / 22.9 | 11 | over budget |
+| te1, ten cuts, strands | 16 / 19 / 19 | 15.3 / 23.3 / 21.1 | 9.0 / 16.0 / 13.3 | 2 | within |
+| tw0, twenty cuts, today | 16 / 41 / 29 | 17.3 / 27.4 / 19.3 | 10.0 / 18.1 / 13.3 | 2 | within |
+| tw1, twenty cuts, strands | 16 / 18 / 17 | 16.2 / 21.1 / 17.6 | 9.5 / 14.3 / 10.8 | 1 | within |
+
+The iterations no longer grow. Frames completed per second were 56 to 79
+in all four. In the twenty-cut series the last ten strokes run halfway
+between the first ten. They meet loosened tissue, clear about a quarter as
+much, and rarely clear the whole line, so their last pass is an easy one.
+
+**The gate is met on twenty cuts and missed on ten.** The last pass must
+stay within 15% of the first. With strands it is 9% slower live (13%
+replayed) after twenty cuts, and 38% slower (48% replayed) after ten. What
+still grows is the amount of tissue to solve: displaced tissue stays in the
+region, and the scalp alone goes from about 1,250 to 2,250 nodes. Solver work
+per iteration follows it.
+
+The finished incisions of each pair were opened at both window sizes. The
+openings have the same outline and the same surface. The small islands left
+standing differ, as they do between two takes of one build.
 
 ### Disengagement on the scalp options
 
