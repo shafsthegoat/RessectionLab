@@ -4672,7 +4672,7 @@ export class VolumeRenderer {
       finally{measureEpisodeField('page-fence',at,{serial,family:duringInstall?'install':'timer'});}
     }:check;
     this.rendering=false;
-    if(renderedView?.nativeWorldV1&&renderedView.episodeDisplay&&nativeFirstSurface()&&!useReference('native-timer-only'))
+    if(renderedView?.nativeWorldV1&&renderedView.episodeDisplay&&!useReference('native-timer-only')&&!useReference('native-fence-timer'))
       this.checkNativeFence=()=>poll(undefined,true);
     // The first look at a live frame's fence is after 4 ms, then about every
     // millisecond: a later first look would report a finished frame late.

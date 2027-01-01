@@ -1109,6 +1109,39 @@ changed by more than 32 of 255 levels, all isolated pixels on outlines.
 I compared the images and the enlarged differences. The `retained-head`
 stage names the layer and the reason of each fit.
 
+Of 118,000 vertices, about 4,000 lie equally near two cells. They now
+name the one with the lower key. Both cells keep their own faces.
+
+Two quiet P1 runs on both changes, `10r/fixA` and `10r/fixB`, finished
+all five holds. The repeated stalls of 1.3–1.7 s are gone. The gate
+is not met.
+
+| Run | Motion n / p95 | Ordinary motion n / p95 | Physical n / p95 | Tick p95 | Hz | Min fps | Unexplained |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| fixA | 154 / 310.7 | 147 / 104.1 | 79 / 110.1 | 11.34 | 39.8–40.2 | 38.1 | 7 |
+| fixB | 151 / 1051.7 | 143 / 120.2 | 86 / 116.5 | 10.96 | 39.8–40.2 | 37.2 | 9 |
+
+A page trace of the same build, `10r/trace1`, was 69% busy overall and
+100% busy in the 25 ms after the post of each slow response. The mean
+25 ms interval held 4.2 ms of drawing, 3.5 depth, 3.0 install, 1.8
+preparation and 3.6 other work. Seven membrane fits took 61–302 ms.
+Only three of 21 slow responses followed one.
+
+On 14 slow frames the last failed fence check and the successful one
+were 12.6 ms apart. The next unit's preparation and install took 9.8 ms
+of that. The checks between those steps had required the optional
+`native-first-surface`, so none of 40,063 checks ran there. They now run
+on every native frame. `native-fence-timer` selects the timer alone.
+In three alternating replays of each path on one build, 20% of frames
+were first seen complete inside an install. Submit to observation p95
+was 16.4, 16.6 and 17.1 ms instead of 18.1, 18.3 and 18.4. The five
+images agree except four border pixels, by at most 3 levels.
+
+The hidden meter asks whether the hand cards are visible on every frame.
+That took 1.0 s of a 20 s replay. It makes measured responses slightly
+worse, not better. Searching runs in groups of 16 saved only 5% of the
+depth time and was not kept.
+
 ### Independent poses
 
 [The original P1 runs](#baseline-on-the-integrated-build) measured 179.7
