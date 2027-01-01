@@ -140,7 +140,7 @@ import {
 } from "./routeAppearance";
 
 type Panes = { anatomy: HTMLElement; orientationGuide: HTMLElement } & Record<SlicePlane, HTMLElement>;
-type SurfacePair={mesh:THREE.Mesh;source:THREE.BufferGeometry;smooth:THREE.BufferGeometry;smoothingPrepared?:boolean};
+type SurfacePair={mesh:THREE.Mesh;source:THREE.BufferGeometry;smooth:THREE.BufferGeometry;smoothingPrepared?:boolean;level?:boolean};
 type SurfaceBuffers=Omit<PreparedDisplaySurface,'indices'>&{indices?:Uint32Array};
 type InstalledSourceMotion={scene:OperativeSourceScene;ordinary:boolean;vessels:PreparedSceneVessels;shift?:{grid:BrainShiftGrid|null}};
 type RequestedSourceMotion={scene:OperativeSourceScene;view:SurgicalView;next:ViewerVolume;interaction:SurgicalInteraction;
@@ -349,7 +349,7 @@ export class VolumeRenderer {
   private selectedStructure:string|null=null;
   private vesselTrace?:THREE.Line<THREE.BufferGeometry,THREE.LineBasicMaterial>;
   private vesselInspectionFocus?:VesselInspectionFocus;
-  private readonly surfaceGeometry = new Map<string, { source: THREE.BufferGeometry; smooth: THREE.BufferGeometry; smoothingPrepared?:boolean }>();
+  private readonly surfaceGeometry = new Map<string, { source: THREE.BufferGeometry; smooth: THREE.BufferGeometry; smoothingPrepared?:boolean; level?:boolean }>();
   private surfaceSmoothing = true;
   private patientBounds?:Bounds3;
   private scanFramingPoints:Float32Array=new Float32Array();
@@ -1144,7 +1144,7 @@ export class VolumeRenderer {
       installNativeContextLighting(pair.mesh.material as THREE.MeshStandardMaterial, this.patientBounds??this.bounds,
         this.surfaceSmoothing && this.workspaceSettings.operativeView !== 'surgeon',softTissue);
     }
-    this.surfaceGeometry.set(layer.name,{source:pair.source,smooth:pair.smooth,smoothingPrepared:pair.smoothingPrepared});this.surfaces.set(layer.name,pair.mesh);this.anatomy.add(pair.mesh);this.scenarios?.syncSurfaces(this.scenarioSurfaces(),this.affine);
+    this.surfaceGeometry.set(layer.name,{source:pair.source,smooth:pair.smooth,smoothingPrepared:pair.smoothingPrepared,level:pair.level});this.surfaces.set(layer.name,pair.mesh);this.anatomy.add(pair.mesh);this.scenarios?.syncSurfaces(this.scenarioSurfaces(),this.affine);
     this.applyVesselTraceAppearance();
     this.applyStructureHighlight();
   }
@@ -1269,16 +1269,25 @@ export class VolumeRenderer {
     if(!this.openingCache.has(bone))this.openingCache.set(bone,openingFromCells(bone.cells.map(id=>sourceCenter(id,view.scene.shape,view.scene.affine)),exposure.exteriorNormalRas));
     return this.openingCache.get(bone)!;
   }
+  /** The Sandbox draws its tumour on the smooth outline of the label (`tumourSurface.ts`). In Rehearse a cut rebuilds the
+   * mesh, and its wall belongs to the accepted cavity. */
+  private wantsLevel(layer:ViewerVolume['compartments'][number],interaction?:SurgicalInteraction|null){
+    return layer.kind==='tumor'&&!!this.sourceAsset&&!!interaction?.view?.nativeWorldV1&&!!layer.provenance&&!!layer.generatedFinish&&!layer.cavity&&
+      !useReference('native-stepped-tumour')&&!useReference('native-cell-faces');
+  }
+  /** The view builds its meshes before the head's source surfaces arrive, so the tumour is prepared once more when they do. */
+  private needsLevel(layer:ViewerVolume['compartments'][number],interaction?:SurgicalInteraction|null){
+    const pair=this.surfaceGeometry.get(layer.name);
+    return !!pair&&!pair.level&&this.wantsLevel(layer,interaction);
+  }
   private partitionRequest(worker:Worker,reference:EngineSurfaceReference|undefined,smooth:boolean,layer:ViewerVolume['compartments'][number]):EnginePartitionRequest|undefined {
     if(!reference)return undefined;
-    // Only the Sandbox world: in Rehearse a cut rebuilds this mesh, and its wall belongs to the accepted cavity.
-    const native=!!(this.modelStage?.interaction??this.initialSurgicalInteraction??this.surgicalInteraction)?.view?.nativeWorldV1;
     const request={key:this.modelIdentity(reference),cavity:layer.cavity,
       layerRegion:layer.appearanceSource?.nativeWallCrop?reference.nativeBrainRegion:undefined,
       // A host-head rehearsal declares each layer's provenance; generated phantoms declare none.
       ...(layer.provenance&&layer.generatedFinish?{hostFairing:true,hostGroups:this.hostGroups(reference),
         roundVessel:!!this.sourceAsset && surfaceKind(layer.kind)==='vessel' && !useReference('native-cell-faces'),
-        levelTumour:native && !!this.sourceAsset && layer.kind==='tumor' && !useReference('native-stepped-tumour') && !useReference('native-cell-faces')}:{})};
+        levelTumour:this.wantsLevel(layer,this.modelStage?.interaction)}:{})};
     if(!smooth||workerPartitions.get(worker)===reference)return request;
     workerPartitions.set(worker,reference);
     const value=reference.owner.byteLength<=MAX_ENGINE_REFERENCE_BYTES?reference:null;
@@ -1473,7 +1482,7 @@ export class VolumeRenderer {
       }
       const missingFallbacks=!!this.omittedModelLayers?.size&&(!sourceOnly||sourceChange);
       if(sameStage&&!staged.sourceMotion){staged.interaction=interaction;return true;}
-      if(next===this.volume&&!this.modelStage&&!missingFallbacks&&!(smoothing&&[...this.surfaceGeometry.values()].some(pair=>pair.smoothingPrepared===false))){
+      if(next===this.volume&&!this.modelStage&&!missingFallbacks&&!(smoothing&&([...this.surfaceGeometry.values()].some(pair=>pair.smoothingPrepared===false)||next.compartments.some(layer=>this.needsLevel(layer,interaction))))){
         if(this.sourceFailed&&interaction?.view)throw Error('source surfaces are unavailable');
         if(this.sourceRemaining>0&&interaction?.view){this.initialSurgicalInteraction=interaction;return true;}
         this.setSurgical(interaction,sourceMotion);this.queueSurgicalPublication(interaction);return true;
@@ -1517,7 +1526,8 @@ export class VolumeRenderer {
           this.canvas.dispatchEvent(new CustomEvent('anatomy-surface',{bubbles:true,detail:{name:layer.name,diagnostics:buffers.diagnostics,qa:layer.qa,empty:!pair}}));
           continue;
         }
-        const needsSmoothing=smoothing&&this.surfaceGeometry.get(layer.name)?.smoothingPrepared===false;
+        const needsLevel=smoothing&&this.needsLevel(layer,interaction);
+        const needsSmoothing=needsLevel||smoothing&&this.surfaceGeometry.get(layer.name)?.smoothingPrepared===false;
         const mesh=this.surfaces.get(layer.name),rim=mesh&&this.nativeRims?.get(mesh);
         if(rim&&!sourceChange&&!needsSmoothing&&layer.kind==='tumor'&&rim.scene===this.sourceScene&&
           rim.episode===episode?.episodeId&&materialBoundaryOf(target)?.nativeCutFront&&materialBoundaryEnabled())continue;
@@ -1527,9 +1537,9 @@ export class VolumeRenderer {
           if(candidates&&!old.surfaceMask&&!layer.surfaceMask){const changed=candidates.filter(i=>old.mask[i]!==layer.mask[i]);if(!changed.length&&!needsSmoothing&&old.cavity===layer.cavity)continue;indices=Uint32Array.from(changed);values=Uint8Array.from(changed,i=>layer.mask[i]);stage.changedIndices+=changed.length;}
         }
         stage.changedLayers++;
-        const retired=this.retiredSurfaces.findIndex(e=>e.partitionId===(layer.cavity?this.modelIdentity(layer.cavity):partitionId)&&e.layer.name===layer.name&&e.layer.kind===layer.kind&&e.layer.mask===(layer.surfaceMask??layer.mask)&&(!smoothing||e.pair.smoothingPrepared!==false));
+        const retired=this.retiredSurfaces.findIndex(e=>e.partitionId===(layer.cavity?this.modelIdentity(layer.cavity):partitionId)&&e.layer.name===layer.name&&e.layer.kind===layer.kind&&e.layer.mask===(layer.surfaceMask??layer.mask)&&(!smoothing||e.pair.smoothingPrepared!==false)&&(!needsLevel||e.pair.level));
         if(retired>=0){stage.prepared.set(layer.name,this.retiredSurfaces.splice(retired,1)[0].pair);continue;}
-        const cached=!layer.labelSet?cachedSurface(layer.surfaceMask??layer.mask,this.affine,layer.kind,next.shape,smoothing,layer.cavity??b?.surfaceReference,this.displayNormalPasses(layer)):undefined,s=b?.surfaceReference?undefined:layer.surface;
+        const cached=!layer.labelSet&&!needsLevel?cachedSurface(layer.surfaceMask??layer.mask,this.affine,layer.kind,next.shape,smoothing,layer.cavity??b?.surfaceReference,this.displayNormalPasses(layer)):undefined,s=b?.surfaceReference?undefined:layer.surface;
         const buffers=cached??(s?{positions:s.source,normals:s.sourceNormals,smoothPositions:s.positions,smoothNormals:s.normals,indices:s.indices}:undefined);
         if(buffers){const pair=buffers.positions.length?this.makeSurface(layer,buffers,!interaction?.readOnly):null;if(buffers.positions.length&&!pair)throw Error('Invalid prepared modeled surface');stage.prepared.set(layer.name,pair);}
         else stage.jobs.push({layer,indices,values});
@@ -1608,8 +1618,11 @@ export class VolumeRenderer {
         const buffers=event.data;if(!buffers.positions||!buffers.normals||buffers.positions.length!==buffers.normals.length||
           (buffers.smoothingPrepared!==false)!==stage.smoothing||
           (stage.smoothing&&(!buffers.smoothPositions||!buffers.smoothNormals||(!buffers.smoothIndices&&buffers.smoothPositions.length!==buffers.positions.length)||buffers.smoothNormals.length!==buffers.smoothPositions.length))){this.failModelStage('inconsistent modeled surface buffers');return;}
-        retainSurface(layer.surfaceMask??layer.mask,this.affine,layer.kind,buffers,stage.next.shape,layer.cavity??modeledAnatomy(stage.next)?.surfaceReference);
+        const level=stage.smoothing&&this.wantsLevel(layer,stage.interaction);
+        // The cache knows only the cells, which Rehearse draws on its own outline.
+        if(!level)retainSurface(layer.surfaceMask??layer.mask,this.affine,layer.kind,buffers,stage.next.shape,layer.cavity??modeledAnatomy(stage.next)?.surfaceReference);
         const pair=buffers.positions.length?this.makeSurface(layer,buffers,!stage.interaction?.readOnly):null;if(buffers.positions.length&&!pair){this.failModelStage('invalid modeled surface');return;}
+        if(pair)pair.level=level;
         const mainThreadBuildMs=performance.now()-receivedAt;
         const resultTransferBytes=[buffers.positions,buffers.normals,buffers.indices,buffers.smoothPositions,buffers.smoothNormals,buffers.smoothIndices].reduce((sum,a)=>sum+(a?.byteLength??0),0);
         this.displayWork.workerResultTransferBytes+=resultTransferBytes;
@@ -1646,7 +1659,7 @@ export class VolumeRenderer {
     // their CPU surface cache for source restoration, but release GPU/BVH here.
     for(const [name,pair]of stage.prepared){const old=oldVolume.compartments.find(l=>l.name===name);if(old)this.retireSurface(old,!stage.initialMapping);
       if(stage.omitted?.has(name))this.preparedSourceLayers.delete(name);else this.preparedSourceLayers.add(name);
-      if(pair){pair.mesh.geometry=this.surfaceSmoothing?pair.smooth:pair.source;pair.mesh.visible=this.visible[name]!==false;this.surfaceGeometry.set(name,{source:pair.source,smooth:pair.smooth,smoothingPrepared:pair.smoothingPrepared});this.surfaces.set(name,pair.mesh);this.anatomy.add(pair.mesh);this.scenarios?.syncSurfaces(this.scenarioSurfaces(),this.affine);}}
+      if(pair){pair.mesh.geometry=this.surfaceSmoothing?pair.smooth:pair.source;pair.mesh.visible=this.visible[name]!==false;this.surfaceGeometry.set(name,{source:pair.source,smooth:pair.smooth,smoothingPrepared:pair.smoothingPrepared,level:pair.level});this.surfaces.set(name,pair.mesh);this.anatomy.add(pair.mesh);this.scenarios?.syncSurfaces(this.scenarioSurfaces(),this.affine);}}
     this.volume=stage.next;this.motionVolume=undefined;this.installedModelGeneration=stage.generation;
     this.omittedModelLayers=stage.omitted;
     const swapSource=stage.sourceScene!==undefined&&stage.sourceScene!==this.sourceScene;
