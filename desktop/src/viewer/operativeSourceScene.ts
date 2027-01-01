@@ -19,7 +19,7 @@ import type {SurgicalView} from '../surgical-types';
 import type {Affine, Point3, Shape3} from './coordinates';
 import {retainedBrain, retainedHitVisible} from './retainedBrain.ts';
 import {fitScalp, fitOuterTable} from './retainedSurface.ts';
-import {RetainedHead} from './retainedHead.ts';
+import {RetainedHead, type HeadGeometry} from './retainedHead.ts';
 import {retainedFinish, retainedTint} from './retainedFinish.ts';
 import {sheetLighting, smoothRetainedNormals, guideSheet} from './retainedNormals.ts';
 import {ExposureBodyTransport} from './exposureBodySurface.ts';
@@ -544,7 +544,7 @@ export class OperativeSourceScene {
   }
   private updateRetainedHead(view: SurgicalView, removed: ReadonlySet<number>) {
     const band = materialBoundaryOf(view);
-    const cells = useReference('native-cell-faces');
+    const cells = useReference('native-cell-faces'), whole = useReference('native-dura-whole');
     const prepared = !!(view.nativeWorldV1 && band?.nativeStartEdits);
     if (band && prepared && !cells && !this.bodies.get('bone')?.displaced) this.fitPreparedBone(band);
     for (const name of ['dura','bone','scalp'] as const) {
@@ -560,11 +560,13 @@ export class OperativeSourceScene {
       if (!retained) this.retainedHead.set(name, retained = {coverage: new RetainedHead(), pieces: []});
       const body = display.displaced ? view.operativeExposureV1?.bodies[name] : undefined;
       if (!retained.coverage.update(this.owner, labels, removed, body, band)) continue;
+      const started = performance.now();
       const source = display.intact[0];
       const {fixed, posed} = cells ? retained.coverage.build(this.shape, this.affine) :
         retained.coverage.surface(this.shape, this.affine, {
           layer: name, columnar: Math.abs(this.outwardVoxel[2]) > .999,
-          motion: body ? display.transport : undefined
+          motion: body ? display.transport : undefined,
+          finishSheet: name === 'dura' ? this.duraLighting() : undefined, whole
         });
       const sheet = name === 'scalp' ? 'skin' : name === 'bone' ? 'skullOuter' : 'dura';
       const colours = new Map<number,THREE.Color>();
@@ -574,11 +576,13 @@ export class OperativeSourceScene {
       }
       for (const [index, part] of [fixed, posed].entries()) {
         const old = retained.pieces[index];
+        // The same surface is already drawn.
+        if (!whole && old && old.cells === part.cells && old.mesh.userData.retainedFaces === part.faceCells) continue;
         if (cells || (!index && !part.conforming)) smoothRetainedNormals(part, !cells && name === 'dura' ? 1.3 : 1.5);
         const sheetNormals = name === 'dura' && !index && this.voxel.get('dura')?.normals;
         if (sheetNormals) {
           if (cells) sheetLighting(part, source.cells, sheetNormals);
-          else guideSheet(part, this.voxel.get('dura')!);
+          else if (!part.finished) guideSheet(part, this.voxel.get('dura')!);
         }
         const geometry = geometryOf(part.positions, part.normals, part.indices);
         const bands = !cells && name === 'bone' && !index;
@@ -601,7 +605,18 @@ export class OperativeSourceScene {
         }
         retained.pieces[index].mesh.userData.retainedFaces = part.faceCells;
       }
+      measureEpisodeField('retained-head', started, {family: name + ':' + retained.coverage.reason,
+        rows: fixed.faceCells.length + posed.faceCells.length, revision: view.episodeDisplay?.revision});
     }
+  }
+
+  private sheetFinish?: {guide: {positions: Float32Array; normals: Float32Array}; fit: (part: HeadGeometry) => void};
+  /** The guide's lighting on each newly fitted piece of the stationary membrane. */
+  private duraLighting() {
+    const guide = this.voxel.get('dura');
+    if (!guide?.normals) return undefined;
+    if (this.sheetFinish?.guide !== guide) this.sheetFinish = {guide, fit: part => guideSheet(part, guide)};
+    return this.sheetFinish.fit;
   }
 
   private retainedCutLayers(g: THREE.BufferGeometry, cells: Int32Array, body: OperativeExposureBody|undefined,

@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import {MeshBVH, acceleratedRaycast} from 'three-mesh-bvh';
 import {RetainedHead} from './retainedHead.ts';
 import {fitOuterTable} from './retainedSurface.ts';
+import {SheetPieces, stationaryDura} from './retainedLeaf.ts';
 
 const shape = [24, 24, 24],
   id = (x, y, z) => (24 * x + y) * 24 + z;
@@ -459,4 +460,75 @@ test('a bone flap lifted without rotation uses the continuous exterior and keeps
   assert.ok(biggest(section(head.build(shape, I).posed)) > 0.95);
   assert.ok(biggest(z) < 0.2, 'the translated flap must not preserve steps in the source grid');
   assert.ok(z.every((h, i) => Math.abs(h - (16.5 + (6 + i / 10) * 0.4)) < 0.8));
+});
+
+test('losing membrane cells one at a time leaves the surface of a full fit, and fits only around them', () => {
+  const size = [48, 48, 20],
+    at = (x, y, z) => (48 * x + y) * 20 + z;
+  const height = (x, y) => Math.round(6 + 0.004 * ((x - 24) ** 2 + (y - 24) ** 2));
+  const sheet = [],
+    apart = at(30, 24, 16);
+  for (let x = 1; x < 47; x++) for (let y = 1; y < 47; y++) sheet.push(at(x, y, height(x, y)));
+  // A loose crumb in the opening, two cells from any margin.
+  sheet.push(apart);
+  sheet.sort((a, b) => a - b);
+  const live = new Uint8Array(48 * 48 * 20);
+  for (const key of sheet) live[key] = 1;
+  const lose = (x, y) => (live[at(x, y, height(x, y))] = 0);
+  for (let x = 20; x < 28; x++) for (let y = 20; y < 28; y++) lose(x, y);
+  let lit = 0;
+  const held = new SheetPieces(),
+    fit = (part) => (lit += part.cells.length);
+  const first = stationaryDura(sheet, live, size, I, held, fit);
+  assert.equal(lit, first.cells.length);
+  assert.equal(stationaryDura(sheet, live, size, I, held, fit), first, 'nothing changed, nothing is fitted');
+  const crumb = [...held.pieces.values()].find((p) => p.cells.length === 1);
+  for (const [x, y] of [[28, 24], [28, 25], [29, 24], [19, 21]]) {
+    lose(x, y);
+    lit = 0;
+    const next = stationaryDura(sheet, live, size, I, held, fit);
+    assert.ok(lit && lit < first.cells.length / 2, 'fitted ' + lit + ' of ' + first.cells.length);
+    assert.equal(held.pieces.get(crumb.cells[0]), crumb);
+    valid(next);
+  }
+  const part = held.result,
+    whole = stationaryDura(sheet, live, size, I);
+  assert.equal(part.cells.length, whole.cells.length);
+  assert.equal(part.faceCells.length, whole.faceCells.length);
+  // The pieces come in the same order. Vertices of a local fit follow the ones it kept.
+  const bins = new Map(),
+    bin = (v) => Math.round(v * 2);
+  const name = (x, y, z) => x + ',' + y + ',' + z;
+  for (let i = 0; i < whole.positions.length; i += 3) {
+    const key = name(...[0, 1, 2].map((a) => bin(whole.positions[i + a])));
+    if (!bins.has(key)) bins.set(key, []);
+    bins.get(key).push(i);
+  }
+  const match = new Int32Array(part.cells.length);
+  for (let i = 0; i < part.positions.length; i += 3) {
+    let best = Infinity;
+    const [x, y, z] = [0, 1, 2].map((a) => bin(part.positions[i + a]));
+    for (let u = x - 1; u <= x + 1; u++)
+      for (let v = y - 1; v <= y + 1; v++)
+        for (let w = z - 1; w <= z + 1; w++)
+          for (const j of bins.get(name(u, v, w)) ?? []) {
+            const away = Math.max(...[0, 1, 2].map((a) => Math.abs(whole.positions[j + a] - part.positions[i + a])));
+            if (away < best) {
+              best = away;
+              match[i / 3] = j / 3;
+            }
+          }
+    assert.ok(best < 0.001, 'a vertex lies ' + best + ' samples from the full fit');
+    for (let a = 0; a < 3; a++) assert.ok(Math.abs(whole.normals[3 * match[i / 3] + a] - part.normals[i + a]) < 0.001);
+  }
+  const faces = (g, to) => {
+    const set = new Set();
+    for (let f = 0; f < g.indices.length; f += 3) {
+      const t = [0, 1, 2].map((k) => (to ? to[g.indices[f + k]] : g.indices[f + k])),
+        low = t.indexOf(Math.min(...t));
+      set.add(name(t[low], t[(low + 1) % 3], t[(low + 2) % 3]));
+    }
+    return set;
+  };
+  assert.deepEqual(faces(part, match), faces(whole));
 });

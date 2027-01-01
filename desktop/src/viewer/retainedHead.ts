@@ -1,7 +1,7 @@
 /** Ownership of the fixed and reflected material. The diagnostic build
  * exposes literal sample faces. The working display reconstructs the
  * surface on the same connected components before posing each flap. */
-import {posedLeaf, stationaryDura} from './retainedLeaf.ts';
+import {posedLeaf, SheetPieces, stationaryDura} from './retainedLeaf.ts';
 import {openingRim, formRetainedSurface, type BodyMotion} from './retainedSurface.ts';
 import {inverseAffine, transformPoint, type Affine, type Point3, type Shape3} from './coordinates.ts';
 import {sourceVoxel} from './exposureAnatomy.ts';
@@ -13,6 +13,11 @@ interface DisplayOptions {
   /** The prepared approach uses columns only when its axis is the third grid axis. */
   columnar?: boolean;
   motion?: BodyMotion;
+  /** Finish the lighting of each newly fitted piece of the stationary membrane. Keep one function for as long
+   * as its inputs last: a new one fits every piece again. */
+  finishSheet?: (part: HeadGeometry) => void;
+  /** Fit every piece again on each change, for comparison. */
+  whole?: boolean;
 }
 
 export interface HeadGeometry {
@@ -22,6 +27,8 @@ export interface HeadGeometry {
   cells: Int32Array;
   faceCells: Int32Array;
   conforming?: boolean;
+  /** `finishSheet` has already lit every piece of this membrane. */
+  finished?: boolean;
 }
 
 /** A sparse cache of actual loss. Native wall rows also include negative-key
@@ -36,6 +43,11 @@ export class RetainedHead {
   private removed?: ReadonlySet<number>;
   private body?: OperativeExposureBody;
   private n = 4;
+  private sheet = new SheetPieces();
+  /** The last fitted flap. Losing a cell of the bed does not move it. */
+  private leaf?: {members: number[]; part: HeadGeometry};
+  /** What the last accepted change was, for the hidden timing record. */
+  reason = '';
 
   /** Pial cells with less than 64 samples in the uncut grid. The native
    * cut wall only transmits the rows near actual edits. */
@@ -57,13 +69,19 @@ export class RetainedHead {
          body: OperativeExposureBody | undefined, band: MaterialBoundaryView | null) {
     const reset = owner !== this.owner || this.labels.size !== labels.size || [...labels].some(k => !this.labels.has(k));
     let changed = reset;
+    if (reset) this.sheet = new SheetPieces();
+    const why = reset ? ['owner'] : [];
+    const note = (name: string, before: boolean) => { if (changed && !before) why.push(name); };
     if (this.body !== body) {
       const old = this.body;
       const gone = old?.removedCells ?? [], missing = body?.removedCells ?? [];
-      changed ||= !body || !old || old.cells.length !== body.cells.length ||
+      const moved = !body || !old || old.cells.length !== body.cells.length ||
         gone.length !== missing.length || gone.some((k, i) => k !== missing[i]) ||
         body.cells.some((k, i) => k !== old.cells[i] ||
           body.centersMm[i].some((x, d) => old.centersMm[i][d] !== x));
+      changed ||= moved;
+      if (moved) this.leaf = undefined;
+      note('pose', reset);
     }
     if (reset) {
       this.owner = owner;
@@ -75,13 +93,16 @@ export class RetainedHead {
     if (reset || removed !== this.removed) {
       const missing = new Set<number>();
       for (const key of removed) if (labels.has(owner[key])) missing.add(key);
+      const before = changed;
       changed ||= missing.size !== this.absent.size || [...missing].some(k => !this.absent.has(k));
+      note('cells', before);
       this.absent = missing;
       this.removed = removed;
     }
     if (reset || band !== this.band) {
       const edit = band && nativeBandEdits.get(band);
       const n = band?.subSamplesPerAxis ?? 4;
+      const before = changed;
       const incremental = !reset && edit && this.band?.bandDigest === edit.base && this.n === n;
       const seen = !incremental && this.masks.size ? new Set<number>() : undefined;
       const read = (row: MaterialBoundaryRow) => {
@@ -108,7 +129,9 @@ export class RetainedHead {
       }
       this.n = n;
       this.band = band;
+      note('samples', before);
     }
+    this.reason = why.join('+');
     return changed;
   }
 
@@ -122,7 +145,11 @@ export class RetainedHead {
   }
 
   private boundary(shape: Shape3, affine: Affine, display?: DisplayOptions) {
-    const {motion, layer, columnar} = display ?? {};
+    const {motion, layer, columnar, finishSheet, whole} = display ?? {};
+    if (whole) {
+      this.sheet = new SheetPieces();
+      this.leaf = undefined;
+    }
     const missing = new Set(this.absent);
     const centres = new Map<number, Point3>();
     const inverse = inverseAffine(affine);
@@ -181,7 +208,7 @@ export class RetainedHead {
         }
       }
     }
-    const smooth = layer === 'dura' && this.body ? stationaryDura(this.keys, full, shape, affine) : undefined;
+    const smooth = layer === 'dura' && this.body ? stationaryDura(this.keys, full, shape, affine, this.sheet, finishSheet) : undefined;
     if (!smooth) for (const key of this.keys) {
       if (full[key]) {
         const p = sourceVoxel(key, shape);
@@ -238,8 +265,13 @@ export class RetainedHead {
         const translatedSheet = layer === 'dura' && members.every(k => sourceVoxel(k,shape).every((x,i) =>
           Math.abs(x-origin[i]-(centres.get(k)![i]-point[i])) < 1e-6));
         if (!translatedSheet && (layer === 'bone' || layer === 'dura') && members.length === intact && members.every(k => !masks.has(k))) {
+          const held = this.leaf?.members;
+          if (held?.length === members.length && members.every((k, i) => k === held[i])) return {fixed: base, posed: this.leaf!.part};
           const leaf = posedLeaf(members, centres, affine, layer);
-          if (leaf) return {fixed: base, posed: leaf};
+          if (leaf) {
+            this.leaf = {members, part: leaf};
+            return {fixed: base, posed: leaf};
+          }
         }
         posed.nextCell();
         for (const key of members) {

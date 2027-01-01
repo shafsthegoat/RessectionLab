@@ -22,7 +22,8 @@ export type LiquidBodies={positions:Float32Array;normals:Float32Array;indices:Ui
   vertexBody:Uint32Array;components:number[][];
   optical:{data:Uint8Array;size:[number,number,number];origin:[number,number,number]}|null};
 
-type Lattice={field:Float32Array;size:[number,number,number];origin:[number,number,number]};
+/** `low` is the first sample of a field that covers only part of its lattice. Positions stay in the whole lattice. */
+type Lattice={field:Float32Array;size:[number,number,number];origin:[number,number,number];low?:readonly number[]};
 
 /** Face-connected components of the wet cells (the engine's pool definition). */
 export function wetComponents(fluid:Record<string,number>,shape:readonly number[]){
@@ -46,26 +47,31 @@ export function gaussianBlur(values:Float32Array,size:readonly number[],sigma:nu
   for(let k=-radius;k<=radius;k++){kernel[k+radius]=Math.exp(-k*k/(2*sigma*sigma));total+=kernel[k+radius];}
   for(let k=0;k<kernel.length;k++)kernel[k]/=total;
   const [sx,sy,sz]=size,stride=[sy*sz,sz,1],before=new Float32Array(values.length),row=new Float64Array(sz);
-  // Rows of the last axis at a time, in memory order. A row whose whole support is zero stays zero.
-  const rows=sx*sy,filled=new Uint8Array(rows);
+  // Rows of the last axis at a time, in memory order. Each row only reads and writes between the first and last
+  // nonzero sample of its support: the samples outside would add zero.
+  const rows=sx*sy,first=new Int32Array(rows),last=new Int32Array(rows);
   for(let axis=0;axis<3;axis++){
     before.set(values);
-    for(let r=0;r<rows;r++){let any=0;for(let i=r*sz,end=i+sz;i<end;i++)if(before[i]!==0){any=1;break;}filled[r]=any;}
+    for(let r=0;r<rows;r++){const base=r*sz;let a=0,b=sz-1;while(a<sz&&before[base+a]===0)a++;while(b>a&&before[base+b]===0)b--;first[r]=a;last[r]=a<sz?b:-1;}
     if(axis===2){
-      for(let r=0;r<rows;r++)if(filled[r])for(let i=0,base=r*sz;i<sz;i++){let a=0;const lo=Math.max(-radius,-i),hi=Math.min(radius,sz-1-i);
+      for(let r=0;r<rows;r++)if(last[r]>=0)for(let i=Math.max(0,first[r]-radius),end=Math.min(sz-1,last[r]+radius),base=r*sz;i<=end;i++){let a=0;const lo=Math.max(-radius,first[r]-i),hi=Math.min(radius,last[r]-i);
         for(let k=lo;k<=hi;k++)a+=kernel[k+radius]*before[base+i+k];values[base+i]=a;}
       continue;
     }
     const n=size[axis],step=axis===0?sy:1;
     for(let r=0;r<rows;r++){
       const i=axis===0?Math.floor(r/sy):r%sy,lo=Math.max(-radius,-i),hi=Math.min(radius,n-1-i);
-      row.fill(0);
+      let low=sz,high=-1;
+      for(let k=lo;k<=hi;k++){const s=r+k*step;if(last[s]<0)continue;low=Math.min(low,first[s]);high=Math.max(high,last[s]);}
+      if(high<0)continue;
+      row.fill(0,low,high+1);
       for(let k=lo;k<=hi;k++){
-        if(!filled[r+k*step])continue;
+        const s=r+k*step;
+        if(last[s]<0)continue;
         const weight=kernel[k+radius],from=r*sz+k*stride[axis];
-        for(let q=0;q<sz;q++)row[q]+=weight*before[from+q];
+        for(let q=first[s];q<=last[s];q++)row[q]+=weight*before[from+q];
       }
-      values.set(row,r*sz);
+      for(let q=low,base=r*sz;q<=high;q++)values[base+q]=row[q];
     }
   }
 }
@@ -87,8 +93,8 @@ function bodyLattice(cells:number[],wet:Map<number,number>,shape:readonly number
 const CUBE_EDGES=Uint8Array.of(0,1,2,3,4,5,6,7,0,2,1,3,4,6,5,7,0,4,1,5,2,6,3,7);
 /** Surface nets of {field > level}: vertices in lattice coordinates, outward-wound triangles, outward normals
  * (minus the field gradient) and the enclosed volume (lattice units). */
-export function surfaceNets(l:Lattice,level:number,withNormals:boolean,insideSample?:(index:number)=>void){
-  const {field,size:[sx,sy,sz]}=l,X=sy*sz,Y=sz,cx=(sy-1)*(sz-1),cy=sz-1,cube=new Int32Array((sx-1)*cx).fill(-1);
+export function surfaceNets(l:Lattice,level:number,withNormals:boolean,insideSample?:(index:number)=>void,cubes?:number[]){
+  const {field,size:[sx,sy,sz],low}=l,[ox,oy,oz]=low??[0,0,0],X=sy*sz,Y=sz,cx=(sy-1)*(sz-1),cy=sz-1,cube=new Int32Array((sx-1)*cx).fill(-1);
   const inside=new Uint8Array(field.length);
   for(let i=0;i<field.length;i++)if(field[i]>level)inside[i]=1;
   const pos:number[]=[],tri:number[]=[],corner=new Float32Array(8),at=[0,1,Y,Y+1,X,X+1,X+Y,X+Y+1];
@@ -104,7 +110,7 @@ export function surfaceNets(l:Lattice,level:number,withNormals:boolean,insideSam
       let x=0,y=0,z=0,n=0;
       for(let e=0;e<24;e+=2){const a=CUBE_EDGES[e],b=CUBE_EDGES[e+1],va=corner[a],vb=corner[b];if((va>0)===(vb>0))continue;
         const t=va/(va-vb);x+=(a>>2&1)+t*((b>>2&1)-(a>>2&1));y+=(a>>1&1)+t*((b>>1&1)-(a>>1&1));z+=(a&1)+t*((b&1)-(a&1));n++;}
-      cube[i*cx+j*cy+k]=pos.length/3;pos.push(i+x/n,j+y/n,k+z/n);
+      cube[i*cx+j*cy+k]=pos.length/3;pos.push(ox+i+x/n,oy+j+y/n,oz+k+z/n);cubes?.push(ox+i,oy+j,oz+k);
     }
   }
   const quad=(a:number,b:number,c:number,d:number,flip:boolean,interior:number)=>{if(a<0||b<0||c<0||d<0)return;
@@ -127,11 +133,12 @@ export function surfaceNets(l:Lattice,level:number,withNormals:boolean,insideSam
 /** Outward normals at lattice coordinates, from the trilinear gradient.
  * A smoothed field may supply the lighting of a measured boundary. */
 export function fieldNormals(l: Lattice, pos: ArrayLike<number>) {
-  const {field, size:[sx,sy,sz]} = l, X = sy*sz, Y = sz;
+  const {field, size:[sx,sy,sz], low} = l, X = sy*sz, Y = sz, [ox,oy,oz] = low ?? [0,0,0];
   const normals=new Float32Array(pos.length);
   const size=[sx,sy,sz],stride=[X,Y,1],index=[0,0,0];
   for(let v=0;v<pos.length/3;v++){
-    const x=pos[3*v],y=pos[3*v+1],z=pos[3*v+2],i=Math.floor(x),j=Math.floor(y),k=Math.floor(z),fx=x-i,fy=y-j,fz=z-k;
+    const x=pos[3*v],y=pos[3*v+1],z=pos[3*v+2],fx=x-Math.floor(x),fy=y-Math.floor(y),fz=z-Math.floor(z),
+      i=Math.floor(x)-ox,j=Math.floor(y)-oy,k=Math.floor(z)-oz;
     for(let axis=0;axis<3;axis++){let s=0;
       for(let c=0;c<8;c++){
         const a=c>>2&1,b=c>>1&1,d=c&1;

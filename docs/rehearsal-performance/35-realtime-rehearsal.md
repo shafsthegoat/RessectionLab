@@ -1072,6 +1072,43 @@ Use `10/stream/liftFinal` for subsequent comparisons. See
 `10/stream/compare-surface-liftFinal.json`. These fixed replays
 measured 29.2 and 29.6 frames/s. Neither establishes live P1 latency.
 
+### Work on the restored surfaces
+
+Two quiet runs on the restored surfaces, `10r/baseC` and `10r/baseD`,
+did not complete the operation. One of five holds failed to form in
+each. Motion p95 was 827 and 1,095 ms. The page was blocked for
+1.3–1.7 s about six times per run, each time one dural cell was lost.
+The [membrane fit](../../desktop/src/viewer/retainedLeaf.ts) repeated
+its blurs, 42 relaxation and 36 fitting passes over every piece of the
+sheet and over the lifted leaf, which had not changed.
+
+The fit now keeps each connected piece and the leaf. When a large piece
+loses a cell, it is fitted again within 16 samples of the loss, on the
+same lattice. Only the inner 8 replace the last surface. On the recorded
+losses this leaves the same triangles as a full fit, with vertices within
+0.0003 samples. Each edge is also visited once per pass instead of from
+both sides. That moved vertices of the first full fit by at most 0.002
+samples. `native-dura-whole` fits every piece on each change.
+
+A depth ray tested all 96 triangles of every run whose box it met. It
+now leaves out triangles that the ordinary test would reject, with room
+for rounding, and does not pose a run that begins behind the nearest
+accepted surface. The ordinary raycast still gives every answer.
+`native-ray-runs` selects the original search.
+
+| Fixed stream, 615 units | `liftFinal` | Dura only (`dura2`) | Both (`ray1`) |
+| --- | ---: | ---: | ---: |
+| Frames/s | 29.6 | 38.7 | 43.8 |
+| Long tasks, ms per s | 395 | 33 | 47 |
+| Unit to drawn pose p50 / p95 / max, ms | 36 / 53 / 1785 | 25 / 52 / 234 | 22 / 43 / 306 |
+| Units that waited for credit | 541 | 218 | 95 |
+| Depth per frame, ms | 5.7 | 4.9 | 2.8 |
+
+Units, end poses and views matched. In the five images at most 20 pixels
+changed by more than 32 of 255 levels, all isolated pixels on outlines.
+I compared the images and the enlarged differences. The `retained-head`
+stage names the layer and the reason of each fit.
+
 ### Independent poses
 
 [The original P1 runs](#baseline-on-the-integrated-build) measured 179.7

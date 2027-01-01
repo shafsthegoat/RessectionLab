@@ -19,8 +19,10 @@ export function prepareDisplayNormals<T extends PreparedSurface>(surface:T,affin
 /** Lighting normals only: bounded diffusion over existing triangle edges.
  * Work in physical space so anisotropic or mirrored acquisitions receive the
  * same response. No vertex, triangle, source normal or mask is changed, and
- * disconnected (even coincident) vertices never exchange a normal. */
-export function displaySurfaceNormals(normals:Float32Array,indices:Uint32Array,affine:Affine,passes=3):Float32Array {
+ * disconnected (even coincident) vertices never exchange a normal.
+ * A caller that knows each edge of a closed surface passes them once, as offsets of their two ends:
+ * the second side of an edge repeats the first and leaves the average unchanged. */
+export function displaySurfaceNormals(normals:Float32Array,indices:Uint32Array,affine:Affine,passes=3,edges?:Uint32Array):Float32Array {
   const n=normals.length/3,inverse=inverseAffine(affine),original=new Float32Array(normals.length);
   for(let i=0;i<normals.length;i+=3){
     for(let a=0;a<3;a++)original[i+a]=inverse[0][a]*normals[i]+inverse[1][a]*normals[i+1]+inverse[2][a]*normals[i+2];
@@ -29,18 +31,21 @@ export function displaySurfaceNormals(normals:Float32Array,indices:Uint32Array,a
   }
   let current=original.slice(),next=new Float32Array(normals.length);
   const weight=new Float32Array(n),minimumCosine=Math.cos(Math.PI/6);
+  const spread=(i:number,j:number)=>{
+    const ax=current[i],ay=current[i+1],az=current[i+2],bx=current[j],by=current[j+1],bz=current[j+2];
+    const cosine=ax*bx+ay*by+az*bz;
+    if(cosine<=.15)return;
+    const w=cosine*cosine;
+    next[i]+=bx*w;next[i+1]+=by*w;next[i+2]+=bz*w;
+    next[j]+=ax*w;next[j+1]+=ay*w;next[j+2]+=az*w;
+    weight[i/3]+=w;weight[j/3]+=w;
+  };
   for(let pass=0;pass<passes;pass++){
     next.fill(0);weight.fill(0);
     // Every contribution follows a supplied face edge. An angular bilateral
     // weight keeps opposing walls and narrow branch tips distinct.
-    for(let f=0;f<indices.length;f+=3)for(let edge=0;edge<3;edge++){
-      const a=indices[f+edge],b=indices[f+(edge+1)%3],i=a*3,j=b*3;
-      const cosine=current[i]*current[j]+current[i+1]*current[j+1]+current[i+2]*current[j+2];
-      if(cosine<=.15)continue;
-      const w=cosine*cosine;
-      for(let k=0;k<3;k++){next[i+k]+=current[j+k]*w;next[j+k]+=current[i+k]*w;}
-      weight[a]+=w;weight[b]+=w;
-    }
+    if(edges)for(let e=0;e<edges.length;e+=2)spread(edges[e],edges[e+1]);
+    else for(let f=0;f<indices.length;f+=3)for(let edge=0;edge<3;edge++)spread(3*indices[f+edge],3*indices[f+(edge+1)%3]);
     for(let v=0;v<n;v++){
       const i=v*3;
       for(let k=0;k<3;k++)next[i+k]=weight[v] ? .45*current[i+k]+.55*next[i+k]/weight[v] : original[i+k];
