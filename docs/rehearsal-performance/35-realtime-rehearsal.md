@@ -1468,6 +1468,71 @@ shadows from their rest position. Only pictures taken during a cut showed
 it, because the tissue is back at rest at the end of a take. Comparisons of
 posed tissue must stop the stream mid-cut. Evidence is under `15/` and `11/`.
 
+### Drawing only what can be seen or has changed
+
+Brief 16 leaves out anatomy the skull hides, draws the bone flap first, and
+puts a finished picture back while nothing in it has changed
+([viewer guide](../../desktop/src/viewer/docs/02-source-resolution-surfaces.md)).
+The old paths are `native-draw-hidden`, `native-draw-order`,
+`native-exact-view`, `native-request-again` and `native-exterior`. Pixel ratio
+2 is set with `--pixel-ratio 2`, and the harness waits until the hidden page
+reports it.
+
+**No pixel changes.** In 386 replayed moments, drawing with and without the
+hidden anatomy gave the same picture. So did 2,028 reused pictures, each drawn
+again in full. Both sets cover both window sizes and both ratios. Outside the
+microscope, the final build matched in 520 drawn and 106 reused live frames
+(1050 × 720 at ratio 1, 1440 × 900 at ratio 2). An earlier build reused
+pictures while a hand outline faded; a picture with a hand in it is now never
+reused.
+
+GPU time for one drawn frame, old and new path in turn, 1050 × 720:
+
+| Replayed view | Ratio 1, ms | Ratio 2, ms |
+| --- | ---: | ---: |
+| P1, opening view | 10.5 → 6.7 | 15.5 → 9.8 |
+| Ten cuts, microscope | 9.5 → 6.2 | 8.6 → 6.5 |
+| Ten cuts, ordinary view | 6.9 → 5.3 | 7.1 → 6.0 |
+
+| Live ten cuts, ratio 2 | Frames/s, pass 1 | Pass 4 | Pass 5 | Pass 10 | Scalp budget |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Old path | 59.2 | 31.3 | 31.1 | 28.8 | fails rate and FPS |
+| New path | 64.1 | 57.1 | 37.5 | 34.2 | passes |
+| New path, metered | 64.8 | 56.6 | 35.8 | 33.0 | not scored here |
+
+**Live P1 gains almost nothing.** Its camera is inside the opening, where the
+skull hides little, and a tool moves in nearly every frame.
+
+| Live P1 with `--recut`, 1050 × 720, ratio 2 | Old (liveO5) | New (liveN5) |
+| --- | ---: | ---: |
+| Triangles drawn, million | 3.7 | 3.1 |
+| Pictures reused during the holds | 0–3% | 4–10% |
+| GPU at the fast clock, median ms | 8.4 | 8.1 |
+| GPU at the slow clock, median ms | 22.3 | 21.4 |
+| Fence at the fast / slow clock, p95 ms | 18.2 / 34.6 | 17.8 / 32.5 |
+| Peak memory, GiB | 5.0 | 4.9 |
+
+At ratio 2 the ordinary and physical p95 were 142 / 146 and 142 / 144 ms on
+the old path, and 131 / 130, 113 / 113 and 137 / 139 on the new one. The new
+runs were not on a quiet machine, and they differ among themselves as much as
+from the old ones. **No response gain is claimed.** At 1440 × 900 the GPU took
+12.1 ms at the fast clock and 32.8 at the slow one, with a peak of 5.3 GiB.
+One of that run's five holds formed no load, so it is incomplete.
+
+**The brief's gate fails.** GPU time per drawn frame is not halved, and the P1
+fence p95 is 18 ms or more against a limit of 12. The slow clock costs far
+more than the drawing can save: about a third of the P1 frames were drawn at it,
+in spells of some 13 s, most of them starting midway through a powered hold.
+
+Not built:
+
+- Keeping the shadow map while no caster moves. The pass takes 0.6 ms on P1,
+  and the ordinary view has none.
+- Redrawing only the changed part. It needs every shadow, reflection and
+  liquid dependency tracked, and a missed one leaves stale tissue on screen.
+- Merging static draws. Submission takes 2–3 ms of page time and is not what
+  the fence waits for.
+
 ### Independent poses
 
 [The original P1 runs](#baseline-on-the-integrated-build) measured 179.7
