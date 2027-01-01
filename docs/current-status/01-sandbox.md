@@ -106,9 +106,9 @@ unless a row says otherwise. Recordings, films, scores and reviews are on the ow
 | 5 Sustain it | **FAIL (indicative)** | A 30-minute session on the prepared exposure stopped itself at 767 active seconds (four cuts in a row took no tissue). Within them: tick p95 28.5 ms against 25, sliding rate 33.5 to 43.1 Hz against 40 within 1 % (the first third holds), 29.2 to 46.2 completed frames per second against 30, no input lost or unexplained in 1,989 commands, 297 of 27,860 frames with an older wall, 649 commands accepted and 424 refused while behind. Intact scalp stage: tick p95 30.8 to 33.1 ms, worst windows 32.1 Hz and 16.8 fps. Response clocks NOT MEASURED (the stock operator gives no input times). Warmed Resets (19 in one process, the same short cut before each): 0.90 to 1.03 s to the first frame of the baseline state, every one back on the baseline state id, summed footprint 4,119 MiB after the first and 4,082 MiB after the tenth (3,790 to 4,604 on the way), within both limits but without the per-process method the gate asks for. Two hours across Resets NOT MEASURED. |
 
 The [prepared-field check](../rehearsal-performance/36-surface-agreement.md)
-now tests drawn dura against the retained samples and reflected flap. The
-December 27 films predate this change. New captures still show grid steps.
-Some grazing rays on moving cortex disagree with the resting grid. Sparse
+compares the smooth working view with retained samples and the measured
+flap pose. The December 27 films predate this change. The reconstructed
+surfaces and the contact grid can disagree at grazing edges. Sparse
 vessel evidence in v3e2 remains UNVERIFIED. A free piece beside other loose
 pieces can still freeze at the collision pass's round budget. A soft piece
 released on bone can sink up to 0.8 mm into it (separation revision 3, unreviewed).

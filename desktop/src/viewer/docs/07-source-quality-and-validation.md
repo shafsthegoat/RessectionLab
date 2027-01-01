@@ -17,6 +17,28 @@ In native **Operative Steps**, **Operative microscope** approaches the saved ent
 
 For an engine recording with a verified approach, **View down approach** frames the opening from the entry side. **Inspect recorded corridor** places a longitudinal display cut through the recorded entry and target. Both use the currently displayed engine state. The whole-head pane and source slice beside it remain intact references. **Inspect result in 3D** opens the cavity and residual from the displayed engine observation. The geometric preview and the engine recording retain separate histories.
 
+### Prepared surface review
+
+Apply the [visual fidelity rule](../README.md#visual-fidelity) to static,
+moving and newly cut anatomy. Match the last visually accepted view at both
+desktop sizes, camera, appearance settings and device pixel ratio. Examine
+the outline and light on both sides of reflected tissue, thin vessels,
+the floor and side of an opening and the first frame after a return.
+The [surface tests](../retainedSurface.test.mjs) measure the silhouette
+and owner of a drilled opening, check the inner lip and test gaps in
+a reflected sheet. Check the oblique tool and rim views after a cut.
+Also inspect the occluded view with the lifted bone facing the camera.
+A frontal still alone can hide steps on the far side or the underside.
+[Host surface tests](../hostSurfaceFairing.test.mjs) check vessel support.
+Run the [material comparison](../../../../docs/rehearsal-performance/36-surface-agreement.md#run-the-check)
+on a normal build. Review both its app stills and its depth results.
+
+For a diagnostic comparison only, the hidden Electron harness accepts
+`RESECTIONLAB_REFERENCE_PATHS=native-cell-faces` with `--automation-hidden`.
+This exposes literal faces to identify the contribution of sample coverage.
+An interactive launch ignores that switch. A literal-face capture cannot
+serve as a visual reference or qualify a release.
+
 The hidden harness records [native install costs](../../../../docs/rehearsal-performance/19-tick-cost-on-the-recorded-sandbox-session.md#native-field-installation-a5-december-15).
 `native-pia` counts changed position rows and logical position plus normal
 bytes. `native-protect` reports wall vertex count and the equivalent CPU

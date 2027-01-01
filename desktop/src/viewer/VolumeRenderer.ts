@@ -1065,6 +1065,7 @@ export class VolumeRenderer {
     applySourceContextMaterial(mesh.material,this.workspaceSettings.contextStyle==='shell'&&CONTEXT_SURFACES.has(layer.displayKind??layer.kind??''),
       ['bone','skull'].includes(layer.kind??''));
     mesh.visible = this.surfaceVisible(layer.name);
+    if (vessel) mesh.name = 'source-surface:' + layer.name;
     mesh.userData.compartment = layer.name;
     mesh.userData.corticalContact = ['csf','ventricles','dura','skull','bone'].includes(displayKind);
     const source=layer.appearanceSource;
@@ -1258,7 +1259,8 @@ export class VolumeRenderer {
     const request={key:this.modelIdentity(reference),cavity:layer.cavity,
       layerRegion:layer.appearanceSource?.nativeWallCrop?reference.nativeBrainRegion:undefined,
       // A host-head rehearsal declares each layer's provenance; generated phantoms declare none.
-      ...(layer.provenance&&layer.generatedFinish?{hostFairing:true,hostGroups:this.hostGroups(reference)}:{})};
+      ...(layer.provenance&&layer.generatedFinish?{hostFairing:true,hostGroups:this.hostGroups(reference),
+        roundVessel:!!this.sourceAsset && surfaceKind(layer.kind)==='vessel' && !useReference('native-cell-faces')}:{})};
     if(!smooth||workerPartitions.get(worker)===reference)return request;
     workerPartitions.set(worker,reference);
     const value=reference.owner.byteLength<=MAX_ENGINE_REFERENCE_BYTES?reference:null;

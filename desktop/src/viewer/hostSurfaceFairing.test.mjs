@@ -103,3 +103,30 @@ test('brain pinholes close for display; an open sulcus and the engine owner stay
   const mask=Uint8Array.from(owner,v=>Number(v===1)),display=hostDisplayMask(mask,owner,closed.owner,shape);
   assert.equal(display[at(5,5,4)],1);assert.equal(mask[at(5,5,4)],0);
 });
+
+test('a rounded oblique vessel stays inside half a physical sample and keeps the crop and source intact',()=>{
+  const owner=new Uint16Array(nx*ny*nz);
+  for(let x=0;x<nx;x++)for(let y=0;y<ny;y++)for(let z=0;z<nz;z++){
+    if(Math.hypot(x-20-.12*y,z-11-.03*y)<5)owner[at(x,y,z)]=3;
+  }
+  const base=owner.slice(), mask=Uint8Array.from(owner,v=>Number(v===3));
+  const affine=[[0,-1,.1,300],[-.8,0,0,-120],[0,0,1.3,7],[0,0,0,1]];
+  const surface=roundVessel=>prepareSurface(mask,shape,affine,'vessel',true,
+    {owner,protectedRegions:[3],hostFairing:true,roundVessel});
+  const original=surface(false),rounded=surface(true);
+  assert.equal(rounded.diagnostics.policy,HOST_FAIRING_POLICY);
+  assert.deepEqual(rounded.positions,original.positions);
+  assert.deepEqual(rounded.indices,original.indices);
+  assert.deepEqual(owner,base);
+  const p=rounded.positions,q=rounded.smoothPositions,old=original.smoothPositions;
+  let changed=0;
+  for(let i=0;i<p.length;i+=3) {
+    const x=q[i]-p[i],y=q[i+1]-p[i+1],z=q[i+2]-p[i+2];
+    assert(Math.hypot(-y+.1*z,-.8*x,1.3*z)<=.4+1e-5);
+    if(q[i]===old[i]&&q[i+1]===old[i+1]&&q[i+2]===old[i+2])continue;
+    assert(p[i+1]>=1 && p[i+1]<=ny-2);
+    changed++;
+  }
+  assert(changed>0);
+  assert.deepEqual(original.smoothPositions,surface(false).smoothPositions);
+});

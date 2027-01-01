@@ -61,6 +61,23 @@ test('a kerf wall runs from the cut edge straight down to the inner outline', ()
   const value = Float32Array.from({length: positions.length / 3}, (_, v) => inner.query(positions.subarray(3 * v, 3 * v + 3)).distance);
   const {flap} = splitSheet(positions, normals, triangles, value, 1);
   const wall = kerfWall(flap, inner, [0, 0, 1]);
+  // A fitted lip must share both rims, its orientation and the depth
+  // of each layer with the same incision before it is reflected.
+  const lip = kerfWall(flap, inner, [0, 0, 1], 0, 0, 8);
+  assert.deepEqual(lip.boundary, wall.boundary);
+  assert.equal(lip.indices.length, 8 * wall.indices.length);
+  assert.ok(lip.indices.every(i => i < lip.positions.length / 3));
+  for (let i = 0; i < wall.boundary.length; i++) {
+    for (let j = 0; j <= 8; j++) {
+      const k = 9*i+j;
+      assert.equal(lip.cutTotal[k], wall.cutTotal[2*i]);
+      assert.ok(Math.abs(lip.cutDepth[k]-j/8*lip.cutTotal[k]) < 1e-5);
+      for (let axis = 0; axis < 3; axis++) {
+        const a = wall.positions[6*i+axis], b = wall.positions[6*i+3+axis];
+        assert.ok(Math.abs(lip.positions[3*k+axis]-(a+(b-a)*j/8)) < 1e-5);
+      }
+    }
+  }
   assert.ok(wall.indices.length > 0);
   assert.ok(Math.max(...wall.indices) < wall.positions.length / 3);
   for (let v = 0; v < wall.positions.length / 6; v++) {

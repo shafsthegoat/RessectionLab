@@ -18,9 +18,10 @@ import type {OperativeExposureBody} from '../operative-exposure-types';
 import type {SurgicalView} from '../surgical-types';
 import type {Affine, Point3, Shape3} from './coordinates';
 import {retainedBrain, retainedHitVisible} from './retainedBrain.ts';
+import {fitScalp, fitOuterTable} from './retainedSurface.ts';
 import {RetainedHead} from './retainedHead.ts';
 import {retainedFinish, retainedTint} from './retainedFinish.ts';
-import {sheetLighting, smoothRetainedNormals} from './retainedNormals.ts';
+import {sheetLighting, smoothRetainedNormals, guideSheet} from './retainedNormals.ts';
 import {ExposureBodyTransport} from './exposureBodySurface.ts';
 import {bodyIsDisplaced, sourceCenter, sourceVoxel} from './exposureAnatomy.ts';
 import {placeInSourceFrame} from './sceneGeometry.ts';
@@ -518,16 +519,39 @@ export class OperativeSourceScene {
   private duraLabels = new Set<number>();
   private scalpLabels = new Set<number>();
 
-  /** Cached assets supply the finish. For the dural sheet, a displaced
-   * flap, or an opening prepared by grid cuts, material supplies coverage.
-   * The posed boxes belong at their current centres, not at their hinge. */
+  /** Retain the source materials and follow the measured flap pose.
+   * A missing column cannot reappear through the original guide. */
+  private readonly fittedTables = new WeakSet<THREE.BufferGeometry>();
+  private fitPreparedBone(band: MaterialBoundaryView) {
+    const sheet = 'skullOuter', labels = this.boneRegions;
+    const mesh = this.headPiece(sheet)?.mesh;
+    const guide = this.voxel.get(sheet), triangles = this.surfaces.get(sheet)?.triangles;
+    if (!this.owner || !mesh || !guide || !triangles || this.fittedTables.has(mesh.geometry)) return;
+    const g = mesh.geometry;
+    this.fittedTables.add(g);
+    retainedFinish(mesh.material as THREE.MeshStandardMaterial);
+    const edge = new Set<number>();
+    for (const [key,,mask] of band.rows) {
+      if (key>=0 && labels.has(this.owner[key]) && Array.isArray(mask) && mask.some(x => x !== 0) &&
+          mask.some(x => (x >>> 0) !== 0xffffffff)) edge.add(key);
+    }
+    const next = fitOuterTable(guide.positions, guide.normals, triangles, this.affine, this.shape, this.owner, labels, edge);
+    const attr = new THREE.BufferAttribute(next, 3);
+    g.setAttribute('position', attr);
+    if (g.hasAttribute(REST_POSITION)) g.setAttribute(REST_POSITION, attr.clone());
+    g.computeBoundingSphere();
+    g.computeBoundingBox();
+  }
   private updateRetainedHead(view: SurgicalView, removed: ReadonlySet<number>) {
     const band = materialBoundaryOf(view);
+    const cells = useReference('native-cell-faces');
+    const prepared = !!(view.nativeWorldV1 && band?.nativeStartEdits);
+    if (band && prepared && !cells && !this.bodies.get('bone')?.displaced) this.fitPreparedBone(band);
     for (const name of ['dura','bone','scalp'] as const) {
       const display = this.bodies.get(name);
       const labels = name === 'dura' ? this.duraLabels : name === 'bone' ? this.boneRegions : this.scalpLabels;
       if (!this.owner || !display?.intact.length || (!labels.size && name !== 'dura') ||
-         (name !== 'dura' && !(view.nativeWorldV1 && (display.displaced || band?.nativeStartEdits)))) {
+         (name !== 'dura' && !(view.nativeWorldV1 && (display.displaced || (cells && prepared))))) {
         if (this.boundHead.delete(name)) this.addedPieces = true;
         continue;
       }
@@ -537,7 +561,11 @@ export class OperativeSourceScene {
       const body = display.displaced ? view.operativeExposureV1?.bodies[name] : undefined;
       if (!retained.coverage.update(this.owner, labels, removed, body, band)) continue;
       const source = display.intact[0];
-      const {fixed, posed} = retained.coverage.build(this.shape, this.affine);
+      const {fixed, posed} = cells ? retained.coverage.build(this.shape, this.affine) :
+        retained.coverage.surface(this.shape, this.affine, {
+          layer: name, columnar: Math.abs(this.outwardVoxel[2]) > .999,
+          motion: body ? display.transport : undefined
+        });
       const sheet = name === 'scalp' ? 'skin' : name === 'bone' ? 'skullOuter' : 'dura';
       const colours = new Map<number,THREE.Color>();
       for (const r of view.scene.regions ?? []) if (labels.has(r.id)) {
@@ -546,28 +574,81 @@ export class OperativeSourceScene {
       }
       for (const [index, part] of [fixed, posed].entries()) {
         const old = retained.pieces[index];
-        smoothRetainedNormals(part);
+        if (cells || (!index && !part.conforming)) smoothRetainedNormals(part, !cells && name === 'dura' ? 1.3 : 1.5);
         const sheetNormals = name === 'dura' && !index && this.voxel.get('dura')?.normals;
-        if (sheetNormals) sheetLighting(part, source.cells, sheetNormals);
+        if (sheetNormals) {
+          if (cells) sheetLighting(part, source.cells, sheetNormals);
+          else guideSheet(part, this.voxel.get('dura')!);
+        }
         const geometry = geometryOf(part.positions, part.normals, part.indices);
+        const bands = !cells && name === 'bone' && !index;
+        if (bands) this.retainedCutLayers(geometry,part.cells,body,removed);
         if (colours.size) geometry.setAttribute('color', retainedTint(part, this.owner, colours));
         if (old) {
           old.mesh.geometry.dispose();
           old.mesh.geometry = geometry;
           old.mesh.userData.sourceCells = old.cells = part.cells;
         } else {
-          const piece = this.piece(geometry, source.layer, source.kind, 'surface', part.cells, 'head',
+          const piece = this.piece(geometry, source.layer, source.kind, bands ? 'wall' : 'surface', part.cells, 'head',
             undefined, false);
           piece.mesh.name = (index ? 'source-retained-flap:' : 'source-retained:') + sheet;
           const material = piece.mesh.material as THREE.MeshStandardMaterial;
           material.vertexColors = colours.size > 0;
-          retainedFinish(material);
+          if(bands) cutFaceFinish(material,'bone',true);
+          retainedFinish(material, !cells && !!sheetNormals);
           piece.mesh.castShadow = !!index;
           retained.pieces.push(piece);
         }
         retained.pieces[index].mesh.userData.retainedFaces = part.faceCells;
       }
     }
+  }
+
+  private retainedCutLayers(g: THREE.BufferGeometry, cells: Int32Array, body: OperativeExposureBody|undefined,
+                            removed: ReadonlySet<number>) {
+    const depth=new Float32Array(cells.length), total=new Float32Array(cells.length).fill(1);
+    let rim = new Set<number>();
+    const [nx,ny,nz] = this.shape;
+    for (const key of body?.cells ?? []) if (this.boneRegions.has(this.owner![key])) rim.add(key);
+    for (const key of removed) if (this.boneRegions.has(this.owner![key])) rim.add(key);
+    // Dilate along each axis separately. Cells shared by neighbouring cuts
+    // are expanded only once per axis. Do not wrap across a grid boundary.
+    for (const [stride, size] of [[ny*nz, nx], [nz, ny], [1, nz]]) {
+      const neighbours = new Set<number>();
+      for (const key of rim) {
+        const at = Math.floor(key/stride) % size;
+        for (let d = Math.max(-3,-at); d <= Math.min(3,size-1-at); d++) neighbours.add(key+d*stride);
+      }
+      rim = neighbours;
+    }
+    const use:number[]=[], p=g.getAttribute('position').array;
+    for (let i=0;i<cells.length;i++) if (rim.has(cells[i])) use.push(i);
+    if (use.length) {
+      const cut=Float32Array.from({length:use.length*3},(_,i)=>p[use[Math.floor(i/3)]*3+i%3]);
+      const samples=this.tableDepths(cut,true);
+      if(samples)for(let i=0;i<use.length;i++){
+        const t=Math.max(.6,samples.total[i]),d=Math.max(0,Math.min(t-.001,samples.depth[i]));
+        total[use[i]]=t;
+        depth[use[i]]=d;
+      }
+    }
+    const tri=g.index!.array;
+    const tmp = new Float32Array(depth.length);
+    const count = new Uint32Array(depth.length);
+    for(const v of tri) count[v]+=2;
+    const smooth=(field:Float32Array)=>{
+      for(let pass=0;pass<3;pass++){
+        tmp.fill(0);
+        for(let i=0;i<tri.length;i+=3) {
+          const a=tri[i], b=tri[i+1], c=tri[i+2];
+          tmp[a]+=field[b]+field[c];tmp[b]+=field[c]+field[a];tmp[c]+=field[a]+field[b];
+        }
+        for(const i of use)field[i]=.42*field[i]+.58*tmp[i]/count[i];
+      }
+    };
+    smooth(depth);smooth(total);
+    g.setAttribute('cutDepth',new THREE.BufferAttribute(depth,1));
+    g.setAttribute('cutTotal',new THREE.BufferAttribute(total,1));
   }
 
   private restPia?: {owner: Uint16Array; masks: string; pieces: Piece[]};
@@ -584,7 +665,7 @@ export class OperativeSourceScene {
   private updateRetainedBrain(view: SurgicalView) {
     const band = materialBoundaryOf(view), masks = band?.nativeRestSamplesV1;
     const owner = this.owner, pial = this.pialMesh;
-    const active = !!(pial && owner && masks !== undefined && band?.nativeCutFront && view.episodeDisplay && view.nativeWorldV1);
+    const active = useReference('native-cell-faces') && !!(pial && owner && masks !== undefined && band?.nativeCutFront && view.episodeDisplay && view.nativeWorldV1);
     if (active !== this.restEnabled) this.addedPieces = true;
     this.restEnabled = active;
     if (!active || !pial || !owner || masks === undefined || !band) return;
@@ -836,7 +917,8 @@ export class OperativeSourceScene {
         for (const [part, side] of [[fixed, 'fixed'], [flap, 'flap']] as const) {
           if (!part.cutEdges.length) continue;
           const wall = name === 'dura' ? sheetEdgeWall(part, this.duraThicknessMm / spacing)
-            : kerfWall(part, innerLoop!, this.outwardVoxel, 0, name === 'scalp' && side === 'fixed' ? SCALP_GAPE_BEVEL_MM / spacing : 0);
+            : kerfWall(part, innerLoop!, this.outwardVoxel, 0, name === 'scalp' && side === 'fixed' ? SCALP_GAPE_BEVEL_MM / spacing : 0,
+              side === 'flap' && !useReference('native-cell-faces') ? 8 : 1);
           const geometry = new THREE.BufferGeometry();
           geometry.setAttribute('position', new THREE.BufferAttribute(wall.positions, 3));
           geometry.setIndex(new THREE.BufferAttribute(wall.indices, 1));
@@ -1102,7 +1184,10 @@ export class OperativeSourceScene {
       const fold = name === 'dura' && changed && body.hingeAxis && body.hingeOriginMm
         ? hingeFoldProfile(display.transport!.rest, display.transport!.current, body.hingeOriginMm, body.hingeAxis, this.outwardRas.toArray()) : null;
       if (fold) display.fold = fold;
-      if (displaced) for (const flap of display.flaps) this.moveFlap(flap, display.transport!, changed, removed, body, display.fold);
+      if (displaced) {
+        const conform = !!view.nativeWorldV1 && name === 'scalp' && !useReference('native-cell-faces');
+        for (const flap of display.flaps) this.moveFlap(flap, display.transport!, changed, removed, body, conform, display.fold);
+      }
       this.updateLines(name, display, body, view, exposure);
     }
     this.updateRetainedHead(view, this.removedSourceCells);
@@ -1812,12 +1897,19 @@ export class OperativeSourceScene {
     return this.sourceVesselFaces??=vesselFacesByPath(asset);
   }
 
-  private moveFlap(flap: Flap, transport: ExposureBodyTransport, changed: boolean, removed: ReadonlySet<number>, body: OperativeExposureBody, fold?: HingeFold) {
+  private moveFlap(flap: Flap, transport: ExposureBodyTransport, changed: boolean, removed: ReadonlySet<number>, body: OperativeExposureBody, conform: boolean, fold?: HingeFold) {
     const geometry = flap.piece.mesh.geometry;
     const position = geometry.getAttribute('position') as THREE.BufferAttribute, normal = geometry.getAttribute('normal') as THREE.BufferAttribute;
-    if (changed || !flap.piece.mesh.userData.transported) {
+    const state = flap.piece.mesh.userData;
+    // Body cells the engine removed (a kerf, an evacuated flap) take their part of the flap with them.
+    const gone = (body.removedCells ?? []).concat(body.cells.filter(id => removed.has(id)));
+    const last = flap.goneIds;
+    const sameRemoval = last && last.length === gone.length && gone.every((id, i) => id === last[i]);
+    if (changed || !state.transported || conform !== !!state.conformed || (conform && !sameRemoval)) {
       if (fold) foldVertices(fold, flap.restRas, flap.restNormalsRas, this.affine, position.array as Float32Array, normal.array as Float32Array);
       else transportVertices(flap.binding, transport, flap.restRas, flap.restNormalsRas, this.affine, position.array as Float32Array, normal.array as Float32Array);
+      if (conform) fitScalp(position.array as Float32Array, {...body, removedCells: gone}, this.affine);
+      state.conformed = conform;
       const offset = geometry.getAttribute('finishRestOffset') as THREE.BufferAttribute, o = offset.array as Float32Array, p = position.array as Float32Array;
       for (let i = 0; i < o.length; i++) o[i] = flap.restVoxel[i] - p[i];
       position.needsUpdate = normal.needsUpdate = offset.needsUpdate = true;
@@ -1825,10 +1917,7 @@ export class OperativeSourceScene {
       geometry.computeBoundingBox();
       flap.piece.mesh.userData.transported = true;
     }
-    // Body cells the engine removed (a kerf, an evacuated flap) take their part of the flap with them.
-    const gone = (body.removedCells ?? []).concat(body.cells.filter(id => removed.has(id)));
-    const last = flap.goneIds;
-    if (last && last.length === gone.length && gone.every((id, i) => id === last[i])) return;
+    if (sameRemoval) return;
     flap.goneIds = gone;
     const goneSet = new Set(gone);
     const base = flap.baseIndex, kept: number[] = [];
@@ -2527,17 +2616,18 @@ export class OperativeSourceScene {
     const display = this.bodies.get(sheet === 'skin' ? 'scalp' : sheet === 'dura' ? 'dura' : 'bone');
     return (display?.displaced ? display.fixed : display?.intact)?.find(p => p.mesh.name.endsWith(':'+sheet));
   }
-  private uncutBone?: {index: THREE.BufferAttribute; mesh: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>};
+  private uncutBone?: {index: THREE.BufferAttribute; rest: THREE.BufferAttribute | THREE.InterleavedBufferAttribute; mesh: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>};
   /** Where a ray enters the outer table as it was before any cut: its own triangles and rest positions, never drawn. */
   uncutBoneAlong(raycaster: THREE.Raycaster): number | null {
     const drawn = this.headPiece('skullOuter')?.mesh, index = this.headPatches.find(p => p.mesh === drawn)?.original ?? drawn?.geometry.index;
     if (!drawn || !index) return null;
-    if (this.uncutBone?.index !== index) {
+    const rest = drawn.geometry.getAttribute(REST_POSITION) ?? drawn.geometry.getAttribute('position');
+    if (this.uncutBone?.index !== index || this.uncutBone.rest !== rest) {
       this.uncutBone?.mesh.geometry.dispose();
       this.uncutBone?.mesh.material.dispose();
       const geometry = new THREE.BufferGeometry().setIndex(index);
-      geometry.setAttribute('position', drawn.geometry.getAttribute(REST_POSITION) ?? drawn.geometry.getAttribute('position').clone());
-      this.uncutBone = {index, mesh: new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({side: THREE.FrontSide}))};
+      geometry.setAttribute('position', rest.clone());
+      this.uncutBone = {index, rest, mesh: new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({side: THREE.FrontSide}))};
       this.uncutBone.mesh.matrixAutoUpdate = false;
     }
     drawn.updateWorldMatrix(true, false);
@@ -4539,10 +4629,12 @@ export class OperativeSourceScene {
       if (bound) {
         const guide = this.bodies.get(name)!;
         for (const p of [...guide.intact, ...guide.fixed]) state.set(p.mesh, false);
-        for (const f of guide.flaps) state.set(f.piece.mesh, false);
+        const sourceFlap = name === 'scalp' && guide.displaced && !useReference('native-cell-faces');
+        for (const f of guide.flaps) state.set(f.piece.mesh, sourceFlap);
         if (name === 'scalp') for (const bank of this.scalpCut?.banks ?? []) state.set(bank.piece.mesh, false);
       }
-      for (const p of pieces) state.set(p.mesh, bound);
+      for (const [i,p] of pieces.entries()) state.set(p.mesh, bound && (!i || name !== 'scalp' ||
+        !this.bodies.get(name)?.displaced || useReference('native-cell-faces')));
     }
     for (const piece of this.pieces) piece.mesh.visible = (state.get(piece.mesh) ?? true) && this.shown(piece) &&
       !(piece.mesh.userData.underPia && this.pialMesh && unassisted());   // the lesion's own sheet: the assisted display's, also beside a cut

@@ -1,4 +1,6 @@
 import type {Affine, Shape3} from './coordinates';
+import {inverseAffine} from './coordinates.ts';
+import {displaySurfaceNormals} from './displaySurfaceNormals.ts';
 import {indexedSurfaceNormals} from './surfaceNormals.ts';
 
 /** Display fairing of a host-head operative surface (a real head on a 1 mm
@@ -95,7 +97,7 @@ export function hostFairingMobility(raw:Float32Array,shown:Float32Array,owner:Ui
  * term toward the prepared display keeps gyral shape. Vessel overlays use a
  * volume-preserving λ|μ pair so thin branches keep their calibre. */
 export function fairHostSurface(raw:Float32Array,shown:Float32Array,indices:Uint32Array,mobile:Uint8Array,affine:Affine,
-  options:{limitMm:number;vessel?:boolean;iterations?:number;restore?:number}):HostFairingResult|undefined {
+  options:{limitMm:number;supportLimitMm?:number;vessel?:boolean;iterations?:number;restore?:number}):HostFairingResult|undefined {
   const count=shown.length/3,rawCount=raw.length/3;
   let active=0;for(let v=0;v<count;v++)if(mobile[v])active++;
   if(!active||!indices.length)return;
@@ -130,6 +132,12 @@ export function fairHostSurface(raw:Float32Array,shown:Float32Array,indices:Uint
     }
     // Only mobile vertices change, and both buffers start from the same display.
     [current,next]=[next,current];
+  }
+  // A rounded wall should not lose the whole diagonal extent of a
+  // source sample. Do this before the fold audit, on mobile vertices only.
+  if (options.vessel && options.supportLimitMm && rawCount === count) {
+    const normals = smoothHostNormals(indexedSurfaceNormals(current, indices, affine), start, list, mobile);
+    roundFreeVessel(raw, current, displaySurfaceNormals(normals, indices, affine), ids, affine, options.supportLimitMm);
   }
   // A relaxed face must not fold over its neighbourhood or turn back against
   // its source orientation. A riser that lies down into a ramp may shrink to
@@ -183,7 +191,37 @@ export function fairHostSurface(raw:Float32Array,shown:Float32Array,indices:Uint
     maximum=Math.max(maximum,Math.hypot(a*ux+b*uy+c*uz,d*ux+e*uy+f*uz,g*ux+h*uy+k*uz));
   }
   return {positions:current,normals:smoothHostNormals(indexedSurfaceNormals(current,indices,affine),start,list,mobile),
-    maximumMm:maximum,limitMm:limit,movedVertices:moved,backedOffVertices:backedOff};
+    maximumMm:maximum,limitMm:options.supportLimitMm??limit,movedVertices:moved,backedOffVertices:backedOff};
+}
+
+/**
+ * In world space the support of a sample in the normal direction is
+ * half the sum of the absolute projections of its three basis vectors.
+ * Use the midpoint between this support and the inscribed sphere.
+ * Solve the remaining travel along the normal in mm. The original host
+ * buffer, shared interfaces, crop and source-centred bound never move.
+ */
+function roundFreeVessel(source: Float32Array, points: Float32Array, normals: Float32Array,
+                         mobile: Uint32Array, affine: Affine, limitMm: number) {
+  const [u,v,w] = inverseAffine(affine), [a,b,c] = affine;
+  const height = 1/Math.max(...[u,v,w].map(r => Math.hypot(r[0],r[1],r[2])));
+  for (const id of mobile) {
+    const i = 3*id;
+    const x=points[i]-source[i], y=points[i+1]-source[i+1], z=points[i+2]-source[i+2];
+    if (!x && !y && !z) continue;
+    const s=normals[i], t=normals[i+1], r=normals[i+2];
+    const nx=u[0]*s+v[0]*t+w[0]*r, ny=u[1]*s+v[1]*t+w[1]*r, nz=u[2]*s+v[2]*t+w[2]*r;
+    const len=Math.hypot(nx,ny,nz);
+    if (!len) continue;
+    const dx=a[0]*x+a[1]*y+a[2]*z, dy=b[0]*x+b[1]*y+b[2]*z, dz=c[0]*x+c[1]*y+c[2]*z;
+    const along=(dx*nx+dy*ny+dz*nz)/len;
+    const remaining=Math.sqrt(Math.max(0,limitMm**2-dx*dx-dy*dy-dz*dz+along*along))-along;
+    const want=((Math.abs(s)+Math.abs(t)+Math.abs(r))/len-height)/4;
+    const weight=Math.max(0, Math.min(remaining,want))/len;
+    points[i]   += weight*(u[0]*nx+u[1]*ny+u[2]*nz);
+    points[i+1] += weight*(v[0]*nx+v[1]*ny+v[2]*nz);
+    points[i+2] += weight*(w[0]*nx+w[1]*ny+w[2]*nz);
+  }
 }
 
 /** Lighting normals of the relaxed free surface: the residual sub-cell zigzag of

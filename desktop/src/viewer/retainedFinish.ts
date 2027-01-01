@@ -2,10 +2,10 @@ import * as THREE from 'three';
 import type {HeadGeometry} from './retainedHead.ts';
 
 /** The native microscope computes local contact shadows at 0.24 mm.
- * A retained surface has real one-cell steps. Mark its opaque pixels in
- * the intermediate RGBA16F target only, so a step within the same sheet
+ * Mark opaque pixels from the same retained sheet in
+ * the intermediate RGBA16F target only, so residual sample-scale relief
  * is not lit as an incision. Depth tests, tools and final alpha stay real. */
-export function retainedFinish(material: THREE.MeshStandardMaterial) {
+export function retainedFinish(material: THREE.MeshStandardMaterial, sheet = false) {
   const write = {value: false};
   const program = material.onBeforeCompile, previous = material.onBeforeRender;
   const key = material.customProgramCacheKey();
@@ -16,11 +16,13 @@ export function retainedFinish(material: THREE.MeshStandardMaterial) {
   };
   material.onBeforeCompile = function (shader, renderer) {
     program.call(this, shader, renderer);
+    if (sheet) shader.fragmentShader = shader.fragmentShader.replace('#include <normal_fragment_begin>',
+      '#include <normal_fragment_begin>\nif(dot(normal,vViewPosition)<0.) normal=-normal;');
     shader.uniforms.uRetainedCoverage = write;
     shader.fragmentShader = 'uniform bool uRetainedCoverage;\n' + shader.fragmentShader
       .replace('#include <dithering_fragment>', '#include <dithering_fragment>\nif(uRetainedCoverage) gl_FragColor.a=2.;');
   };
-  material.customProgramCacheKey = () => key + '/retained-coverage-1';
+  material.customProgramCacheKey = () => key + '/retained-coverage-1' + (sheet ? '/two-sided' : '');
   material.needsUpdate = true;
 }
 

@@ -944,6 +944,13 @@ angles without changing that limit.
 
 ## Display latency
 
+The timing tables and the first occupancy trace below predate the
+[restored working surfaces](36-surface-agreement.md#working-surface-comparison).
+The literal cell display used for those comparisons exposed the sample
+grid on flaps and cut edges. It is now restricted to hidden diagnostics.
+Repeat the uninstrumented baseline and trace on the restored surfaces
+before attributing any timing change to a depth or scheduling change.
+
 Run the two [fixed workloads](#reproduce-the-two-workloads) in alternating
 off/on and on/off order. Use the default Hands profile for H1. Keep P1's
 declared package, placements, five holds and recording settings intact.
@@ -1051,6 +1058,19 @@ differed at four bottom corner pixels only (maximum channel difference 4).
 See `10/stream/compare-before-untraced2.json` and the matching border
 coordinates. A first comparison (`untraced`) caught a different lighting
 radius on the reference sheet, corrected before this test.
+
+The [restored surfaces](36-surface-agreement.md#working-surface-comparison)
+also replayed all 615 units through revision 1,352 without timeouts.
+The end hand slots and saved camera and tool settings matched. All
+five images changed as expected when the literal faces were replaced.
+See `10/stream/compare-before-surface.json`. The occluded view also
+exposed a stepped underside on a bone flap that moved without rotating.
+After correcting that case, the repeat matched the 615 units, poses and
+view settings again. The end frame stayed pixel-identical. The four
+other views changed, most visibly where the flap crosses the camera.
+Use `10/stream/liftFinal` for subsequent comparisons. See
+`10/stream/compare-surface-liftFinal.json`. These fixed replays
+measured 29.2 and 29.6 frames/s. Neither establishes live P1 latency.
 
 ### Independent poses
 
@@ -1242,7 +1262,7 @@ runs. Both new views exactly matched the first baseline. See
 
 ### Final display measurements
 
-Use native `fd5e621620`, desktop `969dc4ff64` and publisher `1cdd5b2a21`.
+These runs used native `fd5e621620`, desktop `969dc4ff64` and publisher `1cdd5b2a21`.
 Both experimental delivery switches are off. Wide is 1440 × 900.
 The other rows use 1050 × 720. I checked the hand cards and the tip
 marker before and during a hold in both windows. At the wide size,

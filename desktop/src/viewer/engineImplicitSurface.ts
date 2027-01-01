@@ -19,6 +19,8 @@ export interface EngineSurfaceReference {
   cavity?:AcceptedCavity;
   /** A host-head rehearsal layer: relax its free surface in 3D within half a cell (display only). */
   hostFairing?:boolean;
+  /** Preserve the support of oblique free vessel walls on the operative host. */
+  roundVessel?:boolean;
   /** Region ids of the brain parenchyma and head-wall groups; interfaces inside a group stay shared. */
   hostGroups?:number[][];
 }
@@ -257,7 +259,8 @@ export function engineImplicitSurface(points:Float32Array,indices:Uint32Array,no
   // assumed membrane would otherwise keep whole-cell terraces in the display.
   const setup=!refined&&reference.hostFairing?hostFairingMobility(points,display.positions,owner,mask,shape,protectedIds,reference.hostGroups,affine,.9*cap):undefined;
   const host=setup?fairHostSurface(points,setup.start,display.smoothIndices??indices,setup.mobile,affine,
-    {limitMm:(kind==='vessel'?.8:.98)*cap,vessel:kind==='vessel'}):undefined;
+    {limitMm:(kind==='vessel'?.8:.98)*cap,vessel:kind==='vessel',
+      supportLimitMm:reference?.roundVessel && kind==='vessel' ? .98*cap : undefined}):undefined;
   if(host){
     diagnostics.policy=HOST_FAIRING_POLICY;
     diagnostics.backedOffVertices=host.backedOffVertices;
@@ -269,7 +272,7 @@ export function engineImplicitSurface(points:Float32Array,indices:Uint32Array,no
     smoothIndices:display.smoothIndices,diagnostics};
 }
 
-export interface EnginePartitionRequest {key:string;reference?:EngineSurfaceReference|null;cavity?:AcceptedCavity;layerRegion?:number;hostFairing?:boolean;hostGroups?:number[][]}
+export interface EnginePartitionRequest {key:string;reference?:EngineSurfaceReference|null;cavity?:AcceptedCavity;layerRegion?:number;hostFairing?:boolean;roundVessel?:boolean;hostGroups?:number[][]}
 export class WorkerSurfacePartition {
   private key?:string;
   private value?:EngineSurfaceReference|null;
@@ -282,7 +285,7 @@ export class WorkerSurfacePartition {
     }
     if(request.key!==this.key||this.value===undefined)throw Error('Missing shared engine display partition');
     return this.value&&(request.cavity||request.layerRegion!==undefined||request.hostFairing)?
-      {...this.value,cavity:request.cavity,layerRegion:request.layerRegion,...(request.hostFairing?{hostFairing:true,hostGroups:request.hostGroups}:{})}:this.value;
+      {...this.value,cavity:request.cavity,layerRegion:request.layerRegion,...(request.hostFairing?{hostFairing:true,hostGroups:request.hostGroups,roundVessel:request.roundVessel}:{})}:this.value;
   }
   get retainedBytes(){return this.value?.owner.byteLength??0;}
 }

@@ -73,103 +73,128 @@ Small checks use `.venv/bin/python -m pytest tests/test_surface_agreement.py -q`
 and `node --test desktop/electron/live-surface-agreement.test.cjs`. They
 need no patient files.
 
-## December 31 comparison
+## Working surface comparison
 
-The diagnostic copy reproduced the archived December 29 grid, moved
-centres, 219 later opening edits, 1,034 registered-ray records and
-30,976 original camera verdicts before the new display was measured.
-[Private receipts](../local-storage-ledger.md) are under
-`qc/realtime-rehearsal-20261231/08/final`. The verdict across all rows is
-**UNVERIFIED**. No adequately sampled G19 camera class failed. Repeating
-the four panels after adjusting lighting on supported dura (`08/lit`)
-preserved all 30,976 camera and 2,842 registered ray classifications.
-The largest change in reported depth was less than 0.000001 mm.
-An additional repeat (`08/drain`) waited for the final episode to stop
-before closing the sidecar. All four ended cleanly, with the same ray
-classifications and no visible window.
+The December 31 check drew individual retained samples. It exposed
+box faces on folded tissue, gaps between neighbouring samples and
+steps on the skull. Its private receipts remain under
+`qc/realtime-rehearsal-20261231/08/drain` for diagnosis only.
+The [working view](../../desktop/src/viewer/docs/03-native-world-liquid-wounds-bodies-and-deforming.md#anatomy-at-an-opening)
+again uses detailed source anatomy, reconstructs continuous surfaces
+from the accepted pose and fits cut edges to retained material. Picking
+and depth use those triangles. The engine, saved packages, probe
+directions, windows and agreement thresholds are unchanged.
 
-Each entry gives **within 1 mm / physical / drawn**. A star marks
-insufficient evidence. Local counts can change when a corrected first
-pick crosses the 25 mm boundary. The same 88 × 88 pixels are used.
+On January 1 UTC, the hidden desktop repeated all 30,976 camera rays.
+The result is **UNVERIFIED**. All 68 adequately sampled bone, dura
+and vessel rows passed. The other 16 lack enough samples. These cover
+bone near C1 and M in the compact earlier view and vessels in both
+later views. Read both denominators.
+Each entry gives **within 1 mm / physical / drawn**.
+A star marks a sparse row. The 25 mm neighbourhoods can overlap and
+a changed first pick can cross a neighbourhood boundary.
+
+At 1050 × 720 and 1440 × 900 the reflected sheet is continuous where
+the old display showed a tiled pattern. The later opening retains the
+layered scalp edge. Small angular remnants are still visible on parts
+of the earlier bone rim, especially low in the wide view. Check the
+occluded view as well. A lifted bone flap can move into the camera
+without rotating and expose its entire underside.
 
 | Opening and size | Area | Bone | Assumed dura | Vessel |
 | --- | --- | ---: | ---: | ---: |
-| Dec 13 compact | Field | 674 / 674 / 674 | 2120 / 2120 / 2120 | 1676 / 1676 / 1676 |
-| | C1 | 8 / 8 / 8 * | 1124 / 1124 / 1124 | 1359 / 1359 / 1359 |
-| | P2 | 145 / 145 / 145 | 1204 / 1204 / 1204 | 359 / 359 / 359 |
-| | P3 | 69 / 69 / 69 | 1909 / 1909 / 1909 | 1592 / 1592 / 1592 |
-| Dec 13 wide | Field | 802 / 802 / 802 | 1849 / 1849 / 1850 | 1476 / 1476 / 1476 |
-| | C1 | 104 / 104 / 104 | 980 / 980 / 981 | 1199 / 1199 / 1199 |
-| | P2 | 124 / 124 / 124 | 1048 / 1048 / 1049 | 316 / 316 / 316 |
-| | P3 | 59 / 59 / 59 | 1665 / 1665 / 1666 | 1403 / 1403 / 1403 |
-| v3e2 compact | Field | 1021 / 1021 / 1021 | 1032 / 1032 / 1032 | 5 / 5 / 7 * |
-| | C1 | 506 / 506 / 506 | 919 / 919 / 919 | 0 / 0 / 2 * |
-| | P2 | 273 / 273 / 273 | 832 / 832 / 832 | 5 / 5 / 7 * |
-| | P3 | 284 / 284 / 284 | 946 / 946 / 946 | 5 / 5 / 7 * |
-| v3e2 wide | Field | 960 / 960 / 960 | 911 / 911 / 911 | 3 / 6 / 5 * |
-| | C1 | 437 / 437 / 437 | 807 / 807 / 807 | 0 / 2 / 1 * |
-| | P2 | 245 / 245 / 245 | 731 / 731 / 731 | 3 / 6 / 5 * |
-| | P3 | 240 / 240 / 240 | 836 / 836 / 836 | 3 / 5 / 5 * |
+| Dec 13 compact | Field | 629 / 674 / 679 | 2006 / 2120 / 2148 | 1578 / 1676 / 1622 |
+|  | C1 | 6 / 8 / 11 * | 1104 / 1123 / 1165 | 1283 / 1355 / 1320 |
+|  | P2 | 133 / 142 / 147 | 1154 / 1203 / 1198 | 329 / 359 / 351 |
+|  | P3 | 72 / 76 / 73 | 1838 / 1885 / 1947 | 1504 / 1592 / 1542 |
+|  | M | 4 / 7 / 8 * | 1110 / 1128 / 1170 | 1226 / 1294 / 1261 |
+|  | D | 233 / 244 / 255 | 1500 / 1592 / 1586 | 928 / 978 / 955 |
+|  | V | 279 / 301 / 304 | 1499 / 1596 / 1588 | 693 / 737 / 718 |
+| Dec 13 wide | Field | 759 / 802 / 814 | 1745 / 1849 / 1872 | 1389 / 1476 / 1425 |
+|  | C1 | 102 / 102 / 112 | 950 / 982 / 1019 | 1129 / 1194 / 1160 |
+|  | P2 | 114 / 123 / 126 | 999 / 1046 / 1045 | 295 / 321 / 314 |
+|  | P3 | 58 / 60 / 60 | 1592 / 1638 / 1691 | 1323 / 1397 / 1354 |
+|  | M | 80 / 80 / 87 | 954 / 983 / 1019 | 1078 / 1139 / 1109 |
+|  | D | 199 / 213 / 220 | 1312 / 1387 / 1384 | 820 / 856 / 840 |
+|  | V | 241 / 264 / 267 | 1308 / 1389 / 1385 | 611 / 645 / 630 |
+| v3e2 compact | Field | 956 / 1021 / 1033 | 963 / 1032 / 1024 | 5 / 5 / 8 * |
+|  | C1 | 479 / 501 / 515 | 871 / 919 / 907 | 0 / 0 / 2 * |
+|  | P2 | 237 / 261 / 263 | 779 / 827 / 821 | 5 / 5 / 8 * |
+|  | P3 | 269 / 284 / 288 | 898 / 942 / 936 | 5 / 5 / 7 * |
+|  | M | 509 / 533 / 547 | 876 / 924 / 912 | 0 / 0 / 2 * |
+|  | D | 71 / 78 / 72 | 812 / 855 / 858 | 5 / 5 / 8 * |
+|  | V | 86 / 95 / 88 | 708 / 751 / 756 | 5 / 5 / 8 * |
+| v3e2 wide | Field | 897 / 960 / 980 | 841 / 911 / 897 | 3 / 6 / 9 * |
+|  | C1 | 420 / 435 / 454 | 762 / 807 / 792 | 0 / 2 / 2 * |
+|  | P2 | 219 / 236 / 242 | 677 / 727 / 716 | 3 / 6 / 9 * |
+|  | P3 | 231 / 239 / 249 | 786 / 832 / 818 | 3 / 5 / 8 * |
+|  | M | 444 / 462 / 481 | 770 / 815 / 800 | 0 / 2 / 2 * |
+|  | D | 59 / 63 / 62 | 698 / 747 / 744 | 3 / 6 / 9 * |
+|  | V | 76 / 80 / 78 | 616 / 662 / 662 | 3 / 6 / 9 * |
 
 ### First contact and the CUSA face
 
-The following rows give the continuous first sample and the number of
-matching face rays out of 49, the same at both sizes. The native first
-touch and continuous first sample passed their separate witness tests
-where present. The two straight-line P3 sweeps without a witness remain
-UNVERIFIED. Their face rays continue beyond the landmark.
+Of 52 sweeps, 48 had agreeing continuous and native first witnesses.
+The original P3 straight and angled sweeps had no contact through the
+target in either window. Those four results are UNVERIFIED. Face rays
+continue past the landmark. They measure the visible front and cannot
+supply a missing contact witness.
 
-| Target and direction | Original | Later opening |
-| --- | --- | --- |
-| C1 straight | Estimated vein · 49 | Assumed dura · 49 |
-| C1 angled | Estimated tumour rim · 47 | Assumed dura · 49 |
-| P2 straight | Assumed dura · 49 | Assumed dura · 49 |
-| P2 along the tilt | Posed scalp · 49 | Scalp · 49 |
-| P3 straight | No contact to target · 49 | Assumed sinus roof · 49 |
-| P3 along the tilt | Assumed dura · 49 | Assumed dura · 49 |
-| P3 angled | No contact to target · 49 | Assumed dura · 49 |
+The tissue is the continuous first sample. Counts give matching face
+rays out of 49 in **compact / wide** order. A folded surface is in its
+accepted pose. There is no separate percentage gate on the disk.
 
-On each panel 635 of 637 face rays agreed across all 13 directions.
-There is no separate percentage threshold for this disk. Angled C1 on
-the original field had 2 of 49 in December 29's check. The earlier
-smooth sheet covered an open region. A reflected flap now leaves its
-original columns and occupies its posed samples. The exact exterior
-makes the one-cell steps and small gaps between posed cells visible.
+| Target and direction | Dec 13 tissue | Matches | v3e2 tissue | Matches |
+| --- | --- | ---: | --- | ---: |
+| C1 straight | Estimated vein | 48 / 48 | Assumed dura | 48 / 48 |
+| C1 angled | Estimated tumour rim | 18 / 18 | Assumed dura | 48 / 48 |
+| P2 straight | Posed assumed dura | 45 / 45 | Assumed dura | 49 / 49 |
+| P2 along the tilt | Scalp | 48 / 48 | Scalp | 43 / 43 |
+| P3 straight | No contact to target | 45 / 45 | Assumed sinus roof | 45 / 45 |
+| P3 along the tilt | Posed assumed dura | 45 / 45 | Assumed dura | 46 / 46 |
+| P3 angled | No contact to target | 30 / 30 | Assumed dura | 49 / 49 |
+| M straight | Estimated vein | 49 / 49 | Assumed sinus roof | 48 / 48 |
+| M angled | Posed cortical bone | 30 / 30 | Assumed dura | 49 / 49 |
+| D straight | Cortex | 49 / 49 | Assumed dura | 49 / 49 |
+| D angled | Posed assumed dura | 47 / 47 | Assumed dura | 49 / 49 |
+| V straight | Posed assumed dura | 49 / 49 | Assumed dura | 49 / 49 |
+| V angled | Assumed dura | 31 / 31 | Estimated cortical vein 1 | 47 / 47 |
+| All directions |  | 534 / 534 |  | 619 / 619 |
 
 ### Remaining disagreements
 
-Pixel pairs below are app coordinates. Disk pairs are offsets in mm in
-the two directions normal to the tool axis. All disagreeing rays remain
-in the receipts.
+The ancillary classes below use the same count convention. They stay
+separate from the three G19 camera classes.
 
-- **Original, compact.** A grazing ray at (565,278) hits the drawn rim
-  4.29 mm deeper. At (587,325), (554,339), (598,373) and (609,387)
-  cortex is about 1.17 mm deeper.
-- **Original, wide.** (733,369) shows cortex over the rim, (790,476)
-  shows folded dura over cortex and (749,493) hits cortex 1.17 mm deeper.
-  Another 32 rays went through air with no hit on either side.
-- **Original, both sizes.** C1 angled at (0.25,−0.5) sees cortex 5.03 mm
-  behind a grazing rim sample. (1,0) sees rim 1.58 mm forward. In all ten
-  distinct original disagreements a parallel ray only 0.005–0.01 mm away
-  on the resting grid finds the drawn class within 0.1 mm of its drawn
-  depth (`08/edge-rays.json`). The displayed pial picks moved 0.015–0.034 mm
-  with the field. One ray passes the moving cortex to the folded sheet.
-  The first interval at these edges is unstable below a quarter cell.
-  These extra rays diagnose the discrepancy and never replace a test ray.
-- **Later, compact.** The fitted lumen `path-1876` appears ahead of the
-  tumour at (456,142) and cortex at (451,149) by 1.82 and 2.50 mm.
-- **Later, wide.** Two rays at (596,140) and (523,193) miss the fitted
-  tube over estimated cortical vein 1 and reach cortex 2.44 and 2.54 mm
-  later. At (571,166) the tube lies 2.03 mm ahead of tumour. At (579,166)
-  it lies 1.26 mm ahead of the vessel cell. At (1073,865) the source skin
-  context extends beyond the working grid.
-- **Later, both sizes.** The same fitted tube lies over assumed dura at
-  V angled (−0.5,0.5) and (−0.25,0.75). The fitted lumen and its
-  discrete vessel label have different boundaries. The [lumen contract](../../desktop/src/viewer/docs/03-native-world-liquid-wounds-bodies-and-deforming.md)
-  still applies. Replacing this bore with solid boxes would conceal that
-  difference. No lumen, package, contact law or threshold was changed.
+| Opening and size | Estimated vein | Soft tissue | Tumour |
+| --- | ---: | ---: | ---: |
+| Dec 13 compact | 1578 / 1676 / 1622 | 2877 / 3203 / 3230 | 35 / 71 / 65 |
+| Dec 13 wide | 1389 / 1476 / 1425 | 3144 / 3520 / 3540 | 31 / 65 / 59 |
+| v3e2 compact | 0 / 5 / 0 * | 5203 / 5683 / 5611 | 0 / 3 / 0 * |
+| v3e2 wide | 0 / 6 / 0 * | 5275 / 5864 / 5794 | 0 / 2 / 0 * |
 
-The same package T1CE values and affine were verified at both starts.
+- In the earlier opening, the smooth cortex, estimated tumour and folded
+  sheet can expose different first material or depth at a grazing edge.
+  The tumour class fails both camera fractions. At angled C1 the disk
+  agrees on 18 of 49 rays, compared with 47 on the literal faces. The
+  first tool witness still agrees. A matching witness cannot establish
+  agreement across the tool face.
+- The later opening has only five and six physical vessel samples. The
+  fitted lumen and the discrete estimated vein have different outlines.
+  A generic vessel hit cannot verify the estimated vein. Soft tissue
+  also falls short on some views. Keep the original evidence labels.
+- The [private measurements](../local-storage-ledger.md) are under
+  `qc/realtime-round-2-20261231/10`. Use `liftFinal/dec13` for the
+  field with a raised bone flap and `surface/v3e2` for the stationary
+  skull. The final change affected only the raised bone. Each size has
+  `camera.json`, `registered.json`, `summary.json`, `table.md` and
+  `app/stills`. The combined `surface/disagreements.tsv` lists every unmatched
+  ray, including empty rays, with its source row, pixel or disk offset,
+  first material, drawn object, signed error and reason. No ray was
+  dropped or moved to obtain a pass.
+
+The December 31 review verified the package T1CE values and affine
+at both starts.
 The source-only axial, coronal and sagittal sections in `08/sources-sites`,
 `08/sources-angles` and `08/sources-vessel` use the registered targets,
 accepted tips and disputed wide vessel hits respectively. The bright
@@ -179,6 +204,9 @@ cannot identify a folded simulated flap, adjudicate the vessel radius or
 confirm a tumour margin. Those labels retain their original provenance.
 
 ## Live stops and returns
+
+The following live trials predate the restored working view. The new
+comparison above repeats the fixed sweeps and camera rays.
 
 Each current stop with a physical witness gets a circle on the tip or
 a diamond on the shaft. The [hand card](../desktop-workflow.md) names
@@ -250,8 +278,8 @@ after release. All 13,249 completed frames paired the drawn tool and
 geometry. The slowest window gave 35.3 frames/s and ten-second windows
 ran at 39.5–40.5 Hz. Tick p95 was 12.25 ms. Tool motion including
 exchanges took 218.1 ms at p95 (158 events), ordinary motion 111.3 ms
-(151) and physical response 120.0 ms (85). This checks the cost of the
-new surfaces. The [display gate](35-realtime-rehearsal.md#final-display-measurements)
+(151) and physical response 120.0 ms (85). These times describe the
+earlier display. The [display gate](35-realtime-rehearsal.md#final-display-measurements)
 remains unmet.
 
 ### Unpowered drill

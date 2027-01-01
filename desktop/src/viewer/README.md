@@ -42,7 +42,10 @@ The hand card reports the force borne by a [drawn stay](stays.ts) before it is p
 
 The [prepared reach view](ReachOutline.tsx) temporarily takes the 3D pane in an assisted pause. [Projection and picking](reachProjection.ts) use orthographic RAS+ millimetres, with the nearest visible mark picked first. The depth control only hides marks. The linked cursor uses the chosen starting coordinate, without live displacement. Leaving restores the prior cursor on the same case and preserves the microscope camera. See the [test](../../tests/sandbox-reach.test.mjs) and [model scope](../../../docs/rehearsal-performance/37-prepared-reach.md).
 
-On a prepared native field, the [material comparison](../../../docs/rehearsal-performance/36-surface-agreement.md) checks the opaque working view. [Retained coverage](retainedHead.ts) can replace cached guides, including the skin bed, with the engine's fixed and posed samples. It preserves open columns and carries a cell key per visible face. [Tests](retainedHead.test.mjs) cover the reflected leaf, revisiting a cavity, an oblique shaft, display-only lighting and draw ranges.
+On a prepared native field, read [anatomy at an opening](docs/03-native-world-liquid-wounds-bodies-and-deforming.md#anatomy-at-an-opening)
+for the stationary bed, reconstructed flaps and supported rim.
+[Ownership tests](retainedHead.test.mjs) and [geometry tests](retainedSurface.test.mjs)
+complement the [prepared surface review](docs/07-source-quality-and-validation.md#prepared-surface-review).
 
 With the source bed active after scalp reflection, cursor picks, shaft depth and visibility probes include the drawn underside, stationary bed and their two cut edges. A ray reaches the skull through a gap in the triangles. These surfaces give the point on the drawn sheet without inferring a source cell or material identity. [Scalp bed tests](scalpBed.test.mjs) check lifting, clipping at the incision and clearing.
 

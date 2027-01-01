@@ -61,7 +61,7 @@ const referencePaths = typeof process === 'undefined' ? [] :
       'native-cortical-tent', 'native-depth-ray-every-call', 'native-depth-sync', 'native-ray-through', 'native-head-pose-maps', 'native-cell-pose',
       'native-sheet-stencil', 'bone-inspection-rays', 'native-math-hypot', 'native-reset-lookups', 'episode-page-wall', 'episode-ordered-unit',
       'native-unit-redraw', 'native-all-indices', 'native-late-flush'
-    ].includes(name));
+    ].includes(name) || (name === 'native-cell-faces' && process.argv?.includes('--rl-hidden-automation')));
 
 // Explicit benchmark startup mode only. Keep the ordinary invoke promise and
 // preload dependencies unchanged when the flag is absent (including VM tests).

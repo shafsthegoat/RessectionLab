@@ -1,10 +1,19 @@
-/** Exterior of retained head material. Keep the measured positions of the
- * boundary and smooth the shading, never the coverage. A triangle crossing
- * even a small gap can hide a real first contact. Coordinates are voxels. */
+/** Ownership of the fixed and reflected material. The diagnostic build
+ * exposes literal sample faces. The working display reconstructs the
+ * surface on the same connected components before posing each flap. */
+import {posedLeaf, stationaryDura} from './retainedLeaf.ts';
+import {openingRim, formRetainedSurface, type BodyMotion} from './retainedSurface.ts';
 import {inverseAffine, transformPoint, type Affine, type Point3, type Shape3} from './coordinates.ts';
 import {sourceVoxel} from './exposureAnatomy.ts';
 import {decodeBase64, nativeBandEdits, type MaterialBoundaryView, type MaterialBoundaryRow} from './materialBoundarySurface.ts';
 import type {OperativeExposureBody} from '../operative-exposure-types';
+
+interface DisplayOptions {
+  layer?: 'scalp' | 'dura' | 'bone';
+  /** The prepared approach uses columns only when its axis is the third grid axis. */
+  columnar?: boolean;
+  motion?: BodyMotion;
+}
 
 export interface HeadGeometry {
   positions: Float32Array;
@@ -12,6 +21,7 @@ export interface HeadGeometry {
   indices: Uint32Array;
   cells: Int32Array;
   faceCells: Int32Array;
+  conforming?: boolean;
 }
 
 /** A sparse cache of actual loss. Native wall rows also include negative-key
@@ -102,7 +112,17 @@ export class RetainedHead {
     return changed;
   }
 
+  surface(shape: Shape3, affine: Affine, options: DisplayOptions = {}) {
+    return this.boundary(shape, affine, options);
+  }
+
+  /** Literal faces are for the hidden comparison and cell-level tests. */
   build(shape: Shape3, affine: Affine) {
+    return this.boundary(shape, affine);
+  }
+
+  private boundary(shape: Shape3, affine: Affine, display?: DisplayOptions) {
+    const {motion, layer, columnar} = display ?? {};
     const missing = new Set(this.absent);
     const centres = new Map<number, Point3>();
     const inverse = inverseAffine(affine);
@@ -161,11 +181,12 @@ export class RetainedHead {
         }
       }
     }
-    for (const key of this.keys) {
+    const smooth = layer === 'dura' && this.body ? stationaryDura(this.keys, full, shape, affine) : undefined;
+    if (!smooth) for (const key of this.keys) {
       if (full[key]) {
         const p = sourceVoxel(key, shape);
         box(fixed, key, [p[0]*n, p[1]*n, p[2]*n], this.masks.get(key), false);
-      } else if (centres.has(key) && !missing.has(key)) {
+      } else if (!display && centres.has(key) && !missing.has(key)) {
         // Contact moves each cell as a translated grid-aligned box. Adjacent
         // boxes in material coordinates may no longer touch after reflection.
         posed.nextCell();
@@ -173,7 +194,64 @@ export class RetainedHead {
         box(posed, key, [p[0]*n, p[1]*n, p[2]*n], this.masks.get(key), true);
       }
     }
-    return {fixed: fixed.finish(), posed: posed.finish()};
+    const base = smooth ?? fixed.finish();
+    if (display && !smooth) {
+      const bone = layer === 'bone';
+      let rim;
+      if (columnar && layer) {
+        const open = new Set<number>();
+        for (const key of this.keys) if (!full[key]) open.add(key);
+        if (open.size) rim = openingRim(shape, this.keys, open, bone);
+      }
+      const detail = layer === 'dura' && [...this.masks.values()].some(m => m.some(Boolean)) ? this.n : undefined;
+      formRetainedSurface(base, affine, {bone, rim, detail});
+      // The skin, its underside and its layered incision lip move on
+      // their own source bindings. Only the bed comes from this mesh.
+      if (layer === 'scalp') return {fixed: base, posed: posed.finish()};
+    }
+    if (display && centres.size && !motion) throw Error('A reflected surface requires a measured pose');
+    if (motion && centres.size) {
+      // Separate cut pieces before sharing vertices. A distant fragment
+      // must never pull a vertex over a gap to its former neighbour.
+      for (const key of this.keys) full[key] = 0;
+      const waiting = new Set([...centres.keys()].filter(k => !missing.has(k) &&
+        this.labels.has(this.owner![k]) && (!masks.has(k) || masks.get(k)!.some(Boolean))));
+      const intact = waiting.size;
+      for (const seed of waiting) {
+        waiting.delete(seed);
+        const members = [seed];
+        for (const key of members) {
+          const p = sourceVoxel(key, shape), a = centres.get(key)!;
+          full[key] = masks.has(key) ? 2 : 1;
+          for (let axis = 0; axis < 3; axis++) for (const sign of [-1, 1]) {
+            const next = key + strides[axis]*sign;
+            if (p[axis]+sign < 0 || p[axis]+sign >= shape[axis] || !waiting.has(next)) continue;
+            const b = centres.get(next)!;
+            if (a.some((x, i) => Math.abs(x-b[i]) > 1+1e-6)) continue;
+            members.push(next);
+            waiting.delete(next);
+          }
+        }
+        const origin = sourceVoxel(seed, shape), point = centres.get(seed)!;
+        // A lifted bone flap still has a curved table even under pure
+        // translation. A translated thin sheet keeps its measured thickness.
+        const translatedSheet = layer === 'dura' && members.every(k => sourceVoxel(k,shape).every((x,i) =>
+          Math.abs(x-origin[i]-(centres.get(k)![i]-point[i])) < 1e-6));
+        if (!translatedSheet && (layer === 'bone' || layer === 'dura') && members.length === intact && members.every(k => !masks.has(k))) {
+          const leaf = posedLeaf(members, centres, affine, layer);
+          if (leaf) return {fixed: base, posed: leaf};
+        }
+        posed.nextCell();
+        for (const key of members) {
+          const p = sourceVoxel(key, shape);
+          box(posed, key, [p[0]*n, p[1]*n, p[2]*n], masks.get(key), false);
+        }
+        for (const key of members) full[key] = 0;
+      }
+    }
+    const moved = posed.finish();
+    if (motion) formRetainedSurface(moved, affine, {motion});
+    return {fixed: base, posed: moved};
   }
 }
 

@@ -381,7 +381,11 @@ then **Prepare for rehearsal**. Open saved practice packages in **Rehearse**.
   A previous shaft stop can stay on the card after the load lifts.
   The live force and marker belong to the current view only.
   [What the drawing can verify](rehearsal-performance/36-surface-agreement.md)
-  depends on the opening and the evidence for each tissue.
+  depends on the opening and the evidence for each tissue. The working view
+  keeps the detailed source anatomy and reconstructs a smooth cut edge and
+  reflected sheet from the retained material. The marker reports the
+  engine's full-tool contact. A grazing contact can differ from the first
+  visible point on the shaft axis.
 - **What stopped the tip last** (December 28, native). When a tool goes on from something stiff its tip was stopped on, the selected hand's card keeps it with the distance travelled since: *Last stopped by estimated bone 10 mm back*, and after the tool has come out *10 mm before it left the tissue*, or *Stopped by estimated bone until it left the tissue*. It says no more than the hand met: only what the card calls *stopped on* at the tip renews it. The distance is a straight one across the shaft. Touching tissue again after standing clear, or another instrument, forgets it ([`lastStop`](../desktop/src/sandbox-touch.ts)).
 - **Reset.** The inline confirmation says that reset discards everything done in this session. It restores the prepared start retained when the Sandbox opened, under a new episode, and restarts the idle episode. The clock returns to zero and every hold is gone. It works while paused, with a goal active, and repeatedly. While this question or the World switch's is up both hands are put down, the tool keys wait and the keyboard is on **Keep working**, so Space or Enter answers without changing anything; steer again with a fresh key or drag. The panel says *Opening the prepared field…* while the world loads and *Resetting…* during a reset.
 - **Scalp hook and stay suture.** Space takes a bite or releases the line. Before parking, *Line in hand* reports the tissue force on that displayed line. A blank reading can mean the tool and line came from different frames. Check again before changing the pull. G parks the instrument or takes it back. Check the edge for motion even when the line carries a load.

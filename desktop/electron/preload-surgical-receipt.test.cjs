@@ -10,13 +10,13 @@ const request = () => ({ command: 'seekPrefixFrame', caseHash: 'case-a', branchI
 const result = () => ({ branchId: 'boundary-branch', position: 8,
   playback: { branchId: 'main', position: 7, frameIndex: 3 },
   view: { stateId: 'sha256:exact-state', fluid: { 13: 2 } } });
-function load({ flag, referencePaths, noProcess = false, invoke = () => Promise.resolve(result()) } = {}) {
+function load({ flag, referencePaths, argv = [], noProcess = false, invoke = () => Promise.resolve(result()) } = {}) {
   let api;
   const calls = [], requires = [], environment = {};
   if (flag !== undefined) environment.RESSECTIONLAB_PLAYBACK_RECEIPT_OBSERVER = flag;
   if (referencePaths !== undefined) environment.RESECTIONLAB_REFERENCE_PATHS = referencePaths;
   vm.runInNewContext(source, {
-    ...(noProcess ? {} : { process: { env: environment } }),
+    ...(noProcess ? {} : { process: { env: environment, argv } }),
     require(name) {
       requires.push(name); assert.equal(name, 'electron');
       return { contextBridge: { exposeInMainWorld(name, value) { assert.equal(name, 'resectionApi'); api = value; } },
@@ -36,8 +36,17 @@ test('every comparison the viewer reads can be selected in the app', () => {
   for (const folder of ['../src', '../src/viewer']) for (const file of fs.readdirSync(path.join(__dirname, folder))) if (file.endsWith('.ts'))
     for (const [, name] of fs.readFileSync(path.join(__dirname, folder, file), 'utf8').matchAll(/useReference\('([^']+)'\)/g)) names.add(name);
   assert.ok(names.size > 15);
-  assert.deepEqual([...load({ referencePaths: [...names].join() }).api.viewerReferencePaths].sort(), [...names].sort());
+  assert.deepEqual([...load({ referencePaths: [...names].join(), argv: ['--rl-hidden-automation'] }).api.viewerReferencePaths].sort(), [...names].sort());
 });
+test('literal contact cells are available only for a hidden diagnostic run', () => {
+  const referencePaths = 'native-cell-faces,wet-floor-bounds';
+  for (const argv of [[], ['--rl-sandbox'], ['--rl-hands']]) {
+    assert.deepEqual([...load({referencePaths, argv}).api.viewerReferencePaths], ['wet-floor-bounds']);
+  }
+  const {api} = load({referencePaths, argv: ['--rl-hidden-automation']});
+  assert.deepEqual([...api.viewerReferencePaths], referencePaths.split(','));
+});
+
 function deferred() {
   let resolve, reject;
   const promise = new Promise((yes, no) => { resolve = yes; reject = no; });

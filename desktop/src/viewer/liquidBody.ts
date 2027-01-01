@@ -87,7 +87,7 @@ function bodyLattice(cells:number[],wet:Map<number,number>,shape:readonly number
 const CUBE_EDGES=Uint8Array.of(0,1,2,3,4,5,6,7,0,2,1,3,4,6,5,7,0,4,1,5,2,6,3,7);
 /** Surface nets of {field > level}: vertices in lattice coordinates, outward-wound triangles, outward normals
  * (minus the field gradient) and the enclosed volume (lattice units). */
-export function surfaceNets(l:Lattice,level:number,withNormals:boolean){
+export function surfaceNets(l:Lattice,level:number,withNormals:boolean,insideSample?:(index:number)=>void){
   const {field,size:[sx,sy,sz]}=l,X=sy*sz,Y=sz,cx=(sy-1)*(sz-1),cy=sz-1,cube=new Int32Array((sx-1)*cx).fill(-1);
   const inside=new Uint8Array(field.length);
   for(let i=0;i<field.length;i++)if(field[i]>level)inside[i]=1;
@@ -107,37 +107,43 @@ export function surfaceNets(l:Lattice,level:number,withNormals:boolean){
       cube[i*cx+j*cy+k]=pos.length/3;pos.push(i+x/n,j+y/n,k+z/n);
     }
   }
-  const quad=(a:number,b:number,c:number,d:number,flip:boolean)=>{if(a<0||b<0||c<0||d<0)return;
+  const quad=(a:number,b:number,c:number,d:number,flip:boolean,interior:number)=>{if(a<0||b<0||c<0||d<0)return;
+    insideSample?.(interior);
     if(flip)tri.push(a,c,b,a,d,c);else tri.push(a,b,c,a,c,d);};
   for(let i=1;i<sx-1;i++)for(let j=1;j<sy-1;j++)for(let k=1,p=i*X+j*Y+1,q=i*cx+j*cy+1;k<sz-1;k++,p++,q++){
     const v=inside[p];
     // Edge (i,j,k)-(i+1,j,k) and its four cubes around +x; likewise +y and +z (right-handed cycles).
-    if(inside[p+X]!==v)quad(cube[q-cy-1],cube[q-1],cube[q],cube[q-cy],!v);
-    if(inside[p+Y]!==v)quad(cube[q-cx-1],cube[q-cx],cube[q],cube[q-1],!v);
-    if(inside[p+1]!==v)quad(cube[q-cx-cy],cube[q-cy],cube[q],cube[q-cx],!v);
+    if(inside[p+X]!==v)quad(cube[q-cy-1],cube[q-1],cube[q],cube[q-cy],!v,v?p:p+X);
+    if(inside[p+Y]!==v)quad(cube[q-cx-1],cube[q-cx],cube[q],cube[q-1],!v,v?p:p+Y);
+    if(inside[p+1]!==v)quad(cube[q-cx-cy],cube[q-cy],cube[q],cube[q-cx],!v,v?p:p+1);
   }
   let volume=0;
   for(let t=0;t<tri.length;t+=3){const a=3*tri[t],b=3*tri[t+1],c=3*tri[t+2];
     volume+=(pos[a]*(pos[b+1]*pos[c+2]-pos[b+2]*pos[c+1])-pos[a+1]*(pos[b]*pos[c+2]-pos[b+2]*pos[c])+pos[a+2]*(pos[b]*pos[c+1]-pos[b+1]*pos[c]))/6;}
-  let normals:Float32Array|null=null;
-  if(withNormals){
-    normals=new Float32Array(pos.length);
-    const size=[sx,sy,sz],stride=[X,Y,1],index=[0,0,0];
-    for(let v=0;v<pos.length/3;v++){
-      const x=pos[3*v],y=pos[3*v+1],z=pos[3*v+2],i=Math.floor(x),j=Math.floor(y),k=Math.floor(z),fx=x-i,fy=y-j,fz=z-k;
-      for(let axis=0;axis<3;axis++){let s=0;
-        for(let c=0;c<8;c++){
-          const a=c>>2&1,b=c>>1&1,d=c&1;
-          index[0]=Math.min(sx-1,i+a);index[1]=Math.min(sy-1,j+b);index[2]=Math.min(sz-1,k+d);
-          const p=index[0]*X+index[1]*Y+index[2],w=stride[axis];
-          s+=(a?fx:1-fx)*(b?fy:1-fy)*(d?fz:1-fz)*(field[index[axis]<size[axis]-1?p+w:p]-field[index[axis]>0?p-w:p]);
-        }
-        normals[3*v+axis]=-s;}
-      const m=Math.hypot(normals[3*v],normals[3*v+1],normals[3*v+2])||1;
-      for(let axis=0;axis<3;axis++)normals[3*v+axis]/=m;
-    }
-  }
+  const normals = withNormals ? fieldNormals(l, pos) : null;
   return {pos,tri,normals,volume};
+}
+
+/** Outward normals at lattice coordinates, from the trilinear gradient.
+ * A smoothed field may supply the lighting of a measured boundary. */
+export function fieldNormals(l: Lattice, pos: ArrayLike<number>) {
+  const {field, size:[sx,sy,sz]} = l, X = sy*sz, Y = sz;
+  const normals=new Float32Array(pos.length);
+  const size=[sx,sy,sz],stride=[X,Y,1],index=[0,0,0];
+  for(let v=0;v<pos.length/3;v++){
+    const x=pos[3*v],y=pos[3*v+1],z=pos[3*v+2],i=Math.floor(x),j=Math.floor(y),k=Math.floor(z),fx=x-i,fy=y-j,fz=z-k;
+    for(let axis=0;axis<3;axis++){let s=0;
+      for(let c=0;c<8;c++){
+        const a=c>>2&1,b=c>>1&1,d=c&1;
+        index[0]=Math.min(sx-1,i+a);index[1]=Math.min(sy-1,j+b);index[2]=Math.min(sz-1,k+d);
+        const p=index[0]*X+index[1]*Y+index[2],w=stride[axis];
+        s+=(a?fx:1-fx)*(b?fy:1-fy)*(d?fz:1-fz)*(field[index[axis]<size[axis]-1?p+w:p]-field[index[axis]>0?p-w:p]);
+      }
+      normals[3*v+axis]=-s;}
+    const m=Math.hypot(normals[3*v],normals[3*v+1],normals[3*v+2])||1;
+    for(let axis=0;axis<3;axis++)normals[3*v+axis]/=m;
+  }
+  return normals;
 }
 
 /** The level whose region holds `target` (lattice units): bisection on the sample count, then secant steps on

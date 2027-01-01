@@ -539,21 +539,41 @@ the accepted view. The accepted image matched the tested finish pixel for pixel
 at each size.
 [Local data drive](../../../../docs/local-storage-ledger.md)
 
-The assumed dura takes its coverage from the engine on a bound grid.
-[RetainedHead](../retainedHead.ts) reads the label and removed sets, masks
-and exposure bodies. It leaves empty columns open, omits the resting
-locations of displaced cells and draws their retained samples at the
-accepted centres. Older smooth guides can supply shading only. New guides
-also preserve unsupported gaps. There is no outward lift or closure by
-perimeter. An intact outline alone cannot establish contact.
+### Anatomy at an opening
 
-The prepared opaque microscope applies the same rule to the outer scalp
-and bone where displaced or opened by start edits. It uses the registered
-[brain exterior](../retainedBrain.ts) when the opening supplies its rest
-mask. Faces carry owner keys even at a lesion junction. Cut and displacement
-probes use the interpolated rest coordinate of the displayed triangle.
-Source estimates and fitted lumens remain distinct. See the
-[G19 results and limits](../../../../docs/rehearsal-performance/36-surface-agreement.md).
+[RetainedHead](../retainedHead.ts) reads the accepted labels, removals,
+subcell masks and measured flap centres. A reflected sheet leaves its
+original location. Do not span a hole just because an earlier outline
+encloses it. A dural label still denotes **assumed** tissue.
+
+- [Stationary surfaces](../retainedSurface.ts) share edges between
+  neighbouring faces. A windowed sinc filter follows the quad perimeter.
+  At a hanging edge between full and partial samples the two sides keep
+  their common segment. At column-aligned openings, fit the cut outline
+  on the scalp and skull. The through opening on the inner table can have
+  a different outline from the thicker wall above it. Narrow slots keep
+  their separate walls. The face check protects triangle orientation and
+  projected area. Prepared stationary bone keeps its source mesh and
+  shares the clipped seam with the cut patch.
+- The raised scalp keeps the source skin, underside and layered cut edge.
+  They use the same fitted displacement at a shared point. A lifted bone
+  flap and a folded membrane use a [continuous exterior](../retainedLeaf.ts)
+  fitted to their measured centres. Translating a bone flap still exposes
+  its curved underside. The stationary side of a folded membrane uses the same
+  continuous reconstruction on each connected piece. Partial masks use
+  the finer joined boundary. Detached pieces use their own incident owners.
+  A separated fragment cannot pull a shared edge across the gap.
+- The [sheet lighting](../retainedNormals.ts) uses the supported source
+  normals on stationary dura. A reflected sheet uses the gradient of its
+  smooth density field. Lighting cannot add coverage. Each retained triangle
+  carries its owning sample. Picking, visibility and axis depth use the
+  rendered surface. The engine still computes contact with the full tool.
+- The working view keeps the authored pia, tumour, fitted lumens and
+  detailed vessel surfaces through native deformation. The original
+  [material exterior](../retainedBrain.ts) remains available to a
+  [hidden comparison](07-source-quality-and-validation.md#prepared-surface-review).
+  Always compare the visible result and the
+  [G19 measurements](../../../../docs/rehearsal-performance/36-surface-agreement.md).
 
 The skin covers the whole head the T1 shows, so the
 external overview is a complete head; only vertices inside the working grid
@@ -571,9 +591,10 @@ contrast on an acquired host, ordinary cortical and cavity surfaces omit the
 MRI brightness modulation across the entire field. The surgeon can still
 inspect the registered T1 and its generated signal in the explicit image views.
 
-Without the asset, or when it belongs to another case version or grid, the
-field readout says **Source surfaces unavailable** with the reason and the
-voxel drawing is used.
+When a case expects an operative surface package and it is missing,
+unreadable or from another case, the field stays covered. When the study
+is available, **Rebuild surfaces from study** can regenerate the package.
+Without the prepared pia an unassisted field stays withheld.
 
 The settled microscope image falls off darker beyond
 1.08 radii of the bone flap outline (to 40% before tone mapping by about two

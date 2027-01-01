@@ -661,6 +661,7 @@ async function createWindow() {
     'Content-Security-Policy': ["default-src 'self'; script-src 'self'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'" + (devUrl ? ' ws://127.0.0.1:5173' : '') + "; object-src 'none'; base-uri 'none'; frame-src 'none'"],
   } }));
   const additionalArguments=[];
+  if (automationHidden) additionalArguments.push('--rl-hidden-automation');
   if(engine?.streamAvailable)additionalArguments.push('--rl-episode-stream');
   const handsLaunch = process.argv.includes('--hands');
   if (handsLaunch) additionalArguments.push('--rl-hands');

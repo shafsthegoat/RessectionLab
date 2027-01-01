@@ -296,15 +296,16 @@ export class PlanarLoop {
  * inner table; skin, fat and galea). `bevel` moves each bottom vertex that far
  * in the plane toward the inner outline: a wound edge whose skin retracts more
  * than its deep layer (a gaping incision). */
-export function kerfWall(part: MeshPart, inner: PlanarLoop, outwardVoxel: readonly number[], extraDepth = 0, bevel = 0) {
+export function kerfWall(part: MeshPart, inner: PlanarLoop, outwardVoxel: readonly number[], extraDepth = 0, bevel = 0, sections = 1) {
   const top = new Map<number, number>(), positions: number[] = [], indices: number[] = [], depth: number[] = [], total: number[] = [];
   const n = normalize(outwardVoxel);
   const {e1, e2} = inner.basis;
   const add = (v: number) => {
     let index = top.get(v);
     if (index !== undefined) return index;
-    // Two wall vertices (top, bottom) per boundary vertex.
-    index = positions.length / 6;
+    // Along each edge use the same depth fractions on either side of a
+    // seam. A reflected scalp needs interior samples for its displacement.
+    index = depth.length;
     top.set(v, index);
     const p = [part.positions[3 * v], part.positions[3 * v + 1], part.positions[3 * v + 2]];
     const nearest = inner.query(p);
@@ -316,15 +317,18 @@ export function kerfWall(part: MeshPart, inner: PlanarLoop, outwardVoxel: readon
       const step = Math.min(bevel, len);
       if (len > 1e-6) for (let a = 0; a < 3; a++) bottom[a] += step * (du * e1[a] + dv * e2[a]) / len;
     }
-    positions.push(...p, ...bottom);
-    depth.push(0, below);
-    total.push(below, below);
+    for (let j = 0; j <= sections; j++) {
+      const u=j/sections;
+      for (let k = 0; k < 3; k++) positions.push((1-u)*p[k]+u*bottom[k]);
+      depth.push(u*below);
+      total.push(below);
+    }
     return index;
   };
   for (let e = 0; e < part.cutEdges.length; e += 2) {
     const a = add(part.cutEdges[e]), b = add(part.cutEdges[e + 1]);
     // Top a→b follows the clipped surface's winding; the wall faces out of the kept region.
-    indices.push(2 * a, 2 * a + 1, 2 * b, 2 * b, 2 * a + 1, 2 * b + 1);
+    for (let j=0;j<sections;j++) indices.push(a+j,a+j+1,b+j, b+j,a+j+1,b+j+1);
   }
   return {positions: Float32Array.from(positions), indices: Uint32Array.from(indices), boundary: [...top.keys()],
     cutDepth: Float32Array.from(depth), cutTotal: Float32Array.from(total)};
