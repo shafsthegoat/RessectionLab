@@ -262,6 +262,14 @@ function sourceSurfaceWorker(): Worker {
   return surfaceCacheEnabled(scriptUrl) ? new CachedSurfaceWorker(worker, scriptUrl) as unknown as globalThis.Worker : worker;
 }
 
+type PageScheduler={postTask(task:()=>void,options:{priority:string}):Promise<void>};
+/** The page's scheduler while an input event waits for the running task to end, otherwise nothing. */
+function schedulerForWaitingInput():PageScheduler|undefined{
+  const scheduler=(globalThis as {scheduler?:PageScheduler}).scheduler;
+  const input=typeof navigator==='undefined'?undefined:(navigator as {scheduling?:{isInputPending?():boolean}}).scheduling;
+  return input?.isInputPending?.()?scheduler:undefined;
+}
+
 /** True when two interactions differ only in what the editing ghost reads (requested pose, path, mode,
  * parameters, callbacks): the accepted display installed for `previous` is then exactly the one for `next`. */
 export function interactionOnlyChange(previous:SurgicalInteraction|null,next:SurgicalInteraction|null){
@@ -1214,10 +1222,17 @@ export class VolumeRenderer {
   private drawInstalled(current:()=>boolean){
     if(!this.frame||this.gpuSync||useReference('native-timer-only'))return;
     const scheduled=this.frame;
-    queueMicrotask(()=>{
+    const draw=()=>{
       if(this.frame!==scheduled||this.gpuSync||this.rendering||this.disposed||this.graphicsLost||this.anatomyExport||!current())return;
       cancelAnimationFrame(scheduled);this.frame=0;
       this.controls.update();this.render('install');
+    };
+    queueMicrotask(()=>{
+      // A key pressed during the install would otherwise wait for this draw and its readings as well. Only input
+      // runs before a user-blocking task, so the same draw follows it, ahead of the next engine unit.
+      const scheduler=useReference('native-draw-before-input')?undefined:schedulerForWaitingInput();
+      if(scheduler)void scheduler.postTask(draw,{priority:'user-blocking'});
+      else draw();
     });
   }
   /** Only a successfully fenced submission may publish its captured request.

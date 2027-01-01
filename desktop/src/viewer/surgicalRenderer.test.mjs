@@ -735,6 +735,36 @@ test('an ordered native unit replaces the installed one directly, never by way o
     if(refs===undefined)delete process.env.RESECTIONLAB_REFERENCE_PATHS;else process.env.RESECTIONLAB_REFERENCE_PATHS=refs;
   }
 });
+test('an installed unit is drawn at once, or once right after an input that waits for it',async()=>{
+  const refs=process.env.RESECTIONLAB_REFERENCE_PATHS,saved={};
+  for(const name of ['navigator','scheduler','cancelAnimationFrame'])saved[name]=Object.getOwnPropertyDescriptor(globalThis,name);
+  const set=(name,value)=>Object.defineProperty(globalThis,name,{configurable:true,writable:true,value});
+  let waiting=false;const tasks=[],drawn=[];
+  const settle=()=>new Promise(resolve=>setImmediate(resolve));
+  try{
+    set('navigator',{scheduling:{isInputPending:()=>waiting}});
+    set('scheduler',{postTask:(task,options)=>{tasks.push([task,options.priority]);return Promise.resolve();}});
+    set('cancelAnimationFrame',()=>{});
+    const r=renderer();r.render=trigger=>drawn.push(trigger);r.controls={update(){}};
+    const install=(current=()=>true)=>{r.frame=7;r.drawInstalled(current);return settle();};
+    delete process.env.RESECTIONLAB_REFERENCE_PATHS;
+    await install();
+    assert.deepEqual([drawn.splice(0),tasks.length],[['install'],0]);
+    waiting=true;await install();
+    assert.deepEqual([drawn.length,tasks[0][1]],[0,'user-blocking']);
+    tasks[0][0]();tasks[0][0]();
+    assert.deepEqual(drawn.splice(0),['install'],'the same draw, once');
+    await install();r.frame=8;tasks[1][0]();
+    assert.deepEqual(drawn,[],'a display refresh that drew first leaves nothing to draw');
+    await install(()=>false);tasks[2][0]();
+    assert.deepEqual(drawn,[],'a replaced unit is not drawn');
+    process.env.RESECTIONLAB_REFERENCE_PATHS='native-draw-before-input';await install();
+    assert.deepEqual([drawn,tasks.length],[['install'],3]);
+  }finally{
+    for(const [name,value] of Object.entries(saved))if(value)Object.defineProperty(globalThis,name,value);else delete globalThis[name];
+    if(refs===undefined)delete process.env.RESECTIONLAB_REFERENCE_PATHS;else process.env.RESECTIONLAB_REFERENCE_PATHS=refs;
+  }
+});
 test('an endpoint requires a fence for a submission that captured settled geometry',()=>{
   const r=renderer(),ready=[],view={stateId:'endpoint'},interaction={view,requireSettledGeometry:true,onDisplayReady:v=>ready.push(v)};
   r.surgicalInteraction=interaction;
