@@ -404,6 +404,35 @@ skeleton before pickup and hide it with the tool mounted at both sizes.
 The episode matched its replay digest. The direct steering tests include
 a 1 mm plate, reversal of a real loaded blade, stale starts and expiry.
 
+### A pen session that can be run again
+
+[One command](../pen-session.md) now records a desk session so that its
+failure can be repeated. The take of December 31 could not be repeated: it
+had no camera pictures and no wire log. Ten raw minutes at 1080p and 60
+frames/s would be 224 GB at 373 MB/s, and the recording drive writes about 65 MB/s. The marker
+solver only reads the grey picture, so that is stored exactly instead (37 to
+63 MB/s on test scenes, depending on camera noise). The colour film is
+compressed. Hand landmarks, clock reads, desktop commands and socket replies
+are kept as numbers. A writer process takes the pictures from a queue, so a
+slow disk loses frames openly and never delays the pen. Before this, frames
+were written inside the tracking loop.
+
+| Check | Result |
+| --- | --- |
+| 70 rendered frames with press, lost wrist, lost marker and both delivery orders, decided again | every sent row identical |
+| Changed landmark, clock, command, lost frame or unfinished file | reported as different |
+| Scorer on a synthetic pen run (56 s, 2,986 frames) | replayed to its digest, 2 of 2 cuts connected, no failed lift |
+| Pen card against the engine in that run | 247 frames disagree, 246 of them removal not shown |
+| Delay test against a stand-in camera 400 ms late | 400.0 ms in all three trials |
+
+The disagreement is real. The card learns of a removal from the picture
+updates, which can trail the pose by more than the eight ticks it allows. It
+then says *Held by tissue*, once for 0.85 s of steady cutting. The engine
+was right each time. This is not changed yet.
+
+The real hand model, the real camera noise, both blade arms under a hand and the
+camera-to-screen number wait for the desk session.
+
 ## Single pen and surface placement
 
 [Setup](../desktop-workflow.md#pick-a-place-on-the-head) uses one verified

@@ -27,12 +27,12 @@ test('frame events require the matching GPU completion and an engine episode', (
   const listeners = {};
   const window = {addEventListener:(event,fn)=>listeners[event]=fn};
   vm.runInNewContext('('+installMeter+')()', {window,performance:{timeOrigin:100},
-    document:{addEventListener:(event,fn)=>listeners[event]=fn}});
+    document:{querySelectorAll:()=>[{dataset:{handSlot:'right',handState:'Cutting'}}],addEventListener:(event,fn)=>listeners[event]=fn}});
   const gpu = (serial,completed=true)=>listeners['anatomy-gpu']({detail:{serial,completed,completionAt:12}});
   for (const serial of [1,2,3])
     listeners['anatomy-frame']({detail:{serial,engineFrame:{poseStateId:'episode:active:1',poseRevision:1},bothHandsEpochMs:106}});
   gpu(1,false); gpu(2); gpu(2); gpu(4);
-  assert.deepEqual(JSON.parse(JSON.stringify(window.__handsCompletedFrames())),[['active',1,106,112,null]]);
+  assert.deepEqual(JSON.parse(JSON.stringify(window.__handsCompletedFrames())),[['active',1,106,112,null,{right:'Cutting'}]]);
   listeners['sandbox-hands']({detail:{epochMs:108}});
   assert.deepEqual([...window.__handsObservations()],[108]);
   assert.equal(window.__handsCompletedFrames().length,0);

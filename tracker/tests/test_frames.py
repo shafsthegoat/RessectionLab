@@ -35,7 +35,7 @@ def picture(i, noise):
     return np.clip(bgr, 0, 255).astype(np.uint8)
 
 
-def session(folder, monkeypatch, *, count=70, record=True):
+def session(folder, monkeypatch, *, count=70, record=True, at_start=False):
     """Press, lift, lose the wrist, lose the marker and stop, at the speed of the machine."""
     noise = np.random.default_rng(3).integers(-6, 7, (5, *SIZE[::-1]), np.int16)
     images = [picture(i, noise) for i in range(count)]
@@ -55,6 +55,7 @@ def session(folder, monkeypatch, *, count=70, record=True):
     hands.restart()
     settings = options(folder)
     settings.record_frames, settings.steering_revision = record, 2
+    settings.record_at_start = at_start
     s = service.Service(settings, lambda: [], None, None)
     pending = []
     s.camera = SimpleNamespace(name="Mock", serial="Mock", size=SIZE, latest=lambda: pending.pop() if pending else None)
@@ -71,7 +72,8 @@ def session(folder, monkeypatch, *, count=70, record=True):
     monkeypatch.setattr(s.writers, "send", send)
     try:
         s.control(dict(kind="clutch", enabled=False), service.epoch_ms())
-        s.control(dict(kind="record", enabled=True), service.epoch_ms())
+        if not at_start:
+            s.control(dict(kind="record", enabled=True), service.epoch_ms())
         for i, image in enumerate(images):
             if i in (12, 20):
                 s.control(dict(kind="apply", slot="right", enabled=i == 12), service.epoch_ms())
@@ -83,6 +85,7 @@ def session(folder, monkeypatch, *, count=70, record=True):
                 s.tick(lambda _: None)
                 time.sleep(.002)
             assert s.error is None
+        assert s.writers.recording
         s.control(dict(kind="record", enabled=False), service.epoch_ms())
     finally:
         s.close()
@@ -108,6 +111,15 @@ def test_recorded_frames_reproduce_every_sent_row(recorded):
     colour = subprocess.run(["ffprobe", "-v", "error", "-count_packets", "-show_entries", "stream=nb_read_packets",
                              "-of", "csv=p=0", str(folder / "colour.mkv")], capture_output=True, text=True)
     assert int(colour.stdout.strip().strip(",")) == 35
+
+
+def test_a_recording_that_starts_itself_can_be_decided_again_in_its_own_folder(tmp_path, monkeypatch):
+    sent = session(tmp_path, monkeypatch, count=25, record=tmp_path / "drive", at_start=True)
+    folder, = (p.parent for p in (tmp_path / "drive").glob("*/events.jsonl"))
+    # The tool had answered a take. The recording ends that stream and holds the pen's next take whole.
+    assert [row["kind"] for _, row in sent][:3] == ["take", "end", "take"]
+    report = frames.again(folder)
+    assert report["identical"] and report["sentRows"] == len(sent) - 2
 
 
 @pytest.mark.parametrize("change", ["hand", "clock", "order", "lost", "unfinished"])

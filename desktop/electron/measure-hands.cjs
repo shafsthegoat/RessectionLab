@@ -36,11 +36,18 @@ function installMeter() {
     }
     if (pending.size > 512) pending.delete(pending.keys().next().value);
   });
+  // The words on the pen cards as the operator sees them beside this completed frame.
+  const shown = () => {
+    const states = {};
+    for (const card of document.querySelectorAll('.hands-marker[data-hand-state]'))
+      states[card.dataset.handSlot] = card.dataset.handState;
+    return Object.keys(states).length ? states : null;
+  };
   document.addEventListener('anatomy-gpu', ({detail:d}) => {
     const frame = pending.get(d.serial);
     pending.delete(d.serial);
     if (frame && d.completed !== false)
-      rows.push([frame[0],frame[1],frame[2],performance.timeOrigin + d.completionAt,frame[3]]);
+      rows.push([frame[0],frame[1],frame[2],performance.timeOrigin + d.completionAt,frame[3],shown()]);
   });
   window.__handsCompletedFrames = () => rows.splice(0);
   window.__handsObservations = () => observations.splice(0);

@@ -120,6 +120,7 @@ class Service:
             self.writers.round_trips = []
         self.adapter = Adapter(self._send, steering_revision=options.steering_revision)
         self.replay = None
+        self.record_at_start = getattr(options, "record_at_start", False)
         self.journal = None     # with --record-frames: every input of this session's decisions
         self.camera = self.secondary = self.vision = None
         self.calibration = dict(step="camera", state="ready", message="Choose a camera.")
@@ -257,7 +258,8 @@ class Service:
                     encoder()    # refuse before anything is written
                 self.writers.recording = Recording(self.directory, frames and self.secondary is not None)
                 if frames and not self.secondary:
-                    FrameLog(self.writers.recording.path.with_suffix(""), self)
+                    name = self.writers.recording.path.stem
+                    FrameLog((self.directory if frames is True else frames) / name, self)
             elif not cmd["enabled"] and self.writers.recording:
                 self._stop(now)
         elif kind == "replay":
@@ -389,6 +391,11 @@ class Service:
             if complete:
                 self._stop(now)
                 self.last_status = 0
+        # The desktop cannot pick a place during a recording, so begin once a tool first answers the pen.
+        if self.record_at_start and any(h.sent is not None for h in self.adapter.hands.values()):
+            self.record_at_start = False
+            self.control(dict(kind="record", enabled=True), now)
+            return self.status(now)     # a recording begins between two ticks
         # StereoVision reads both latest-frame slots and brackets the primary
         # acquisition with the secondary clock. Never read either camera twice.
         source = self.vision if self.secondary else self.camera

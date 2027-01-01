@@ -72,7 +72,7 @@ class FrameLog:
 
     def _encode(self, source, codec, name):
         return subprocess.Popen([*encoder(), "-f", "rawvideo", *source, "-i", "-", *codec, str(self.directory / name)],
-                                stdin=subprocess.PIPE)
+                                stdin=subprocess.PIPE, start_new_session=True)   # outlives Ctrl-C until closed
 
     def event(self, kind, *values):
         self.lines.append(json.dumps([kind, *values], allow_nan=False, separators=(",", ":")) + "\n")

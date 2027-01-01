@@ -319,7 +319,10 @@ back through the tracker and compare every row it sent:
 tracker/.venv/bin/python -m resectionlab_tracker.frames "$OUT/recordings/TAKE"
 ```
 
-It exits 1 at the first difference. Hand landmarks come from the recording,
+`--record-at-start` begins the recording when a tool first follows the pen.
+[One pen session at the desk](../docs/pen-session.md) puts all of this in one command.
+
+The check exits 1 at the first difference. Hand landmarks come from the recording,
 because the hand model reads colour. Stereo still saves raw `.npy` arrays.
 
 Replay reissues timestamped input. Repeat from the same start into a second

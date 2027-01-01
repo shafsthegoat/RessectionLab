@@ -18,9 +18,11 @@ def main():
     parser.add_argument("--fps", type=int, help="Require this exact frame rate (default 60 then 30, stereo 30)")
     parser.add_argument("--steering-revision", type=int, choices=(1, 2), default=2,
                         help="Use revision 2 at 60 mm/s (default) or revision 1 at 15 mm/s")
-    parser.add_argument("--record-frames", action="store_true",
+    parser.add_argument("--record-frames", nargs="?", const=True, default=False, type=Path, metavar="DIR",
                         help="While recording, also save the exact grey frames, a colour video and every input of the "
-                             "tracker's decisions (stereo saves raw .npy arrays)")
+                             "tracker's decisions, in DIR or beside the take (stereo saves raw .npy arrays)")
+    parser.add_argument("--record-at-start", action="store_true",
+                        help="Begin a recording by itself when a tool first follows the pen")
     parser.add_argument("--measurements", type=Path,
                         help="Write private capture timing and calibrated pen positions as JSON Lines")
     args = parser.parse_args()

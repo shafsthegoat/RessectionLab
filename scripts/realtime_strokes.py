@@ -37,7 +37,7 @@ def inventory(snapshot):
     return {int(r['cell']): int(r['mask']) for r in rows}, counts
 
 
-def opening(before, after, shape, affine, origin, along, *, across=None):
+def opening(before, after, shape, affine, origin, along, *, across=None, length=10.):
     """Score newly missing samples only. Bridges left between holes must fail."""
     old, n0 = before
     new, n1 = after
@@ -58,7 +58,7 @@ def opening(before, after, shape, affine, origin, along, *, across=None):
     ijk = np.rint(4*(voxels-voxels.min(axis=0))).astype(int)
     dims = ijk.max(axis=0)+1
     if math.prod(dims) > 64_000_000:
-        raise ValueError('Unexpected extent for a local 10 mm stroke')
+        raise ValueError('Unexpected extent for a local stroke')
     missing = np.zeros(dims, dtype=bool)
     missing[tuple(ijk.T)] = True
     components, n = ndimage.label(missing)
@@ -70,7 +70,7 @@ def opening(before, after, shape, affine, origin, along, *, across=None):
         raise ValueError('Expected a unit RAS vector')
     delta = ras[ids == largest]-origin
     x = delta @ along
-    edges = np.linspace(0., 10., 21)
+    edges = np.linspace(0., length, max(2, round(2*length)+1))
     bins, _ = np.histogram(x, bins=edges)
     placement = {}
     if across is not None:
