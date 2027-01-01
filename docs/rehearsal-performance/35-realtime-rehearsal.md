@@ -540,6 +540,8 @@ this runs the three clocks below. Use the same freehand command with
 `--ten-cuts` for the series and then
 `.venv/bin/python -m scripts.realtime_strokes NEW_OUT --series`.
 The series requires native recording and steering revision 2.
+`--twenty-cuts` draws ten more strokes halfway between the first ten, 1 mm
+apart, and is scored the same way.
 
 Each score uses the **newly** cleared sub-samples from the native material
 grid. It reports all six-neighbour components. The largest single
@@ -1928,6 +1930,52 @@ new path, 28 draws started at installation and 165 followed the prior
 fence. Zero waited for a refresh callback. This agrees with the 170
 such responses in the first comparison. Install already requests a
 draw. There is no evidence of a skipped animation frame here.
+
+### A requested tool
+
+Brief 12 took the exchange and placement row above apart. The command
+waits about 80 ms for the engine to choose a way in. Then the tool is
+held by the engine and drawn, but outside the picture: it was set down
+30 mm from its stand-off and moved at 15 mm/s, so its tip entered the
+pane after 0.76 to 1.28 s. Distance and speed are declared limits of the
+approach. The 4.4 s case of `pCutA2` was an exchange refused as
+`PLACE_OCCUPIED`: the other instrument stood at the place, and the next
+request succeeded. It can recur whenever both tools want one place.
+
+Three things changed ([what it shows](../desktop-workflow.md)).
+
+- The hand card names the arriving tool, and a ring marks the stand-off,
+  once the engine has answered. A refusal takes the same place.
+- The tool starts just outside the picture where the strict sweep finds
+  the whole way between open. Otherwise it starts 30 mm out, as before.
+- Possible sites are swept in order of cost, with the same answer.
+
+`scripts/realtime_arrivals.py` times both clocks from the command.
+
+| P1 run | Width | Requests | Answer, mean / p95 ms | Bring to tool in view, ms | Exchange to tool in view, ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Before | 1050 | 7 a run | none shown | 965–1,165 | 1,722–2,010 |
+| near1A | 1050 | 13 | 58 / 152 | 155–281 | 893 |
+| near2A | 1050 | 12 | 61 / 152 | 155–290 | 926 |
+| near2B | 1050 | 12 | 60 / 148 | 155–290 | 944 |
+| near3W | 1440 | 12 | 68 / 152 | 177–290 | 730 |
+
+**The 100 ms answer misses its p95 by one request in each run:**
+the first retractor placement after the exchange, at about 150 ms. The
+engine's own choice of a place takes 45 ms of it, and the goal's return
+trip 50 to 75 ms. An exchange still spends 0.4 to 0.7 s in the search for
+a clear way from the tray, and its ring waits for that search. Four of near3W's requests were refusals. They
+were answered as fast as the accepted ones.
+
+The run near2W is not evidence: the driver's first click on Withdraw
+missed a card whose layout was moving. The repeat is near3W.
+
+**Proposed for the gate, not applied.** Take these responses out of the
+motion clock and give them a row with two clocks: command to a visible
+answer of the engine, 100 ms at p95, refusals included, and command to
+the tool in view, bounded by the declared distance over the declared
+speed plus the search. Until the owner decides, the gate counts them as
+before.
 
 ### GPU time and polling
 

@@ -37,7 +37,7 @@ def inventory(snapshot):
     return {int(r['cell']): int(r['mask']) for r in rows}, counts
 
 
-def opening(before, after, shape, affine, origin, along, *, across=None, length=10.):
+def opening(before, after, shape, affine, origin, along, *, across=None, length=10., half=1.):
     """Score newly missing samples only. Bridges left between holes must fail."""
     old, n0 = before
     new, n1 = after
@@ -74,14 +74,15 @@ def opening(before, after, shape, affine, origin, along, *, across=None, length=
     bins, _ = np.histogram(x, bins=edges)
     placement = {}
     if across is not None:
-        # The ten lines are spaced 2 mm apart. A parallel cut on a
-        # neighbouring line also spans every longitudinal bin. Check
-        # the same component between the two half-way planes.
+        # The lines are spaced 2 mm apart, and those of a second ten run
+        # half-way between them. A parallel cut on a neighbouring line also
+        # spans every longitudinal bin. Check the same component between
+        # the two half-way planes.
         if (not math.isclose(float(np.linalg.norm(across)), 1., abs_tol=1e-6)
                 or abs(float(along @ across)) > 1e-6):
             raise ValueError('Expected a perpendicular unit RAS vector')
         offset = np.abs(delta @ across)
-        strip, _ = np.histogram(x[offset < 1.], bins=edges)
+        strip, _ = np.histogram(x[offset < half], bins=edges)
         placement = dict(stripBins=strip.tolist(), onPath=bool(strip.min() > 0))
     return dict(removed=len(indices), byLabel=changes, main=len(x), components=int(n), bins=bins.tolist(),
                 firstMm=float(min(x)), lastMm=float(max(x)), connected=bool(bins.min() > 0), **placement)
@@ -269,7 +270,7 @@ def clocks(path):
 
 
 def series(path):
-    """Prove the ten openings independently from the material grid at each lift."""
+    """Prove the ten or twenty openings independently from the material grid at each lift."""
     folder, meta, inputs = read_recording(path / 'native')
     record = json.loads((path / 'incisions.json').read_text())
     ticks = json.loads((folder / 'hands-families.json').read_text())['ticks']
@@ -305,7 +306,7 @@ def series(path):
     results = []
     for prior, first, last, stroke in intervals:
         cut = opening(states[first], states[last], inputs[0].shape, inputs[1], stroke['origin'], record['along'],
-                      across=record['top'])
+                      across=record['top'], half=1. if stroke['stroke'] < 10 else .5)
         at_end = ticks[last-1]
         clear = (stroke['lifted'] and at_end['rightInserted'] and at_end['rightReactionN'] == 0)
         transit = ticks[prior:first]
@@ -332,7 +333,7 @@ def series(path):
     peak = max(t['behindTicks'] for t in active)
     checks = scalp_budget(hz, p95, fps, peak)
     ended = record.get('end', {}).get('status') == 'ended'
-    success = (len(results) == 10 and states[stop] == states[previous] and ended
+    success = (len(results) in (10, 20) and states[stop] == states[previous] and ended
                and all(s['lifted'] and s['crossoverClear'] and s['toolSamples'] > 0 and
                        s['opening']['connected'] and s['opening']['onPath'] for s in results))
     return dict(episodeId=meta['episodeId'], replayDigest=digest, strokes=results, expirations=expirations(meta['log']),
@@ -345,7 +346,7 @@ def series(path):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('recording', type=Path, help='trusted local verify-hands --freehand-cut directory')
-    parser.add_argument('--series', action='store_true', help='score the additional --ten-cuts exercise')
+    parser.add_argument('--series', action='store_true', help='score the additional --ten-cuts or --twenty-cuts exercise')
     args = parser.parse_args()
     result = series(args.recording) if args.series else clocks(args.recording)
     print(json.dumps(result, indent=2, allow_nan=False))

@@ -12,7 +12,7 @@ const {drawnHand} = require('./sandbox-opening.cjs');
 const [pkg, out] = process.argv.slice(2);
 const fast = require('./sandbox-hand-sources.cjs').handsSteering()===2;
 const h1 = process.argv.includes('--h1');
-const series=process.argv.includes('--ten-cuts');
+const series=process.argv.includes('--ten-cuts')||process.argv.includes('--twenty-cuts');
 const seriesStart=series?require('./measure-hands.cjs').environment():undefined;
 if(series){
   assert(!h1&&process.argv.includes('--freehand-cut')&&fast);

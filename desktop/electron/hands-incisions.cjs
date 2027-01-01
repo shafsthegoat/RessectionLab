@@ -1,5 +1,6 @@
 'use strict';
-// Ten disjoint 10 mm pen strokes. Fixed desk registration and camera.
+// Ten disjoint 10 mm pen strokes, 2 mm apart. Fixed desk registration and camera.
+// Twenty: the second ten return half-way between them and leave ribs of about 1 mm.
 // The only tissue evidence used while driving is a lift before crossing.
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
@@ -48,7 +49,10 @@ async function prepareIncisions({win,js,send,until}){
   return point;
 }
 
-function pattern(){
+/** Desk millimetres across the strokes, at the 3:1 scale of the pen. */
+const lineOf=stroke=>stroke<10?(stroke-4.5)*6:(14.5-stroke)*6-3;
+
+function pattern(count=10){
   const points=[];
   const c=Math.cos(azimuth),s=Math.sin(azimuth);
   const air=36,depth=1;
@@ -61,8 +65,8 @@ function pattern(){
     const a=x,b=y,d=z;
     for(let j=1;j<=count;j++)sample(stroke,phase,a+(u-a)*j/count,b+(v-b)*j/count,d+(height-d)*j/count);
   }
-  for(let stroke=0;stroke<10;stroke++){
-    const line=(stroke-4.5)*6;
+  for(let stroke=0;stroke<count;stroke++){
+    const line=lineOf(stroke);
     transit(stroke,'cross',-15,line,air,18);
     transit(stroke,'approach',-15,line,depth,40);
     for(let i=0;i<72;i++)sample(stroke,'draw',-15+30*(i+1)/72,line+.24*Math.sin(i*.41),
@@ -99,7 +103,7 @@ async function checkIncisions({win,js,send,capture,write,pose,wrist,before,Vecto
       if(d.completed!==false&&d.completionAt>0)window.__strokeFences.push(d.completionAt);
     });true`);
   const strokes=[],input=[];
-  const plan=pattern();
+  const plan=pattern(process.argv.includes('--twenty-cuts')?20:10);
   // Acquire only when the camera and instrumentation are ready. This
   // neutral take defines the same clock and basis as the first motion.
   const takeAt=Date.now(),{view}=await write('take','anchored',0,takeAt);
@@ -114,7 +118,7 @@ async function checkIncisions({win,js,send,capture,write,pose,wrist,before,Vecto
     const point=plan[i],{phase,stroke,position,quaternion}=point;
     const first=plan[i-1]?.phase!==phase;
     if(first&&phase==='cross'){
-      const origin=new Vector3(...before.position).addScaledVector(top,(stroke-4.5)*2).toArray();
+      const origin=new Vector3(...before.position).addScaledVector(top,lineOf(stroke)/3).toArray();
       strokes.push({stroke,origin,phases:{}});
     }
     const row=strokes.at(-1);
@@ -168,6 +172,6 @@ async function checkIncisions({win,js,send,capture,write,pose,wrist,before,Vecto
     await delay(450);
     await capture('incisions-'+w);
   }
-  console.log('Ten strokes',strokes.length,'lifted',strokes.filter(s=>s.lifted).length);
+  console.log('Strokes',strokes.length,'lifted',strokes.filter(s=>s.lifted).length);
 }
-module.exports={pattern,prepareIncisions,checkIncisions};
+module.exports={lineOf,pattern,prepareIncisions,checkIncisions};
