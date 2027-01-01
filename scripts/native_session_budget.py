@@ -247,7 +247,8 @@ def read_trace(root, *, full_ticks=False, page_work=False):
             for name in ('drawnTool', 'firstVisible'):
                 episodes[-1][name] = list(rows(ep.get(name)))
     return {**({'fences': list(rows(data['fences']))} if 'fences' in data else {}),
-            **({'loops': list(rows(data.get('loops'))), 'poses': list(rows(data.get('poses')))} if full_ticks else {}),
+            **({'loops': list(rows(data.get('loops'))), 'poses': list(rows(data.get('poses'))),
+                'asks': list(rows(data.get('asks'))), 'answers': list(rows(data.get('answers')))} if full_ticks else {}),
             'inputs': list(rows(data.get('inputs'))), 'latency': {'clock': latency.get('clock'), 'episodes': episodes,
             **({'frameTiming': list(rows(latency.get('frameTiming')))} if full_ticks else {}),
             **({'relay': list(rows(latency.get('relay')))} if page_work else {}),

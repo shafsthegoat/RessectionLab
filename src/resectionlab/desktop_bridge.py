@@ -211,6 +211,7 @@ def _surface_working_site(native_clearance: Any, point: np.ndarray, outward: Any
             "source": SANDBOX_SURFACE_SOURCE, "surface": answer["surface"], "rule": answer["rule"], "snappedMm": answer.get("snappedMm", 0.), "wasInside": bool(answer.get("wasInside")), "yielding": list(answer.get("yields") or []),
             "clearance": answer["clearance"], "routeViaExterior": bool(answer.get("viaExterior")),
             "routeLiftMm": float(answer.get("liftMm") or 0.), "routeFrom": answer.get("from"),
+            **({"openStartMm": float(answer["openStartMm"])} if "openStartMm" in answer else {}),
             **({"bore": answer["bore"]} if "bore" in answer else {})}
 
 
@@ -315,7 +316,8 @@ def sandbox_working_site(session: Any, args: dict, native_clearance: Any = None)
                     "standoffRasMm": (site + approach * SANDBOX_SITE_STANDOFF_MM).tolist(), "standoffMm": SANDBOX_SITE_STANDOFF_MM,
                     "distanceFromPointMm": float(np.linalg.norm(site - point)), "veinEstimateVoxels": answer["veins"],
                     "source": SANDBOX_SITE_SOURCE, "clearance": answer["clearance"], "routeViaExterior": bool(answer.get("viaExterior")),
-                    "routeLiftMm": float(answer.get("liftMm") or 0.), "routeFrom": answer.get("from")}
+                    "routeLiftMm": float(answer.get("liftMm") or 0.), "routeFrom": answer.get("from"),
+                    **({"openStartMm": float(answer["openStartMm"])} if "openStartMm" in answer else {})}
     chosen = choose_working_site(found, point, avoid, separation)
     if chosen is None and surfaced:
         return _surface_working_site(native_clearance, point, outward, args,

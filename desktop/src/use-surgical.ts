@@ -7,6 +7,7 @@ import {unassisted,unassistedContacts,unassistedNames,unassistedWords} from './f
 import {strokeCard,answersAppliedTool,arrivalText,contactAskNeeded,spaceOffered,restedMs,contactList,contactText,stoppedOnWords,estimatedWords,regionWords,workingSpaceText,measuringText,notMeasuredText,forgetWorking,markPointed,siteFailure,bringLimits,bringWithApproaches,siteOutcome,siteQuestion,changeTool,effectNote,goalNote,HandJaws,HandNotes,heldWhat,holdEndText,keepEngineFault,matchesResetBaseline,restContactNote,overloadCells,overloadNotice,handOverload,handRotaryInjury,planBring,plannedOpeningSite,workingPoint,sandboxAutoStart,sandboxBaselineOf,sandboxEngineStopped,SandboxLifecycle,sandboxWaits,SessionClock,sandboxStatus,shaftAxis,toolMoved,withinMs} from './sandbox.ts';
 import type {BringPlan,BringPort,GoalResult,HandNow,HandPose,SandboxBaseline,SandboxFault,SandboxInputMode,SandboxPort,ToolChangePort,ToolChangeStage} from './sandbox.ts';
 import {fieldView,surfaceAhead,surfaceAlong} from './sandbox-probe.ts';
+import {useReference} from './viewer/referencePaths.ts';
 import {placeHandsTool} from './hands-placement.ts';
 import {cranialRecordedOverlay} from './cranial-recorded-geometry.ts';
 import {cranialGenerationIssue} from './cranial-workflow-data.ts';
@@ -73,7 +74,9 @@ export interface EpisodeStatus {episodeId:string;message:string|null;behind:bool
   /** The episode's simulated clock (since this episode started), refreshed about four times a second. */
   simulatedS?:number|null}
 /** One hand's tool change in progress or the words it stopped with (docs/desktop-workflow.md, "Sandbox"). */
-export interface ToolChangeStatus {stage:ToolChangeStage|null;to:string;message:string|null}
+export interface ToolChangeStatus {stage:ToolChangeStage|null;to:string;message:string|null;
+  /** The engine has not answered yet where the tool can work. */ asking?:boolean;
+  /** Where the tip will stop (RAS mm), set once the engine has answered with a way in. */ arriving?:readonly number[]}
 /** `false`: ordinary Rehearse. Otherwise the Sandbox mode of Rehearse, `visible` when its tab is showing. */
 export type SandboxHook=false|'visible'|'away';
 const liveDetail=(name:string,detail:Record<string,unknown>)=>{if(typeof document!=='undefined')document.dispatchEvent(new CustomEvent(name,{detail}));};
@@ -1146,6 +1149,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   /** The longest a bring or tool-change step waits for the engine to end one goal (a 250 mm withdrawal takes well under half of it). */
   const goalWaitMs=90000;
   const stallLimits={ms:1500,movedMm:.2};
+  const endPoseWaitMs=250;
   /** One goal sent and waited for: resolves when the engine ends it (or refuses or cancels it, in the engine's own words). */
   function sendGoalAndWait(owner:EpisodeOwner,goal:EpisodeGoal,stale:()=>boolean,inputAt?:number,signal?:AbortSignal):Promise<GoalResult>{
     return new Promise(resolve=>{
@@ -1193,8 +1197,14 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
         }
         // The engine ends an exchange as `accepted`, a withdrawal as `done`; a refusal says so in its status or outcome class.
         const ok=(event.status==='done'||event.status==='accepted')&&!(event.outcomeClass??'').startsWith('refused');
-        resolve({ok,status:event.status,reason:ok?null:event.reason??owner.run.effectOf(event.setSeq)?.noEffectReason??
-          (event.status==='cancelled'||event.status==='replaced'?null:event.outcomeClass)});
+        const result={ok,status:event.status,reason:ok?null:event.reason??owner.run.effectOf(event.setSeq)?.noEffectReason??
+          (event.status==='cancelled'||event.status==='replaced'?null:event.outcomeClass)};
+        // Where a move ended is judged from the pose of the tick it ended on: the event can overtake poses held up on a busy page.
+        const drawn=()=>goal.kind!=='move'||owner.run.finished||(owner.run.poses.newest?.quantum??Infinity)>=event.revision;
+        if(drawn()){resolve(result);return;}
+        const answer=()=>{document.removeEventListener('surgical-accepted-pose',check);clearTimeout(late);resolve(result);};
+        const check=()=>{if(drawn())answer();},late=setTimeout(answer,endPoseWaitMs);
+        document.addEventListener('surgical-accepted-pose',check);
       });
     });
   }
@@ -1211,6 +1221,9 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     toolBusy.current.delete(slot);
     setToolChanges(all=>all[slot]?.stage?{...all,[slot]:{...all[slot],stage:null}}:all);
   }
+  /** Whether a Bring is on its way by the engine's word: it answered the question of the way in, or (the prepared targets, which it is not asked
+   * about) it has accepted the tool outside the head. Never the key press. */
+  const arrives=(sited:boolean,stage:ToolChangeStage,inserted?:boolean)=>sited||stage==='moving'&&!inserted;
   /** Where this hand last worked: the working point of the last bring while the tool has not left its stand-off, else its last tip. */
   function lastWorked(name:string):HandPose|null{
     const last=handMemory.current.last[name],anchor=handMemory.current.anchor[name];
@@ -1222,6 +1235,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   };
   function bringPort(owner:EpisodeOwner,stale:()=>boolean,inputAt:number|undefined,signal:AbortSignal):BringPort{
     return {send:goal=>sendGoalAndWait(owner,goal,stale,inputAt,signal),hand:name=>handNow(owner,name),
+      ...(useReference('native-far-approach')?{}:{view:fieldView}),
       stopOnContact:(owner.run.log.started as {nativeWorld?:{stopOnContact?:boolean}}|undefined)?.nativeWorld?.stopOnContact===true,
       contactName:slot=>touchingText(owner,slot)};
   }
@@ -1340,7 +1354,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     if(!sandboxLifecycle().bring(slot,inputAt)){setToolChange(slot,{stage:null,to:'',message:'The session is changing state (pause, reset or end). Try again in a moment.'});return false;}
     const job=startBring(owner,slot,pointer),stale=job.stale;
     toolBusy.current.add(slot);
-    setToolChange(slot,{stage:'moving',to:'',message:null});
+    setToolChange(slot,{stage:'moving',asking:true,to:'',message:null});
     try{
       const mate=handNow(owner,mateOf(slot)),view=current.current.result?.view,mine=handNow(owner,slot);
       // A pointed Bring always asks about that surface, even in Assisted.
@@ -1358,7 +1372,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       if(!planned.ok){setToolChange(slot,{stage:null,to:'',message:planned.message});return false;}
       liveDetail('surgical-bring-plan',{slot,pointer,hand:mine?{position:mine.position,inserted:mine.inserted,instrument:mine.instrument}:null,mate:mate?{position:mate.position,inserted:mate.inserted,instrument:mate.instrument,placed:!!mate.placed}:null,
         source:planned.plan.source,point:planned.plan.point,standoff:planned.plan.standoff,surface:planned.plan.surface??null,alternatives:planned.alternatives.length,at:performance.now()});
-      const result=await bringWithApproaches(bringPort(owner,stale,inputAt,job.signal),slot,markPointed(pointer!==null,[planned.plan,...planned.alternatives]),stage=>{if(!stale())setToolChange(slot,{stage,to:'',message:null});},()=>{const m=handNow(owner,mateOf(slot));return m?{inserted:m.inserted,holding:m.held||m.grip}:undefined;});
+      const result=await bringWithApproaches(bringPort(owner,stale,inputAt,job.signal),slot,markPointed(pointer!==null,[planned.plan,...planned.alternatives]),(stage,plan)=>{if(!stale())setToolChange(slot,{stage,to:'',message:null,...(arrives(!!sited,stage,mine?.inserted)?{arriving:plan.standoff.position}:{})});},()=>{const m=handNow(owner,mateOf(slot));return m?{inserted:m.inserted,holding:m.held||m.grip}:undefined;});
       if(stale())return false;
       liveDetail('surgical-bring-result',{slot,ok:result.ok,message:result.message,tried:result.tried,reachedMm:result.reachedMm??null,standoff:(result.plan??planned.plan).standoff,hand:handNow(owner,slot)?.position??null,at:performance.now()});
       for(const p of result.refused)(handMemory.current.refused[slot]??=[]).push({axis:shaftAxis(p.standoff),point:p.point});
@@ -1439,7 +1453,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       bring:interrupted||(unassisted()&&!worn?.inserted&&!lastWorked(slot)&&!handNow(owner,mateOf(slot))?.inserted)?undefined:async(name,working,progress,options)=>{
         if(stale())return {ok:false,message:null};
         const task=job=startBring(owner,name,working?.position);
-        progress('moving');
+        progress('moving',{asking:true});
         const mate=handNow(owner,mateOf(name)),view=current.current.result?.view;
         // Where the old tool was working; else the rules of F (the hand's last tip, the other hand's tip, the prepared site).
         // A tool change never enters tissue: the new tool goes to the same PLACE by the engine's clearance query for ITS shaft, with ways clear of soft tissue too (noPress); with no
@@ -1452,7 +1466,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
           otherAxis:mate?.inserted?shaftAxis(mate):null,avoid:handMemory.current.refused[name],admitted:handMemory.current.admitted[name],
           site:authoredSite(),planned:plannedSite(),baseline:handMemory.current.site,outward:view?.operativeExposureV1?.exteriorNormalRas??null,surface:surfaceAhead});
         if(!planned.ok)return {ok:false,message:planned.message};
-        const brought=await bringWithApproaches(bringPort(owner,task.stale,inputAt,task.signal),name,[planned.plan,...planned.alternatives],progress,()=>{const m=handNow(owner,mateOf(name));return m?{inserted:m.inserted,holding:m.held||m.grip}:undefined;});
+        const brought=await bringWithApproaches(bringPort(owner,task.stale,inputAt,task.signal),name,[planned.plan,...planned.alternatives],(stage,plan)=>progress(stage,arrives(!!sited,stage,handNow(owner,name)?.inserted)?{arriving:plan.standoff.position}:undefined),()=>{const m=handNow(owner,mateOf(name));return m?{inserted:m.inserted,holding:m.held||m.grip}:undefined;});
         if(task.stale())return {ok:false,message:null};
         for(const p of brought.refused)(handMemory.current.refused[name]??=[]).push({axis:shaftAxis(p.standoff),point:p.point});
         if(brought.ok&&brought.plan){anchorHand(owner,name,brought.plan.point);handMemory.current.admitted[name]={axis:shaftAxis(brought.plan.standoff),point:brought.plan.point};}
@@ -1469,7 +1483,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
         poll();
       })};
     try{
-      const result=await changeTool(port,slot,instrument,stage=>{if(!job?.stale())setToolChange(slot,{stage,to:instrument,message:null});},id=>names.find(t=>t.id===id)?.name??id);
+      const result=await changeTool(port,slot,instrument,(stage,told)=>{if(!job?.stale())setToolChange(slot,{stage,to:instrument,message:null,...told});},id=>names.find(t=>t.id===id)?.name??id);
       if(job?.stale())return false;
       setToolChange(slot,result.message?{stage:null,to:instrument,message:result.message}:null);
       return result.ok;

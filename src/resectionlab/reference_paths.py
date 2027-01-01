@@ -30,6 +30,7 @@ way on the undeformed grid only, without the native way query (``way_query.cpp``
 
 Sandbox Bring: ``sandbox-working-sites`` gathers registered sites one anchor at a time
 instead of using the native column index. Both paths run the same live clearance query.
+``bring-site-order`` sweeps the ways to those sites site by site instead of cheapest first. Both choose the same site and way.
 
 Live-loop paths (surgical_live_loop): ``live-transaction`` runs every quantum as a
 full bridge request with fork and step instead of the admitted transaction with

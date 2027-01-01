@@ -802,14 +802,16 @@ export interface ToolChangePort {
   /** Bring the new tool to the PLACE where the old tool was working (`working`: only its position is a place; the old tool's pose is not reused), by the clearance query for
    * the NEW tool: its own shaft, its own way. A tool change never enters tissue: `options.noPress` asks for ways clear of soft tissue as well, and with none the new tool stays
    * withdrawn with the refusal and what is in the way. */
-  bring?(slot: EpisodeSlot, working: HandPose | null, progress: (stage: BringStage) => void, options?: {noPress: boolean}): Promise<{ok: boolean; message: string | null}>;
+  bring?(slot: EpisodeSlot, working: HandPose | null, progress: (stage: BringStage, told?: BringTold) => void, options?: {noPress: boolean}): Promise<{ok: boolean; message: string | null}>;
 }
+/** What a Bring tells the card beside its stage (`changeText`). */
+export interface BringTold {asking?: boolean; arriving?: readonly number[]}
 export type ToolChangeStage = 'deactivating' | 'withdrawing' | 'exchanging' | BringStage;
 const handLabel = (slot: string) => slot === 'left' ? 'left' : 'right';
 /** The one-click sequence behind a tray button: switch off, withdraw if inserted, exchange, then bring the new tool to where the old
  * one was working. Every stop is told in words: a refusal names what blocked it and what to do, and a stop partway says where the
  * hand was left. */
-export async function changeTool(port: ToolChangePort, slot: EpisodeSlot, to: string, progress: (stage: ToolChangeStage) => void,
+export async function changeTool(port: ToolChangePort, slot: EpisodeSlot, to: string, progress: (stage: ToolChangeStage, told?: BringTold) => void,
   toolName: (id: string) => string = id => id): Promise<{ok: boolean; message: string | null}> {
   const now = port.hand(slot) as (HandNow & {position?: readonly number[]; quaternion?: readonly number[]}) | null;
   if (!now) return {ok: false, message: 'The hand state is not available yet.'};
@@ -926,6 +928,10 @@ export const bringLimits = {
   /** Distances behind the stand-off tried for the exterior placement, shortest first. The engine requires the whole instrument
    * above the entry surface; a refusal for that reason goes to the next one. */
   exteriorMm: [30, 50, 80, 120, 170, 220],
+  /** A tool set down nearer than that starts this far outside the edge of the picture, and never nearer the stand-off than `startMinMm`
+   * (`arrivalStart`). */
+  startOutsideMm: 1.5,
+  startMinMm: 5,
   /** One placement may not be longer than the engine's path limit (250 mm; the harness hops at 200). */
   hopMm: 200,
   /** The engine's steering speed cap, which the move runs at. */
@@ -1007,6 +1013,29 @@ export function standoffPose(point: readonly number[], approach: Pick<Approach, 
 export function exteriorPlacement(standoff: HandPose, lengthMm: number): HandPose {
   return {position: arr(vec(standoff.position).addScaledVector(vec(shaftAxis(standoff)), -lengthMm)), quaternion: [...standoff.quaternion] as HandPose['quaternion']};
 }
+/** How far behind the stand-off, along the way in, the tip first leaves the picture (mm); null when it starts outside or never leaves
+ * within `maxMm`. A straight way crosses the edge of the view once. */
+export function leavesPicture(view: FieldView, standoff: HandPose, maxMm = bringLimits.exteriorMm[0]): number | null {
+  const basis = microscopeBasis(view.camera), {width, height} = view.pane, back = vec(shaftAxis(standoff)).negate();
+  if (!basis) return null;
+  const inside = (mm: number) => {
+    const at = projectToPane(basis, vec(standoff.position).addScaledVector(back, mm).toArray(), fovOf(view), width, height);
+    return !!at && at[0] >= 0 && at[0] <= width && at[1] >= 0 && at[1] <= height;
+  };
+  if (!inside(0) || inside(maxMm)) return null;
+  let near = 0, far = maxMm;
+  while (far - near > .05) { const mid = (near + far) / 2; if (inside(mid)) near = mid; else far = mid; }
+  return far;
+}
+/** Where a tool is set down when the engine says the way from the usual start is open (`BringPlan.openStartMm`): just outside the picture,
+ * so it comes into view at once and is still seen to arrive. Null: the usual start. What is left out touches nothing (the engine's own
+ * strict sweep), the placement is refused inside anything as before, and the move in is the same move. */
+export function arrivalStart(plan: Pick<BringPlan, 'standoff' | 'openStartMm'>, view: FieldView | null | undefined): number | null {
+  if (plan.openStartMm === undefined || !view) return null;
+  const edge = leavesPicture(view, plan.standoff);
+  const start = edge === null ? null : Math.max(edge + bringLimits.startOutsideMm, plan.openStartMm, bringLimits.startMinMm);
+  return start !== null && start < bringLimits.exteriorMm[0] ? start : null;
+}
 /** Placements of at most `hopMm` from `from` to `to`, the last being `to` (the engine refuses a longer path). */
 export function placementHops(from: readonly number[], to: HandPose, hopMm = bringLimits.hopMm): HandPose[] {
   const gap = vec(to.position).distanceTo(vec(from));
@@ -1047,6 +1076,9 @@ export interface BringPlan {
   /** A hand already in the field whose straight way would touch tissue (a blade on it would cut it): drawn back this far along its shaft, taken over, and let
    * down along the new approach. */
   liftMm?: number;
+  /** The engine's strict sweep of this way from the usual start: how near the stand-off the tool may be set down with nothing passed over
+   * (`physics_clearance.open_start`). Absent: not known, or something is met early. */
+  openStartMm?: number;
   /** Where that hand stood in the engine when its way was found: what the desktop last received can be seconds older, and still in the cut. */
   liftFrom?: HandPose;
 }
@@ -1215,7 +1247,7 @@ export function planBring(slot: string, memory: WorkingPointMemory & {baseline?:
  * own outward axis (leaning away from the other hand's tip when it is in the opening). The tool comes in along that axis (the engine's own approach,
  * tests/test_surgical_episode_tool_matrix.py `_approach`), stops `standoffMm` clear and takes a hold with the short closing stroke along it. No
  * clearance search and no sideways offset: both landed outside what a narrow dural opening admits. */
-export interface EngineSite {siteRasMm: readonly number[]; outwardRasUnit: readonly number[]; approachRasUnit?: readonly number[]; surface?: string; standoffMm?: number; touchBackMm?: number}
+export interface EngineSite {openStartMm?: number; siteRasMm: readonly number[]; outwardRasUnit: readonly number[]; approachRasUnit?: readonly number[]; surface?: string; standoffMm?: number; touchBackMm?: number}
 export function siteBringPlan(site: EngineSite, roll: readonly number[] | null | undefined, source: WorkingSource = 'registered-site'): BringPlan | null {
   const axis = unit((site.approachRasUnit ?? site.outwardRasUnit ?? []).map(v => -v));
   if (!axis || site.siteRasMm.length !== 3 || !site.siteRasMm.every(Number.isFinite)) return null;
@@ -1276,6 +1308,7 @@ export function siteOutcome(slot: string, reply: SiteReply | null | undefined, r
   if (reply.surface) plan.surface = reply.surface;
   else plan.offsetMm = reply.distanceFromPointMm;
   if (reply.bore) plan.bore = reply.bore;
+  if (native && Number.isFinite(reply.openStartMm)) plan.openStartMm = reply.openStartMm;
   if (reply.yielding?.length) plan.yielding = reply.yielding;
   if (native && (reply.veinEstimateVoxels ?? 0) > 0) plan.vesselVoxels = reply.veinEstimateVoxels;
   if (native && reply.routeViaExterior) plan.viaExterior = true;
@@ -1409,6 +1442,10 @@ export const bringText: Record<BringStage, string> = {'switching-off': 'Switchin
 export function strokeCard(answer: {status: 'stroke'} | {status: 'refused'; reason: string}, changing: boolean): string | null | undefined {
   return changing ? undefined : answer.status === 'stroke' ? null : `Cannot cut here. ${answer.reason}. Point nearby and press F.`;
 }
+/** The card while a tool change or a Bring runs. `asking`: the engine has not answered yet where the tool can work. `arriving` is set once it has
+ * answered with a way in: the tool is named and on its way. */
+export const changeText = (change: {stage: ToolChangeStage; asking?: boolean; arriving?: readonly number[]}, tool: string): string =>
+  change.asking ? 'Finding a clear way in…' : change.arriving && (change.stage === 'placing' || change.stage === 'moving') ? `${tool} arriving…` : toolChangeText[change.stage];
 export const toolChangeText: Record<ToolChangeStage, string> = {deactivating: 'Switching the tool off…', withdrawing: 'Withdrawing…', exchanging: 'Exchanging…', ...bringText};
 export interface BringPort {
   send(goal: EpisodeGoal): Promise<GoalResult>;
@@ -1416,6 +1453,8 @@ export interface BringPort {
   stopOnContact?: boolean;
   /** What the hand is touching now, in words (the engine's `touching` answer), or null. */
   contactName?(slot: EpisodeSlot): Promise<string | null>;
+  /** The operative camera now, to set a tool down just outside the picture (absent: the usual start). */
+  view?(): FieldView | null;
   /** The hand's newest accepted pose (null before the first). */
   hand(slot: EpisodeSlot): (HandNow & HandPose) | null;
 }
@@ -1447,13 +1486,16 @@ export async function bringToStandoff(port: BringPort, slot: EpisodeSlot, plan: 
     progress('placing');
     const from = port.hand(slot)?.position ?? now.position;
     let last: GoalResult | null = null;
-    for (const length of bringLimits.exteriorMm) {
+    const near = arrivalStart(plan, port.view?.());
+    for (const length of near === null ? bringLimits.exteriorMm : [near, ...bringLimits.exteriorMm]) {
       let placed = true;
       for (const hop of placementHops(from, exteriorPlacement(plan.standoff, length))) {
         last = await port.send({kind: 'place', slot, pose: hop});
         if (!last.ok) { placed = false; break; }
       }
       if (placed) break;
+      // The tissue moved since the sweep: the usual start is asked too.
+      if (length === near && last?.status === 'refused') continue;
       if (!/^OPERATIVE_EXTERIOR_(REQUIRED|OCCUPIED)/.test(last?.reason ?? '')) break;
     }
     const placedNow = port.hand(slot);
@@ -1512,7 +1554,7 @@ export function markPointed(pointed: boolean, plans: ReadonlyArray<BringPlan | (
 /** Bring the hand along the first of `plans` the engine admits (G1): a refused sweep leaves the hand outside or partly in; it is withdrawn and
  * the next approach is tried, at most `clearanceRule.maxTries`. The note says so when the admitted approach does not keep the centre of the
  * field clear. A hand that holds tissue, a stopped goal and a missing hand state end the attempt at once. */
-export async function bringWithApproaches(port: BringPort, slot: EpisodeSlot, plans: ReadonlyArray<BringPlan | (() => BringPlan)>, progress: (stage: BringStage) => void,
+export async function bringWithApproaches(port: BringPort, slot: EpisodeSlot, plans: ReadonlyArray<BringPlan | (() => BringPlan)>, progress: (stage: BringStage, plan: BringPlan) => void,
   other: () => {inserted: boolean; holding?: boolean} | undefined = () => undefined):
   Promise<{ok: boolean; message: string | null; note: string | null; plan: BringPlan | null; tried: number; reachedMm?: number; refused: BringPlan[]}> {
   let first: {message: string | null} | null = null;
@@ -1520,7 +1562,7 @@ export async function bringWithApproaches(port: BringPort, slot: EpisodeSlot, pl
   const limit = Math.min(plans.length, clearanceRule.maxTries);
   for (let i = 0; i < limit; i++) {
     const plan = typeof plans[i] === 'function' ? (plans[i] as () => BringPlan)() : plans[i] as BringPlan;
-    const result = await bringToStandoff(port, slot, plan, progress, other);
+    const result = await bringToStandoff(port, slot, plan, stage => progress(stage, plan), other);
     if (result.ok) {
       const note = plan.clear === false ? 'No approach the engine admits keeps the centre of the field clear; this one leaves the most of it free.' : null;
       return {ok: true, message: null, note, plan, tried: i + 1, reachedMm: result.reachedMm, refused};

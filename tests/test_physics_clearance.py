@@ -186,6 +186,29 @@ def test_sites_are_ordered_across_the_corridor_before_in_space():
     assert why is None and chosen['site'] == [0.2, 0., 6.]
 
 
+@pytest.mark.parametrize('inserted', [False, True])
+def test_sweeping_the_cheapest_way_first_gives_the_same_answer_with_fewer_sweeps(monkeypatch, inserted):
+    """Random fields: which ways are open, and which lie behind a blocked direct line, drawn by chance. Equal costs are common (sites half a millimetre apart)."""
+    rng, scene, mate = np.random.default_rng(12), FakeScene(), {'position': [40., 0., 0.], 'quaternion': pc.quaternion_about([0., 0., -1.]).tolist()}
+    world, swept = FakeWorld(scene, mate, right_inserted=inserted), {'bring-site-order': 0, '': 0}
+    for _ in range(60):
+        sites = [_site(rng.uniform(-4., 4., 3)) for _ in range(rng.integers(1, 11))]
+        seed, share = int(rng.integers(1 << 30)), rng.choice([0., .03, .2, .8])
+        draw = lambda pose, salt: np.random.default_rng([seed, salt, *(int(v * 1e6) & 0xffffffff for v in pose['position'])]).random()
+        monkeypatch.setattr(pc, 'approach_clearance', lambda scene, world, slot, instrument, pose, axis, others: (
+            {'clear': True, 'minGapMm': 3. + draw(pose, 2), 'blocker': None, 'at': None} if draw(pose, 0) < share
+            else {'clear': False, 'minGapMm': 0., 'blocker': 'wall %d' % (draw(pose, 2) * 3), 'at': 5.}))
+        monkeypatch.setattr(pc, 'way_over', lambda scene, world, instrument, hand, pose, others: (
+            ({'clear': True, 'minGapMm': 2.}, 0., False) if draw(pose, 1) < .5 else ({'clear': False, 'minGapMm': 0.}, 0., True)))
+        found = {}
+        for paths in swept:
+            monkeypatch.setattr(reference_paths, 'use_reference', lambda name: name == paths)
+            chosen, tried, why = pc.choose_site(scene, world, 'right', sites, np.zeros(3), np.array([0., 0., 1.]), Q0)
+            found[paths], swept[paths] = (chosen, why), swept[paths] + len(tried)
+        assert found[''] == found['bring-site-order']
+    assert swept[''] < swept['bring-site-order']
+
+
 def test_a_hand_in_the_field_goes_straight_when_that_line_is_clear_and_comes_in_from_outside_when_it_is_not():
     scene = FakeScene()
     down = pc.quaternion_about([0., 0., -1.]).tolist()

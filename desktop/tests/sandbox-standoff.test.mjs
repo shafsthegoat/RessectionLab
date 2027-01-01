@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {readFileSync} from 'node:fs';
 import {Quaternion,Vector3} from 'three';
-import {approachFor,bringLimits,bringWithApproaches,markPointed,goalNote,bringToStandoff,changeTool,depthCue,latchContact,exteriorPlacement,heldWhat,handKeys,holdingText,orientAlong,placementHops,planBring,plainReason,
+import {arrivalStart,leavesPicture,changeText,approachFor,bringLimits,bringWithApproaches,markPointed,goalNote,bringToStandoff,changeTool,depthCue,latchContact,exteriorPlacement,heldWhat,handKeys,holdingText,orientAlong,placementHops,planBring,plainReason,
   refusalSentence,sandboxHotkey,shaftAxis,siteBringPlan,arrivalText,siteOutcome,siteFailure,contactText,restContactNote,contactAskNeeded,toolMoved,forgetWorking,siteQuestion,standoffGap,standoffPose,strokeCard,workingPoint,workingSourceText} from '../src/sandbox.ts';
 import {unassistedWords} from '../src/field-display.ts';
 import {microscopeBasis,projectToPane} from '../src/live-manipulation.ts';
@@ -672,4 +672,52 @@ test('a Bring reports a blocked opening direction even if it reached the same po
     assert.match(message,followed?/parallel to the opening/:/opening direction blocked/);
     assert.match(message,/point 1.9 mm off centre/);
   }
+});
+
+// A camera 200 mm above the field, 40 mm of it in view: half the picture is 20 mm at the working point.
+const overhead={camera:{position:[0,0,200],target:[0,0,0],up:[0,1,0],verticalFovDeg:2*Math.atan(20/200)*180/Math.PI},pane:{width:800,height:800}};
+const leaning=standoffPose([0,0,0],{axis:unit([-1,0,-1]),quaternion:orientAlong(unit([-1,0,-1]))});
+const inPicture=pose=>{const at=projectToPane(microscopeBasis(overhead.camera),pose.position,overhead.camera.verticalFovDeg,800,800);return at.every(v=>v>=0&&v<=800);};
+test('a tool is set down just outside the picture, over open way only, and never farther than the usual start',()=>{
+  const edge=leavesPicture(overhead,leaning);
+  assert.ok(edge>15&&edge<28);
+  assert.ok(inPicture(exteriorPlacement(leaning,edge-.2))&&!inPicture(exteriorPlacement(leaning,edge)));
+  const start=arrivalStart({standoff:leaning,openStartMm:0},overhead);
+  assert.equal(start,edge+bringLimits.startOutsideMm);assert.ok(!inPicture(exteriorPlacement(leaning,start)));
+  assert.equal(arrivalStart({standoff:leaning,openStartMm:start+2},overhead),start+2,'something lies on the way up to here: the tool starts before it');
+  assert.equal(arrivalStart({standoff:leaning},overhead),null,'the engine did not say the way is open');
+  assert.equal(arrivalStart({standoff:leaning,openStartMm:0},null),null);
+  const upright=standoffPose([0,0,0],{axis:[0,0,-1],quaternion:orientAlong([0,0,-1])});
+  assert.equal(arrivalStart({standoff:upright,openStartMm:0},overhead),null,'a way straight down the view never leaves it');
+  const away=standoffPose([60,0,0],{axis:unit([-1,0,-1]),quaternion:orientAlong(unit([-1,0,-1]))});
+  assert.equal(arrivalStart({standoff:away,openStartMm:0},overhead),null,'a place outside the picture keeps the usual start');
+});
+test('the near start goes through the same placement check and the same move; refused, the usual start is asked',async()=>{
+  const plan={source:'pointer',approach:'prepared',point:[0,0,0],standoff:leaning,clear:null,marginFraction:null,deviationDeg:0,openStartMm:0};
+  const run=async(answers,extra={})=>{
+    const sent=[],hand={instrument:'cusa',inserted:false,active:false,grip:false,held:false,position:[0,0,60],quaternion:leaning.quaternion};
+    const port={view:()=>overhead,stopOnContact:true,hand:()=>({...hand}),send:async goal=>{sent.push(goal);const answer=answers.shift()??{ok:true,status:'done',reason:null};
+      if(answer.ok){hand.inserted=true;hand.position=goal.pose.position;}return answer;},...extra};
+    return {sent,result:await bringToStandoff(port,'right',plan,()=>{})};
+  };
+  const back=goal=>dist(goal.pose.position,leaning.position),near=arrivalStart(plan,overhead);
+  const first=await run([]);
+  assert.deepEqual(first.sent.map(g=>g.kind),['place','move']);assert.ok(Math.abs(back(first.sent[0])-near)<1e-6);
+  const usual=await run([],{view:undefined});
+  assert.ok(Math.abs(back(usual.sent[0])-30)<1e-6);assert.deepEqual(first.sent[1],usual.sent[1],'the move in does not change');
+  const refused={ok:false,status:'refused',reason:'PLACE_OCCUPIED: Scalp skin'};
+  const moved=await run([refused]);
+  assert.deepEqual(moved.sent.map(g=>g.kind),['place','place','move']);assert.ok(Math.abs(back(moved.sent[1])-30)<1e-6);
+  const shut=await run([refused,refused]);
+  assert.equal(shut.result.ok,false);assert.equal(shut.sent.length,2);assert.match(shut.result.message,/would start inside Scalp skin/);
+  const stopped=await run([{ok:false,status:'cancelled',reason:null}]);
+  assert.equal(stopped.sent.length,1,'a stop is a stop');
+});
+test('the card names the tool as arriving only once the engine has answered',()=>{
+  assert.equal(changeText({stage:'moving',asking:true},'CUSA'),'Finding a clear way in…');
+  assert.equal(changeText({stage:'placing',arriving:[0,0,0]},'CUSA'),'CUSA arriving…');
+  assert.equal(changeText({stage:'withdrawing'},'CUSA'),'Withdrawing…');
+  const reply={status:'site',siteRasMm:[0,0,0],outwardRasUnit:[0,0,1],openStartMm:6};
+  assert.equal(siteOutcome('right',reply,null,true).plan.openStartMm,6);
+  assert.equal(siteOutcome('right',{...reply,openStartMm:undefined},null,true).plan.openStartMm,undefined);
 });

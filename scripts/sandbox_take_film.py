@@ -454,7 +454,7 @@ def verification_table(output):
 SIGNALS = {
     "Simulation behind": re.compile(r"Simulation behind", re.I),
     "contact stop": re.compile(r"stopped at (?:first )?contact|contact limit reached|held at the contact limit|stopped on", re.I),
-    "Bring status": re.compile(r"Bringing it to the working point|Last Bring:", re.I),
+    "Bring status": re.compile(r"Bringing it to the working point|arriving…|Last Bring:", re.I),
     "refusal": re.compile(r"\brefused\b|no clear way to the working point", re.I),
 }
 

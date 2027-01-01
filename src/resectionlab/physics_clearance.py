@@ -494,35 +494,42 @@ def choose_site(scene, world, slot, candidates, point, outward, roll_quaternion=
         away = None if np.linalg.norm(away) < 1e-6 else away
     ordered = sorted(candidates, key=lambda c: _nearness(np.asarray(c['site'], float) - point, outward))[:max_sites]
     tried, blockers, best = [], [], None
+    ways = []
     for candidate in ordered:
-        check_bring()
         site = np.asarray(candidate['site'], float)
         across = _nearness(site - point, outward)[0] * .5
-        if best is not None and across >= best['costMm']:
-            break   # every later site is no nearer and every way costs at least its distance
-        for axis, tilt in approaches(outward, away):
-            if best is not None and across + TILT_COST_MM_PER_DEG * tilt >= best['costMm']:
-                continue
-            standoff = site - axis * STANDOFF_MM
-            pose = {'position': standoff.tolist(), 'quaternion': quaternion_about(axis, roll_quaternion).tolist()}
-            result = approach_clearance(scene, world, slot, instrument, pose, axis, others)
-            tried.append({'site': site.tolist(), 'tiltDeg': tilt, **result})
-            if not result['clear']:
-                blockers.append(result['blocker'])
-                continue
-            # A hand already in the field goes straight to the stand-off (a ``move`` goal); when that line is blocked and the way down the corridor is
-            # clear, the hand is drawn out first and comes in that way (``viaExterior``).
-            via_exterior, lift = False, 0.
-            gap = result['minGapMm']
-            if inserted:
-                direct, lift, via_exterior = way_over(scene, world, instrument, hand, pose, others)
-                tried[-1]['direct'] = direct
-                if direct['clear']:
-                    gap = min(gap, direct['minGapMm']) if direct['minGapMm'] is not None and gap is not None else gap
-            cost = across + TILT_COST_MM_PER_DEG * tilt + (EXTERIOR_COST_MM if via_exterior else 0.)
-            if best is None or cost < best['costMm']:
-                best = {'site': site.tolist(), 'axis': axis.tolist(), 'tiltDeg': tilt, 'minGapMm': gap, 'veins': candidate['veins'], 'viaExterior': via_exterior, 'liftMm': lift,
-                        'costMm': cost, 'normal': np.asarray(candidate['normal'], float).tolist() if candidate.get('normal') is not None else None}
+        ways += [(across + TILT_COST_MM_PER_DEG * tilt, candidate, site, axis, tilt) for axis, tilt in approaches(outward, away)]
+    # What a way costs at least is known before it is swept. Swept cheapest first, the first clear way is the cheapest and the rest need no sweep; ways of
+    # equal cost keep their order (sites nearest first, then the lean), and the earlier one wins. ``bring-site-order`` sweeps site by site: the same answer.
+    order = range(len(ways))
+    if not reference_paths.use_reference('bring-site-order'):
+        order = sorted(order, key=lambda i: ways[i][0])
+    for i in order:
+        check_bring()
+        least, candidate, site, axis, tilt = ways[i]
+        if best is not None and (least, i) >= best_key:
+            continue
+        standoff = site - axis * STANDOFF_MM
+        pose = {'position': standoff.tolist(), 'quaternion': quaternion_about(axis, roll_quaternion).tolist()}
+        result = approach_clearance(scene, world, slot, instrument, pose, axis, others)
+        tried.append({'site': site.tolist(), 'tiltDeg': tilt, **result})
+        if not result['clear']:
+            blockers.append(result['blocker'])
+            continue
+        # A hand already in the field goes straight to the stand-off (a ``move`` goal); when that line is blocked and the way down the corridor is
+        # clear, the hand is drawn out first and comes in that way (``viaExterior``).
+        via_exterior, lift = False, 0.
+        gap = result['minGapMm']
+        if inserted:
+            direct, lift, via_exterior = way_over(scene, world, instrument, hand, pose, others)
+            tried[-1]['direct'] = direct
+            if direct['clear']:
+                gap = min(gap, direct['minGapMm']) if direct['minGapMm'] is not None and gap is not None else gap
+        cost = least + (EXTERIOR_COST_MM if via_exterior else 0.)
+        if best is None or (cost, i) < best_key:
+            best_key = (cost, i)
+            best = {'site': site.tolist(), 'axis': axis.tolist(), 'tiltDeg': tilt, 'minGapMm': gap, 'veins': candidate['veins'], 'viaExterior': via_exterior, 'liftMm': lift,
+                    'costMm': cost, 'normal': np.asarray(candidate['normal'], float).tolist() if candidate.get('normal') is not None else None}
     if best is not None:
         return best, tried, None
     names = sorted({b for b in blockers if b})
@@ -1523,6 +1530,33 @@ def exchange_standoff(sweep, slot, chosen, roll):
         back = SWEEP_BACK_MM - result['blockedAtMm'] + .5
         if not 0. < back <= STANDOFF_MM:
             return None
+
+
+# Where the controls set a tool down first, behind the stand-off (desktop sandbox.ts ``bringLimits.exteriorMm[0]``), and how much open way is left
+# before the first thing the strict sweep meets when it is set down nearer.
+START_FAR_MM = 30.
+START_KEEP_MM = 4.
+
+
+def open_start(sweep, slot, chosen, roll, stand_mm):
+    """How near the stand-off a tool may be set down without passing over anything: mm behind the stand-off, or None.
+
+    The way from ``START_FAR_MM`` is swept as a tray return is (``exchange_standoff``): no tissue touched at all, other tools at their
+    margin, tissue where it is now. What lies between the far start and the answer is therefore open along the whole instrument, and
+    at least ``START_KEEP_MM`` of open way remains before the first touch. This only says where the move may begin: the placement is
+    still refused inside anything, and the move still stops on contact.
+    """
+    check_bring()
+    axis = np.asarray(chosen['axis'], float)
+    end = np.asarray(chosen['site'], float) - axis * stand_mm
+    result = sweep(slot, end - axis * START_FAR_MM, axis, quaternion_about(axis, roll), START_FAR_MM,
+                   .125, CLEARANCE_MARGIN_MM, 0., 0., False, True)
+    if result['status'] != 'ok':
+        return None
+    if result['clear']:
+        return 0.
+    near = START_FAR_MM - result['blockedAtMm'] + START_KEEP_MM
+    return near if near < START_FAR_MM else None
 
 
 def _tissue_now(geometry, result, answer, back_mm):

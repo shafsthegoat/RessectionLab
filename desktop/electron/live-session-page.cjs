@@ -116,6 +116,24 @@ const install = `(()=>{if(window.__episodeHarness)return;const h=window.__episod
   document.addEventListener('surgical-episode-goal',e=>h.goals.push({...e.detail,at:performance.now()}));
   h.strokes=[];document.addEventListener('surgical-episode-stroke',e=>h.strokes.push(e.detail));
   h.bring=[];for(const name of ['surgical-episode-working-site','surgical-bring-plan','surgical-bring-result','surgical-episode-contact'])document.addEventListener(name,e=>h.bring.push({event:name,...e.detail}));
+  // Each request for a tool (the Bring key, a tray button), and what the cards and the destination ring then say, stamped once the page has
+  // painted it. Read from the document for a few seconds after a request only.
+  h.asks=[];h.answers=[];
+  let asking=0,said='';
+  const ask=(kind,e,tool)=>{asking=performance.now()+8000;h.asks.push({kind,at:e.timeStamp,...(tool?{tool}:{})});};
+  document.addEventListener('keydown',e=>{if(e.code==='KeyF'&&!e.repeat)ask('bring',e);},true);
+  document.addEventListener('click',e=>{const tool=e.target.closest?.('.sandbox-tool');if(tool)ask('exchange',e,tool.getAttribute('aria-label'));},true);
+  new MutationObserver(()=>{
+    if(performance.now()>asking)return;
+    const hands=Object.fromEntries([...document.querySelectorAll('.sandbox-hand')].map(card=>[card.dataset.hand,{
+      tool:card.querySelector('.sandbox-hand-pick span')?.textContent??'',progress:card.querySelector('.sandbox-progress')?.textContent??null,
+      stopped:card.querySelector('.sandbox-reason[role=alert]')?.textContent??null,
+      ring:!!document.querySelector('[data-arriving="'+card.dataset.hand+'"]:not([hidden])')}]));
+    const now=JSON.stringify(hands);
+    if(now===said)return;
+    said=now;
+    requestAnimationFrame(()=>setTimeout(()=>h.answers.push({at:performance.now(),hands}),0));
+  }).observe(document.documentElement,{childList:true,subtree:true,characterData:true});
   document.addEventListener('surgical-accepted-field',e=>{h.lastView=e.detail.view;});
   h.readRun=()=>{
     const run=globalThis.__resectionlabEpisode;

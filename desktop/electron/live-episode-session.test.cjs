@@ -220,7 +220,7 @@ test('Sandbox retains the drawn frame without collecting every accepted pose; cu
   const page = Object.assign(new EventTarget(), {documentElement: {dataset: {}}, querySelector: () => null});
   const window = {}, run = {id: 'a', meter: {frame() {}}};
   require('node:vm').runInNewContext(session.installScript, {
-    document: page, window, __resectionlabEpisode: run, PerformanceObserver: class { observe() {} },
+    document: page, window, __resectionlabEpisode: run, PerformanceObserver: class { observe() {} }, MutationObserver: class { observe() {} },
   });
   assert.equal(page.documentElement.dataset.episodeHarness, '');
   const h = window.__episodeHarness;
@@ -249,7 +249,7 @@ test('the hidden session joins geometry by loop and pose, and keeps GPU timings 
   const frames = new Map(), fences = [], window = {};
   const run = {id: 'a', meter: {native: true, frame: (s, f) => frames.set(s, f), fence: (...args) => fences.push(args)}};
   require('node:vm').runInNewContext(require('./live-episode-session.cjs').installScript, {
-    document: page, window, __resectionlabEpisode: run, PerformanceObserver: class { observe() {} },
+    document: page, window, __resectionlabEpisode: run, PerformanceObserver: class { observe() {} }, MutationObserver: class { observe() {} },
   });
   const send = (name, detail) => page.dispatchEvent(Object.assign(new Event(name), {detail}));
   const pose = (quantum, geometryRevision) => send('surgical-accepted-pose', {loopId: run.id, quantum, geometryRevision, slots: {}});

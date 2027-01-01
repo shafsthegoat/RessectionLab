@@ -242,6 +242,20 @@ test('a pointed Bring that meets yielding tissue ends without a continuous press
   }finally{b.close();}
 });
 
+test('where a Bring stopped is judged from the pose of the tick it ended on, not from one held up before it',async()=>{
+  const b=await bench({sandboxWorkingSite:async q=>siteAt(q.pointRasMm)});
+  try{
+    const result=b.c().sandbox.bring('right',[0,0,4],performance.now());await b.settle();
+    const goal=b.goals('right','move').at(-1);assert.ok(goal);
+    b.pose({right:{position:[0,0,-9]}});
+    b.end('right','move');await b.settle();
+    assert.equal(b.c().sandbox.toolChanges.right?.message??null,null,'the last pose has not come yet: nothing is said');
+    b.pose({right:{position:goal.pose.position}});await b.settle();
+    assert.equal(await result,true);
+    assert.equal(b.c().sandbox.toolChanges.right?.message??null,null);
+  }finally{b.close();}
+});
+
 test('a site that never answers times out with the tool unmoved and frees its own hand',async()=>{
   const b=await bench({sandboxWorkingSite:()=>new Promise(()=>{})});
   try{

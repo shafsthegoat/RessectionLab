@@ -26,6 +26,22 @@ def test_exchange_rechecks_the_whole_shortened_way_without_any_penetration_allow
         assert pc.exchange_standoff(lambda *args: answer(False, kind, at=at), 'left', chosen, Q0) is None
 
 
+def test_a_tool_is_set_down_nearer_only_over_a_way_the_strict_sweep_finds_open():
+    chosen = dict(axis=[0., 0., -1.], site=[0., 0., 0.])
+
+    def meets(at, status='ok'):
+        def sweep(slot, start, axis, q, length, step, margin, block, touch, yields, deformed):
+            assert slot == 'right' and block == touch == 0 and not yields and deformed and margin == pc.CLEARANCE_MARGIN_MM
+            assert np.allclose(start, [0., 0., 4. + pc.START_FAR_MM]) and length == pc.START_FAR_MM and np.allclose(pc.shaft_axis(q), axis)
+            return {**(answer(True) if at is None else answer(False, 'soft', at=at)), 'status': status}
+        return pc.open_start(sweep, 'right', chosen, Q0, 4.)
+
+    assert meets(None) == 0.
+    assert meets(20.) == 10. + pc.START_KEEP_MM, 'what is met keeps its distance: only open way is left out'
+    # met early: nothing may be left out, and the usual start keeps its own answer
+    assert meets(0.) is None and meets(pc.START_KEEP_MM) is None and meets(None, 'refused') is None
+
+
 def test_a_way_the_undeformed_grid_calls_clear_is_confirmed_by_the_tissue_as_it_is_now_and_rejected_when_that_blocks_it():
     geometry = _flat()
     scene, world = _world(geometry)

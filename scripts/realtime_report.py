@@ -7,7 +7,7 @@ import json
 import math
 from pathlib import Path
 
-from scripts import native_session_budget as budget
+from scripts import native_session_budget as budget, realtime_arrivals as arrivals
 from scripts.realtime_display import display_report
 from scripts.realtime_workloads import H1_PACKAGE, P1_PACKAGE
 
@@ -256,6 +256,9 @@ def report(directory):
                   all=costs(ticks), softOverruns=soft_activity(slow), **input_counts(trace, logs), tool=clocks['clock1ToolResponse'],
                   physical=clocks['clock2PhysicalEffect'], delivery=linked_stages(summary, trace),
                   staleClasses=stages['staleClasses'], admission=windows.get('inputAdmission'))
+    if trace['asks']:
+        # Its own row: the gate's motion clock still holds these responses.
+        result['arrivals'] = arrivals.summary(arrivals.arrivals(trace))
     session = json.loads((root / 'live.json').read_text())['sandboxSession']
     workload = directory / 'workload.json'
     package = json.loads(workload.read_text()).get('package') if workload.is_file() else None

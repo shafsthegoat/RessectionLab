@@ -3,9 +3,9 @@ import {MousePointer2,Move3d,Pause,Play,RotateCcw,ScanSearch} from 'lucide-react
 import {LiveManipulation} from './LiveManipulation';
 import type {SandboxStartInfo,SandboxWorldId,SandboxWorldOption} from './sandbox';
 import {incisionProgress,lineCaptured,lineCardText,lineSteering} from './sandbox-line.ts';
-import {adjacentTool,handCardModel,handKeys,heldWhat,holdingText,noteForBodyHold,placedHoldText,handForceText,depthTag,depthWords,depthCue,sandboxHotkey,toolChangeText,toolGroups} from './sandbox';
+import {adjacentTool,handCardModel,handKeys,heldWhat,holdingText,noteForBodyHold,placedHoldText,handForceText,depthTag,depthWords,depthCue,sandboxHotkey,changeText,toolGroups} from './sandbox';
 import {visibilityWords} from './sandbox-contact-visibility';
-import {DepthChip,StopMarkers,useDepthCue,useDrawnHands} from './SandboxDepth';
+import {ArrivalMarkers,DepthChip,StopMarkers,useDepthCue,useDrawnHands} from './SandboxDepth';
 import {HAND_INPUT_EVENT} from './viewer/inspectionExit';
 import {SandboxReach} from './SandboxReach';
 import {surfaceUnder} from './sandbox-probe';
@@ -51,7 +51,7 @@ export function ToolTray({c,slot,disabled,reason,mounted}:{c:SurgicalController;
   return <div className="sandbox-tray" role="group" aria-label={`${handName(slot)} tools`}>
     <p className="sandbox-tray-head"><strong>{handName(slot)} tools</strong><span> · [ ] steps through them</span></p>
     {buttons}
-    {change&&(change.stage?<p role="status" className="sandbox-change" aria-label={`${handName(slot)} tool change`}>{toolChangeText[change.stage]}</p>:null)}
+    {change&&(change.stage?<p role="status" className="sandbox-change" aria-label={`${handName(slot)} tool change`}>{changeText({...change,stage:change.stage},catalog?.find(t=>t.id===(change.to||current))?.name??'Instrument')}</p>:null)}
   </div>;
 }
 
@@ -350,7 +350,7 @@ export function SandboxControls({c,blocked,params,handsOnly=false,onLeave,onRest
       const limited=forces?.contactLimited&&own.said&&!own.stopped&&!own.said.includes('contact limit');
       const touching=unknown?'Contact and hold unknown':touchingLine([forceText,limited?'held at the contact limit':null].filter(Boolean).join(' · ')||null);
       const depthText=unknown?'Depth, contact and hold unknown':touchDepthText(words,own,forceText);
-      const model=handCardModel({slot,touching,line:c.slot===slot?lineText:null,tool:name??shown.instrument,inserted:shown.inserted,active:!!shown.active||sandbox.applying(slot),holding,progress:change?.stage?toolChangeText[change.stage]:sandbox.strokeProgress?.(slot as EpisodeSlot)??null,
+      const model=handCardModel({slot,touching,line:c.slot===slot?lineText:null,tool:name??shown.instrument,inserted:shown.inserted,active:!!shown.active||sandbox.applying(slot),holding,progress:change?.stage?changeText({...change,stage:change.stage},name??shown.instrument):sandbox.strokeProgress?.(slot as EpisodeSlot)??null,
         stopped:!change?.stage&&change?.message?change.message:null,depth:c.slot===slot?depthText:null,bore:onScreen.bores?.[slot]??null,felt:nativeId?lastStopText(onScreen.stops[slot],sandbox.layers):null,
         space:space?.text??null,
         // Asked for by the user only, of a tool at rest with nothing being changed or brought and nothing switched on.
@@ -421,6 +421,7 @@ export function SandboxControls({c,blocked,params,handsOnly=false,onLeave,onRest
     {!handsOnly&&world&&<WorldSwitch world={world} working={working} asking={askingWorld} setAsking={setAskingWorld}/>}
     {sandbox.mode==='navigate'&&<p className="surgical-note">Navigate: drag orbits the camera. Press M or choose Operate to steer.</p>}
     {nativeId&&!inspecting&&!sandbox.reach&&<StopMarkers drawn={onScreen}/>}
+    {nativeId&&!inspecting&&!sandbox.reach&&<ArrivalMarkers changes={sandbox.toolChanges}/>}
     {mounted?!inspecting&&!sandbox.reach&&<DepthChip cue={tag} tip={nativeId&&!pushedBack?null:depth.tip}/>/* the inspection hides the instruments, and the tag is the tool's */
       :!handsOnly&&<p className="surgical-note">Choose an instrument from the tray for the empty {c.slot} hand.</p>}
     {/* One input layer for both hands, never remounted on Tab or a tool change: the other hand keeps what it holds. */}

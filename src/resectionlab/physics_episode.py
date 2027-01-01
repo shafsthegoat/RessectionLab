@@ -2416,6 +2416,15 @@ class _Publication:
         hand = next((h for h in world.hands() if h['slot'] == slot and h.get('inserted')), None)
         return None if hand is None else {'position': [float(v) for v in hand['position']], 'quaternion': [float(v) for v in hand['quaternion']]}
 
+    @staticmethod
+    def _open_start(world, slot, chosen, roll, stand_mm):
+        """``{'openStartMm'}``: how near the stand-off the tool may be set down (``physics_clearance.open_start``), for a hand that comes in from outside; empty when not known."""
+        from . import physics_clearance
+        if chosen is None or not hasattr(world, 'way_query_snapshot'):
+            return {}
+        start = physics_clearance.open_start(world.way_query_snapshot, slot, chosen, roll, stand_mm)
+        return {} if start is None else {'openStartMm': start}
+
     def working_site(self, found, point, outward, slot, roll):
         """N3: where the ``slot`` hand's tool can work near ``point`` given every other tool in the field now (``physics_clearance``).
         ``found``: the registered pial sites near the point (the Python search, ``desktop_bridge.sandbox_working_site``). Read-only: the answer is
@@ -2435,12 +2444,13 @@ class _Publication:
                         'clearance': {'restoreMs': round((restored - began) * 1e3, 1), 'queryMs': round((time.perf_counter() - restored) * 1e3, 1), 'checked': 0}}
             chosen, tried, why = physics_clearance.choose_site(self.scene, world, slot, near, np.asarray(point, float),
                                                                np.asarray(outward, float), roll)
+            start = self._open_start(world, slot, chosen, roll, physics_clearance.STANDOFF_MM)
         spent = {'restoreMs': round((restored - began) * 1e3, 1), 'queryMs': round((time.perf_counter() - restored) * 1e3, 1),
                  'checked': len(tried)}
         if chosen is None:
             return {'status': 'refused', 'code': 'NO_CLEAR_APPROACH', 'reason': why, 'clearance': spent}
         return {'status': 'site', 'site': chosen['site'], 'axis': chosen['axis'], 'normal': chosen['normal'] or [0., 0., 1.],
-                'veins': chosen['veins'], 'viaExterior': chosen['viaExterior'], 'liftMm': chosen.get('liftMm', 0.), 'from': self._hand_at(world, slot),
+                'veins': chosen['veins'], 'viaExterior': chosen['viaExterior'], 'liftMm': chosen.get('liftMm', 0.), 'from': self._hand_at(world, slot), **start,
                 'clearance': {'minGapMm': chosen['minGapMm'], 'tiltDeg': chosen['tiltDeg'], **spent}}
 
     def working_touching(self, slot, point=None, asked=True, interrupted=lambda: False):
@@ -2533,6 +2543,8 @@ class _Publication:
                     chosen, why = None, 'No contact-free return for the new tool'
                 else:
                     chosen['touchBackMm'] = back
+            start = {} if chosen is None else self._open_start(world, slot, chosen, roll, physics_clearance.STANDOFF_MM + float(chosen.get('touchBackMm') or 0.)
+                                                               + float(chosen.get('boreBackMm') or 0.))
             way_stats = None if native_way is None else {'sweeps': native_way.sweeps, 'ms': round(native_way.ms, 1), 'rejected': native_way.rejected, 'opened': native_way.opened, 'confirmed': native_way.confirmed}
         spent = {'restoreMs': round((restored - began) * 1e3, 1), 'queryMs': round((time.perf_counter() - restored) * 1e3, 1),
                  'checked': len(tried), **({'tissueNow': way_stats} if way_stats else {})}
@@ -2540,7 +2552,7 @@ class _Publication:
             return {'status': 'refused', 'code': getattr(why, 'code', 'NO_CLEAR_APPROACH'), 'reason': str(why), 'clearance': spent, **getattr(why, 'told', {})}
         return {'status': 'site', 'site': chosen['site'], 'axis': chosen['axis'], 'normal': chosen['normal'], 'surface': chosen['surface'],
                 'rule': chosen['rule'], 'viaExterior': chosen['viaExterior'], 'liftMm': chosen.get('liftMm', 0.), 'from': self._hand_at(world, slot), 'snappedMm': chosen['snappedMm'], 'wasInside': chosen['wasInside'], 'yields': chosen.get('yields', []), 'touchBackMm': chosen.get('touchBackMm', 0.),
-                'boreBackMm': chosen.get('boreBackMm', 0.), **({'bore': chosen['bore']} if 'bore' in chosen else {}),
+                'boreBackMm': chosen.get('boreBackMm', 0.), **({'bore': chosen['bore']} if 'bore' in chosen else {}), **start,
                 'clearance': {'minGapMm': chosen['minGapMm'], 'tiltDeg': chosen['tiltDeg'], **spent}}
 
     def _native_view_locked(self):

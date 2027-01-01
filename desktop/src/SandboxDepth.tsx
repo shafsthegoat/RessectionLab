@@ -251,3 +251,29 @@ export function StopMarkers({drawn}:{drawn:DrawnHands}){
       style={{left:at[0]-left,top:at[1]-top}}/>)}
   </div>,document.body);
 }
+
+/** Where each arriving tool will stop, from the engine's own answer: a ring in the picture, never an instrument. It goes when the change ends. */
+export function ArrivalMarkers({changes}:{changes:SurgicalController['sandbox']['toolChanges']}){
+  const box=useRef<HTMLDivElement>(null);
+  const marks=Object.entries(changes).flatMap(([slot,change])=>change.stage&&change.arriving?[{slot,at:change.arriving}]:[]);
+  const key=JSON.stringify(marks);
+  useLayoutEffect(()=>{
+    if(!marks.length)return;
+    const place=()=>{
+      const field=fieldElement(),root=box.current;
+      if(!root||!field?.dataset.steerProjection)return;
+      const camera=JSON.parse(field.dataset.steerProjection),basis=microscopeBasis(camera),pane=field.getBoundingClientRect();
+      Object.assign(root.style,{left:pane.left+'px',top:pane.top+'px',width:pane.width+'px',height:pane.height+'px'});
+      marks.forEach(({at},i)=>{
+        const mark=root.children[i] as HTMLElement,pixel=basis&&projectToPane(basis,at,camera.verticalFovDeg,pane.width,pane.height);
+        mark.hidden=!pixel;
+        if(pixel)Object.assign(mark.style,{left:pixel[0]+'px',top:pixel[1]+'px'});
+      });
+    };
+    place();
+    document.addEventListener('anatomy-frame',place);
+    return ()=>document.removeEventListener('anatomy-frame',place);
+  },[key]);
+  return marks.length?createPortal(<div ref={box} className="sandbox-stop-marks" aria-hidden="true">
+    {marks.map(({slot})=><b key={slot} data-arriving={slot}/>)}</div>,document.body):null;
+}
