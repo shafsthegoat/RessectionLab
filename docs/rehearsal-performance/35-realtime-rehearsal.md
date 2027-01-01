@@ -292,6 +292,18 @@ part of the old lean that already pointed to the new side. All 129 native
 recordings from this round and the one before, 299,437 ticks, replayed to
 their original digests. They do not carry the declaration.
 
+Four quiet P1 runs at 1050 × 720 alternated the option off and on. In one
+of the two off runs four turns ended at the cap, and the next turn took 278,
+291, 282 and 280 ms. In one of the two on runs four turns ended there too,
+and the next took 26, 37, 22 and 48 ms. The other run of each pair had no
+such turn. Seven commands were unexplained in the off run with the stalls
+and none in the other three. The run's p95 did not resolve a difference:
+ordinary motion 106.1 and 87.2 ms off, 102.4 and 106.5 ms on, physical
+change 106.1 and 108.6 ms off, 116.6 ms in both on runs. Repeated runs of
+one build differ by as much. All four completed their five holds, lost no
+input and drew no tool over older geometry. Evidence is under `10r/turnOff*`
+and `10r/turnOn*`.
+
 ## Pen response
 
 Run these from the checkout. The optional right-hand recording must start
