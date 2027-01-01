@@ -5,7 +5,7 @@ import {patchInterior,type NativeCorticalMotion} from './nativeCorticalMotion.ts
 import {NativeWallFilms} from './cavityWallFinish.ts';
 import {useReference} from './referencePaths.ts';
 import {nativeRayBlocks,runSize} from './nativeRayBlocks.ts';
-import {bindProbeBounds,rayMeetsBox} from './sourcePickingBvh.ts';
+import {bindProbeBounds,localReach,rayMeetsBox,rayTriangles} from './sourcePickingBvh.ts';
 
 // Coordinates in this texture are integer texel numbers. Consecutive eight-texel
 // blocks are the filtered corners of a voxel in xyz order (z varies fastest).
@@ -488,8 +488,9 @@ export class NativeDisplacement {
     if(f.revision!==this.revision){f.revision=this.revision;f.stamp++;bindProbeBounds(posed,boxes,this.margin);}
     const ray=new THREE.Ray().copy(caster.ray).applyMatrix4(new THREE.Matrix4().copy(mesh.matrixWorld).invert());
     const {start,count}=source.drawRange,total=ids?.length??f.rest.count,end=Math.min(start+count,total),slack=32*2**-23*(Math.max(...this.shape)+1)+1e-5,point=new THREE.Vector3(),box=new THREE.Box3();
+    const whole=useReference('native-ray-runs'),most=whole?Infinity:localReach(caster,mesh,ray);
     const meets=(b:number,i:number)=>{
-      if(!rayMeetsBox(ray,boxes,b,this.margin+1e-5))return false;
+      if(!rayMeetsBox(ray,boxes,b,this.margin+1e-5,most))return false;
       const run=b/6;
       if(seen[run]!==f.stamp){
         if(this.margin<Infinity&&!rayMeetsBox(ray,this.sweep(boxes,b),0,this.margin*32*2**-23+slack))return false;
@@ -514,8 +515,9 @@ export class NativeDisplacement {
         const lo=Math.max(first,start),hi=Math.min(i,end);
         first=-1;
         if(lo>=hi)continue;
-        posed.setDrawRange(lo,hi-lo);
-        raycast.call(mesh,caster,hits);
+        const cast=(from:number,size:number)=>{posed.setDrawRange(from,size);raycast.call(mesh,caster,hits);};
+        if(whole||lo%3)cast(lo,hi-lo);
+        else rayTriangles(ray,to.array,ids,lo,hi,cast);
       }
     }finally{mesh.geometry=source;}
   }

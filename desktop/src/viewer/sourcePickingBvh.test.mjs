@@ -325,3 +325,29 @@ test('the probe box test answers as Ray.intersectsBox on the grown run box (A12)
   }
   assert.ok(hits>1000&&hits<19000);
 });
+
+test('the triangle reject keeps every triangle the ordinary ray test hits',async()=>{
+  const {rayTriangles}=await import('./sourcePickingBvh.ts');
+  let seed=7;const rand=()=>(seed=seed*16807%2147483647)/2147483647;
+  const count=300,a=new THREE.Vector3(),b=new THREE.Vector3(),c=new THREE.Vector3(),out=new THREE.Vector3();
+  let hits=0,kept=0;
+  for(let trial=0;trial<200;trial++){
+    const p=new Float32Array(9*count),scale=10**(4*rand()-2),at=200*rand();
+    for(let i=0;i<count;i++)for(let k=0;k<3;k++){
+      const centre=at+scale*(4*rand()-2);
+      // Some are slivers or have a repeated coordinate.
+      for(let v=0;v<3;v++)p[9*i+3*v+k]=centre+(rand()<.1?0:scale*(rand()-.5)*(rand()<.2?1e-4:2));
+    }
+    // Aim at shared corners as well as open space.
+    const k=3*Math.floor(3*count*rand()),free=()=>at+scale*(40*rand()-20);
+    const target=rand()<.6?new THREE.Vector3(p[k],p[k+1],p[k+2]):new THREE.Vector3(at,at,at);
+    const origin=new THREE.Vector3(free(),free(),free()),ray=new THREE.Ray(origin,target.sub(origin).normalize());
+    const keep=new Uint8Array(count);
+    rayTriangles(ray,p,undefined,0,3*count,(start,size)=>{assert.equal(start%3+size%3,0);keep.fill(1,start/3,(start+size)/3);});
+    for(let i=0;i<count;i++){
+      kept+=keep[i];
+      if(ray.intersectTriangle(a.fromArray(p,9*i),b.fromArray(p,9*i+3),c.fromArray(p,9*i+6),false,out)){hits++;assert.ok(keep[i]);}
+    }
+  }
+  assert.ok(hits>400&&kept<1.2*hits,kept+' kept for '+hits+' hits');
+});
