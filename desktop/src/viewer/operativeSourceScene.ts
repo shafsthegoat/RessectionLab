@@ -55,7 +55,7 @@ import {headKind, isMarrow, type HeadSheet, type HeadCut, type HeadSource} from 
 import {LateHeadCuts, mergeHeadDelta} from './lateHeadCuts.ts';
 import {NativeDisplacement,syncNativeTile} from './nativeDisplacement.ts';
 import {changedCells,NativeCorticalMotion} from './nativeCorticalMotion.ts';
-import {absentCells, movedDestinations, displacementKeys, invertAffine, nativeHeatBox, NO_TISSUE, NativeDeformation, DeformationIndex, inv3, nativePose, nativeWounds, poseNativeGeometry, REST_NORMAL, REST_POSITION, type NativePose} from './nativeWorld.ts';
+import {absentCells, movedDestinations, displacementKeys, invertAffine, nativeHeatBox, NO_TISSUE, NativeDeformation, DeformationIndex, PoseHistory, inv3, nativePose, nativeWounds, poseNativeGeometry, REST_NORMAL, REST_POSITION, type NativePose} from './nativeWorld.ts';
 import {FreeBodies, type FreeBody} from './freeBodies.ts';
 import type {BodyKind, BodySource} from './freeBodySurface.ts';
 import {maskedCells} from '../surgical-episode.ts';
@@ -1249,6 +1249,7 @@ export class OperativeSourceScene {
    * in each geometry's `nativeRestVoxel` attribute, which the band worker reads. No authored hinge or seam is read. */
   private nativePoseView?: SurgicalView;
   private nativePoseKey: unknown[] = [];
+  private readonly poseHistory = new PoseHistory();
   private softField?: SoftField;
   private scalpBed?: ScalpBed;
   private readonly cutSamples = new CutSamples();
@@ -1347,7 +1348,10 @@ export class OperativeSourceScene {
     const trace = {episodeId:view.episodeDisplay?.episodeId,revision:view.episodeDisplay?.revision};
     measureEpisodeField('native-deformation', started, {...trace,rows:deformation.cells.size});
     const pose: NativePose | null = deformation.empty ? null : nativePose(this.shape, this.affine, deformation);
-    if (pose && dense) pose.shareBins = true;
+    if (pose && dense) {
+      pose.shareBins = true;
+      pose.changes = this.poseHistory.advance(deformation, absent, [owner, view.scene.regions, !!soft], this.shape);
+    } else this.poseHistory.reset();
     // Each sheet deforms with its own tissue's cells (scalp or dura; bone does not deform), never across a
     // removed cell. The sheet edge and the wall rim of one tissue use the same rule, so they stay welded.
     const tissue = (kind: string | undefined) => kind === 'bone' || !kind || !owner ? NO_TISSUE

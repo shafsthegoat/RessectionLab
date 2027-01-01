@@ -438,6 +438,51 @@ test('R1: the row index and shared bins pose sheets bit for bit as the maps, thr
   }
 });
 
+import {PoseHistory} from './nativeWorld.ts';
+
+test('a sheet revisits only the vertices near changed cells and ends bit for bit where a whole pose puts it', () => {
+  let seed = 11;
+  const rand = n => (seed = seed * 48271 % 2147483647) % n;
+  const points = [];
+  for (let x = -.25; x < 16; x += .5) for (let y = -.5; y < 16; y += .5) points.push([x, y, 4.125 + (x + y) % 2 / 3]);
+  const oblique = [[.85, .13, -.22, 0], [-.4, 1.25, .12, 1], [.22, -.47, .8, -1], [0, 0, 0, 1]];
+  const history = new PoseHistory(), index = new DeformationIndex(), regions = [{}, {}];
+  const whole = [0, 1, 2].map(() => sheet(points, [.6, -.8, 0])), local = whole.map(g => g.clone());
+  const rows = {}, gone = new Set();
+  let absent = [];
+  for (let step = 0; step < 160; step++) {
+    // A few cells near one place move, come to rest, are cut away or come back; most keep their exact values.
+    const cx = 3 + Math.floor(step / 20);
+    if (step === 0) for (let x = 1; x < 14; x++) for (let y = 2; y < 14; y++) rows[(x * N + y) * N + 4] = [x / 40, y / 90, -.2];
+    for (let k = 0; k < step % 5; k++) {
+      const cell = ((cx + rand(2)) * N + 4 + rand(4)) * N + 3 + rand(3), act = rand(8);
+      if (act < 5) rows[cell] = [rand(99) / 300, -rand(99) / 500, rand(9) ? rand(50) / 200 : -0];
+      else if (act === 5) delete rows[cell];
+      else { if (!gone.delete(cell)) gone.add(cell); absent = [...gone]; }
+    }
+    const empty = step === 90, now = empty ? {} : {...rows}, held = new Set(absent);
+    const tissue = cell => cell % 29 !== 7 && !held.has(cell), include = cell => !held.has(cell);
+    const a = new NativeDeformation(now, shape, include), b = new NativeDeformation(now, shape, include, index);
+    const pa = a.empty ? null : nativePose(shape, oblique, a), pb = b.empty ? null : nativePose(shape, oblique, b);
+    if (pb) { pb.shareBins = true; pb.changes = history.advance(b, absent, [regions[step < 120 ? 0 : 1]], shape); } else history.reset();
+    for (let i = 0; i < 3; i++) {
+      if (i === 1 && step % 7 === 3) continue;        // out of the scene for one pose
+      if (i === 2 && step % 11 === 5) {               // written by someone else
+        const p = local[i].attributes.position;
+        if (local[i].hasAttribute(REST_POSITION)) { p.array[3 * (33 * 14 + 12)] += 1; p.needsUpdate = true; }
+      }
+      assert.equal(poseNativeGeometry(local[i], pb, attribute, tissue), poseNativeGeometry(whole[i], pa, attribute, tissue), `moved ${i} step ${step}`);
+      for (const name of ['position', 'normal']) {
+        const p = whole[i].attributes[name].array, q = local[i].attributes[name].array;
+        for (let k = 0; k < p.length; k++) assert.ok(Object.is(p[k], q[k]), `${name} ${k} sheet ${i} step ${step}`);
+      }
+    }
+  }
+  const again = () => history.advance(new NativeDeformation({...rows}, shape, cell => !gone.has(cell)), [...absent], [regions[1]], shape);
+  again();
+  assert.equal(again().bins.size, 0, 'equal cells leave nothing to revisit');
+});
+
 import {hypot3} from './nativeWorld.ts';
 test('R1: hypot3 returns exactly Math.hypot of three numbers, edge cases included', () => {
   let seed = 7;

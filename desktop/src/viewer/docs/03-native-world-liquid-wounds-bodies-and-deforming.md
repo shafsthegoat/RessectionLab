@@ -140,6 +140,11 @@ memoised per cell until the labels, the removal ledger or the regions change. Sh
 support bins, and the prior and current supports are visited without mutating either. The arithmetic, its order and
 the Float32 writes are unchanged. `native-head-pose-maps` selects the map lookups and per-sheet bins; the
 [R1 test](../nativeWorld.test.mjs) compares both bit for bit through changing rows, support and a cloned patch.
+`PoseHistory` compares each pose with the one before it. A cell counts as changed when its displacement, its row or
+its removal differs, and a sheet posed by the previous pose revisits only the bins such a cell can reach. A new sheet,
+one that missed a pose, one whose arrays someone else wrote, and any change of labels or regions are posed whole.
+`native-whole-sheets` poses every supported bin each time; the [revisit test](../nativeWorld.test.mjs) compares the two
+bit for bit.
 A moved vertex's six gradient samples (x ± ½ cell) read only the 3 × 3 × 3 cells from floor(x − ½). The centre
 and six samples share those 27 row lookups across vertices in the same half-cell stencil. The cache belongs to
 one deformation publication and clears when the tissue predicate changes. A missing row of the same tissue counts

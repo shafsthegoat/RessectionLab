@@ -495,7 +495,43 @@ export interface NativePose {shape:readonly number[];L:M3;Linv:M3;deformation:Na
   /** Voxel box (inclusive, grown by one cell) outside which nothing moves. */
   deformBox:[Vec3,Vec3]|null;
   /** Sheets of one tissue rule share this pose's support bins (R1). */
-  shareBins?:boolean}
+  shareBins?:boolean;
+  /** What separates this pose from the one before it, so a sheet posed there revisits only these bins. */
+  changes?:PoseChanges}
+/** `from` and `serial` number two consecutive poses; `bins` holds every vertex the difference can reach. */
+export interface PoseChanges {from:number;serial:number;bins:ReadonlySet<number>}
+let poseSerial=0;
+/** The displacements and missing cells of the last pose. A vertex reads only the rows and the tissue of the cells
+ * within its stencil, so cells that kept both leave it exactly where it is. */
+export class PoseHistory {
+  private serial=0;
+  private rules:readonly unknown[]=[];
+  private rows:ReadonlyMap<number,Vec3>=new Map();
+  private absent:readonly number[]=[];
+  private gone:ReadonlySet<number>=new Set();
+  /** Number this pose and report what changed since the last; undefined when `rules` (what else decides a cell's
+   * tissue) differ, so that every sheet is posed whole. */
+  advance(deformation:NativeDeformation,absent:readonly number[],rules:readonly unknown[],shape:readonly number[]):PoseChanges{
+    const from=this.serial&&rules.length===this.rules.length&&rules.every((r,i)=>r===this.rules[i])?this.serial:0;
+    const bins=new Set<number>(),[,ny,nz]=shape,rows=deformation.cells,prior=this.rows;
+    const gone=absent===this.absent?this.gone:new Set(absent);
+    if(from){
+      for(const [cell,d] of rows){
+        const was=prior.get(cell);
+        if(!was||!Object.is(was[0],d[0])||!Object.is(was[1],d[1])||!Object.is(was[2],d[2]))addSupport(bins,cell,ny,nz);
+      }
+      for(const cell of prior.keys())if(!rows.has(cell))addSupport(bins,cell,ny,nz);
+      if(gone!==this.gone){
+        for(const cell of gone)if(!this.gone.has(cell))addSupport(bins,cell,ny,nz);
+        for(const cell of this.gone)if(!gone.has(cell))addSupport(bins,cell,ny,nz);
+      }
+    }
+    this.rules=rules;this.rows=rows;this.absent=absent;this.gone=gone;
+    return {from,serial:this.serial=++poseSerial,bins};
+  }
+  /** A pose that was not numbered came between. */
+  reset(){this.serial=0;}
+}
 export function nativePose(shape:readonly number[],affine:readonly (readonly number[])[],deformation:NativeDeformation):NativePose{
   const L=[affine[0][0],affine[0][1],affine[0][2],affine[1][0],affine[1][1],affine[1][2],affine[2][0],affine[2][1],affine[2][2]];
   const [,ny,nz]=shape;let lo:Vec3=[Infinity,Infinity,Infinity],hi:Vec3=[-Infinity,-Infinity,-Infinity],any=false;
@@ -559,7 +595,14 @@ interface SheetIndex {
   normal?:Float32Array;
   bins:Map<number,number[]>;
   active:Set<number>;
+  /** Moved vertices per bin and in all, the pose they belong to, and the arrays and versions it left. */
+  counts:Map<number,number>;
+  moved:number;
+  serial:number;
+  drawn:unknown[];
 }
+const wholeSheets=useReference('native-whole-sheets');
+const drawnState=(...attributes:unknown[])=>attributes.flatMap(a=>[(a as {array?:unknown}|undefined)?.array,(a as {version?:number}|undefined)?.version]);
 const sheetIndices=new WeakMap<import('three').BufferGeometry,SheetIndex>();
 const sharedBins=new WeakMap<NativePose,Map<((cell:number)=>boolean)|undefined,Set<number>>>();
 /** The bins of one pose and tissue rule are the same for every sheet of that rule: build them once per pose (R1).
@@ -576,14 +619,14 @@ function sheetBinsOf(pose:NativePose|null,tissue?: (cell:number)=>boolean){
   const bins=new Set<number>();
   if(!pose)return bins;
   const [,ny,nz]=pose.shape;
-  function add(cell:number){
-    const [x,y,z]=ijkOf(cell,ny,nz);
-    for(let i=sheetBin(x-1.5);i<=sheetBin(x+1.5);i++)
-      for(let j=sheetBin(y-1.5);j<=sheetBin(y+1.5);j++)
-        for(let k=sheetBin(z-1.5);k<=sheetBin(z+1.5);k++)bins.add(sheetKey(i,j,k));
-  }
-  if(tissue!==NO_TISSUE)for(const cell of pose.deformation.cells.keys())if(!tissue||tissue(cell))add(cell);
+  if(tissue!==NO_TISSUE)for(const cell of pose.deformation.cells.keys())if(!tissue||tissue(cell))addSupport(bins,cell,ny,nz);
   return bins;
+}
+function addSupport(bins:Set<number>,cell:number,ny:number,nz:number){
+  const [x,y,z]=ijkOf(cell,ny,nz);
+  for(let i=sheetBin(x-1.5);i<=sheetBin(x+1.5);i++)
+    for(let j=sheetBin(y-1.5);j<=sheetBin(y+1.5);j++)
+      for(let k=sheetBin(z-1.5);k<=sheetBin(z+1.5);k++)bins.add(sheetKey(i,j,k));
 }
 
 /** Pose a geometry in place from its rest attributes (created from its current positions on first use).
@@ -611,7 +654,7 @@ export function poseNativeGeometry(geometry:import('three').BufferGeometry,pose:
       list.push(i);
     }
     // A new patch can inherit posed coordinates as well as rest attributes. Restore all of it once.
-    index={rest:R,normal:RN,bins,active:new Set(inherited?bins.keys():[])};
+    index={rest:R,normal:RN,bins,active:new Set(inherited?bins.keys():[]),counts:new Map(),moved:0,serial:0,drawn:[]};
     sheetIndices.set(geometry,index);
   }
   // Visit the union of the prior and current support. A shared current set is read only (R1); the
@@ -619,10 +662,12 @@ export function poseNativeGeometry(geometry:import('three').BufferGeometry,pose:
   const prior=index.active,shared=!!pose?.shareBins;
   index.active=next;
   const x=[0,0,0],n=[0,0,1],o=[0,0,0],on=[0,0,0];
-  let moved=0,lo=P.length,hi=0;
+  const counts=index.counts;
+  let lo=P.length,hi=0;
   const visitKey=(key:number)=>{
     const list=index.bins.get(key);
     if(!list)return;
+    let moved=0;
     for(const i of list){
       x[0]=R[i];x[1]=R[i+1];x[2]=R[i+2];
       if(RN){n[0]=RN[i];n[1]=RN[i+1];n[2]=RN[i+2];}
@@ -636,8 +681,13 @@ export function poseNativeGeometry(geometry:import('three').BufferGeometry,pose:
         lo=Math.min(lo,i);hi=Math.max(hi,i+3);
       }
     }
+    index.moved+=moved-(counts.get(key)??0);
+    if(moved)counts.set(key,moved);else counts.delete(key);
   };
-  if(shared){
+  const changes=wholeSheets?undefined:pose?.changes;
+  if(changes&&changes.from&&index.serial===changes.from&&drawnState(position,normal).every((v,i)=>v===index.drawn[i])){
+    for(const key of changes.bins)visitKey(key);
+  }else if(shared){
     for(const key of next)visitKey(key);
     for(const key of prior)if(!next.has(key))visitKey(key);
   }else{
@@ -645,7 +695,9 @@ export function poseNativeGeometry(geometry:import('three').BufferGeometry,pose:
     for(const key of prior)visitKey(key);
   }
   if(hi>lo)markWritten(geometry,[position,normal],lo,hi);
-  return moved;
+  index.serial=changes?.serial??0;
+  index.drawn=drawnState(position,normal);
+  return index.moved;
 }
 /** Upload the written range of a posed geometry's attributes. */
 export function markWritten(geometry:import('three').BufferGeometry,
