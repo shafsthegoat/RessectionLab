@@ -2377,6 +2377,41 @@ fence. Zero waited for a refresh callback. This agrees with the 170
 such responses in the first comparison. Install already requests a
 draw. There is no evidence of a skipped animation frame here.
 
+**Measured again after briefs 15 to 17, for brief 31.** One live P1 run with a
+longer trough at 1050 × 720, 12,482 units, with the card's clock read beside
+it. A unit's cycle runs from its arrival in the main process to the page
+returning its credit. The tick is 25 ms.
+
+| Cycle, ms | Units | Mean | p95 | Over 25 ms |
+| --- | ---: | ---: | ---: | ---: |
+| Fast clock, all | 9,827 | 6.3 | 16.0 | 0.8% |
+| of them, the wall changed | 942 | 16.8 | 28.7 | 8.3% |
+| Slow clock, all | 2,014 | 10.4 | 26.2 | 7.1% |
+| of them, the wall changed | 494 | 23.8 | 34.3 | 28.9% |
+
+A wall unit at the fast clock spends 5.2 ms waiting for the page, 5.4 being
+decoded and prepared, 5.1 being installed and 1.1 before its credit. Where the
+waits of a response stand now, mean ms:
+
+| Responses | n | Prior credit | Relay | Ready, then waiting to be drawn | Ready before the card was free |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Ordinary, fast / slow clock | 130 / 53 | 2.4 / 7.7 | 6.4 / 8.4 | 5.9 / 10.8 | 73% / 91% |
+| Physical, fast / slow clock | 74 / 60 | 5.1 / 13.5 | 7.4 / 9.1 | 11.4 / 14.5 | 85% / 98% |
+
+For ordinary motion the relay is the wait for a turn on the main thread, which
+is not required. Decoding takes 3.0 ms and installing its tissue 5.6, which is.
+
+**The direct port was not built.** Brief 31 stops where the graphics card sets
+the pace at both clocks. The new content is usually ready before the card has
+finished the last frame, so delivering it sooner mostly lengthens that wait.
+Moving every recorded unit forward by its whole preparation, and its credit by
+as much, would take 2.6 ms off ordinary and 5.1 off physical responses at the
+fast clock, 6.9 and 9.5 at the slow one. These are upper limits. In 73% of
+the waits over 3 ms the page was submitting a frame, and 3.6 of the 8.7 ms
+went into reading depth for it. The pose read at the last moment would
+serve only the 12% of units that move no tissue. Brief 31 then sends the work
+back to the card's clock (brief 27) and to partial redraw (brief 28, not built).
+
 ### A requested tool
 
 Brief 12 took the exchange and placement row above apart. The command
