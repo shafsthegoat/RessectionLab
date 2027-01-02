@@ -1595,6 +1595,11 @@ Anticipating the tool and carrying the last solution over a rebuild, two of
 the candidates, are already in the engine. The others could only act on the
 last row, so none can reach 20%, and none was built.
 
+**Fused arithmetic brings nothing.** A build for this Mac alone, with fused
+multiply-add, takes 53 instead of 54 ns per node and iteration on ten cuts
+and 43 to 45 instead of 44 on P1. The brief drops the idea below 15%. It would
+also have broken replay between the Mac and Windows.
+
 ### Posing and fits off the main thread
 
 Brief 15 moved two kinds of work off the page's main thread. The graphics
