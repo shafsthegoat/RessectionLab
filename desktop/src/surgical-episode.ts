@@ -948,6 +948,16 @@ export class EpisodeResponseMeter {
       const atTarget=this.native&&!!goalPose&&!!before&&engineEffects.some(e=>e.noEffectReason==='TARGET_ALREADY_REACHED')&&
         engineEffects.every(e=>!cutsMaterial(e)&&!e.toolStateChanged&&!(e.liquidChanged??e.aspiratedMm3)&&
           (!e.acceptedHand||!rotated(e.acceptedHand,before)&&offTarget(before)-offTarget(e.acceptedHand)<=.001));
+      // A tip that already lay on something solid, asked to go on into it: it slides a few hundredths of a millimetre along the
+      // surface and comes no nearer. And a tip that contact had stopped above its force limit: the engine carries it back out
+      // first. Both are drawn where the engine put them; neither is the requested move.
+      const stop=before&&'stopForceN' in before?before:undefined;
+      const keptOff=this.native&&commandTransport(s)==='acknowledged'&&miss==='fenced pose without the requested physical change'&&!!goalPose&&!!before&&
+        engineEffects.length>0&&engineEffects.every(e=>!!e.acceptedHand&&!cutsMaterial(e)&&!e.materialChanged&&!e.toolStateChanged&&!e.rotated&&!(e.liquidChanged??e.aspiratedMm3)&&!rotated(e.acceptedHand,before)&&offTarget(before)-offTarget(e.acceptedHand)<=.001);
+      const after=keptOff?fenced.find(f=>f.at>=s.at&&f.poseRevision>=engineEffects.at(-1)!.revision!):undefined;
+      const arrived=!!after&&(after.poseRevision>engineEffects.at(-1)!.revision!||sameHand(engineEffects.at(-1)!.acceptedHand!,after.slots![slot]!));
+      const heldByStop=arrived&&(stop?.stopForceN??0)>0&&(this.poses.get(after?.poseRevision??-1)?.pose.slots[slot]?.stopForceN??0)>0;
+      const backedOff=arrived&&!heldByStop&&stop?.contactLimited===true&&(stop.reactionN??0)>0&&engineEffects.every(e=>e.contactStop==='CONTACT_FORCE_LIMIT');
       // A tracked hand can unload a stop without approaching its target, or be cancelled and
       // replaced within one tick. Account for those inputs without inventing a response time.
       const sampleEvidence=()=>{
@@ -1005,7 +1015,9 @@ export class EpisodeResponseMeter {
         atTarget?{classification:'no-effect-by-law',reason:'TARGET_ALREADY_REACHED: the tool was at its target, and contact held it there'}:
         parkedHidden?{classification:'outside-view',reason:'the tool is parked (not inserted), and the surgeon view does not draw a parked tool'}:
         replaced?{classification:'superseded',reason:'REPLACED_BEFORE_DRAWN: the engine applied it, and the next command of this hand replaced its pose before a frame drew it'}:
-        sampleEvidence()??
+        sampleEvidence()??(
+        heldByStop?{classification:'no-effect-by-law',reason:'HELD_BY_STOP: the tip already lay on a solid surface and slid along it, no nearer to its target'}:
+        backedOff?{classification:'no-effect-by-law',reason:'CONTACT_RECOVERY: contact had stopped the tip above its force limit, and the engine carried it back'}:
         {classification:'unexplained',reason:this.native?miss:observedEffect?'engine reported an effect without a matching completed frame':reason,
           // Preserve the actual target and the hand used by showsGoalChange.
           // The most recent drawn pose need not be the most recent accepted one.
@@ -1013,7 +1025,7 @@ export class EpisodeResponseMeter {
             beforeRevision:beforeTick?.quantum??null,before:before??null,
             target:goalPose??null,velocity:s.goal?.velocityMmPerSecond??null,
             fencedInWindow:steerFrames.length,firstSerial:steerFrames[0]?.serial??null,
-          }}:{})};
+          }}:{})});
       // A4: the same accounting with the first visible response; an input without one keeps A3's classification.
       const firstVisibleEvidence=firstMs!==null?{classification:'applied',reason:ms!==null?drawnAs:
         'first visible response: the accepted change drawn with the tool in view (tip off screen) or leaving the view'}:classificationEvidence;

@@ -1941,6 +1941,12 @@ def test_zero_travel_move_requires_unchanged_native_orientation_and_position():
     assert report(frame)['noEffectReason'] == 'CONTACT_NO_TRAVEL'
     rotation = report({'hands': [dict(hand, quaternion=[1., 0., 0., 0.])]})
     assert rotation['rotated'] and 'noEffectReason' not in rotation
+    # A blade held by contact and asked to turn ends 2e-6 rad on: nothing that could be drawn.
+    def by(half):
+        return {'hands': [dict(hand, quaternion=[np.sin(half), 0., 0., np.cos(half)])]}
+    held = report(by(1e-6))
+    assert held['noEffectReason'] == 'CONTACT_NO_TRAVEL' and 'rotated' not in held
+    assert report(by(1e-4))['rotated']
     outcome.update(status='partial', reasonCode='CONTACT_FORCE_LIMIT')
     assert report(frame)['noEffectReason'] == 'CONTACT_FORCE_LIMIT'
 

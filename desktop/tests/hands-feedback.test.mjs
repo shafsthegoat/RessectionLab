@@ -32,7 +32,7 @@ test('a sent target never proves following, and a newer received pose never labe
 test('label only the drawn load and recent real removals on the correct hand',()=>{
   const f=new DrawnHandFeedback();
   f.targets.right=[3,0,0];
-  f.cuts.right=7;
+  f.cut('right',7);
   const state=(rev,extra={})=>{
     f.accept(pose(rev,1,0,extra));f.draw(frame(rev),'right','scalpel',true);
     return f.readings.right.state;
@@ -46,7 +46,19 @@ test('label only the drawn load and recent real removals on the correct hand',()
   assert.equal(state(14),'Cutting');
   assert.equal(state(15),'Apart');
   assert.equal(state(1),'Waiting');
-  assert.equal(f.cuts.right,undefined);
+});
+
+test('a picture behind the engine still says Cutting while the engine cuts on',()=>{
+  const f=new DrawnHandFeedback(),held={contactLimited:true};
+  f.targets.right=[3,0,0];
+  for(let rev=1;rev<=60;rev++)f.accept(pose(rev,1,0,held));
+  for(let rev=10;rev<=60;rev++)f.cut('right',rev);     // the engine is at 60
+  const state=rev=>{f.draw(frame(rev),'right','scalpel',true);return f.readings.right.state;};
+  assert.equal(state(40),'Cutting','20 ticks behind the newest cut');
+  assert.equal(state(9),'Held by tissue','before the first cut');
+  f.clear('right');
+  f.targets.right=[3,0,0];
+  assert.equal(state(41),'Held by tissue');
 });
 
 test('distance alone and motion away from the pen cannot show following',()=>{

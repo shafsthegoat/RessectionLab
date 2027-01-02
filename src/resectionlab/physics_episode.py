@@ -1571,6 +1571,7 @@ class _Publication:
 
     removal_credit = False
     DRAWN_TRAVEL_MM = 1e-3   # the desktop meter's smallest drawn translation (surgical-episode.ts `translated`)
+    DRAWN_TURN = 1e-9        # and its smallest drawn turn, as 1 - |p.q| (`rotated`): 0.005 degrees
 
     def __init__(self, owner, engine, runner, emit, emit_binary, view_pool, state_id, start_actions, rate, scene=None,
                  hands=None):
@@ -2192,7 +2193,9 @@ class _Publication:
                                and before['jawOpeningMm'] != hand['jawOpeningMm'])
                     if changed:
                         row['toolStateChanged'] = True
-                    if short and before['quaternion'] != hand['quaternion']:
+                    # A turn that contact stops still ends a few millionths of a radian on.
+                    turned = 1 - abs(sum(p * q for p, q in zip(before['quaternion'], hand['quaternion']))) > self.DRAWN_TURN
+                    if short and turned:
                         row['rotated'] = True
                     elif (short and not changed and status in ('accepted', 'partial') and
                           sum((a - b) ** 2 for a, b in zip(before['position'], hand['position'])) < self.DRAWN_TRAVEL_MM ** 2):

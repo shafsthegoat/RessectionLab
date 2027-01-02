@@ -3,6 +3,7 @@ import type {AcceptedPose,AcceptedSlotPose} from './surgical-state-stream';
 import type {Point3} from './viewer/coordinates';
 
 export const tipGapMm=1;
+const cutTicks=8;
 const warningSeconds=4/40; // Native InputAdmission::warnTicks at the Hands rate.
 const words={
   'Waiting':'Waiting for a drawn tool pose.',
@@ -22,14 +23,14 @@ export type Reading={state:HandState;sentence:string;revision?:number;gapMm?:num
 const distance=(a:Point3,b:Point3)=>Math.hypot(a[0]-b[0],a[1]-b[1],a[2]-b[2]);
 
 export function handReading(hand:AcceptedSlotPose|undefined,previous:AcceptedSlotPose|undefined,
-    target:Point3|undefined,fresh:boolean,revision:number,lagS:number,cutRevision?:number):Reading{
+    target:Point3|undefined,fresh:boolean,revision:number,lagS:number,cuts:readonly number[]=[]):Reading{
   const gapMm=target&&hand?distance(target,hand.position):undefined;
   const say=(state:HandState):Reading=>({state,sentence:words[state],revision,gapMm});
   if(!hand)return say('Waiting');
   if(!hand.inserted)return say('Withdrawn');
   if(lagS>=warningSeconds-1e-6)return say('Delayed');
   if(!fresh)return say('Tracking lost');
-  if(cutRevision!==undefined && revision>=cutRevision && revision-cutRevision<8)return say('Cutting');
+  if(cuts.some(cut=>revision>=cut && revision-cut<cutTicks))return say('Cutting');
   const prior=previous?.inserted && previous.instrument===hand.instrument ? previous.position : undefined;
   const moved=prior && distance(prior,hand.position)>1e-5;
   if(gapMm!==undefined && gapMm>tipGapMm){
@@ -55,10 +56,17 @@ export class DrawnHandFeedback{
   private poses=new Map<number,Sample>();
   private previous?:AcceptedPose;
   readonly targets:PerHand<Point3>={};
-  readonly cuts:PerHand<number>={};
+  /** The ticks in which the engine removed material, newest last. The engine runs ahead of the picture: a card that kept only the
+   * newest one would lose sight of the cuts the drawn tick belongs to. */
+  private cuts:PerHand<number[]>={};
   readonly readings:PerHand<Reading>={};
   clear(side:HandSlot){
     delete this.targets[side];delete this.cuts[side];delete this.readings[side];
+  }
+  cut(side:HandSlot,revision:number){
+    const cuts=this.cuts[side]??=[];
+    if(!cuts.includes(revision))cuts.push(revision);
+    if(cuts.length>256)cuts.shift();
   }
   accept(pose:AcceptedPose){
     if(this.previous && (this.previous.loopId!==pose.loopId || this.previous.quantum>pose.quantum)){

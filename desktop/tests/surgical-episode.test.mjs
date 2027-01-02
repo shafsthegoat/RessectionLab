@@ -979,12 +979,14 @@ test('a drawn sample unloading measured contact gets no directed credit for movi
   assert.equal(clear.classificationEvidence.classification,'applied');
   assert.equal(clear.responseEvidence.classification,'applied');
   for(const failure of [
-    {prior:{contactLimited:false}}, {prior:{stopForceN:undefined}}, {current:{stopForceN:0}},
-    {current:{stopForceN:2.}}, {current:{stopForceN:undefined}}, {shown:{visible:false}},
+    {prior:{stopForceN:undefined}}, {current:{stopForceN:0}}, {current:{stopForceN:undefined}}, {shown:{visible:false}},
     {shown:{position:before}}, {row:{acceptedHand:trackedHand(3)}}, {skip:true}, {second:true},
     {row:{removedCells:1}}, {row:{materialChanged:true}}, {row:{rotated:true}}, {row:{toolStateChanged:true}},
-    {goal:{parameters:{}}}, {transport:'send-failed'},
+    {transport:'send-failed'},
   ])assert.equal(check(failure).commandEvidence[0].responseEvidence.classification,'unexplained',JSON.stringify(failure));
+  // The stop held the tip before and after: what is missing is only the proof that its load fell.
+  for(const held of [{prior:{contactLimited:false}},{current:{stopForceN:2.}},{goal:{parameters:{}}}])
+    assert.match(check(held).commandEvidence[0].responseEvidence.reason,/^HELD_BY_STOP:/,JSON.stringify(held));
 });
 
 test('an accepted sample cancelled and superseded on the same tick requires proof of both and a later matching frame',()=>{
@@ -1067,6 +1069,26 @@ test('a move of a tool already at its target answers with that reason, and one t
   assert.equal(outcome(1,{},2),'unexplained','it approached and no frame drew it');
   assert.equal(outcome(-.0086,{removedCells:1}),'unexplained','a cut is never explained away');
   assert.equal(outcome(-.0086,{noEffectReason:undefined}),'unexplained','the engine gave no reason');
+});
+
+test('a move that a stop holds off or that contact carries back says so, and one that no frame drew stays a display miss',()=>{
+  const outcome=(before,to,{rest={},drawn=to}={})=>{
+    const {sender,meter,effect,draw}=nativeMeter('move',{pose:{position:[0,0,-4],quaternion:[0,0,0,1]}});
+    sender.sent[0].transport='acknowledged';
+    const hand=position=>({instrument:'scalpel',position,quaternion:[0,0,0,1],active:false,inserted:true});
+    meter.startSlots.right={...hand([0,0,0]),...before};
+    effect({movedMm:Math.hypot(...to),acceptedHand:hand(to),noRemovalReason:'BLADE_FLAT_ACROSS_CUT',...rest});
+    draw(1,1,{...hand(to),stopForceN:before.stopForceN},{visible:true,inView:true,position:drawn});
+    return meter.summary().commandEvidence[0].classificationEvidence.reason.split(':')[0];
+  };
+  const onBone={stopForceN:8.6,reactionN:8.6},over={stopForceN:0,reactionN:39,contactLimited:true},limit={rest:{contactStop:'CONTACT_FORCE_LIMIT'}};
+  assert.equal(outcome(onBone,[.03,0,.005]),'HELD_BY_STOP');
+  assert.equal(outcome(over,[0,0,.33],limit),'CONTACT_RECOVERY');
+  const open='fenced pose without the requested physical change';
+  assert.equal(outcome({},[0,0,.33]),open,'nothing held it: still open');
+  assert.equal(outcome(over,[0,0,.33]),open,'contact did not say it stopped the tool');
+  assert.equal(outcome(onBone,[.03,0,.005],{rest:{removedCells:1}}),'removal without a settled wall fence','a cut is never explained away');
+  assert.equal(outcome(onBone,[.03,0,.005],{drawn:[0,0,0]}),'installed hand differs from accepted POSE','it was never drawn where it went');
 });
 
 test('a cutting tool the tissue carried against the asked direction answers with the reason it removed nothing',()=>{

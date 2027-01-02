@@ -145,7 +145,7 @@ export class HandsOperation {
         const side=slot as HandSlot;
         if(this.state.mounts[side]?.instrument==='scalpel' && (cells>0||subSamples>0)){
           this.cutAt[side]=performance.now();
-          if(Number.isInteger(revision))this.feedback.cuts[side]=Math.max(revision,this.feedback.cuts[side]??0);
+          if(Number.isInteger(revision))this.feedback.cut(side,revision);
         }
       }
     },options);

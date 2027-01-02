@@ -434,6 +434,33 @@ Both proxies meet the 1 mm first-hold criterion. A genuine new physical
 still trial, a check of the moving pen and camera-to-screen timing remain
 unmeasured.
 
+### Moves the meter could not explain
+
+An unexplained move is a command whose effect the meter could not match to a
+picture. All of them were traced in one H1 run and six P1 runs of briefs 15
+to 18. The engine dropped none and changed none.
+
+| Runs | Commands | What happened |
+| --- | ---: | --- |
+| H1 (`17/h1Input`) | 71 | The blade already lay on bone at about 8.6 N, with the pen's target 4.3 mm below. It slid 1–70 µm along the bone and came no nearer |
+| The same run | 2 | Contact had stopped the blade above its force limit, at 39 and 18.8 N. The engine carried it back out by 0.33 mm |
+| P1 (six runs) | 69 | The retractor was asked to turn by up to 10° against dura. Contact held it, and it turned by less than 0.001° |
+| The same runs | 1 | A 0.03 mm steer was cancelled one tick later, before a picture showed it. Still open |
+
+These are the meter's raw counts. The tables count a move only if no other
+picture answered it, which left 20 of the 73 in that H1 run.
+
+The P1 moves were an error in the report. It called any difference in the
+stored orientation a turn, so the meter waited for a picture of one. A turn
+now counts from 0.005°, the smallest the meter can see drawn. The H1 moves
+were real and drawn, but the meter knew no name for them. It now answers
+`HELD_BY_STOP` or `CONTACT_RECOVERY`, and only if the picture shows the tool
+where the engine put it. A move that was never drawn stays unexplained.
+
+Every count of unexplained moves in this record is from before this change,
+and may be too high. The response clocks in the same tables do not include these moves and
+do not change.
+
 ### Steering and wrist ownership
 
 The single-camera service may send an already acquired neutral pen before
@@ -492,10 +519,13 @@ were written inside the tracking loop.
 | Pen card against the engine in that run | 247 frames disagree, 246 of them removal not shown |
 | Delay test against a stand-in camera 400 ms late | 400.0 ms in all three trials |
 
-The disagreement is real. The card learns of a removal from the picture
-updates, which can trail the pose by more than the eight ticks it allows. It
-then says *Held by tissue*, once for 0.85 s of steady cutting. The engine
-was right each time. This is not changed yet.
+The disagreement was real, and the engine was right each time. The card
+kept only the newest tick that removed tissue. During steady cutting that
+tick is often ahead of the picture, so the card ignored it and had no
+earlier one. It then said *Held by tissue*, once for 0.85 s. In 244 of the
+246 frames a later cut had replaced the one that applied. The card now keeps
+the engine's list of cutting ticks and reads the newest one the picture has
+reached.
 
 The real hand model, the real camera noise, both blade arms under a hand and the
 camera-to-screen number wait for the desk session.
