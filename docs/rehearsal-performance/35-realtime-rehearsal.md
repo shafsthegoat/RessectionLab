@@ -1834,6 +1834,33 @@ Anticipating the tool and carrying the last solution over a rebuild, two of
 the candidates, are already in the engine. The others could only act on the
 last row, so none can reach 20%, and none was built.
 
+**Leaving settled tissue out of the solve was measured and not built.** Each
+further incision keeps its surroundings in the solve, so brief 30 asks how
+many of those nodes stand still. Strand revision 1 was on. A node counts when
+it moved no more than the limit on the current tick and on each of the last 4.
+
+| Scalp, last incision | Nodes solved, first → last | Still, 0.1 µm a tick | 1 µm | 5 µm |
+| --- | ---: | ---: | ---: | ---: |
+| Ten cuts | 1,293 → 2,318 | 23% | 42% | 73% |
+| Twenty cuts | 1,275 → 1,741 | 27% | 54% | 80% |
+
+0.1 µm is `FLICKER_MM`, the engine's own limit for rest. The brief stops where
+no rule frees a quarter of the nodes in the last incision, and ten cuts stay
+under it. Asking for 10 or 40 ticks, or for distance from the tools, lowers
+every figure. They are also upper bounds: a group sleeps and wakes as a whole.
+More than 10 mm from any tool the tissue still creeps, by 0.4 µm a tick at the
+median and 2 µm at the 90th percentile of the last of ten cuts. A limit of
+1 µm would pass the count, but a node may then drift 40 µm a second unseen by
+the solve. That limit is the owner's to change.
+
+**A local first solve saves nothing after a removal.** On ticks that removed
+tissue, 96% of the scalp's starting residual (squared, median) lies within
+3 mm of the removed samples, in 6% of the nodes. In the brain it is 43%.
+Solving that scalp patch exactly before the iteration left the count where it
+was: 23.2 iterations a tick without it, 22.9 with a 2 mm patch and 23.3 with
+3 mm, at 0.6 and 7.7 ms for the patch. The multigrid cycle already removes
+local error; the iterations go into the smooth part.
+
 **Fused arithmetic brings nothing.** A build for this Mac alone, with fused
 multiply-add, takes 53 instead of 54 ns per node and iteration on ten cuts
 and 43 to 45 instead of 44 on P1. The brief drops the idea below 15%. It would
