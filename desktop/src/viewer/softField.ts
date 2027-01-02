@@ -247,6 +247,16 @@ export class SoftField {
     const held = this.holdersOf(region * PLACES + (i >> 3) + 1024 * (j >> 3) + 1048576 * (k >> 3));
     return held ? held.slots[((i & 7) * SAMPLES + (j & 7)) * SAMPLES + (k & 7)] - 1 : -1;
   }
+  /** The same for anyone who asks where tissue is. */
+  holder(region: number, x: number, y: number, z: number) { return this.pieces ? this.at(region, x, y, z) : -1; }
+  /** The piece of a point that says itself where its tissue is: the first one from there on along `down`. */
+  bindFrom(region: number, {at, down}: SoftBind, i: number) {
+    for (let d = 0; d <= BELOW + .5; d += .25) {
+      const found = this.at(region, at[i] + d * down[i], at[i + 1] + d * down[i + 1], at[i + 2] + d * down[i + 2]);
+      if (found >= 0) return found;
+    }
+    return this.bind(region, at[i], at[i + 1], at[i + 2]);
+  }
   /** The piece of a point of the drawn skin: that of the first tissue under it. The skin stands up to 2 mm off the samples, and beside a slit the
    * nearest of them can be the other lip's. */
   bindUnder(region: number, x: ArrayLike<number>, n: ArrayLike<number>, i: number) {
@@ -301,6 +311,10 @@ export class SoftField {
     return true;
   }
 }
+
+/** Where to look for the tissue of each vertex (cells; not a number: as for any other), and which way on from there. Beside a cut without a
+ * width the tissue nearest to a drawn point can be the other lip's. In `geometry.userData.softBind`. */
+export interface SoftBind {at: Float32Array; down: Float32Array}
 
 interface Bindings {
   field: SoftField;
@@ -377,12 +391,13 @@ export function poseSoftGeometry(geometry: BufferGeometry, field: SoftField, reg
     geometry.setAttribute(REST_POSITION, rest); geometry.setAttribute(REST_NORMAL, restN);
   }
   const R = rest.array as Float32Array, RN = restN.array as Float32Array, P = position.array as Float32Array, N = normal.array as Float32Array;
+  const from = geometry.userData.softBind as SoftBind | undefined;
   let held = bindings.get(geometry);
   const fresh = !held || held.field !== field || held.rest !== R, own = [0, 0, 0];
   if (!held || fresh) {
     const home = new Map<number, number[]>();
     for (let i = 0; i < R.length; i += 3) {
-      behind(R, RN, i, field.inside, own);
+      if (from && from.at[i] === from.at[i]) for (let a = 0; a < 3; a++) own[a] = from.at[i + a]; else behind(R, RN, i, field.inside, own);
       const x = Math.floor((own[0] + .5) / SPAN), y = Math.floor((own[1] + .5) / SPAN), z = Math.floor((own[2] + .5) / SPAN);
       if (x < 0 || y < 0 || z < 0) continue;
       const place = region * PLACES + x + 1024 * y + 1048576 * z, list = home.get(place);
@@ -409,6 +424,10 @@ export function poseSoftGeometry(geometry: BufferGeometry, field: SoftField, reg
     for (const place of changed ?? field.places()) if (Math.floor(place / PLACES) === region) around(place, p => { if (home.has(p)) places.add(p); });
     if (!changed) slot.fill(-1);
     for (const place of places) for (const i of home.get(place)!) {
+      if (from && from.at[i] === from.at[i]) {
+        slot[i / 3] = stays?.(R[i], R[i + 1], R[i + 2]) ? -1 : field.bindFrom(region, from, i);
+        continue;
+      }
       behind(R, RN, i, field.inside, own);
       const under = skin && field.inside ? field.bindUnder(region, R, RN, i) : -1;
       slot[i / 3] = stays?.(R[i], R[i + 1], R[i + 2]) ? -1 : under >= 0 ? under : field.bind(region, own[0], own[1], own[2]);

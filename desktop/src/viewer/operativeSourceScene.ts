@@ -28,7 +28,7 @@ import {placeInSourceFrame} from './sceneGeometry.ts';
 import {tractColor} from './tractDisplay.ts';
 import {bindToBody, clipSheet, compactPart, directionToVoxel, foldVertices, hingeFoldProfile, kerfWall, normalsToVoxel, PlanarLoop, partAttribute, rasToVoxel, sheetEdgeWall, splitSheet, transportVertices, voxelToRas, type BodyBinding, type HingeFold, type MeshPart} from './sourceSurfaceGeometry.ts';
 import {installBoneTransmission} from './thinBone.ts';
-import {NativeHeatFinish, boneSurfaceFinish, cutFaceFinish, duraSheetFinish, type CutFaceKind} from './sourceCutFace.ts';
+import {LIP_EDGE, NativeHeatFinish, boneSurfaceFinish, cutFaceFinish, duraSheetFinish, type CutFaceKind} from './sourceCutFace.ts';
 import {gapsOf, type Facing} from './cutGap.ts';
 import {POOL_SURFACE_MIN_CELLS,WET_COAT_REACH,type LazyFluidFloor,type WetFloorBuffer} from './surgicalFieldOptics.ts';
 import {WallLining} from './wallLining.ts';
@@ -49,9 +49,10 @@ import {FieldClipVolume, FieldWallGeometry, type ChunkVertices} from './fieldWal
 import {type CoreResult, type FieldCoreInit} from './fieldWallCore.ts';
 import {nativeResetBands, nativeBandEdits, hasBandRows, materialBoundaryOf, type MaterialBoundaryRow, type MaterialBoundaryView} from './materialBoundarySurface.ts';
 import {SOFT_REGION, SoftField, poseSoftGeometry} from './softField.ts';
+import {SplitCuts, readCutLinks} from './splitCut.ts';
 import {CutSamples, ScalpBed} from './scalpBed.ts';
 import {SoftBreaks} from './softBreaks.ts';
-import {headKind, isMarrow, type HeadSheet, type HeadCut, type HeadSource} from './nativeHeadBand.ts';
+import {headKind, isMarrow, strataOf, type HeadSheet, type HeadCut, type HeadSource} from './nativeHeadBand.ts';
 import {LateHeadCuts, mergeHeadDelta} from './lateHeadCuts.ts';
 import {NativeDisplacement,syncNativeTile} from './nativeDisplacement.ts';
 import {HEAD_ACROSS,HEAD_TISSUE,HeadDisplacement} from './headDisplacement.ts';
@@ -1374,10 +1375,37 @@ export class OperativeSourceScene {
     stage.follow(mesh, tissue, (this.headPatches.find(p => p.geometry === g)?.original ?? g.index)?.array);
     return true;
   }
+  /** The cuts of the scalp that took nothing away (`splitCut.ts`), from the links the world has cut. */
+  private splits?: SplitCuts;
+  private splitKey: readonly unknown[] = [];
+  private updateSplits(view: SurgicalView) {
+    const links = view.cutLinksV1, {owner} = this, sheet = this.headPiece('skin')?.mesh.geometry, soft = this.pieceField(view);
+    if (!links && !this.splits || !owner || !sheet?.index || !soft || this.boundHead.has('scalp')) return;
+    const skin = this.headSheet('skin')!, key = [links, skin.positions, view.scene.regions];
+    if (this.splits && key.every((k, i) => k === this.splitKey[i])) return;
+    this.splitKey = key;
+    const started = performance.now(), {regions} = view.scene, [, ny, nz] = this.shape;
+    const scalp = new Set(regions.filter(r => headKind(r) === 'scalp').map(r => r.id)), strata = strataOf(regions);
+    const layers = new Map([...scalp].map(id => [id, strata ? strata.findIndex(set => set.has(id)) : 3]));
+    const delta = (this.splits ??= new SplitCuts()).update(readCutLinks(links, this.shape, this.affine, cell => scalp.has(owner[cell])), {field: soft, region: SOFT_REGION.scalp, skin, mm: this.voxelMm(),
+      layer: (x, y, z) => { const at = layers.get(owner[(Math.round(x) * ny + Math.round(y)) * nz + Math.round(z)]); return at === undefined ? -1 : at < 0 ? 3 : at; }});
+    if (!delta.size) return;
+    this.updateHeadCuts(delta);
+    this.bindNativeHeat();
+    measureEpisodeField('native-splits', started, {episodeId: view.episodeDisplay?.episodeId, revision: view.episodeDisplay?.revision, rows: delta.size});
+  }
+  /** The scalp follows the pieces the world solved, when it sends them (`softField.ts`). */
+  private pieceField(view: SurgicalView) {
+    if (!view.softPiecesV1 || useReference('native-cell-pose')) return;
+    const [ax, ay, az] = this.affine, soft = this.softField ??= new SoftField();
+    soft.update(view.softPiecesV1, view.softNodesV1, inv3([ax[0], ax[1], ax[2], ay[0], ay[1], ay[2], az[0], az[1], az[2]]));
+    return soft;
+  }
   private poseNativeHead(view?: SurgicalView) {
     view ??= this.nativePoseView;
     if (!view?.nativeWorldV1) return;
     this.nativePoseView = view;
+    this.updateSplits(view);
     const sheets = (['skin', 'skullOuter', 'skullInner', 'dura'] as const).map(name => {
       const part = name === 'skin' ? 'scalp' : name === 'dura' ? 'dura' : 'bone';
       if (this.boundHead.has(part)) return name === 'skullInner' ? undefined : this.retainedHead.get(part)?.pieces[0]?.mesh;
@@ -1391,10 +1419,7 @@ export class OperativeSourceScene {
     const kinds = new Map<number, string | undefined>(view.scene.regions.map(r => [r.id, headKind(r)]));
     const removed = this.admitted?.removed === absent ? this.removedSourceCells : new Set(absent);
     const owner = this.owner;
-    // The scalp follows the pieces the world solved, when it sends them (`softField.ts`).
-    const soft = view.softPiecesV1 && !useReference('native-cell-pose') ? this.softField ??= new SoftField() : undefined;
-    const [ax, ay, az] = this.affine;
-    if (soft) soft.update(view.softPiecesV1!, view.softNodesV1, inv3([ax[0], ax[1], ax[2], ay[0], ay[1], ay[2], az[0], az[1], az[2]]));
+    const soft = this.pieceField(view);
     if (this.pericranium.owner !== owner || this.pericranium.regions !== view.scene.regions) {
       const labels = view.scene.regions.filter(r => /pericran|periost/i.test(r.name)).map(r => r.id);
       Object.assign(this.pericranium, {owner, regions: view.scene.regions, labels: new Set(labels),
@@ -2730,15 +2755,25 @@ export class OperativeSourceScene {
   }
   private headSource(baseline: readonly number[]): HeadSource {
     const sheets: HeadSource['sheets'] = {};
-    for (const name of ['skin', 'skullOuter', 'skullInner', 'dura'] as const) {
-      const g = this.headPiece(name)?.mesh.geometry;
-      // A native pose (nativeWorld.ts) moves the drawn positions; the band is built in rest space, also after the first one.
-      const rest = (at: string, drawn: string) => (g!.getAttribute(at)?.array ?? g!.getAttribute(drawn).array.slice()) as Float32Array;
-      if (g?.index) sheets[name] = {positions:rest(REST_POSITION,'position'), normals:rest(REST_NORMAL,'normal'), triangles:g.index.array as Uint32Array};
-    }
+    for (const name of ['skin', 'skullOuter', 'skullInner', 'dura'] as const) sheets[name] = this.headSheet(name);
     return {sheets, baseline, duraThicknessMm:this.duraThicknessMm};
   }
+  private readonly restSheets = new WeakMap<THREE.BufferGeometry, NonNullable<HeadSource['sheets']['skin']>>();
+  /** A sheet at rest, with every triangle it came with. */
+  private headSheet(name: HeadSheet) {
+    const g = this.headPiece(name)?.mesh.geometry;
+    if (!g?.index) return;
+    let held = this.restSheets.get(g);
+    if (!held) {
+      // A native pose (nativeWorld.ts) moves the drawn positions; the band is built in rest space, also after the first one.
+      const rest = (at: string, drawn: string) => (g.getAttribute(at)?.array ?? g.getAttribute(drawn).array.slice()) as Float32Array;
+      const whole = this.headPatches.find(p => p.geometry === g)?.original ?? this.sheetCuts.get(g)?.original ?? g.index;
+      this.restSheets.set(g, held = {positions:rest(REST_POSITION,'position'), normals:rest(REST_NORMAL,'normal'), triangles:whole.array as Uint32Array});
+    }
+    return held;
+  }
   private clearHeadCuts() {
+    this.splits = undefined;
     for (const [g,index] of this.headInk) g.setIndex(index);
     this.headInk.clear();
     for (const {geometry,original,patch} of this.headPatches) {
@@ -2857,6 +2892,8 @@ export class OperativeSourceScene {
         const triangles = original.array as Uint32Array;
         const patch = new THREE.Mesh(posePialPatch({patch:part},{geometry:mesh.geometry,triangles}),mesh.material);
         patch.name = 'source-native-patch:'+sheet;
+        patch.geometry.userData.softBind = cut.bind?.patch;
+        if (part.edge && patch.geometry.hasAttribute('cutDepth')) patch.geometry.setAttribute('cutDepth', new THREE.BufferAttribute(part.edge.map(mm => mm - LIP_EDGE), 1));
         patch.castShadow = mesh.castShadow; patch.receiveShadow = mesh.receiveShadow;
         patch.customDepthMaterial = mesh.customDepthMaterial;
         const at = retiring.findIndex(r=>r.key===key&&r.mesh===mesh&&r.original===original&&mesh.geometry.index!==original);
@@ -2876,6 +2913,7 @@ export class OperativeSourceScene {
       geometry.setAttribute('cutDepth',new THREE.BufferAttribute(depth,1));
       geometry.setAttribute('cutTotal',new THREE.BufferAttribute(total,1));
       if(marrow)geometry.setAttribute('cutMarrow',new THREE.BufferAttribute(marrow,1));
+      geometry.userData.softBind = cut.bind?.wall;
       if(facing){
         geometry.userData.facing=facing;
         geometry.setAttribute('cutGap',new THREE.BufferAttribute(new Float32Array(depth.length),1));

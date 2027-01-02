@@ -88,12 +88,31 @@ strength. The bound was chosen after seeing these numbers. A stroke near the
 hand's force limit (3 mm, 8 mm/s) differs by 1.3 mm in depth, because one of
 the two runs reaches the limit and the other does not.
 
+## Picture
+
+The same hand path was played in the app with the groove and with the split,
+at 1050 × 720 and 1440 × 900 (views 45, 16 and 20 mm wide). The path: a 24 mm
+stroke, then the blade goes back into its cut and pushes one lip aside.
+
+- **Groove:** a trench 1.5–2 mm wide with a ragged floor. The second push
+  cuts a side branch.
+- **Split:** one hairline. It stands open 0.6 mm at the blade, with smooth
+  lips and cut faces, and is closed elsewhere.
+
+A closed cut shows a raw edge 0.03 mm wide on each lip. It is a colour, not a
+groove. Without it the cut could not be seen at all. How it is drawn:
+[viewer notes](../../desktop/src/viewer/docs/03-native-world-liquid-wounds-bodies-and-deforming.md).
+
 ## Open
 
 - On the patient's scalp the blade moves sideways from tick to tick by
   0.24–0.30 mm (p95), with the groove as with the split. The split draws it
   as a slightly uneven line; the groove hides it. The cause is not known.
 - Scissors and the dura are not covered yet.
+- A cut in the dura or the brain is not drawn: those surfaces are posed by whole
+  cells, so two lips at the same place cannot part in the picture.
+- A cut without a width beside tissue that was removed (suction, CUSA) was not
+  checked in the picture.
 
 ## New here
 

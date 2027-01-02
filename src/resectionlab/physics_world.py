@@ -1061,7 +1061,8 @@ def layer_regions(engine, brain=()):
                     'cellsPerElement': int(table['cellsPerElement'][0]),
                     'contusionStrain': LAYER_COMMON['contusionStrain'][0], 'contusionDoseStrainSeconds': 1.,
                     'tensileTearStrain': float(table['tensileTearStrain'][0]), 'immersionDensityKgPerM3': 0.,
-                    **({'drawnElements': True} if law2 else {}),
+                    # The lips of a cut without a width can be drawn only from the pieces they belong to.
+                    **({'drawnElements': True} if law2 or (name == 'scalp' and revision_of('EDGE_SPLIT') == 2) else {}),
                     **({'viscositySeconds': SCALP_LAW_3_VISCOSITY_S[0]} if law2 and revision_of('SCALP_LAW') == 3 else {}),
                     'provenanceJson': json.dumps(provenance, sort_keys=True)})
         peel = setting('RESECTIONLAB_NATIVE_PEEL', '1')

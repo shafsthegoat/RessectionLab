@@ -43,6 +43,11 @@ function outerBone(rest: string) {
         diffuseColor.rgb*=tint*(1.+.10*mid)*mix(1.,.72,smoothstep(.86,.95,pits));`;
 }
 
+/** A skin that a cut without a width splits says at each vertex how far (mm) the cut is, by `cutDepth` = distance - LIP_EDGE. An intact one holds 0. */
+export const LIP_EDGE = 50;
+/** Width (mm, illustrative) of the raw edge each lip shows: a closed cut is a hairline of twice that, drawn by its share of a pixel when it is thinner. */
+const RAW_EDGE = .03;
+
 /** Install the layered cut-face finish in a kerf-wall material (idempotent). `light` says how a scalp wall is lit below its
  * edge: as a closed cut, by the measured gape of the cut (`cutGap` attribute, `cutGap.ts`), or as a face in the open. */
 export function cutFaceFinish(material: THREE.MeshStandardMaterial, kind: CutFaceKind, preserveSurface = false, light: 'closed' | 'gape' | 'open' = 'closed', marrow = false) {
@@ -97,8 +102,12 @@ export function cutFaceFinish(material: THREE.MeshStandardMaterial, kind: CutFac
     else body = `
       diffuseColor.rgb=uCut0*(.96+.06*cutNoise(vCutRest*4.));`;
     const condition = preserveSurface ? 'if (vCutDepth > 0.0)' : '';
+    const lip = preserveSurface && kind === 'scalp' ? `if(vCutDepth<-1.){
+      float away=vCutDepth+${LIP_EDGE.toFixed(1)},px=max(fwidth(vCutDepth),1e-5);
+      float raw=clamp((${RAW_EDGE}-away)/px+.5,0.,1.)-clamp((-${RAW_EDGE}-away)/px+.5,0.,1.);
+      diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.16,.035,.035),.85*raw);}` : '';
     shader.fragmentShader = (gape ? 'varying float vCutGap;' : '') + 'varying float vCutDepth;varying float vCutTotal;varying vec3 vCutRest;' + uniforms + '\n' + FINISH + '\n' +
-      shader.fragmentShader.replace('#include <color_fragment>', '#include <color_fragment>\n' + condition + '{' + body + '}');
+      shader.fragmentShader.replace('#include <color_fragment>', '#include <color_fragment>\n' + condition + '{' + body + '}' + lip);
     if (kind === 'bone') {
       // Bias only the cut bone's lamp lookup, in physical world mm. The
       // third row converts a distance along the directional light's axis
@@ -136,7 +145,7 @@ export function cutFaceFinish(material: THREE.MeshStandardMaterial, kind: CutFac
         #include <opaque_fragment>`);
     }
   };
-  material.customProgramCacheKey = () => key + '/cut-face-v' + (kind === 'scalp' ? 5 : 2) + '-' + kind + (light === 'closed' ? '' : '/' + light) + (marrow ? '/marrow' : '') + (preserveSurface ? '/incision' : '') + (kind === 'bone' ? '/lamp-depth' : '') + (kind === 'bone' ? '/wall-light-v4' : '');
+  material.customProgramCacheKey = () => key + '/cut-face-v' + (kind === 'scalp' ? 5 : 2) + '-' + kind + (light === 'closed' ? '' : '/' + light) + (marrow ? '/marrow' : '') + (preserveSurface ? '/incision-2' : '') + (kind === 'bone' ? '/lamp-depth' : '') + (kind === 'bone' ? '/wall-light-v4' : '');
   material.needsUpdate = true;
 }
 

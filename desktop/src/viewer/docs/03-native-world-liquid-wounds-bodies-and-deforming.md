@@ -142,6 +142,17 @@ that no cut had hidden was drawn as a strap from the turned flap to the head. Wh
 half a millimetre along both lips.
 `native-cell-pose` restores the drawing from `deformation`. Tests: [`softField`](../softField.test.mjs), [`scalpBed`](../scalpBed.test.mjs).
 
+**A cut without a width** (`RESECTIONLAB_NATIVE_EDGE_SPLIT=2`, off by default) is drawn from the links the blade cut
+(`cutLinksV1`), not from the grid. [`splitCut.ts`](../splitCut.ts) puts one point in each cube of eight samples that holds a cut link and one
+four-sided patch across each link. The points are the places where the edge crossed, so the sheet is the blade's own path; smoothing may move
+them by at most half a sample (0.12 mm), along the normal. The sheet is carried up to the skin, whose own triangles are split along the line,
+and is drawn once for each lip. At rest the lips are the same places. Each vertex says where its own tissue is (`softBind`), since beside a cut
+without a width the nearest tissue can be the other lip's. Where a step of the tissue's top stands out of the smooth skin, the face ends at the skin.
+The links are sorted first: the page receives new ones after old ones, and the drawing must not hang on that order.
+No groove is added. A lip shows a raw edge 0.03 mm wide (illustrative, colour only), so that a closed cut is a hairline and not invisible.
+Only the scalp is drawn this way: the dura and the brain are posed by whole cells in the vertex stage, where a cut without a width cannot open.
+Tests: [`splitCut`](../splitCut.test.mjs).
+
 The scalp, skull and dura sheets of a native world, their patches and the walls of their cuts stay at rest on the page and are
 posed in the vertex stage ([`headDisplacement.ts`](../headDisplacement.ts)). Each publication writes the displaced cells of each
 tissue into bricks of a texture; the shader repeats `poseVertex` on them for position and normal, and a vertex outside the box

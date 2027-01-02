@@ -5,6 +5,7 @@ import {bandSurface, blur, decodeBase64, labelBoundaryRow, Lattice, NativeCrossi
 import {cutRegions,gapCell,unionFront} from './nativeCutRegions.ts';
 import {cutFaceBands, type CutFaceKind} from './cutFaceBands.ts';
 import {facingVertices, type Facing} from './cutGap.ts';
+import type {SoftBind} from './softField.ts';
 import {cutEndsAtFace, retainedBone} from './retainedBone.ts';
 import {terminateThroughColumn} from './headCutTermination.ts';
 
@@ -23,8 +24,11 @@ export interface HeadCut {
   depth: Float32Array; total: Float32Array;
   /** Per wall vertex the one it faces across the cut (`cutGap.ts`); scalp only. */
   facing?: Facing;
+  /** Where the tissue of each vertex of the wall and of the patch is looked for, for a cut without a width (`splitCut.ts`). */
+  bind?: {wall: SoftBind; patch: SoftBind};
   marrow?: Float32Array;
-  patches: {sheet: HeadSheet; patch: BandSurface['patch']; hidden: Uint32Array}[];
+  /** `edge`: how far (mm) a cut without a width is from each vertex of the patch. */
+  patches: {sheet: HeadSheet; patch: BandSurface['patch'] & {edge?: Float32Array}; hidden: Uint32Array}[];
   rims: number; welded: number; rimVertices:number; rimFallbacks:number;
   /** Outer-surface footprint for trimming the existing planning ink. */
   opening: {axis:number; from:number[]; size:number[]; n:number; removed:Uint8Array};
