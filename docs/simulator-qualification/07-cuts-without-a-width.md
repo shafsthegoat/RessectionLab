@@ -102,6 +102,8 @@ grooves. This is an offline replay. Live timing is in
 | Check | Result |
 | --- | --- |
 | Severed attachment (B1), limit 1% | 0.00% |
+| 24 mm scalp cut, blade lifted out | lips 0.00 mm apart |
+| The same cut, one lip pushed aside with 6 N | 0.33 mm apart at most; replays to its digest |
 | Lips pass through each other | p95 30 µm, worst 80 µm |
 | Area paid for, static coupon | up to 5% more than the groove: it also parts the last 0.25 mm over the plate |
 | Blade bridge, strip pressed and peeled at 11 offsets, blade of the Rehearse profile | scalp 11, dura 10 (groove 11 and 11). Nothing removed |
@@ -147,8 +149,8 @@ groove. Without it the cut could not be seen at all. How it is drawn:
   as a slightly uneven line; the groove hides it. The cause is not known.
 - A cut in the dura or the brain is not drawn: those surfaces are posed by whole
   cells, so two lips at the same place cannot part in the picture.
-- A cut without a width beside tissue that was removed (suction, CUSA) was not
-  checked in the picture.
+- A cut without a width beside tissue that was removed (suction, CUSA), and
+  the **Inspect cut** view of a split, were not checked in the picture.
 
 ## New here
 
