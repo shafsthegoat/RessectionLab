@@ -1557,8 +1557,43 @@ nodes and sampled ticks.
 At 10⁻⁵ no point is more than about a thousandth of a millimetre off, and one
 tick in the H1 and the ten-cut samples accepts a different set of contacts.
 The same residual means a larger error after more cuts, so a rule should bound
-the error itself. This only sizes the gain, one tick at a time. Nothing is
-built, and how errors add up over a session is not measured here.
+the error itself.
+
+**A solve that stops on its own error misses the gate and was not kept.** The
+solver's energy drop per iteration gives an estimate of what is left, and from
+it a limit on how far a point and a contact force can still move. The rule
+stops when both are under a stated limit. On sampled ticks with limits of
+1 µm and 1 mN, no point was off by more than 0.62 µm and no force by more
+than 0.0024 mN, and the same contacts were accepted. Whole recordings were
+then replayed in three alternating rounds.
+
+| Tick p95 on rebuilds, ms | Today | 1 µm, 1 mN | 1 µm, 10 mN | Cells that end up different |
+| --- | ---: | ---: | ---: | ---: |
+| P1 | 12.3 | 10.4 (−15%) | 10.3 (−16%) | none |
+| H1 | 12.8 | 14.4 (+13%) | 12.5 (−3%) | 5,917 / 3,863 |
+| Ten cuts | 21.0 | 15.9 (−24%) | 13.9 (−33%) | 6,110 / 8,287 |
+
+The brief asks for 20% on P1 and on H1. With 10 mN the displacement
+estimate was low once: a point was off by 1.8 µm. On H1 the cells that end up
+different do not show an error of the rule. Solving *more* exactly than
+today, to 10⁻⁹, 10⁻¹⁰ or 10⁻¹², also changes 3,573 to 4,713 of about 7,700
+removed samples, and the rebuild p95 by 6 to 10%. A scalp cut amplifies any
+difference, so a recorded H1 cannot tell a good solver change from a poor one,
+and its timing differences under 10% mean little. The reference cases were not
+run, since the rule had already missed.
+
+**Most rebuilds are the cut itself.** Part 4 of the brief proposed fewer
+rebuilds of the moving fine region.
+
+| Share | P1 | H1 | Ten cuts |
+| --- | ---: | ---: | ---: |
+| Ticks that rebuild | 10.4% (brain) | 22.9% (scalp) | 30.2% (scalp) |
+| Slow ticks where material was removed from the same elements | 54% | 82% | 53% |
+| Slow ticks where the region moved, grew or shrank | about 10% | about 14% | about 12% |
+
+Anticipating the tool and carrying the last solution over a rebuild, two of
+the candidates, are already in the engine. The others could only act on the
+last row, so none can reach 20%, and none was built.
 
 ### Posing and fits off the main thread
 
@@ -2044,7 +2079,10 @@ a clear way from the tray, and its ring waits for that search. Four of near3W's 
 were answered as fast as the accepted ones.
 
 The run near2W is not evidence: the driver's first click on Withdraw
-missed a card whose layout was moving. The repeat is near3W.
+missed a card whose layout was moving. The repeat is near3W. Stills of a
+further P1 run at 1440 × 900 (`12/rec1W-shots`: six arrivals, four refusals)
+show the arriving tool's name and the whole reason of a refusal, and the
+anatomy is as smooth as before. Three of the ten were opened.
 
 **Proposed for the gate, not applied.** Take these responses out of the
 motion clock and give them a row with two clocks: command to a visible
