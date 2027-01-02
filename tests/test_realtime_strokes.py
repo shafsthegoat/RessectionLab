@@ -4,7 +4,7 @@ from collections import Counter
 import numpy as np
 import pytest
 
-from scripts.realtime_strokes import expirations, opening
+from scripts.realtime_strokes import expirations, opening, parting
 
 
 def edits(*runs):
@@ -69,3 +69,27 @@ def test_expiration_at_the_input_boundary_and_after_motion_are_distinct():
     assert expirations(log) == dict(moves=3, beforeFirstTick=1, afterStarting=1)
     with pytest.raises(ValueError, match='recorded move'):
         expirations(log[1:])
+
+
+def test_a_cut_that_removes_nothing_is_scored_by_the_tissue_left_joined():
+    """A 10 mm sheet of parted links is one cut; one link left between its lips, or a stretch never parted, is not."""
+    class Grid:
+        def mask(self, cells):
+            return np.full(len(cells), 2**64-1, dtype=np.uint64)
+
+    shape = (12, 16, 12)
+    labels = np.ones(shape, dtype=np.uint8)
+    # the plane between samples 1 and 2 of cell row 8, 2 mm deep from the top of the block
+    sheet = [(int(np.ravel_multi_index((x, 8, z), shape)), 16*i+4*1+k, 1)
+             for x in range(12) for z in range(9, 12) for i in range(4) for k in range(4)]
+
+    def score(links):
+        return parting([], links, Grid(), labels, shape, np.eye(4), [1., 7.875, 11.], [1., 0., 0.], [0., 1., 0.])
+
+    whole = score(sheet)
+    assert whole['links'] == len(sheet) and whole['covered'] and whole['joinedMm'] == []
+    bridge = [row for row in sheet if row[:2] != (int(np.ravel_multi_index((5, 8, 10), shape)), 16*1+4*1+2)]
+    assert score(bridge)['joinedMm'] == [3.5]
+    short = score([row for row in sheet if np.unravel_index(row[0], shape)[0] < 9])
+    assert not short['covered']
+    assert score([])['links'] == 0

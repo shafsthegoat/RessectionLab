@@ -88,6 +88,62 @@ def opening(before, after, shape, affine, origin, along, *, across=None, length=
                 firstMm=float(min(x)), lastMm=float(max(x)), connected=bool(bins.min() > 0), **placement)
 
 
+def parting(before, after, grid, labels, shape, affine, origin, along, across, *, length=10., half=1.):
+    """Score a cut that removes nothing by the tissue it leaves joined.
+
+    `before` and `after` are the links parted so far (`MaterialGrid.cuts`). In each half millimetre of the line, tissue
+    above the depth the blade reached is flooded from one side of the line: where the flood gets across, the cut is not through.
+    """
+    known = {(c, s, a) for c, s, a, *_ in before}
+    links = [(c, s, a) for c, s, a, *_ in after]
+    new = np.array([row not in known for row in links], dtype=bool)
+    if not new.any():
+        return dict(links=0, covered=False, joinedMm=[])
+    along, across, affine = np.asarray(along), np.asarray(across), np.asarray(affine)
+    outward, steps = np.cross(along, across), np.arange(0., length, .5)
+    local = lambda voxels: (voxels @ affine[:3, :3].T+affine[:3, 3]-origin) @ np.array([along, across, outward]).T
+    cells, subs, axes = np.array(links, dtype=np.int64).T
+    parted = np.array(np.unravel_index(cells, shape)).T*4+np.array(np.unravel_index(subs, (4, 4, 4))).T
+    at = local((parted+.5)/4-.5)
+    line = at[new & (np.abs(at[:, 1]) < half)]
+    low = np.maximum(parted[new].min(axis=0)//4-3, 0)
+    high = np.minimum(parted[new].max(axis=0)//4+4, shape)
+    box = np.stack(np.meshgrid(*map(np.arange, low, high), indexing='ij'), axis=-1)
+    flat = np.ravel_multi_index(tuple(box.reshape(-1, 3).T), shape)
+    mask = np.where(np.asarray(labels).ravel()[flat] > 0, np.asarray(grid.mask(flat.astype(np.int64)), np.uint64), np.uint64(0))
+    size = high-low
+    tissue = ((mask[:, None] & BITS) > 0).reshape(*size, 4, 4, 4).transpose(0, 3, 1, 4, 2, 5).reshape(4*size)
+    joined = [np.ones(tissue.shape, dtype=bool) for _ in range(3)]
+    inside = ((parted >= 4*low) & (parted < 4*high)).all(axis=1)
+    for axis in range(3):
+        joined[axis][tuple((parted-4*low)[inside & (axes == axis)].T)] = False
+    place = np.stack(np.meshgrid(*map(np.arange, 4*low, 4*high), indexing='ij'), axis=-1)
+    x, y, z = np.moveaxis(local((place+.5)/4-.5), -1, 0)
+    bins, left = [], []
+    for start in steps:
+        # The blade comes up at the end of a stroke: each quarter millimetre has its own depth.
+        parts = [line[(line[:, 0] >= a) & (line[:, 0] < a+.25), 2] for a in (start, start+.25)]
+        bins.append(sum(map(len, parts)))
+        floor = max((p.min() for p in parts if len(p)), default=-math.inf)+.25
+        slab = tissue & (x >= start) & (x < start+.5) & (np.abs(y) < half) & (z > floor)
+        reach = slab & (y < -.6*half)
+        while True:
+            grown = reach.copy()
+            for axis in range(3):
+                up, down = [slice(None)]*3, [slice(None)]*3
+                up[axis], down[axis] = slice(1, None), slice(None, -1)
+                up, down = tuple(up), tuple(down)
+                grown[up] |= reach[down] & joined[axis][down]
+                grown[down] |= reach[up] & joined[axis][down]
+            grown &= slab
+            if np.array_equal(grown, reach):
+                break
+            reach = grown
+        if np.any(reach & (y > .6*half)):
+            left.append(float(start))
+    return dict(links=int(new.sum()), bins=bins, covered=min(bins) > 0, joinedMm=left)
+
+
 def machine():
     load = os.getloadavg()[0] if hasattr(os, 'getloadavg') else None
     swap = None
@@ -269,6 +325,13 @@ def clocks(path):
     return rows
 
 
+def _opened(stroke):
+    """One continuous cut on the line: a groove, or a split that removed nothing and left nothing joined."""
+    if 'parting' in stroke:
+        return stroke['parting']['covered'] and not stroke['parting']['joinedMm'] and not stroke['opening']['removed']
+    return stroke['toolSamples'] > 0 and stroke['opening']['connected'] and stroke['opening']['onPath']
+
+
 def series(path):
     """Prove the ten or twenty openings independently from the material grid at each lift."""
     folder, meta, inputs = read_recording(path / 'native')
@@ -293,18 +356,27 @@ def series(path):
         previous = last
     if not intervals:
         raise ValueError('No strokes recorded')
-    states = {}
+    states, links, parted = {}, {}, {}
+    ends = {last: i for i, (_, _, last, _) in enumerate(intervals)}
 
     def observe(world, revision, _):
         if revision in points:
             states[revision] = inventory(world.snapshot())
+            links[revision] = world.grid.cuts()
+            i = ends.get(revision)
+            if i is not None and links[revision]:
+                # A blade without a width parts links and takes nothing (`edgeSplitRevision`).
+                _, first, _, stroke = intervals[i]
+                scalp = np.where(np.isin(inputs[0], [r['id'] for r in inputs[2] if r['material'] == 'soft_tissue']), inputs[0], 0)
+                parted[i] = parting(links[first], links[revision], world.grid, scalp, inputs[0].shape, inputs[1],
+                                    stroke['origin'], record['along'], record['top'], half=.9 if stroke['stroke'] < 10 else .5)
         return False
 
     _, digest, expected, snapshot = replay_once(folder, workers=6, detail=False, observe=observe)
     if digest != expected or snapshot != (folder / 'final.bin').read_bytes() or states.keys() != points:
         raise ValueError('Series did not replay exactly through every checkpoint')
     results = []
-    for prior, first, last, stroke in intervals:
+    for i, (prior, first, last, stroke) in enumerate(intervals):
         cut = opening(states[first], states[last], inputs[0].shape, inputs[1], stroke['origin'], record['along'],
                       across=record['top'], half=1. if stroke['stroke'] < 10 else .5)
         at_end = ticks[last-1]
@@ -316,7 +388,7 @@ def series(path):
         # scopes. Separation can also clear masks, including loose crumbs.
         # Keep these counts separate from the submitted action receipts.
         measured = ticks[first:last]
-        results.append(dict(stroke=stroke['stroke']+1, firstTick=first+1, lastTick=last, opening=cut,
+        results.append(dict(stroke=stroke['stroke']+1, firstTick=first+1, lastTick=last, opening=cut, **({'parting': parted[i]} if i in parted else {}),
                             lifted=bool(clear), crossoverClear=clean, endErrorMm=stroke['errorMm'],
                             toolSamples=int(sum(t['rightRemoved'] for t in measured)),
                             receiptSamples=stroke['end']['removed']-stroke['phases']['approach']['removed'],
@@ -334,8 +406,7 @@ def series(path):
     checks = scalp_budget(hz, p95, fps, peak)
     ended = record.get('end', {}).get('status') == 'ended'
     success = (len(results) in (10, 20) and states[stop] == states[previous] and ended
-               and all(s['lifted'] and s['crossoverClear'] and s['toolSamples'] > 0 and
-                       s['opening']['connected'] and s['opening']['onPath'] for s in results))
+               and all(s['lifted'] and s['crossoverClear'] and _opened(s) for s in results))
     return dict(episodeId=meta['episodeId'], replayDigest=digest, strokes=results, expirations=expirations(meta['log']),
                 machine=record.get('machine'), size=record.get('size'),
                 inputs=Counter(i['reply']['status'] for i in record['input']),

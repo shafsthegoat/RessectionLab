@@ -74,7 +74,7 @@ def families(data):
 
 def grid_inventory(entry):
     version, data = entry
-    if version not in (1, 2, 3, 4):
+    if version not in (1, 2, 3, 4, 5):   # 5 adds the links a blade parted, after these rows
         raise ValueError(f"unsupported materialGrid archive version {version}")
     a = Archive(data)
     edits = a.rows([("cell", "<i8"), ("mask", "<u8")])
