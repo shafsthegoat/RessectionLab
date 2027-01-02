@@ -35,7 +35,8 @@
         const auto e = eijk(R, p.gid);
         p.farFaces = p.slidingFaces = p.tiedFaces = p.coupledFaces = 0;
         p.coupleW.clear();
-        if (R.in->peelRevision == 2) bonds(R, grid, p, e);
+        // The field's elements are too wide for the face rule below: most supports lie inside one.
+        if (R.in->peelRevision == 2 || R.isField) bonds(R, grid, p, e);
         for (int axis = 0; axis < 3; ++axis)
             for (int side = 0; side < 2; ++side) {
                 const unsigned face = 1u << (2 * axis + side);
@@ -54,7 +55,7 @@
                 // Sliding: a retained face sample whose neighbouring source cell across the face is a sliding label.
                 // Tied: the same with a tied label.
                 bool touch = false, tie = false;
-                const bool wantSlide = !R.in->slidingLabels.empty(), wantTie = R.in->peelRevision == 1 && !R.in->tiedLabels.empty();
+                const bool wantSlide = !R.isField && !R.in->slidingLabels.empty(), wantTie = !R.isField && R.in->peelRevision == 1 && !R.in->tiedLabels.empty();
                 const auto done = [&] { return (touch || !wantSlide) && (tie || !wantTie); };
                 const int layer = side ? R.m - 1 : 0;
                 for (int i = 0; i < R.m && !done(); ++i)
@@ -113,9 +114,13 @@
                 q[a] += side ? 1 : -1;
                 if (q[a] < 0 || q[a] >= sh[a]) continue;
                 const auto other = cell_of(q[0],q[1],q[2]);
-                if (!R.tied[grid.label(other)] || grid.owner(other)) continue;
+                bool tie = R.tied[grid.label(other)];
+                if (tie && R.isField) tie = !(grid.parted(side ? cell : other) >> a & 1u);
+                const bool slide = !tie && R.isField && R.sliding[grid.label(other)] == 1;
+                if (!(tie || slide) || grid.owner(other)) continue;
                 const auto mask = grid.mask(other);
                 Piece::Bond bond{cell,f};
+                bond.slide = slide;
                 bool active = false;
                 for (int u = 0; u < 4; ++u) for (int v = 0; v < 4; ++v) {
                     int r[3];
@@ -149,7 +154,7 @@
                 }
                 if (active) {
                     p.bonds.push_back(bond);
-                    p.tiedFaces |= 1u << f;
+                    if (!bond.slide) p.tiedFaces |= 1u << f;
                 }
             }
         }
@@ -437,12 +442,21 @@
         if (R.couple.size() != R.slide.size()) R.couple.resize(R.slide.size());
         auto& cpl = R.couple[n];
         cpl = {};
-        double muArea = 0., massKg = 0., weightKg = 0.;
+        double muArea = 0., massKg = 0., weightKg = 0., firm = 0.;
         for (auto [slot, c] : R.incident[R.nodeSlot[n]]) {
             const auto& p = R.pieces[R.pieceIndex[slot]];
             massKg += p.massKg / 8.;
             weightKg += p.weightKg / 8.;
+            firm += p.mu * static_cast<double>(p.count);
             for (const auto& b : p.bonds) {
+                if (R.isField) {
+                    const auto a = static_cast<std::size_t>(b.face / 2);
+                    const double k = (b.slide ? R.in->slidingPenaltyRatio : R.in->tiedPenaltyRatio) * p.mu * b.area[c] / R.height[a];
+                    const double nv[3] = {R.normal[a].x, R.normal[a].y, R.normal[a].z};
+                    for (int i = 0; i < 3; ++i)
+                        for (int j = 0; j < 3; ++j) s[3 * i + j] += b.slide ? k * nv[i] * nv[j] : i == j ? k : 0.;
+                    continue;
+                }
                 const double k = b.area[c] * R.in->peelStiffnessNPerMm3;
                 for (int i = 0; i < 3; ++i) s[4 * i] += k;
             }
@@ -457,7 +471,7 @@
                     for (int i = 0; i < 3; ++i)
                         for (int j = 0; j < 3; ++j) s[3 * i + j] += k * nv[i] * nv[j];
                 }
-                if ((p.tiedFaces & face) && R.in->peelRevision == 1) {
+                if ((p.tiedFaces & face) && R.in->peelRevision == 1 && !R.isField) {
                     const double k = R.in->tiedPenaltyRatio * p.mu * area / R.height[a] / 4.;
                     for (int i = 0; i < 3; ++i) s[4 * i] += k;
                 }
@@ -473,6 +487,7 @@
         }
         R.nodeMassKg[n] = massKg;
         R.nodeWeightKg[n] = weightKg;
+        R.nodeFirm[n] = firm;
         R.robin[n] = muArea > 0. ? R.in->robinCoefficient * muArea / support_distance(R, n) : 0.;
     }
 
@@ -504,6 +519,7 @@
         R.slide.resize(N);
         R.nodeMassKg.resize(N);
         R.nodeWeightKg.resize(N);
+        R.nodeFirm.resize(N);
         R.incident.resize(std::max(N, R.incident.size()));
         for (auto& list : R.incident) list.clear();
         for (const auto& p : R.pieces)
@@ -584,6 +600,7 @@
     }
 
     void static_components(Region& R) const {
+        if (R.isField) hold_loose(R);
         R.componentStatic.assign(R.compNodes.size(), 0);
         for (std::size_t n = 0; n < R.nodeLattice.size(); ++n) {
             const auto& s = R.slide[n];

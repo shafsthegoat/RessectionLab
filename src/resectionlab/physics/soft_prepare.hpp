@@ -169,6 +169,8 @@
             extend_field(T, source);
         T.history.resize(R.history.size());
         for (std::size_t i = 0; i < R.history.size(); ++i) gather(R.history[i], T.history[i]);
+        T.pull = std::move(R.pull);
+        T.seen = std::move(R.seen);
         T.drawn = std::move(R.drawn);
         T.pairs = std::move(R.pairs);
         T.mobile = std::move(R.mobile);

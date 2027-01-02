@@ -1689,6 +1689,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 d["contactRounds"] = p.contactRounds;
                 d["lawRevision"] = p.lawRevision;
                 d["solverRevision"] = p.solverRevision;
+                d["fieldRevision"] = p.fieldRevision;
                 d["strandRevision"] = p.strandRevision;
                 d["sheetRevision"] = p.sheetRevision;
                 d["couplingRevision"] = p.couplingRevision;
@@ -1717,6 +1718,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
                     else if (key == "couplingNormalNPerMm3") p.couplingNormalNPerMm3 = item.second.cast<double>();
                     else if (key == "couplingTangentialNPerMm3") p.couplingTangentialNPerMm3 = item.second.cast<double>();
                     else if (key == "solverRevision") p.solverRevision = item.second.cast<std::uint32_t>();
+                    else if (key == "fieldRevision") p.fieldRevision = item.second.cast<std::uint32_t>();
                     else if (key == "strandRevision") p.strandRevision = item.second.cast<std::uint32_t>();
                     else if (key == "contactRounds") p.contactRounds = item.second.cast<std::int32_t>();
                     else if (key == "maxElements") p.maxElements = item.second.cast<std::int64_t>();
@@ -1809,6 +1811,15 @@ PYBIND11_MODULE(_physics_cpp, m) {
             .def("velocity_at", [region_of, points_of, points_array](const Soft& s, py::handle region, Points rest) {
                 return points_array(s.velocity_at(region_of(s, region), points_of(rest)));
             }, py::arg("region"), py::arg("rest"))
+            .def("field", [points_array](const Soft& s) {
+                const auto f = s.field();
+                py::dict d;
+                d["rest"] = points_array(f.rest); d["u"] = points_array(f.u); d["ms"] = f.ms; d["share"] = f.share; d["atRest"] = f.atRest;
+                d["parts"] = f.parts;
+                d["elements"] = f.report.elements; d["pieces"] = f.report.pieces; d["iterations"] = f.report.iterations; d["rounds"] = f.report.rounds;
+                d["converged"] = f.report.converged; d["setupMs"] = f.report.setupMs; d["cgMs"] = f.report.cgMs; d["stepMs"] = f.report.stepMs;
+                return d;
+            })
             .def("displacement_at", [region_of, map_points](const Soft& s, py::handle region, Points rest) {
                 return map_points(s, region_of(s, region), rest, false);
             }, py::arg("region"), py::arg("rest"))

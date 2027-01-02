@@ -1884,6 +1884,8 @@ def main(argv=None):
                         help='brain and dura interface, 1 unilateral, 2 staggered, 3 joint with tensile release')
     parser.add_argument('--solver-revision', type=int, choices=(1, 3, 4, 5, 6), default=1,
                         help='recorded solver (1), linear factor solvers (3 and 4) or Ogden A1 solvers (5 and 6)')
+    parser.add_argument('--field-revision', type=int, choices=(0, 1), default=0,
+                        help='the whole-field layer under the brain (1); needs the linear law and solver 1')
     parser.add_argument('--strand-revision', type=int, choices=(0, 1), default=0,
                         help='slivers between cuts as exact blocks of the smoother (1); needs the linear law and solver 1')
     parser.add_argument('--contact-revision', type=int, choices=(3, 4), default=3,
@@ -1894,6 +1896,10 @@ def main(argv=None):
         return steering_check(args.steering_check, Path(args.out))
     global PROGRESS, BRAIN_LAW, PROBE_CONTACT_REVISION, MESH_CONTACT, SOLVER_REVISION
     SOLVER_REVISION = args.solver_revision
+    if args.field_revision:
+        if SOLVER_REVISION != 1 or args.brain_law != 'linear-corotational':
+            parser.error('field 1 uses the linear constitutive family with solver 1')
+        args.out = str(Path(args.out) / 'field-1')
     if args.strand_revision:
         if SOLVER_REVISION != 1 or args.brain_law != 'linear-corotational':
             parser.error('strands 1 use the linear constitutive family with solver 1')
@@ -1949,7 +1955,7 @@ def main(argv=None):
     # Several frozen cases call the test fixtures' world constructors.
     # Select the same native law for all of them and restore the caller's environment.
     selected = {'RESECTIONLAB_NATIVE_SHEET': args.sheet_revision, 'RESECTIONLAB_NATIVE_COUPLING': args.coupling_revision,
-                'RESECTIONLAB_NATIVE_STRANDS': args.strand_revision}
+                'RESECTIONLAB_NATIVE_STRANDS': args.strand_revision, 'RESECTIONLAB_NATIVE_FIELD': args.field_revision}
     previous = {env: os.environ.get(env) for env in selected}
     try:
         os.environ.update({env: str(value) for env, value in selected.items()})
@@ -1964,7 +1970,7 @@ def main(argv=None):
                'manifestFrozen': MANIFEST['frozen'], 'build': (physics_world.receipt() or {}).get('binarySha256'),
                'staleSources': stale_sources(),
                'brainLaw': BRAIN_LAW, 'probeContactRevision': PROBE_CONTACT_REVISION, 'solverRevision': SOLVER_REVISION,
-               'strandRevision': args.strand_revision,
+               'strandRevision': args.strand_revision, 'fieldRevision': args.field_revision,
                'sheetRevision': args.sheet_revision, 'couplingRevision': args.coupling_revision,
                'cuttingContactRevision': 4 if MESH_CONTACT else 1, 'fast': args.fast, 'gates': gates(), 'results': results}
     if BRAIN_LAW == 'linear-corotational' and (args.calibration or (keys is None and not args.fast)):

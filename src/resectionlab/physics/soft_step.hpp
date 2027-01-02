@@ -44,7 +44,10 @@
         }
         // Exactly at rest with nothing applied: the step would return the same zeros (R = I, b = 0, x = 0, z = 0);
         // skip it.
-        if (!(R.paired && trial) && (!reactions || reactions->empty()) && R.loads.empty() && R.holds.empty() && R.dirichlet.empty() && R.contacts.empty() &&
+        const bool over = on_field(R) && R.under.size() == 3 * N, part = R.isField && R.share.size() == P;
+        const auto link = over ? edge_springs(R) : std::vector<double>{};
+        const auto none = [](const std::vector<double>& x) { return std::all_of(x.begin(), x.end(), [](double v) { return v == 0.; }); };
+        if ((!over || (none(R.under) && R.pull.empty())) && (!part || (none(R.hat) && none(R.outer))) && !(R.paired && trial) && (!reactions || reactions->empty()) && R.loads.empty() && R.holds.empty() && R.dirichlet.empty() && R.contacts.empty() &&
             ((gravity.x == 0. && gravity.y == 0. && gravity.z == 0.) ||
              std::all_of(R.nodeWeightKg.begin(), R.nodeWeightKg.end(), [](double m) { return m == 0.; })) &&
             std::all_of(R.u.begin(), R.u.end(), [](double v) { return v == 0.; }) &&
@@ -125,7 +128,29 @@
             for (std::size_t i = 0; i < 3 * N; ++i) at[i] -= dt * R.v[i] / 3.;
             linearize(at);
         } else if (!ogden) linearize(R.u);
+        if (part) lane(R).run((P + PIECE_CHUNK - 1) / PIECE_CHUNK, [&](std::size_t t) {
+            // The cover's share of an element asks for the cover's own displacement (soft_field.hpp).
+            for (std::size_t p = t * PIECE_CHUNK; p < std::min(P, (t + 1) * PIECE_CHUNK); ++p) {
+                const double s = R.share[p];
+                if (!(s > 0.)) continue;
+                const double zero[24] = {};
+                double at[24], there[24], here[24];
+                gather(R, R.pieces[p], R.hat, at);
+                hex8::internal_force(R.ref, R.rot[p], S.pmu[p], S.pkappa[p], at, 0, nullptr, nullptr, nullptr, there);
+                hex8::internal_force(R.ref, R.rot[p], S.pmu[p], S.pkappa[p], zero, 0, nullptr, nullptr, nullptr, here);
+                for (int k = 0; k < 24; ++k) force[24 * p + static_cast<std::size_t>(k)] = (1. - s) * force[24 * p + static_cast<std::size_t>(k)] + s * (there[k] - here[k]);
+            }
+        });
         for (std::size_t p = 0; p < P; ++p) scatter(R.pieces[p], &force[24 * p], rhs);
+        // Field revision 1: the scan is held already (soft_field.hpp).
+        const bool pulled = gravity.x != 0. || gravity.y != 0. || gravity.z != 0.;
+        std::vector<double> held;
+        if (pulled && over) held = cover_load(R, gravity);
+        else if (pulled && statics && R.isField && R.load.size() == 3 * N) held = R.load;
+        else if (pulled && part) {
+            held = R.load;
+            for (std::size_t n = 0; n < N; ++n) for (std::size_t i = 0; i < 3; ++i) held[3 * n + i] *= 1. - R.nodeShare[n];
+        }
         const double h2 = dt * dt;
         S.supportScale = 1. + gsum;
         // S4: the supports carry no memory, so a dynamic step holds them at the instantaneous factor for ever; the
@@ -139,15 +164,37 @@
             // operator the one the solver is built for, and bounds how far a piece held only by contact rows moves in
             // the first passes (g dt^2) before its rows engage.
             const double m = R.nodeMassKg[n] * 1e-3 / (statics ? settleH * settleH : h2);   // N/mm
-            S.diag[n] = m + S.supportScale * R.robin[n];
+            S.diag[n] = m + S.supportScale * (over ? link[n] : R.robin[n]);
             if (!spring.empty()) S.diag[n] += S.supportScale * spring[n];
+            if (R.isField) S.diag[n] += S.supportScale * R.loose[n];
+            const double mine = part ? 1. - R.nodeShare[n] : 1.;
+            if (part) for (std::size_t i = 0; i < 3; ++i) {
+                double with = S.diag[n] * R.hat[3 * n + i];
+                for (std::size_t j = 0; j < 3; ++j) with += S.supportScale * R.slide[n][3 * i + j] * R.hat[3 * n + j];
+                rhs[3 * n + i] += (1. - mine) * with + R.outer[3 * n + i] + R.firm[n] * R.u[3 * n + i];
+            }
+            if (part) S.diag[n] += R.firm[n];
             if (m > 0.)
-                for (int i = 0; i < 3; ++i) rhs[3 * n + static_cast<std::size_t>(i)] += m * (R.u[3 * n + static_cast<std::size_t>(i)] + (statics ? 0. : dt * R.v[3 * n + static_cast<std::size_t>(i)]));
+                for (int i = 0; i < 3; ++i) rhs[3 * n + static_cast<std::size_t>(i)] += mine * m * (R.u[3 * n + static_cast<std::size_t>(i)] + (statics ? 0. : dt * R.v[3 * n + static_cast<std::size_t>(i)]));
             // The body force: the node's effective (buoyant) mass in the world's one gravity vector (kg m/s^2 = N).
-            if (R.nodeWeightKg[n] != 0.) {
+            if (held.empty() && R.nodeWeightKg[n] != 0.) {
                 rhs[3 * n] += R.nodeWeightKg[n] * gravity.x;
                 rhs[3 * n + 1] += R.nodeWeightKg[n] * gravity.y;
                 rhs[3 * n + 2] += R.nodeWeightKg[n] * gravity.z;
+            }
+        }
+        for (std::size_t i = 0; i < held.size(); ++i) rhs[i] += held[i];
+        // Field revision 1: the far-field springs lead to the field and carry the force of the last tick.
+        std::vector<double> edge;
+        std::vector<Vec3> through;
+        if (over) {
+            edge.resize(N);
+            for (std::size_t n = 0; n < N; ++n) edge[n] = S.supportScale * (link[n] + (spring.empty() ? 0. : spring[n]));
+            through = carried(R, R.pull, edge);
+            for (std::size_t n = 0; n < N; ++n) {
+                if (!(edge[n] > 0.)) continue;
+                through[n] = through[n] + edge[n] * Vec3{R.under[3 * n], R.under[3 * n + 1], R.under[3 * n + 2]};
+                rhs[3 * n] += through[n].x; rhs[3 * n + 1] += through[n].y; rhs[3 * n + 2] += through[n].z;
             }
         }
         // S16: the coupling acts as K (u - u_partner); the partner's field enters the right-hand side.
@@ -1142,6 +1189,11 @@
                     hex8::prony_update(R.ref, R.rot[pi], local, static_cast<int>(B), gamma.data(), piece.z.data());
                 }
             });
+        if (over && !statics) {
+            for (std::size_t n = 0; n < N; ++n) through[n] = through[n] - edge[n] * Vec3{x[3 * n], x[3 * n + 1], x[3 * n + 2]};
+            keep(R, R.pull, through, &edge);
+            R.seen = R.under;
+        }
         R.history.insert(R.history.begin(), x);
         if (R.history.size() > HISTORY) R.history.resize(HISTORY);
         R.u = std::move(x);
@@ -1149,7 +1201,8 @@
         for (std::size_t n = 0; n < N; ++n)
             peak = std::max(peak, std::sqrt(R.u[3 * n] * R.u[3 * n] + R.u[3 * n + 1] * R.u[3 * n + 1] + R.u[3 * n + 2] * R.u[3 * n + 2]));
         rep.maxDisplacementMm = peak;
-        if (!statics) exposure(R, dt, params.lawRevision >= 3);
+        if (R.isField) ;   // nothing is read from it cell by cell
+        else if (!statics) exposure(R, dt, params.lawRevision >= 3);
         else embeddings(R);
         rep.stepMs = now_ms() - tStep;
     }

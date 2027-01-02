@@ -62,6 +62,7 @@ struct Piece {
         std::int64_t cell;
         int face;
         std::array<double,8> area{};  // mm² lumped at nodes of this piece
+        bool slide = false;   // on the field only: a sliding support, along the normal
     };
     std::vector<Bond> bonds;
     // S16 coupling: faces on an intact interface with the partner region, and per face (2 axis + side) the four
@@ -206,6 +207,17 @@ struct Soft::Impl {
         // Diagnostics of this tick's failure policy (derived, never archived).
         std::int32_t tickColdRestarts = 0;
         bool tickSettleRejected = false, tickStallAccepted = false, awakeAfterRejection = false;
+        // Field revision 1, on the fine cover: the force through its edge by lattice point, and where the field was at the last
+        // solve (both state); the field's displacement at every node (derived).
+        struct NodeForce { std::int64_t lattice, sample; double firm; Vec3 force; };   // N, by lattice point
+        std::vector<NodeForce> pull;
+        std::vector<double> seen, under;
+        // On the field: the load left of its weight (N, 3 per node) and the forces at the old rim of a grown box (both state); what the cover
+        // stands for (derived each tick, soft_field.hpp).
+        bool isField = false;
+        std::vector<double> load;
+        std::vector<NodeForce> rim;
+        std::vector<double> share, nodeShare, hat, outer, loose, firm;
         std::vector<std::vector<double>> history;   // the last solutions (newest first), 3 per node: the warm start
 
         // --- derived ---
@@ -268,6 +280,7 @@ struct Soft::Impl {
         std::set<std::pair<std::int64_t,std::int64_t>> represented;
         std::vector<double> coupleRhs;          // S16: per node, sum of K u_partner this step (N)
         std::vector<Vec3> coupleSeen;           // S16 (archived): partner displacements at the last solve, canonical order
+        std::vector<double> nodeFirm;   // the retained stiffness round a node
         std::vector<double> nodeMassKg, nodeWeightKg;
         std::vector<std::int32_t> component;    // per node
         std::vector<std::uint8_t> componentStatic;   // supported by far field or sliding
@@ -324,6 +337,8 @@ struct Soft::Impl {
 #include "soft_rest.hpp"
 
 #include "soft_anatomy.hpp"
+
+#include "soft_field.hpp"
 
 #include "soft_coupling.hpp"
 
@@ -476,6 +491,99 @@ void write_soft_input(Writer& w, const SoftSceneInput& soft) {
 
 // ============================================================================================================ Soft
 
+Soft::Impl::Region Soft::Impl::make_region(const SoftRegionInput& g) const {
+        const auto* input = scene->soft();
+        const auto& affine = scene->affine();
+        Region R;
+        R.in = &g;
+        R.extendField = input->solverRevision == 6 && g.ogden();
+        R.s = g.cellsPerElement;
+        R.m = 4 * R.s;
+        R.words = std::max(1, R.m * R.m * R.m / 64);
+        for (int a = 0; a < 3; ++a) {
+            R.E[static_cast<std::size_t>(a)] = (scene->shape()[static_cast<std::size_t>(a)] + R.s - 1) / R.s;
+            R.NL[static_cast<std::size_t>(a)] = R.E[static_cast<std::size_t>(a)] + 1;
+        }
+        M3 edges{};
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < 3; ++j) edges[static_cast<std::size_t>(3 * i + j)] = affine[static_cast<std::size_t>(4 * i + j)] * R.s;
+        R.ref = hex8::make_reference(edges);
+        Vec3 col[3];
+        for (int a = 0; a < 3; ++a) {
+            col[a] = {edges[static_cast<std::size_t>(a)], edges[static_cast<std::size_t>(3 + a)], edges[static_cast<std::size_t>(6 + a)]};
+            R.edgeMax = std::max(R.edgeMax, norm(col[a]));
+        }
+        for (int a = 0; a < 3; ++a) {
+            const Vec3 n = cross(col[(a + 1) % 3], col[(a + 2) % 3]);
+            R.area[static_cast<std::size_t>(a)] = norm(n);
+            R.normal[static_cast<std::size_t>(a)] = n * (1. / R.area[static_cast<std::size_t>(a)]);
+            R.height[static_cast<std::size_t>(a)] = R.ref.volume / R.area[static_cast<std::size_t>(a)];
+        }
+        R.slot.assign(65536, -1);
+        R.sliding.assign(65536, 0);
+        R.tied.assign(65536, 0);
+        for (auto l : g.tiedLabels) R.tied[l] = 1;
+        for (std::size_t i = 0; i < g.labels.size(); ++i) {
+            R.slot[g.labels[i]] = static_cast<std::int16_t>(i);
+            R.muFull.push_back(g.youngPa[i] / (2. * (1. + g.poissonRatio)) * 1e-6);
+        }
+        for (auto l : g.slidingLabels) R.sliding[l] = 1;
+        for (const auto& [ratio, tau] : g.prony) {
+            R.ratios.push_back(ratio);
+            R.taus.push_back(tau);
+        }
+        // Densities from the scene's label table (``densityKgPerM3``); a label without one is massless (the
+        // quasi-static law). The region starts immersed when it declares a fluid.
+        R.density.assign(g.labels.size(), 0.);
+        for (std::size_t i = 0; i < g.labels.size(); ++i)
+            for (const auto& entry : scene->label_table())
+                if (entry.label == g.labels[i])
+                    for (const auto& [key, value] : entry.properties)
+                        if (key == "densityKgPerM3") {
+                            if (!std::isfinite(value) || value < 0.) invalid("density of label " + std::to_string(entry.label));
+                            R.density[i] = value;
+                        }
+        R.submerged = g.immersionDensityKgPerM3 > 0.;
+        for (std::size_t v = 0; v < (g.carriesWeight ? 0 : input->pial.vertices.size()); ++v) {
+            const Vec3 vox{double(input->pial.ijk[3 * v]), double(input->pial.ijk[3 * v + 1]), double(input->pial.ijk[3 * v + 2])};
+            const double q[3] = {(vox.x + .5) / R.s, (vox.y + .5) / R.s, (vox.z + .5) / R.s};
+            // Every element the vertex may embed in (a vertex on an element face also belongs to the one below).
+            for (int option = 0; option < 8; ++option) {
+                std::int64_t e[3];
+                bool ok = true;
+                for (int a = 0; a < 3 && ok; ++a) {
+                    const bool back = (option >> a) & 1;
+                    const double f = std::floor(q[a]);
+                    if (back && q[a] != f) ok = false;
+                    e[a] = static_cast<std::int64_t>(f) - (back ? 1 : 0);
+                    ok = ok && e[a] >= 0 && e[a] < R.E[static_cast<std::size_t>(a)];
+                }
+                if (ok) R.pialByElement.emplace_back(gid_of(R, e[0], e[1], e[2]), static_cast<std::int32_t>(v));
+            }
+        }
+        std::sort(R.pialByElement.begin(), R.pialByElement.end());
+        return R;
+}
+
+// The input of the field under the brain's cover.
+Soft::Impl::Region Soft::Impl::field_region() {
+    const auto& regions = scene->soft()->regions;
+    fieldOver = 0;
+    while (fieldOver < regions.size() && regions[fieldOver].name != "brain") ++fieldOver;
+    if (fieldOver == regions.size()) invalid("field 1 lies under a brain region");
+    if (!fieldInput) {
+        fieldInput = std::make_shared<SoftRegionInput>(regions[fieldOver]);
+        fieldInput->name = "brain.field";
+        fieldInput->cellsPerElement = std::max(FIELD_CELLS, 2 * fieldInput->cellsPerElement);
+        fieldInput->peelRevision = 1;
+        fieldInput->carriesWeight = true;
+        fieldInput->peelEnergyNPerMm = fieldInput->peelStiffnessNPerMm3 = 0.;
+    }
+    auto F = make_region(*fieldInput);
+    F.isField = true;
+    return F;
+}
+
 Soft::Soft(std::shared_ptr<const Scene> scene, const MaterialGrid* grid)
     : scene_(std::move(scene)), grid_(grid), impl_(std::make_unique<Impl>()) {
     const auto* input = scene_->soft();
@@ -496,6 +604,7 @@ Soft::Soft(std::shared_ptr<const Scene> scene, const MaterialGrid* grid)
     if (const char* paths = std::getenv("RESECTIONLAB_REFERENCE_PATHS")) {
         std::string names = "," + std::string(paths) + ",";
         names.erase(std::remove(names.begin(), names.end(), ' '), names.end());
+        impl_->inlineField = names.find(",soft-inline-field,") != std::string::npos;
         impl_->rescanPeel = names.find(",soft-rescan-peel,") != std::string::npos;
         impl_->scalarNecks = names.find(",soft-scalar-neck-faces,") != std::string::npos;
         impl_->immediate = names.find(",soft-immediate-region,") != std::string::npos;
@@ -558,78 +667,17 @@ Soft::Soft(std::shared_ptr<const Scene> scene, const MaterialGrid* grid)
     }
     if (const char* delay = std::getenv("RESECTIONLAB_SOFT_PREPARE_DELAY_MS"))
         impl_->delayMs = std::clamp(std::atoi(delay), 0, 10000);
-    const auto& affine = scene_->affine();
     for (const auto& g : input->regions) {
-        Impl::Region R;
         nonlinear_ |= g.ogden();
-        R.in = &g;
-        R.extendField = input->solverRevision == 6 && g.ogden();
-        R.s = g.cellsPerElement;
-        R.m = 4 * R.s;
-        R.words = std::max(1, R.m * R.m * R.m / 64);
-        for (int a = 0; a < 3; ++a) {
-            R.E[static_cast<std::size_t>(a)] = (scene_->shape()[static_cast<std::size_t>(a)] + R.s - 1) / R.s;
-            R.NL[static_cast<std::size_t>(a)] = R.E[static_cast<std::size_t>(a)] + 1;
-        }
-        M3 edges{};
-        for (int i = 0; i < 3; ++i)
-            for (int j = 0; j < 3; ++j) edges[static_cast<std::size_t>(3 * i + j)] = affine[static_cast<std::size_t>(4 * i + j)] * R.s;
-        R.ref = hex8::make_reference(edges);
-        Vec3 col[3];
-        for (int a = 0; a < 3; ++a) {
-            col[a] = {edges[static_cast<std::size_t>(a)], edges[static_cast<std::size_t>(3 + a)], edges[static_cast<std::size_t>(6 + a)]};
-            R.edgeMax = std::max(R.edgeMax, norm(col[a]));
-        }
-        for (int a = 0; a < 3; ++a) {
-            const Vec3 n = cross(col[(a + 1) % 3], col[(a + 2) % 3]);
-            R.area[static_cast<std::size_t>(a)] = norm(n);
-            R.normal[static_cast<std::size_t>(a)] = n * (1. / R.area[static_cast<std::size_t>(a)]);
-            R.height[static_cast<std::size_t>(a)] = R.ref.volume / R.area[static_cast<std::size_t>(a)];
-        }
-        R.slot.assign(65536, -1);
-        R.sliding.assign(65536, 0);
-        R.tied.assign(65536, 0);
-        for (auto l : g.tiedLabels) R.tied[l] = 1;
-        for (std::size_t i = 0; i < g.labels.size(); ++i) {
-            R.slot[g.labels[i]] = static_cast<std::int16_t>(i);
-            R.muFull.push_back(g.youngPa[i] / (2. * (1. + g.poissonRatio)) * 1e-6);
-        }
-        for (auto l : g.slidingLabels) R.sliding[l] = 1;
-        for (const auto& [ratio, tau] : g.prony) {
-            R.ratios.push_back(ratio);
-            R.taus.push_back(tau);
-        }
-        // Densities from the scene's label table (``densityKgPerM3``); a label without one is massless (the
-        // quasi-static law). The region starts immersed when it declares a fluid.
-        R.density.assign(g.labels.size(), 0.);
-        for (std::size_t i = 0; i < g.labels.size(); ++i)
-            for (const auto& entry : scene_->label_table())
-                if (entry.label == g.labels[i])
-                    for (const auto& [key, value] : entry.properties)
-                        if (key == "densityKgPerM3") {
-                            if (!std::isfinite(value) || value < 0.) invalid("density of label " + std::to_string(entry.label));
-                            R.density[i] = value;
-                        }
-        R.submerged = g.immersionDensityKgPerM3 > 0.;
-        for (std::size_t v = 0; v < input->pial.vertices.size(); ++v) {
-            const Vec3 vox{double(input->pial.ijk[3 * v]), double(input->pial.ijk[3 * v + 1]), double(input->pial.ijk[3 * v + 2])};
-            const double q[3] = {(vox.x + .5) / R.s, (vox.y + .5) / R.s, (vox.z + .5) / R.s};
-            // Every element the vertex may embed in (a vertex on an element face also belongs to the one below).
-            for (int option = 0; option < 8; ++option) {
-                std::int64_t e[3];
-                bool ok = true;
-                for (int a = 0; a < 3 && ok; ++a) {
-                    const bool back = (option >> a) & 1;
-                    const double f = std::floor(q[a]);
-                    if (back && q[a] != f) ok = false;
-                    e[a] = static_cast<std::int64_t>(f) - (back ? 1 : 0);
-                    ok = ok && e[a] >= 0 && e[a] < R.E[static_cast<std::size_t>(a)];
-                }
-                if (ok) R.pialByElement.emplace_back(Impl::gid_of(R, e[0], e[1], e[2]), static_cast<std::int32_t>(v));
-            }
-        }
-        std::sort(R.pialByElement.begin(), R.pialByElement.end());
-        impl_->regions.push_back(std::move(R));
+        impl_->regions.push_back(impl_->make_region(g));
+    }
+    if (const char* field = scene_->setting("RESECTIONLAB_NATIVE_FIELD"); field && *field) {
+        const bool brain = std::any_of(input->regions.begin(), input->regions.end(), [](const auto& g) { return g.name == "brain"; });
+        if (std::string(field) == "1" && brain) {
+            auto params = params_;
+            params.fieldRevision = 1;
+            set_parameters(params);
+        } else if (std::string(field) != "0" && std::string(field) != "1") invalid("field revision");
     }
     if (const char* law = scene_->setting("RESECTIONLAB_NATIVE_SHEET")) {
         if (std::string(law) == "2") {
@@ -690,6 +738,8 @@ void Soft::set_parameters(const SoftParameters& p) {
         p.solverRevision < 1 || p.solverRevision > 4 || (nonlinear_ && p.solverRevision != 1))
         invalid("solver revision");
     if (p.strandRevision > 1) invalid("strand revision");
+    if (p.fieldRevision > 1) invalid("field revision");
+    if (p.fieldRevision && (nonlinear_ || p.solverRevision != 1)) invalid("field 1 requires the linear law and solver 1");
     if (p.strandRevision && (nonlinear_ || p.solverRevision != 1)) invalid("strands 1 require the linear law and solver 1");
     if (!(p.tolerance > 0.) || !std::isfinite(p.tolerance)) invalid("tolerance");
     if (p.maxIterations < 1 || p.contactRounds < 1 || p.maxElements < 1) invalid("iteration limits");
@@ -742,6 +792,12 @@ void Soft::set_parameters(const SoftParameters& p) {
         }
     if (p.solverRevision != params_.solverRevision)
         for (auto& R : impl_->regions) R.schedule = {};
+    impl_->field_take();
+    if (p.fieldRevision && impl_->fields.empty()) impl_->fields.push_back(impl_->field_region());
+    if (!p.fieldRevision && !impl_->fields.empty()) {
+        impl_->fields.clear();
+        for (auto& R : impl_->regions) { R.pull.clear(); R.seen.clear(); R.under.clear(); }
+    }
     params_ = p;
     impl_->maxElements = p.maxElements;
     impl_->pool->set_workers(p.workers);
@@ -826,6 +882,7 @@ void Soft::declare(int region, Vec3 centre, Vec3 half) {
 
 void Soft::before_hands(World& world, double dt) {
     impl_->tick = world.clock().ticks + 1;
+    impl_->field_take();
     if (impl_->traceContacts) for (auto& R : impl_->regions) R.trace = {};
     // At 15 mm/s and 40 Hz this covers 8 * .375 mm. The last installed set may be
     // one interval old when we decide again. The next install takes one more interval.
@@ -844,7 +901,9 @@ void Soft::before_hands(World& world, double dt) {
             std::set_difference(ids.begin(), ids.end(), R.candidates.begin(), R.candidates.end(), std::back_inserter(dirty));
             const auto added = dirty.size();
             std::set_difference(R.candidates.begin(), R.candidates.end(), ids.begin(), ids.end(), std::back_inserter(dirty));
+            const auto was = impl_->covered(R);
             impl_->finish(R, grid, params_.failureRevision >= 6);
+            impl_->enter_field(R, was);
             R.added = added;
             R.removed = dirty.size() - added;
         }
@@ -859,6 +918,8 @@ bool Soft::follow(const MaterialGrid& grid, Vec3 centre, Vec3 half, const std::v
         if (!moving && R.declared && !R.automatic) return false;
         bool changed = false;
         const double start = now_ms();
+        const auto was = impl_->covered(R);
+        if (was.on) impl_->field_at(R, impl_->fields[0].u, R.under);
         // Placement or exchange can jump arbitrarily far and has no previous moving cover.
         if (placed || swept) R.pending = {};
         const bool initial = !R.automatic || placed;
@@ -929,6 +990,7 @@ bool Soft::follow(const MaterialGrid& grid, Vec3 centre, Vec3 half, const std::v
             }
         }
         if (impl_->sync_region(R, grid)) R.pendingTopologyChange = true;
+        impl_->enter_field(R, was);
         R.fringeMs += now_ms() - start;
         return changed;
     };
@@ -1075,7 +1137,9 @@ void Soft::after_hands(World& world, double dt) {
         R.tickColdRestarts = 0;
         R.tickSettleRejected = R.tickStallAccepted = false;
         R.overstretched.clear();
+        const auto was = R.fullCheck ? impl_->covered(R) : Impl::Covered();
         bool changed = impl_->sync_region(R, *grid) || R.pendingTopologyChange;
+        impl_->enter_field(R, was);
         impl_->age_leaving(R);
         if (Impl::keeps_state(R, params_)) impl_->ease_support(R);
         // Pieces that came into the simulation (activation, growth, an edit) and have no support become fragments first.
@@ -1090,11 +1154,16 @@ void Soft::after_hands(World& world, double dt) {
             }
         }
         bool settled = false;
+        if (!impl_->fields.empty() && !impl_->fields[0].declared && static_cast<std::size_t>(&R - impl_->regions.data()) == impl_->fieldOver) {
+            impl_->field_open(R, *grid, dt, params_, g);
+            impl_->shown = impl_->fields[0].u;
+        }
         if (R.pieces.empty()) {
             R.settleDue = true;
             R.pairs.clear();
         }
         else if (!R.paired && R.settleDue) {
+            if (impl_->on_field(R)) impl_->field_at(R, impl_->fields[0].u, R.under);
             impl_->settle(R, params_, g, dt, grid);
             settled = R.atRest;   // the settle solved the changed topology
         }
@@ -1107,7 +1176,8 @@ void Soft::after_hands(World& world, double dt) {
             R.rowsReplaced = true;
             R.atRest = false;
         }
-        return std::make_pair(changed, settled);
+        impl_->field_under(R);
+        return std::make_pair(changed, settled && (R.atRest || !impl_->on_field(R)));
     };
     std::vector<std::pair<bool,bool>> flags;
     std::vector<Impl::Interface> faces;
@@ -1376,6 +1446,7 @@ void Soft::after_hands(World& world, double dt) {
         R.pendingTopologyChange = R.restKept = false;
         if (R.in->peelRevision == 2 && R.report.solved && R.report.converged && !R.report.fallback) impl_->peel(R);
     }
+    impl_->field_give(*grid, dt, params_, g);
 }
 
 void Soft::prime(World& world) {

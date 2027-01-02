@@ -3,6 +3,10 @@
 // unit with the same code and inlining.
 
 void Soft::save(Writer& w) const {
+    if (params_.fieldRevision) {
+        w.u32(params_.fieldRevision);
+        w.u32(strand_version());
+    }
     if (params_.strandRevision) {
         w.u32(params_.strandRevision);
         w.u32(step_version());
@@ -30,7 +34,12 @@ void Soft::save(Writer& w) const {
     w.u32(static_cast<std::uint32_t>(params_.contactRounds));
     w.i64(params_.maxElements);
     w.u64(impl_->regions.size());
-    for (const auto& R : impl_->regions) {
+    impl_->field_join();
+    std::vector<const Impl::Region*> kept;
+    for (const auto& R : impl_->regions) kept.push_back(&R);
+    for (const auto& F : impl_->fields) kept.push_back(&F);
+    for (const auto* each : kept) {
+        const auto& R = *each;
         w.str(R.in->name);
         if (nonlinear_) w.str(R.in->materialLaw);
         w.u64(R.density.size());
@@ -158,13 +167,32 @@ void Soft::save(Writer& w) const {
             if (!R.sheet) impl_->write_faces(w, R);
         }
     }
+    if (params_.fieldRevision) {
+        const auto& R = impl_->regions[impl_->fieldOver];
+        for (const auto* forces : {&R.pull, &std::as_const(impl_->fields[0]).rim}) {
+            w.u64(forces->size());
+            for (const auto& p : *forces) { w.i64(p.lattice); w.i64(p.sample); w.f64(p.firm); w.vec3(p.force); }
+        }
+        w.u64(R.seen.size());
+        for (double value : R.seen) w.f64(value);
+        for (const auto* values : {&impl_->fields[0].load, &impl_->fields[0].nodeShare}) {
+            w.u64(values->size());
+            for (double value : *values) w.f64(value);
+        }
+    }
 }
 
 void Soft::load(Reader& r, std::uint32_t version) {
     if (version < 1 || version > VERSION) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: soft version");
     SoftParameters params = params_;   // execution parameters (workers, task order) are not archived
     params.failureRevision = 1;
-    params.strandRevision = 0;
+    params.strandRevision = params.fieldRevision = 0;
+    if (version == 22) {
+        params.fieldRevision = r.u32();
+        version = r.u32();
+        if (params.fieldRevision != 1 || nonlinear_ || version < 9 || version > 21)
+            throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: field revision");
+    }
     if (version == 21) {
         params.strandRevision = r.u32();
         version = r.u32();
@@ -232,6 +260,8 @@ void Soft::load(Reader& r, std::uint32_t version) {
     if (r.u64() != impl_->regions.size()) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: soft regions");
     // Read everything into fresh regions first: the world restores all or nothing.
     std::vector<Impl::Region> regions = impl_->regions;
+    impl_->field_join();
+    if (params.fieldRevision) regions.push_back(impl_->fields.empty() ? impl_->field_region() : impl_->fields[0]);
     for (auto& R : regions) {
         Impl::sheet_reference(R,params.sheetRevision);
         R.pairs.clear();
@@ -439,12 +469,38 @@ void Soft::load(Reader& r, std::uint32_t version) {
         R.solver = std::make_shared<softsolve::Solver>();
         R.solverTopo = false;
     }
+    std::vector<Impl::Region> fields;
+    if (params.fieldRevision) {
+        fields.push_back(std::move(regions.back()));
+        regions.pop_back();
+        auto& R = regions[impl_->fieldOver];
+        for (auto* forces : {&R.pull, &fields[0].rim}) {
+            forces->clear();
+            for (auto n = r.count(48); n; --n) {
+                const auto at = r.i64(), sample = r.i64();
+                const double firm = r.f64();
+                const auto force = r.vec3();
+                if (at < 0 || sample < 0 || !(firm > 0.) || (!forces->empty() && at < forces->back().lattice)) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: field forces");
+                forces->push_back({at, sample, firm, force});
+            }
+        }
+        R.seen.resize(r.count(8));
+        for (auto& value : R.seen) value = r.f64();
+        for (auto* values : {&fields[0].load, &fields[0].nodeShare}) {
+            values->resize(r.count(8));
+            for (auto& value : *values) value = r.f64();
+        }
+        if (fields[0].load.size() != 3 * fields[0].nodeShare.size()) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: field load");
+        R.under.clear();
+    }
     Impl::layer_labels(regions,params.lawRevision >= 4);
     Impl::coupling_labels(regions, params.couplingRevision, false);
     impl_->released = std::move(released);
     impl_->coupleKn = params.couplingRevision >= 2 ? params.couplingNormalNPerMm3 : 0.;
     impl_->coupleKt = params.couplingRevision >= 2 ? params.couplingTangentialNPerMm3 : 0.;
     impl_->regions = std::move(regions);
+    impl_->fields = std::move(fields);
+    impl_->field_take();
     freeSoft_ = freeRevision == 2;
     params_ = params;
     impl_->maxElements = params.maxElements;

@@ -969,6 +969,13 @@ strand exactly instead of node by node, to the same tolerance. Soft archive
 21 stores the choice and `soft.parameters()` reports it as `strandRevision`.
 See [ten cuts](rehearsal-performance/35-realtime-rehearsal.md#what-grows-with-each-cut).
 
+`RESECTIONLAB_NATIVE_FIELD=1` (off by default) declares field revision 1 on a
+fresh world with the linear law and solver 1. A coarse layer then lies under
+the brain's cover, and tissue keeps what a tool did to it instead of returning
+to the scan. Soft archive 22 stores the choice and the layer's state.
+`soft.parameters()` reports it as `fieldRevision`. See
+[the layer](simulator-qualification/06-whole-field-layer.md).
+
 The started event's `nativeWorld.sheetRevision` reports the restored
 soft family's layer law. Revision 1 uses the original mean-dilatation
 elements. [Revision 2](rehearsal-performance/28-free-deformable-pieces-p3c.md#thin-stiff-layers-d2-december-20)

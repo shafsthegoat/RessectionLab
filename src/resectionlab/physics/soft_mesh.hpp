@@ -363,6 +363,10 @@
         return std::any_of(range.first, range.second, [&](const Piece& piece) {
             return std::any_of(std::begin(piece.nodes), std::end(piece.nodes), [&](auto n) {
                 const double* u = &R.u[3 * static_cast<std::size_t>(n)];
+                if (R.under.size() == R.u.size()) {   // the field carries the rest
+                    const double* f = &R.under[3 * static_cast<std::size_t>(n)];
+                    return norm(Vec3{u[0] - f[0], u[1] - f[1], u[2] - f[2]}) > mm;
+                }
                 return norm(Vec3{u[0], u[1], u[2]}) > mm;
             });
         });
@@ -1007,6 +1011,7 @@
     // from its next synchronous operation. Never move a running job.
     std::atomic<bool> oneLaneDone{false};
     Pool& lane(const Region& R) const {
+        if (R.isField && R.lane) return *R.lane;
         if (!R.lane || (R.lane->workers() < pool->workers() && oneLaneDone.load(std::memory_order_acquire)))
             return *pool;
         return *R.lane;

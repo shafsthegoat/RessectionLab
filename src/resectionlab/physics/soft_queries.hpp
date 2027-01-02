@@ -97,7 +97,7 @@ void Soft::restored(World&) {
 Vec3 Soft::contact_position(int region, std::size_t index) const {
     const auto& R = region_at(impl_->regions, region);
     const auto x = R.contacts.at(index).rest;
-    return x + impl_->displacement(R, impl_->embed(R, x));
+    return x + impl_->moved_by(R, x, impl_->embed(R, x));
 }
 
 // The connected Hex8 piece and the corner with greatest shape weight.
@@ -169,7 +169,7 @@ std::vector<Vec3> Soft::displacement_at(int region, const std::vector<Vec3>& res
     std::vector<Vec3> out;
     out.reserve(rest.size());
     Impl::PieceRange last;
-    for (const auto& x : rest) out.push_back(impl_->displacement(R, impl_->embed(R, x, &last)));
+    for (const auto& x : rest) out.push_back(impl_->moved_by(R, x, impl_->embed(R, x, &last)));
     return out;
 }
 
@@ -264,7 +264,7 @@ void Soft::map_points(int region, const double* rest, double* result, std::size_
     Impl::PieceRange last;
     for (std::size_t i = 0; i < count; ++i) {
         const auto p = get(i);
-        const auto u = impl_->displacement(R, impl_->embed(R, p, &last));
+        const auto u = impl_->moved_by(R, p, impl_->embed(R, p, &last));
         put(i, positions ? p + u : u);
     }
 }
@@ -273,7 +273,7 @@ void Soft::deform_into(int region, const Vec3* rest, Vec3* moved, std::size_t co
     const auto& R = region_at(impl_->regions, region);
     Impl::PieceRange last;
     for (std::size_t i = 0; i < count; ++i)
-        moved[i] = rest[i] + impl_->displacement(R, impl_->embed(R, rest[i], &last));
+        moved[i] = rest[i] + impl_->moved_by(R, rest[i], impl_->embed(R, rest[i], &last));
 }
 
 void Soft::spread(int region, std::vector<Vec3>& points) const {
@@ -805,6 +805,24 @@ void Soft::nodes(int region, std::vector<std::int64_t>* lattice, std::vector<Vec
         v->resize(N);
         for (std::size_t n = 0; n < N; ++n) (*v)[n] = {R.v[3 * n], R.v[3 * n + 1], R.v[3 * n + 2]};
     }
+}
+
+Soft::FieldView Soft::field() const {
+    FieldView out;
+    if (impl_->fields.empty()) return out;
+    impl_->field_join();
+    const auto& F = impl_->fields[0];
+    for (std::size_t n = 0; n < F.nodeLattice.size(); ++n) {
+        out.rest.push_back(impl_->node_rest(F, F.nodeLattice[n]));
+        out.u.push_back({F.u[3 * n], F.u[3 * n + 1], F.u[3 * n + 2]});
+    }
+    out.ms = impl_->fieldParts[0] + impl_->fieldParts[1];
+    out.parts.assign(impl_->fieldParts.begin(), impl_->fieldParts.end());
+    out.report = F.report;
+    out.report.elements = F.elements;
+    out.atRest = F.atRest;
+    for (double s : F.share) out.share += s > 0.;
+    return out;
 }
 
 std::vector<Soft::PieceView> Soft::pieces(int region) const {

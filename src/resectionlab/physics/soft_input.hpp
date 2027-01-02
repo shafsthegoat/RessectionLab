@@ -21,7 +21,8 @@ struct SoftRegionInput {
     std::string materialLaw = "linear-corotational";
     std::vector<double> ogdenAlpha;          // one per label for ogden-1, empty for linear
     bool ogden() const { return materialLaw == "ogden-1"; }
-    std::size_t memorySize() const { return prony.size() * (ogden() ? 72 : 24); }
+    bool carriesWeight = false;   // the field of soft_field.hpp: 24 more numbers behind the creep
+    std::size_t memorySize() const { return prony.size() * (ogden() ? 72 : 24) + (carriesWeight ? 24 : 0); }
     double poissonRatio = .495;
     std::vector<std::pair<double, double>> prony;   // (shear modulus / equilibrium shear modulus, tau seconds)
     double robinCoefficient = 1.5;            // far-field support k = c mu A / r on retained cut faces of the region

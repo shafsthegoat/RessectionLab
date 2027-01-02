@@ -121,7 +121,7 @@ def test_recorded_rehearse_keeps_the_previously_implicit_original_blade(monkeypa
         assert physics_world.revision_of('EDGE_BALANCE') == 1
 
 
-@pytest.mark.parametrize('name,off_value,on_value', [('TURN_RELEASE', '1', '2'), ('STRANDS', '0', '1')])
+@pytest.mark.parametrize('name,off_value,on_value', [('TURN_RELEASE', '1', '2'), ('STRANDS', '0', '1'), ('FIELD', '0', '1')])
 def test_a_recording_from_before_a_later_setting_still_loads_and_an_unused_one_is_not_saved(name, off_value, on_value):
     key = N + name
     old = profiles.resolve('research', environ={}).declaration()
