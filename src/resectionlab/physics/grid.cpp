@@ -692,7 +692,9 @@ std::size_t MaterialGrid::sever(const std::vector<CutLink>& links) {
     return count;
 }
 
-bool MaterialGrid::mend(const std::map<std::int64_t, std::uint64_t>& bits, const std::function<bool(std::int64_t)>& holds) {
+bool MaterialGrid::mend(const std::map<std::int64_t, std::uint64_t>& bits, const std::function<bool(std::int64_t)>& holds,
+                        const std::function<double(std::int64_t, int, std::int64_t, int)>& apart) {
+    double nearest = std::numeric_limits<double>::infinity();
     struct { std::int64_t cell = -1, other = -1; int axis = 0, sub = 0; } one;
     for (const auto& [cell, mine] : bits) for (int sub = 0; sub < GRID_SAMPLES; ++sub) {
         if (!(mine >> sub & 1u)) continue;
@@ -704,7 +706,11 @@ bool MaterialGrid::mend(const std::map<std::int64_t, std::uint64_t>& bits, const
             const auto low = sign > 0 ? cell : other;
             const int from = sign > 0 ? sub : there;
             if (!(cut(low)[static_cast<std::size_t>(axis)] >> from & 1u)) continue;
-            if (one.cell < 0 || (one.cell != one.other && cell == other)) one = {low, sign > 0 ? other : cell, axis, from};
+            const double gap = apart(cell, sub, other, there);
+            const bool level = std::fabs(gap - nearest) <= 1e-6;
+            if (one.cell >= 0 && !(level ? one.cell != one.other && cell == other : gap < nearest)) continue;
+            one = {low, sign > 0 ? other : cell, axis, from};
+            if (!level) nearest = gap;
         }
     }
     if (one.cell < 0) return false;

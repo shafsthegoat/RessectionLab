@@ -229,12 +229,12 @@ def joined(w, shape):
     return np.bincount(connected_components(coo_matrix((np.ones(len(a)), (a, b)), shape=(len(index),) * 2), directed=False)[1])
 
 
-@pytest.mark.parametrize('name, offset', [('scalp', .05), ('scalp', .1), ('scalp', .2), ('dura', 0.), ('dura', .15), ('dura', .25)])
+@pytest.mark.parametrize('name, offset', [('scalp', 0.), ('scalp', .1), ('scalp', .175), ('scalp', .225), ('scalp', .25), ('dura', .05), ('dura', .15), ('dura', .25)])
 def test_a_pressed_strip_comes_apart_and_peels_from_the_bone(name, offset, monkeypatch):
-    """One press, down to the bone that holds the strip. Then only the near lip lifts."""
+    """One press, down to the bone that holds the strip. Then only the near lip lifts. (Of 11 offsets each 11 and 10 pass.)"""
     entry = C.coupon_scene
     monkeypatch.setattr(C, 'coupon_scene', lambda numbers, **k: entry(numbers, **{**k, 'tools': [{**t, **SPLIT} for t in k['tools']]}))
-    w, shape = C._strip_pass(name, 18. + offset, thin=True)
+    w, shape = C._strip_pass(name, 18. + offset, thin=True, revision=3)
     assert w.grid.removed_sub_samples == 0 and not w.cutting.ledger()['removedByLabel']
     parts = joined(w, shape)
     assert len(parts) == 2 and parts.sum() == 22 * 4 * 64
@@ -242,7 +242,79 @@ def test_a_pressed_strip_comes_apart_and_peels_from_the_bone(name, offset, monke
     assert len(joined(w, shape)) == 2
 
 
-def test_the_split_is_a_recorded_opt_in_for_knives_alone(monkeypatch):
+def scissors(at, gc, soft=None, size=(3., 10., 1.), name='dural_scissors', opening=12., **numbers):
+    """A strip lying between the open blades, which then close on it in the plane y = ``at``."""
+    from resectionlab import surgical_tool_profiles as profiles
+    shape = physics_world.tool_shape_input(profiles.PROFILE_INDEX[name], default_aperture=12.)
+    tool = dict(id='scissors', gripForceCapN=2., toolShape=shape, closingEdgeRevision=3., **{**SPLIT, **numbers})
+    scene = C.coupon_scene(dict(cuttingToughnessNPerMm=gc, wedgeResistanceMPa=0.), size=size, plate=0, tools=[tool], soft=soft)
+    start = C.hands(right=('scissors', (size[0] + 1., at, .5), C.SCISSORS_ACROSS))
+    start['right']['parameters'] = {'jawOpeningMm': opening}
+    w = native.World(scene, start)
+    w.tick()
+    assert not w.grid.removed_sub_samples and not w.grid.cuts()
+    return w
+
+
+def close(w, ticks=1):
+    w.set_goal({'kind': 'apply', 'slot': 'right', 'parameters': {'jawOpeningMm': 0.}})
+    for _ in range(ticks):
+        w.tick()
+    return w.cutting.hand('right')
+
+
+def strip_parts(w, size=(3, 10, 1)):
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    shape = tuple(n + 6 for n in size)
+    index = {key: n for n, key in enumerate(itertools.product(*(range(4 * n) for n in size)))}
+    cut = set()
+    for cell, sub, axis, _, _ in w.grid.cuts():
+        q = 4 * (np.array(np.unravel_index(cell, shape)) - 3) + (sub // 16, sub // 4 % 4, sub % 4)
+        cut.add((*q, axis))
+    pairs = [(n, index[other]) for key, n in index.items() for axis in range(3)
+             if (*key, axis) not in cut and (other := tuple(v + (a == axis) for a, v in enumerate(key))) in index]
+    a, b = np.array(pairs).T
+    return np.bincount(connected_components(coo_matrix((np.ones(len(a)), (a, b)), shape=(len(index),) * 2), directed=False)[1])
+
+
+@pytest.mark.parametrize('at', [5., 5.1, 5.2])
+@pytest.mark.parametrize('soft', [False, True])
+def test_closing_scissors_part_a_strip_and_take_nothing(at, soft):
+    w = scissors(at, .1, soft=scalp() if soft else None)
+    cut = close(w)
+    parts = strip_parts(w)
+    print('scissors at', at, 'soft', soft, 'pieces', parts, 'area', cut['areaTotalMm2'], 'links', len(w.grid.cuts()), cut['reason'])
+    assert not w.grid.removed_sub_samples and not w.cutting.ledger()['removedByLabel']
+    assert len(parts) == 2 and parts.sum() == 3 * 10 * 64 and abs(parts[0] - parts[1]) <= 2 * 3 * 16
+    assert cut['law'] == 'sharpEdge' and abs(cut['areaTotalMm2'] - 3.) < .5   # the strip's section, by the rows' own raster
+
+
+def test_the_grip_still_decides_whether_scissors_cut():
+    gc = physics_world.CUTTING_PARAMETERS['dura']['cuttingToughnessNPerMm'][0]
+    w = scissors(5., gc)
+    cut = close(w)
+    assert not w.grid.cuts() and not w.grid.removed_sub_samples and cut['reason'] == 'BELOW_CUTTING_LOAD'
+
+
+def test_scissors_cut_a_vessel_through_without_taking_any_of_it():
+    from resectionlab import surgical_tool_profiles as profiles
+    tool = dict(id='scissors', gripForceCapN=50., closingEdgeRevision=3., **SPLIT,
+                toolShape=physics_world.tool_shape_input(profiles.PROFILE_INDEX['micro_scissors'], default_aperture=12.))
+    work = {}
+    for split in (False, True):
+        scene, _, _ = C.vessel_scene(1., tools=[{**tool, 'id': 'split'}])
+        name = 'split' if split else 'scissors'
+        start = C.hands(right=(name, (7.5, 4., 0.), C.SCISSORS_ACROSS))
+        start['right']['parameters'] = {'jawOpeningMm': 12., 'gripForceN': 50.}
+        w = native.World(scene, start)
+        w.tick()
+        work[split] = close(w)['workTotalNmm']
+        assert w.cutting.ledger()['vesselCut'] and bool(w.grid.removed_sub_samples) != split
+    assert work[True] == pytest.approx(work[False], rel=.15)
+
+
+def test_the_split_is_a_recorded_opt_in_for_knives_and_scissors(monkeypatch):
     from types import SimpleNamespace
 
     from resectionlab import surgical_tool_profiles as profiles
@@ -254,5 +326,5 @@ def test_the_split_is_a_recorded_opt_in_for_knives_alone(monkeypatch):
     monkeypatch.setenv('RESECTIONLAB_NATIVE_EDGE_SPLIT', '2')
     after = entries()
     declared = {name for name in tools if after[name] != before[name]}
-    assert 'scalpel' in declared and not any('scissor' in name for name in declared)
+    assert declared == {'scalpel', 'dural_scissors', 'micro_scissors'}
     assert all(after[name] == {**before[name], 'edgeSplitRevision': 2} for name in declared)

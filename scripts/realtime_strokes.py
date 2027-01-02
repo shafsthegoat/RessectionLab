@@ -125,8 +125,11 @@ def parting(before, after, grid, labels, shape, affine, origin, along, across, *
         parts = [line[(line[:, 0] >= a) & (line[:, 0] < a+.25), 2] for a in (start, start+.25)]
         bins.append(sum(map(len, parts)))
         floor = max((p.min() for p in parts if len(p)), default=-math.inf)+.25
-        slab = tissue & (x >= start) & (x < start+.5) & (np.abs(y) < half) & (z > floor)
-        reach = slab & (y < -.6*half)
+        # The blade wanders: the two sides are what lies beside the cut itself, not beside the line it was asked to follow.
+        beside = line[(line[:, 0] >= start) & (line[:, 0] < start+.5), 1]
+        first, last = (beside.min()-.25, beside.max()+.25) if len(beside) else (-.6*half, .6*half)
+        slab = tissue & (x >= start) & (x < start+.5) & (y > first-.5) & (y < last+.5) & (z > floor)
+        reach = slab & (y < first)
         while True:
             grown = reach.copy()
             for axis in range(3):
@@ -139,7 +142,7 @@ def parting(before, after, grid, labels, shape, affine, origin, along, across, *
             if np.array_equal(grown, reach):
                 break
             reach = grown
-        if np.any(reach & (y > .6*half)):
+        if np.any(reach & (y > last)):
             left.append(float(start))
     return dict(links=int(new.sum()), bins=bins, covered=min(bins) > 0, joinedMm=left)
 

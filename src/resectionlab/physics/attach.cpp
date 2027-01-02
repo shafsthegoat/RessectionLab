@@ -1219,8 +1219,36 @@ bool Attach::sweep(World& world) {
     const auto detach = [&](const Component& C, std::array<bool, 2> takes) {
         const bool taken = takes[LEFT] || takes[RIGHT];
         // What is too small for a body beside a split is no crumb: it stays on the tissue it was cut from.
-        if (!taken && C.samples <= params_.debrisSamples && !grid->cuts().empty() &&
-            grid->mend(C.bits, [&](std::int64_t cell) { return group(cell, *grid) == C.group; })) return;
+        if (!taken && C.samples <= params_.debrisSamples && !grid->cuts().empty()) {
+            const auto apart = [&](std::int64_t a, int i, std::int64_t b, int j) {
+                if (!soft || C.group < 0) return 0.;
+                const std::vector<Vec3> rest{grid->sample_centre(a, i), grid->sample_centre(b, j)};
+                const auto now = soft->deformed(C.group, rest);
+                return norm((now[1] - rest[1]) - (now[0] - rest[0]));
+            };
+            // Its neighbour can be as loose as it is: they go on together until they hang on more than a crumb. One that another
+            // crumb of this sweep has already tied to tissue is left alone, or it would bridge the cut.
+            bool stays = false;
+            for (auto loose = C.bits;;) {
+                std::vector<std::pair<std::int64_t, int>> reached{{loose.begin()->first, __builtin_ctzll(loose.begin()->second)}};
+                loose = {{reached[0].first, std::uint64_t(1) << reached[0].second}};
+                for (std::size_t n = 0; !stays && n < reached.size(); ++n) for (int axis = 0; axis < 3; ++axis) for (int sign : {1, -1}) {
+                    const auto [cell, sub] = reached[n];
+                    std::int64_t other;
+                    int there;
+                    if (!grid->next(cell, sub, axis, sign, &other, &there) || !(static_mask(other) >> there & 1u) ||
+                        group(other, *grid) != C.group ||
+                        (sign > 0 ? grid->severed(cell, sub, axis) : grid->severed(other, there, axis))) continue;
+                    auto& bits = loose[other];
+                    if (bits >> there & 1u) continue;
+                    bits |= std::uint64_t(1) << there;
+                    reached.push_back({other, there});
+                    stays = reached.size() > static_cast<std::size_t>(params_.debrisSamples);
+                }
+                if (stays || !grid->mend(loose, [&](std::int64_t cell) { return group(cell, *grid) == C.group; }, apart)) break;
+            }
+            if (stays) return;
+        }
         Detachment d;
         d.tick = world.clock().ticks;
         d.group = C.group;

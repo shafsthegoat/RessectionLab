@@ -955,6 +955,29 @@ The finished incisions of each pair were opened at both window sizes. The
 openings have the same outline and the same surface. The small islands left
 standing differ, as they do between two takes of one build.
 
+### Ten cuts that remove nothing
+
+The same series with a blade
+[without a width](../simulator-qualification/07-cuts-without-a-width.md)
+(`RESECTIONLAB_NATIVE_EDGE_SPLIT=2`, off by default), Rehearse profile,
+strands off in both. Each column is a live hidden take.
+
+| | Groove, 3 takes | Split, 3 takes | Split, final drawing, 4 takes |
+| --- | --- | --- | --- |
+| Samples removed | 29,602–31,272 | 0 | 0 |
+| Tick p95 | 22.7–25.2 ms | 17.4–18.1 ms | 18.5–18.8 ms |
+| Lowest completed frames/s | 54.9–55.6 | 71.7–73.0 | 69.1–72.2 |
+| Mean frame gap, first to tenth cut | 13.1 to 17.9 ms | 13.1 to 13.4 ms | not taken apart |
+
+The last column was recorded with other work on the machine (load 2.3–4.3),
+so it is not a quiet result. At 1440 × 900 one such take gave 17.9 ms and 58.5
+frames/s. The first drawing of a split rebuilt every finished cut on each
+update and fell to 16 frames/s; a finished cut is now drawn once.
+
+**The gate asks for ten clean incisions, and three takes of twelve miss it by
+one stroke.** In each, half a millimetre at one end of the line stays joined.
+The groove passes because it runs 1–2 mm past the line.
+
 ### Disengagement on the scalp options
 
 All these trials start from H1's loaded stationary hold. They use 80

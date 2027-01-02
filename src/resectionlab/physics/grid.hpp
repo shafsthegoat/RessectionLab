@@ -243,7 +243,9 @@ public:
     std::size_t sever(const std::vector<CutLink>& links);
     // Join these samples again by one link that was cut, to a static neighbour that ``holds`` accepts: by one, for they may
     // touch both sides of the cut. False if there is none.
-    bool mend(const std::map<std::int64_t, std::uint64_t>& bits, const std::function<bool(std::int64_t)>& holds);
+    // ``apart``: how far two samples stand from each other now. The nearest neighbour takes it, never a lip that has been turned away.
+    bool mend(const std::map<std::int64_t, std::uint64_t>& bits, const std::function<bool(std::int64_t)>& holds,
+              const std::function<double(std::int64_t, int, std::int64_t, int)>& apart);
     const std::map<std::int64_t, CellCut>& cuts() const { return cuts_; }
     Vec3 crossing(std::int64_t cell, int sub, int axis, std::uint8_t at) const;   // rest frame
     // The blade cuts on the six links of a sample: the unit normal toward the sample and where the cut crossed, both at rest.

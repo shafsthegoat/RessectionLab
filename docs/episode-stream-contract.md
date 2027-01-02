@@ -976,8 +976,8 @@ to the scan. Soft archive 22 stores the choice and the layer's state.
 `soft.parameters()` reports it as `fieldRevision`. See
 [the layer](simulator-qualification/06-whole-field-layer.md).
 
-`RESECTIONLAB_NATIVE_EDGE_SPLIT=2` (off by default) lets scalpels and knives
-part tissue without removing any. Each such instrument declares
+`RESECTIONLAB_NATIVE_EDGE_SPLIT=2` (off by default) lets scalpels, knives and
+scissors part tissue without removing any. Each such instrument declares
 `edgeSplitRevision` 2. Grid archive 5 stores the links the blade cut, and
 FIELD 24 `cutLinksV1` (U32 x 3) publishes them: the cell of the lower sample;
 its sub-sample in bits 0-5, the axis in bits 6-7 and the crossing in bits

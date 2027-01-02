@@ -150,6 +150,41 @@ def test_closure_has_to_cross_and_pay_for_a_section(t, offset, cap, part):
         assert not w.grid.removed_sub_samples and label(a)[1] == 1
 
 
+@pytest.mark.parametrize('t', [None, .35, .68])
+def test_a_cut_without_a_width_parts_a_sheet_of_any_thickness(t):
+    """Dura, one cell thick, with a declared physical thickness or none: the mechanism of the cut is the same, the section only says
+    how thick the two lips are. Nothing leaves, and after it one lip carries nothing to the other."""
+    scissors = tool('dural_scissors', 6., closingEdgeRevision=3, gripForceCapN=2., edgeSplitRevision=2.)
+    start = hands(right=('dural_scissors', (4., 3.1, .5), HORIZONTAL), parameters={'jawOpeningMm': 6.})
+    _, w = layer(t or 1., size=(3, 6, 1), tools=[scissors], start=start, declared=bool(t),
+                 properties=dict(cuttingToughnessNPerMm=.23, wedgeResistanceMPa=0.))
+    s = w.soft
+    for key, y in enumerate((0., 6.), 1):
+        s.set_dirichlet('dura', key, (1.5, y, .5), (3., .01, 1.), (0., 0., 0.))
+
+    def answer():
+        """What a load on one side moves on that side and on the other."""
+        out = []
+        for newton in (0., .02):
+            s.set_load('dura', 9, (1.5, 2.4, .5), (0., 0., newton))
+            w.tick()
+            out.append(s.displacement_at('dura', [[1.5, 2.4, .5], [1.5, 3.9, .5]])[:, 2])
+        return out[1] - out[0]
+
+    whole = answer()
+    assert whole[1] > .1 * whole[0] > 0. and not w.grid.cuts()
+    for opening in (0., 6.):
+        w.set_goal({'kind': 'apply', 'slot': 'right', 'parameters': {'jawOpeningMm': opening}})
+        w.tick()
+    lips, cut = answer(), w.cutting.hand('right')
+    print('sheet', t, 'whole', whole, 'parted', lips, 'links', len(w.grid.cuts()), 'area', cut['areaTotalMm2'], 'work', cut['workTotalNmm'])
+    assert w.grid.cuts() and not w.grid.removed_sub_samples
+    if t:
+        volume = w.grid.section_volumes()[1]
+        assert volume['removedMm3'] == 0. and volume['retainedMm3'] == pytest.approx(18 * t)
+    assert lips[0] > whole[0] and abs(lips[1]) < .01 * lips[0]
+
+
 @pytest.mark.parametrize('cap', [1., .001])
 def test_forceps_hold_at_the_edge(cap):
     jaws = tool('membrane_forceps', 2., gripForceCapN=cap)

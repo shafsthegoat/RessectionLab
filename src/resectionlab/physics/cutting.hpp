@@ -47,13 +47,15 @@
 //    (``edges``), from the cut front (state: the continuous pose up to which the cut is paid, kept while the tool stays
 //    within a sub-sample of it) toward this tick's command; on static material the contact sweep then takes the tool to
 //    the trial pose in the blade plane (``Contact::set_target``), so the hand feels the law's force without latency.
-// 1b. SPLIT (``edgeSplitRevision`` 2 on a knife; 1 or absent: the kerf above). The same rows, balance, front and areas, but the
+// 1b. SPLIT (``edgeSplitRevision`` 2 on a knife or scissors; 1 or absent: the kerf above). The same rows, balance, front and areas, but the
 //    edge takes no sample. Where it has passed, it cuts the links between the sub-samples on the two sides of its plane
 //    (``MaterialGrid::sever``): every link that joins the sides within the sharp capsules' outline, less the contact tolerance.
 //    A sample that already has a face on such a cut keeps its side, so a stroke led beside its own cut follows it and leaves no
-//    sliver. Nothing crosses the cut afterwards: not an element, not a tie, not a bond, not a held piece. Its two faces bear on
+//    sliver. A spot of up to HOLE_LINKS links that the edge has passed all round is cut with it, unless that would leave a
+//    sample loose. Nothing crosses the cut afterwards: not an element, not a tie, not a bond, not a held piece. Its two faces bear on
 //    each other (soft_coupling.hpp, lip_rows). To contact the knife is a sheet in its plane with the declared wedge as its
 //    thickness, not its round cover. Nothing is removed, so the ledger books the cells and no volume.
+//    Closing jaws cut in the plane midway between their two edges, under the energy balance below, where the tissue now is.
 //    Scissor closingEdgeRevision 3 is the exception to a two-sided cutting edge: translation, opening and
 //    the outer faces are blunt. Only closure cuts with the inside edge outside the blunt toe's cover.
 //    Closing jaws (sharp parts that move with the aperture): the aperture closes in steps of half a sub-sample of
@@ -254,6 +256,13 @@ private:
     void jaw_bite(World& world, int slot, const InstrumentEntry& entry);
     void rotary(World& world, int slot);
     void sharp_edges(World& world, int slot);
+    struct Joined { CutLink link; Vec3 middle; double area = 0.; bool cut = false, hole = false; };
+    std::vector<Joined> joined_across(const MaterialGrid& grid, const std::vector<Point>& points, double hs, Vec3 origin,
+                                      Vec3 flatNormal, Vec3 e1, Vec3 e2) const;
+    bool fill_holes(const MaterialGrid& grid, std::vector<Joined>& joined, std::map<std::uint16_t, double>& paid, double spare, double hs,
+                    double& area, double& work, std::vector<CutLink>& severed) const;
+    static bool parted(const MaterialGrid& grid, const EdgeProbe& probe, std::int64_t cell, int sub, Vec3 q, Vec3 flat, double hs,
+                       std::array<MaterialGrid::Face, 6>& faces);
     void part(World& world, int slot, std::vector<CutLink> links);
     void unravel(World& world, std::vector<std::pair<std::int64_t, int>>& thin);
     void blunt_edges(World& world, int slot);
