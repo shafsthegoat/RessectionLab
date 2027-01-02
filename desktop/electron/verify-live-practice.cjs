@@ -478,7 +478,11 @@ function steeringMeasurements(run, loops, evidence, toRenderer) {
       liquidBeforeMm3: beforeLiquid, liquidAfterMm3: afterLiquid,
       netLiquidChangeMm3: recordedDifference(afterLiquid, beforeLiquid)}};
 }
-for (const method of ['show', 'showInactive', 'focus']) BrowserWindow.prototype[method] = function () {
+// `--shown`: a person at the machine measures the same session in a visible, frontmost window (scripts/shown_rehearsal.py). Only from a terminal:
+// automation never puts a window on the display.
+const shown = argv.includes('--shown');
+assert(!shown || (sessionMode && process.stdin.isTTY), '--shown shows a window on the main display. Start it yourself, from a terminal');
+if (!shown) for (const method of ['show', 'showInactive', 'focus']) BrowserWindow.prototype[method] = function () {
   report.windowShown = true; throw Error('Hidden verifier refused BrowserWindow.' + method);
 };
 // Every surgical request and response, timed in the main process; the held-tick observer reads these.
@@ -539,8 +543,8 @@ const scratchParent = option('--scratch') ? path.resolve(option('--scratch')) : 
 fs.mkdirSync(scratchParent, {recursive: true});
 const scratch = fs.mkdtempSync(path.join(scratchParent, 'rslab-live-'));
 app.setPath('userData', path.join(scratch, 'profile'));
-if (process.platform === 'darwin') app.setActivationPolicy('accessory');
-process.argv.push('--case', source, '--automation-hidden', ...(sandboxMode ? ['--sandbox'] : []));
+if (process.platform === 'darwin') app.setActivationPolicy(shown ? 'regular' : 'accessory');
+process.argv.push('--case', source, ...(shown ? [] : ['--automation-hidden']), ...(sandboxMode ? ['--sandbox'] : []));
 delete process.env.RESSECTIONLAB_DEV_URL;
 dialog.showMessageBox = async (...args) => { throw Error('Unexpected dialog ' + args.at(-1)?.title); };
 if (saveReopen) {
@@ -575,7 +579,7 @@ app.once('browser-window-created', (_, win) => {   // the app's own; the recorde
     };
   }
   win.webContents.on('console-message', event => { if (event.level === 'error' || event.level === 'warning') report.errors.push({level: event.level, message: String(event.message).slice(0, 2000)}); });
-  win.on('show', () => { win.hide(); report.windowShown = true; });
+  win.on('show', () => { if (!shown) win.hide(); report.windowShown = true; });
   win.webContents.once('did-finish-load', async () => {
     const wc = win.webContents, js = code => wc.executeJavaScript(code, true), q = JSON.stringify;
     const detachInputDebugger = () => { if (!wc.isDestroyed() && wc.debugger.isAttached()) wc.debugger.detach(); };
@@ -1764,13 +1768,24 @@ app.once('browser-window-created', (_, win) => {   // the app's own; the recorde
       if (wallProbe || (scenario && (stills || siteBCut))) await js("document.documentElement.dataset.frozenState='live-wall-probe';null");
       wc.setBackgroundThrottling(false); wc.debugger.attach('1.3');
       await wc.debugger.sendCommand('Emulation.setFocusEmulationEnabled', {enabled: true});
-      const ratio = +(option('--pixel-ratio') ?? 1);   // 2 draws as a Retina screen does
+      const ratio = shown ? await js('window.devicePixelRatio') : +(option('--pixel-ratio') ?? 1);   // 2 draws as a Retina screen does
       if (await js('window.devicePixelRatio') !== ratio) {
         await wc.debugger.sendCommand('Emulation.setDeviceMetricsOverride', {width: 0, height: 0, mobile: false, deviceScaleFactor: ratio});
         await until(`window.devicePixelRatio===${ratio}`);
       }
       win.setContentSize(width, height); await until(`innerWidth===${width} && innerHeight===${height}`);
-      assert(!win.isVisible());
+      assert(shown || !win.isVisible());
+      if (shown) {
+        await wait(() => win.isVisible(), 'the window on the display', 30000);
+        app.focus({steal: true}); win.moveTop(); win.focus();
+        // The display's own cadence in this window, asked for before and after the session: a callback for each refresh would keep the card awake.
+        const cadence = () => js(`new Promise(done=>{const at=[];const next=t=>{at.push(t);at.length<180?requestAnimationFrame(next):done((at.at(-1)-at[0])/(at.length-1))};requestAnimationFrame(next)})`);
+        const {screen} = require('electron'), rows = [];
+        report.shown = {displayHz: screen.getDisplayMatching(win.getBounds()).displayFrequency, pixelRatio: ratio, refreshMs: [await cadence()], rows, cadence};
+        Object.defineProperty(report.shown, 'cadence', {enumerable: false});
+        report.shown.timer = setInterval(() => rows.push([Date.now(), win.isVisible(), win.isFocused(), win.isMinimized()]), 1000);
+        Object.defineProperty(report.shown, 'timer', {enumerable: false});
+      }
       await js(`(${installPerformanceEvidence.toString()})()`);
       if (recordBand) await js(`localStorage.setItem('rl.materialBandRecord','on');null`);
       if (bandBuild === 'reference') await js(`localStorage.setItem('rl.materialBandBuild','reference');null`);
@@ -2116,6 +2131,7 @@ app.once('browser-window-created', (_, win) => {   // the app's own; the recorde
               // One that ended after the last row, as the filming window does.
               for (const [key, p] of living) if (!s.highWater[key.split('/')[1]]) p.goneAt = Date.now();
             } catch { s.highWater = null; }
+            if (shown) { clearInterval(report.shown.timer); report.shown.refreshMs.push(await report.shown.cadence()); s.shown = report.shown; }
             s.activeWindows = liveRender.activeWindows({...s, windowShown: report.windowShown}, rawTrace);
             require('./sandbox-session-trace.cjs').writeSessionTrace(output, rawTrace);
           }
@@ -2723,7 +2739,7 @@ app.once('browser-window-created', (_, win) => {   // the app's own; the recorde
       report.viewDeltaEvents = await js('window.viewDeltaEvents');
       report.stages = sidecar.stages;
       report.sidecarLifecycle = sidecar.lifecycle;
-      assert(!win.isVisible() && !report.windowShown);
+      assert(shown || !win.isVisible() && !report.windowShown);
       persist();
       console.log(paper, report.passed ? 'passed' : 'EVIDENCE CHECK FAILED');
       traceShutdown('receipt-persisted');

@@ -51,25 +51,20 @@ def read_states(frames):
 
 
 def measured_states(path, offset):
-    """The same from a log of state residencies (epoch ms, then NAME:share). Pn with the largest n is the fastest."""
+    """The same from a log of state residencies (epoch ms, then NAME:share). P1 is the lowest clock."""
     rows = []
     for line in Path(path).read_text().splitlines():
         at, *shares = line.split()
         shares = {k: float(v) for k, v in (s.split(':') for s in shares)}
-        rows.append((float(at) - offset, {int(k[1:]): v for k, v in shares.items() if k != 'OFF'}))
-    top = max((n for _, s in rows for n in s), default=0)
+        rows.append((float(at) - offset, {k: v for k, v in shares.items() if k != 'OFF'}))
     times = [at for at, _ in rows]
 
     def state(at):
         i = bisect.bisect_left(times, at)
         if i == len(rows) or not rows[i][1]:
             return 'unknown'
-        shares = rows[i][1]
-        busy = sum(shares.values())
-        # Half the states count as high and the two lowest as low: the card spends nearly all its time at the two ends.
-        high = sum(v for n, v in shares.items() if n > top / 2) / busy
-        low = sum(v for n, v in shares.items() if n <= 2) / busy
-        return 'fast' if high > .8 else 'slow' if low > .8 else 'between'
+        lowest = rows[i][1].get('P1', 0.) / sum(rows[i][1].values())
+        return 'slow' if lowest > .8 else 'fast' if lowest < .4 else 'between'
     return state
 
 
@@ -115,7 +110,7 @@ def split(directory, states=None):
                 workload=json.loads(workload.read_text()).get('workload') if workload.is_file() else None,
                 quiet=found['machine']['quiet'],
                 frames={s: dict(n=len(v), share=round(len(v) / max(1, len(spent)), 3),
-                                gpuMs=budget.rank(v, .5) if v else None)
+                                gpuMs=float(np.median(v)))
                         for s in STATES if (v := [ms for k, ms in spent if k == s])},
                 clocks={name: {s: summary(v) for s, v in rows.items() if v} | {'all': summary(sum(rows.values(), []))}
                         for name, rows in clocks.items()},

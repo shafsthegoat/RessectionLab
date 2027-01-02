@@ -93,6 +93,7 @@ if __name__ == '__main__':
     steering.add_argument('--steering-2', action='store_true')
     parser.add_argument('--audit-hands', action='store_true', help='Record sidebar states and extra diagnostic captures')
     parser.add_argument('--pixel-ratio', choices=['1', '2'], default='1', help='2 draws the hidden window as a Retina screen does')
+    parser.add_argument('--shown', action='store_true', help='P1 only, and only from a terminal: a visible, frontmost window on this display')
     parser.add_argument('--trace-page', action='store_true', help='P1 only. Trace the renderer scheduler and synchronous work')
     args = parser.parse_args()
     try:
@@ -111,6 +112,10 @@ if __name__ == '__main__':
             extras += ['--switch', args.switch, '--switch-phase', args.switch_phase, '--switch-ticks', str(args.switch_ticks)]
         if args.check_switches:
             extras += ['--check-switches', args.check_switches]
+        if args.shown:
+            if args.workload != 'P1':
+                parser.error('--shown requires P1')
+            extras.append('--shown')
         if args.pixel_ratio != '1':
             extras += ['--pixel-ratio', args.pixel_ratio]
         if args.profile:

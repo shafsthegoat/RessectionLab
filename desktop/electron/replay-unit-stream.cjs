@@ -5,7 +5,7 @@
 // Record the first native episode of any hidden Sandbox run (the stream the renderer received, byte for byte):
 //   electron desktop/electron/replay-unit-stream.cjs record STREAM SECONDS -- PACKAGE OUT --sandbox [verify-live-practice args]
 // Replay it into a fresh hidden app on the same prepared start, with no engine episode, and measure the renderer:
-//   electron desktop/electron/replay-unit-stream.cjs replay STREAM FROM_S TO_S [--cpu-profile] [--heap] [--snapshots S1,S2] [--band-record] [--end-views VIEWS.json] [--inspect-check] -- PACKAGE OUT --sandbox --stills-plan WAIT.json --size WxH
+//   electron desktop/electron/replay-unit-stream.cjs replay STREAM FROM_S TO_S [--cpu-profile] [--heap] [--snapshots S1,S2] [--band-record] [--end-views VIEWS.json] [--inspect-check] [--draw-rates F1,F2 --draw-seconds S] -- PACKAGE OUT --sandbox --stills-plan WAIT.json --size WxH
 //
 // Recording wraps SurgicalEpisodeIpc (the main-process owner of the episode lanes) before verify-live-practice.cjs
 // requires main.cjs: each event and frame of the first episode is appended with its main-process receipt time.
@@ -16,6 +16,9 @@
 // its preparation) the stream is fed as fast as credits allow; FROM_S..TO_S is paced at the recorded times and measured: completed frames (GPU fences), the hidden
 // harness's episode-field stages, anatomy-frame CPU time, process working sets every 10 s, and optionally a CPU profile and a sampling heap profile
 // (512 KiB sampling interval, collected objects included). The field is then captured once the last unit is drawn, and the app exits.
+// --draw-rates 20,40,60: after the last unit, the still view is asked for that many times a second, for --draw-seconds (60) each and with
+// 12 s without a frame before each rate. Nothing else runs, so a change of GPU time is the card's own (scripts/gpu_states.m logs its clock).
+// Set RESECTIONLAB_REFERENCE_PATHS=native-full-redraw, or an unchanged picture is put back and not drawn.
 // The engine still opens the case (the sidecar loads the study); no engine episode is started.
 const fs = require('node:fs');
 const path = require('node:path');
@@ -101,6 +104,9 @@ if (mode === 'record') {
   const cpuProfile = rest.includes('--cpu-profile'), heap = rest.includes('--heap'), bandRecord = rest.includes('--band-record');
   const inspectCheck = rest.includes('--inspect-check');
   const endViews = rest.includes('--end-views') ? JSON.parse(fs.readFileSync(rest[rest.indexOf('--end-views') + 1], 'utf8')) : [];
+  const drawRates = rest.includes('--draw-rates') ? rest[rest.indexOf('--draw-rates') + 1].split(',').map(Number) : [];
+  const drawSeconds = rest.includes('--draw-seconds') ? Number(rest[rest.indexOf('--draw-seconds') + 1]) : 60;
+  if (!drawRates.every(rate => rate > 0) || !(drawSeconds > 0)) throw Error('--draw-rates F1,F2 --draw-seconds S');
   // --snapshots S1,S2: a page heap snapshot when the recorded stream reaches each time (retained storage by owner, not allocation).
   const snapshotAt = (rest[rest.indexOf('--snapshots') + 1] ?? '').split(',').map(Number).filter(v => rest.includes('--snapshots') && Number.isFinite(v));
   const report = {stream: path.resolve(streamFile), fromS, toS, cpuProfile, heap, referencePaths: process.env.RESECTIONLAB_REFERENCE_PATHS ?? '',
@@ -253,6 +259,16 @@ if (mode === 'record') {
     report.lastUnit = await js('window.__episodeHarness.lastDrawnFrame?.poseRevision??null');
     report.endInspecting = await js(`document.querySelector('button[aria-label="Inspect cut"]')?.getAttribute('aria-pressed')??null`);
     report.endSlots = await js('window.__episodeHarness.lastDrawnFrame?.slots??null');
+    report.draws = [];
+    for (const rate of drawRates) {
+      await delay(12000);
+      const from = wall(), begun = await js('performance.now()');
+      await js(`new Promise(done=>{const end=performance.now()+${drawSeconds * 1000},step=${1000 / rate};let next=performance.now();
+        const turn=()=>{const now=performance.now();if(now>=end)return done();if(now>=next){next=Math.max(next+step,now);rlFrozenRenderer.requestRender(false);}setTimeout(turn,Math.max(0,next-performance.now()));};turn();})`);
+      await delay(200);
+      report.draws.push({rate, from, to: wall(), frames: await js(`(()=>{const m=window.__r1,ms=new Map(m.gpu);
+        return m.fences.filter(([at])=>at>=${begun}).map(([at,serial])=>[at+performance.timeOrigin,ms.get(serial)??null]);})()`)});
+    }
     // --inspect-check (R2): a cut inspection (the one the stream's withdrawal started on its own, else entered with the button) hides the
     // instruments; a steer (W, as a real key event) must end it on its own and draw the tool again. Records the renderer's own slot record
     // (visible, hidden, the tip's projection) before and after, and counts tool pixels (grey, unlike tissue) around the projected tip.

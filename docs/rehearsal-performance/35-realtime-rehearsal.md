@@ -165,6 +165,42 @@ The nested stages of a slow response are means over the named events,
 with counts for each clock. A credit or relay time belongs to a response
 only for a matching command, effect tick and completed frame.
 
+### In a visible window
+
+Every automated run is hidden, so macOS never presents its frames. This
+command does the P1 run in a visible, frontmost window. A person starts it.
+It refuses to run without a terminal.
+
+```sh
+.venv/bin/python -m scripts.shown_rehearsal "$P1" "$EVIDENCE/01/places.json" "$RUN/shown1"
+```
+
+It takes about ten minutes on mains power. The window opens in front. Leave
+mouse and keyboard alone until it closes. It prints, and keeps in
+`shown.txt`, the card's time at each clock state, the GPU time per frame,
+both response clocks by clock state, the display's refresh rate and the
+frames the app drew. `--size 1440x900` does the larger window. State P1 is
+the card's lowest clock.
+
+Compare it with this run of the same command with its window calls stubbed,
+so that nothing was shown (`27/dry1`, 1050 × 720, pixel ratio 2, 120 Hz
+display). The card spent 50% of its working time at P1. GPU time per frame
+was 8.5 / 22.8 ms (p50 / p95), with 8.3 ms at the fast clock and 21.9 at the
+slow one. 30% of frames were slow. Ordinary responses were 66 / 110 ms and
+physical ones 85 / 130. If the visible window shows far less time at P1, the
+hidden numbers in this record overstate graphics time.
+
+The report reads the states without administrator rights. To see them
+directly, run this in a second terminal during the run:
+
+```sh
+sudo powermetrics --samplers gpu_power -i 1000
+```
+
+*GPU HW active frequency* is the clock. *GPU HW active residency* lists the
+share of time at each frequency. A slowed card stays at the lowest one
+listed.
+
 ## Baseline on the integrated build
 
 The native binary hash starts `6b96a53d`, the desktop index hash
@@ -1258,6 +1294,51 @@ runs they matched the card's own counters on 99% of 15,800 frames. Slow spells c
 with powered holds, which also do more work, so the difference between the
 columns is not all caused by the clock. All of these runs were in a hidden
 window. Whether a visible one is slowed too has not been measured.
+[One command](#in-a-visible-window) does that.
+
+#### When macOS slows the card
+
+**The card drops to its lowest clock after 23–25 s without a pause, and a
+pause of 200 ms brings it back.** The same still view was drawn at a fixed
+rate for 60 s after 12 s of rest, with no engine unless stated.
+
+| Draws per second | Share of time the card works, fast / slow | Drops after |
+| --- | ---: | ---: |
+| 20 | 20 / 31% | 24 s |
+| 40 (twice) | 36 / 62% | 24 s |
+| 55 (asked for 60) | 55 / 82% | 24 s |
+| 55 (asked for 120) | 51 / 78% | 24 s |
+| The same five with the engine and six workers running | much the same | 24 s, all five |
+| The same five as a regular app, still hidden | much the same | 24 s, all five |
+
+None of the three explanations in brief 27 holds. It is not light load: the
+rate does not matter. It is not power shared with the solver: the engine
+does not matter. The activation policy does not matter either.
+
+A program of 40 lines with no window and no Electron, which sends the card
+about 8 ms of arithmetic 20 or 40 times a second, is slowed at the same
+second. So this is macOS and not the app. In that program:
+
+- A pause of 100, 120 or 140 ms does not help. One of 160 or 180 ms worked
+  once in two tries. One of 200, 400, 800 or 1,600 ms every 12 s kept the
+  card fast for the whole 48 s.
+- A 400 ms pause also works while a second program draws a little 60 times a
+  second.
+- A second program that starts in the slow state is slow from its first
+  piece, so the limit belongs to the card, not to one program.
+- Telling macOS that the work is urgent, or that a user is active, does not
+  help.
+
+The app follows the same rule. In 49 stored P1 runs there were 169 slow
+spells of 2 s or more. 91% began 22.8–24.3 s after a pause in drawing of at
+least 200 ms, and 91% ended with one. A live P1 run pauses for about 0.4 s
+after each stroke, every 18 s or so, and is therefore slow for only about a
+quarter of its time. The same operation replayed without those pauses is
+slow for three quarters.
+
+So drawing at the display's rate will not hold the clock. What would is a
+pause of 0.2–0.4 s in every 20, which in a long stroke would be seen. Whether
+macOS applies the limit to a window that is really shown is not known.
 
 ### Page occupancy
 
@@ -1800,11 +1881,11 @@ formed no load, so that run is incomplete, with seven unexplained moves. H1
 gave 87 and 97 ms on a machine that was not quiet, with 23 unexplained
 moves. Earlier H1 runs had 16–78.
 
-**macOS slows the graphics card after 12–15 s of steady load.** It falls
-from its highest clock state to its lowest within about 1.5 s, on mains
-power and without a thermal warning. The same frame then takes about 25 ms
-in place of 8. Both paths do this. A frame's GPU time can therefore only be
-compared at the same clock state, and the remaining lever is less GPU work.
+**macOS slows the graphics card under steady load.** It falls to its lowest
+clock state within about 1.5 s, on mains power and without a thermal
+warning. The same frame then takes up to 25 ms in place of 8. Both paths do
+this, so a frame's GPU time can only be compared at the same clock state.
+[When it does this](#when-macos-slows-the-card) was found later.
 
 Pictures were compared on both streams at both sizes. P1 differs by no more
 than repeats of the old path. The ten-cut views differ in at most 209
