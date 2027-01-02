@@ -2031,6 +2031,26 @@ finished colour and depth. Only the first has to be drawn in part.
 | The lists of what is hidden or outside the view | `nativeDrawRanges.ts`, `boneCover.ts` | Nothing. They leave pixels equal |
 | Camera, size, pixel ratio, layer settings, previews, a lost context | `VolumeRenderer.ts` | Everything |
 
+**It was not built: the best case misses the gate.** The brief asks for half
+of today's graphics time at the same clock state. A throwaway version drew only the
+middle of the picture, with the eye's and the lamp's lists cut to it. It kept nothing
+and restored nothing, so it is cheaper than any real one. P1's view was drawn 60
+times a second at 1050 × 720, two runs each. The card runs slower when it has
+less to do, so its clock was read along with its time.
+
+| Share of the picture drawn | Timer, ms | Mean clock while busy, MHz | At 860 MHz, ms | Card cycles a frame, whole system, millions |
+| --- | ---: | ---: | ---: | ---: |
+| All | 7.4 / 7.5 | 889 / 887 | 7.7 / 7.7 | 7.9 / 7.8 |
+| A quarter | 5.5 / 6.0 | 700 / 610 | 4.5 / 4.3 | 4.8 / 4.9 |
+| A hundredth | 2.4 / 2.6 | 683 / 651 | 1.9 / 2.0 | 3.6 / 3.8 |
+
+A quarter is the median on P1, so at most 43% can be saved there, before the
+cost of restoring the kept picture and of changed tiles that form no
+rectangle. Of that, the timer shows 23%, since the card slows down. Part 2 of the brief, moving tools
+over still tissue, could reach even less: on live P1 88% of the units also
+move tissue (7,000 cells at the median), so it applies to 12% of them, and the
+brief stops where it saves under a quarter.
+
 ### Independent poses
 
 [The original P1 runs](#baseline-on-the-integrated-build) measured 179.7
