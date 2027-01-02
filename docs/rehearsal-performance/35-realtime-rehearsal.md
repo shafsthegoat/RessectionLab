@@ -1744,6 +1744,41 @@ hand model has. So a slower hand model also lowers the pen's rate. Moving the
 model to the efficiency cores as it stands would slow the pen. The pen has to
 be separated from it first.
 
+#### The hand model at a lower priority
+
+Brief 32 part 2 stopped here, and nothing was built. Two P1 replays per arm at
+1050 × 720, hidden window, in the order none, normal, utility, utility, normal,
+none. The load is synthetic: the pen solve and the real hand model as two
+processes on drawn frames. All six replays did the same engine work, and 74–75%
+of their frames were slow, so the card's clock was comparable.
+
+| ms, both runs | No tracker | Hand model at normal priority | At utility priority |
+| --- | ---: | ---: | ---: |
+| Tick p95 | 13.5, 13.3 | 18.7, 18.5 | 18.3, 18.1 |
+| Ordinary response p95 | 73, 70 | 82, 85 | 80, 79 |
+| Physical response p95 | 99, 96 | 110, 109 | 106, 112 |
+| Hand model, frames/s | – | 42.1, 42.3 | 38.3, 36.8 |
+| Hand model, inference p50 / p95 | – | 23.4 / 25.4 | 25.6 / 30.4, 38.7 |
+| Hand model's time on performance cores | – | 96–97% | 81–87% |
+| Engine's time on performance cores | 88–89% | 52% | 57% |
+
+**Utility priority does not move the hand model to the efficiency cores.** It
+still ran there only 13–19% of the time. Between the two tracker arms no
+statistic of either clock is resolved: the ordinary mean changes by −0.6 ms
+(−1.5 to +0.2) and the physical mean by −2.2 (−5.9 to +0.1). Against no
+tracker, utility still costs +3.6 ms (+2.4 to +5.4) and +8.2 (+5.8 to +10.6) on
+those means, and the tick p95 is 36% higher. The gate allows 5%. With two runs
+per arm these intervals leave out how much whole runs differ.
+
+`background` priority does keep to the efficiency cores. Alone on an idle
+machine the hand model then reaches 10.6–10.9 frames a second at 96 ms. That
+is too slow: a pinch resets and a bare-hand grip drops after 100 ms, and the
+drawn hand is hidden after 120.
+
+The pen solve is the larger load, at 1.7 cores and 60 frames a second. Only
+the hand model's priority was changed. Delay from a real pen to the engine was
+not measured, and neither was a real camera. Evidence is under `32/`.
+
 ### Headroom inside a slow tick
 
 Brief 26 asks what is left in the slowest ticks without changing the model,
