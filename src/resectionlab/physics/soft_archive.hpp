@@ -5,6 +5,7 @@
 void Soft::save(Writer& w) const {
     if (params_.fieldRevision) {
         w.u32(params_.fieldRevision);
+        w.u32(impl_->grownIn);
         w.u32(strand_version());
     }
     if (params_.strandRevision) {
@@ -37,7 +38,9 @@ void Soft::save(Writer& w) const {
     impl_->field_join();
     std::vector<const Impl::Region*> kept;
     for (const auto& R : impl_->regions) kept.push_back(&R);
+    impl_->grown_join();
     for (const auto& F : impl_->fields) kept.push_back(&F);
+    for (const auto& G : impl_->larger) kept.push_back(&G);
     for (const auto* each : kept) {
         const auto& R = *each;
         w.str(R.in->name);
@@ -169,7 +172,9 @@ void Soft::save(Writer& w) const {
     }
     if (params_.fieldRevision) {
         const auto& R = impl_->regions[impl_->fieldOver];
-        for (const auto* forces : {&R.pull, &std::as_const(impl_->fields[0]).rim}) {
+        std::vector<const std::vector<Impl::Region::NodeForce>*> all{&R.pull, &impl_->fields[0].rim};
+        for (const auto& G : impl_->larger) all.push_back(&G.rim);
+        for (const auto* forces : all) {
             w.u64(forces->size());
             for (const auto& p : *forces) { w.i64(p.lattice); w.i64(p.sample); w.f64(p.firm); w.vec3(p.force); }
         }
@@ -187,10 +192,12 @@ void Soft::load(Reader& r, std::uint32_t version) {
     SoftParameters params = params_;   // execution parameters (workers, task order) are not archived
     params.failureRevision = 1;
     params.strandRevision = params.fieldRevision = 0;
+    std::uint32_t grownIn = 0;
     if (version == 22) {
         params.fieldRevision = r.u32();
+        grownIn = r.u32();
         version = r.u32();
-        if (params.fieldRevision != 1 || nonlinear_ || version < 9 || version > 21)
+        if (params.fieldRevision != 1 || grownIn > static_cast<std::uint32_t>(Impl::FIELD_GROWS) || nonlinear_ || version < 9 || version > 21)
             throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: field revision");
     }
     if (version == 21) {
@@ -261,7 +268,8 @@ void Soft::load(Reader& r, std::uint32_t version) {
     // Read everything into fresh regions first: the world restores all or nothing.
     std::vector<Impl::Region> regions = impl_->regions;
     impl_->field_join();
-    if (params.fieldRevision) regions.push_back(impl_->fields.empty() ? impl_->field_region() : impl_->fields[0]);
+    impl_->grown_join();
+    for (int n = params.fieldRevision ? 1 + (grownIn > 0) : 0; n; --n) regions.push_back(impl_->fields.empty() ? impl_->field_region() : impl_->fields[0]);
     for (auto& R : regions) {
         Impl::sheet_reference(R,params.sheetRevision);
         R.pairs.clear();
@@ -469,12 +477,18 @@ void Soft::load(Reader& r, std::uint32_t version) {
         R.solver = std::make_shared<softsolve::Solver>();
         R.solverTopo = false;
     }
-    std::vector<Impl::Region> fields;
+    std::vector<Impl::Region> fields, larger;
     if (params.fieldRevision) {
+        if (grownIn) {
+            larger.push_back(std::move(regions.back()));
+            regions.pop_back();
+        }
         fields.push_back(std::move(regions.back()));
         regions.pop_back();
         auto& R = regions[impl_->fieldOver];
-        for (auto* forces : {&R.pull, &fields[0].rim}) {
+        std::vector<std::vector<Impl::Region::NodeForce>*> all{&R.pull, &fields[0].rim};
+        for (auto& G : larger) all.push_back(&G.rim);
+        for (auto* forces : all) {
             forces->clear();
             for (auto n = r.count(48); n; --n) {
                 const auto at = r.i64(), sample = r.i64();
@@ -500,6 +514,9 @@ void Soft::load(Reader& r, std::uint32_t version) {
     impl_->coupleKt = params.couplingRevision >= 2 ? params.couplingTangentialNPerMm3 : 0.;
     impl_->regions = std::move(regions);
     impl_->fields = std::move(fields);
+    impl_->larger = std::move(larger);
+    impl_->grownIn = grownIn;
+    impl_->growing = {};
     impl_->field_take();
     freeSoft_ = freeRevision == 2;
     params_ = params;

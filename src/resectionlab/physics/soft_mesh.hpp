@@ -1222,7 +1222,7 @@
                 }
         }
         for (std::size_t p = 0; p < next.size(); ++p) {
-            measure(R, next[p]);
+            if (!next[p].count) measure(R, next[p]);
             if (parent[p] >= 0) next[p].z = R.pieces[static_cast<std::size_t>(parent[p])].z;
             if (next[p].z.size() != memorySize) next[p].z.assign(memorySize, 0.);
         }

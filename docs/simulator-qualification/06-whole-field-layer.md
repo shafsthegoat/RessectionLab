@@ -54,35 +54,102 @@ of tissue on bone, 40 mm wide, a 6 mm pad held for 60 ticks.
 
 On a block larger than the layer's box the force error was −3.5, +7.5 and
 −5.1% for press, drag and blade. The size of the box matters more than that of
-the elements: 4, 6 and 8 mm gave similar errors. In a separate 60 s retraction
-of a viscous flap the tissue came within 35 µm of its never-held rest after
-120 s, 5.8 mm from the scan, with the same digests in two runs.
-This paragraph was measured before the last changes to weight and kept
-forces, and has to be repeated.
+the elements: 4, 6 and 8 mm gave similar errors. These three were measured
+before the last changes to weight and kept forces.
+
+**A cut is not bridged.** One side of a slab is pulled 1 mm away from the
+other. Uncut, the tissue beyond the line moves 0.39 mm where the cover reaches
+it and 0.43 mm where only the layer does. After a 0.25 mm cut through the
+middle of the layer's elements it moves 0.0 mm in both.
+
+**It stays where it was left.** An undercut flap, 20 × 16 × 6 mm with the
+brain's own creep, was held 3 mm open for 60 s, let go and watched for 180 s.
+
+| After letting go | 1 s | 15 s | 80 s | 180 s |
+| --- | ---: | ---: | ---: | ---: |
+| Farthest from the same flap never held, mm | 4.2 | 2.1 | 0.26 | 0.03 |
+| Farthest from the scan, mm | 20.7 | 22.9 | 24.7 | 24.9 |
+
+Two runs gave the same digests. The whole block in one fine cover ends 0.2 mm
+from its never-held rest and 29 mm from the scan. It carries no weight on the
+scan, so the block sags as well.
 
 The reference cases give the same passes and failures as without the layer.
-Two ungated numbers moved: IND's change under refinement (a case that fails
-either way) from 17.9 to 22.4%, and the force of a 1 mm needle in A1d from
-0.040 to 0.0034.
+One ungated number moved: IND's change under refinement, a case that fails
+either way, from 17.9 to 22.4%.
+
+**A1d.** The force of a 1 mm needle fell from 0.040 to 0.0034 N with the layer.
+That is not an error of the layer. Without it the engine misses its solution on
+21 ticks of this case, in six bursts of up to 40 mN. With it none are missed,
+and the largest force is 3.4 mN. The median in the tissue is the same (2.6
+and 2.5 mN).
+
+## What is drawn
+
+The display gets the layer's motion around the cover as it gets the cover's:
+a displacement for each cell and each vertex of the pia, at the source's own
+resolution. In the slab test 22,320 cells beyond the cover are drawn within
+2 µm of where the layer has them. Only tissue around nodes that moved 1 µm
+since it was last sent is sent again, and the differences add up to exactly
+what a full publication says. On P1 the layer holds 94,000 displaced cells on
+average and 28,000 of them change in a tick.
 
 ## Cost
 
-| Recording, 6 workers | Tick p95 ms, off → on | Slowest 3%, mean | Layer's solve, mean / p95 | Largest stall when the box grows |
-| --- | ---: | ---: | ---: | ---: |
-| P1 | 9.1 → 8.6 | 12.2 → 16.6 | 6.8 / 12.4 | 227 |
-| H1 | 10.3 → 9.8 | 13.2 → 16.2 | 0.05 / 0 | 85 |
+P1 replayed at the rate of the live app, 25 ms a tick, 6 workers, no other
+load. The recorded inputs go into a world that now moves differently, so the
+columns do not solve the same tissue.
 
-The recorded inputs are replayed into a world that now moves differently, so
-the two columns do not solve the same tissue.
+| P1 | Off | On |
+| --- | ---: | ---: |
+| Tick, mean | 6.5 | 6.0 |
+| Tick, p95 | 11.4 | 12.0 |
+| Slowest 3%, mean | 14.2 | 15.5 |
+| Longest tick | 45 | 59 |
+| Publishing, mean / p95 | 0.25 / 0.54 | 0.89 / 2.5 |
+| The layer's solve, off the tick thread, mean | – | 3.5 |
+
+H1, before the last change to growing: p95 13.2 off and 13.0 on.
+
+- **The solve** took 6.8 ms. Stopping at 1e-5 instead of 1e-8 and three
+  threads instead of two brought it to 3.5. That tolerance moves no node by
+  more than 0.006 µm from a solve to 1e-11, when pressed, cut and let go.
+  Single precision gained nothing.
+- **Growing** stalled ticks for 85 to 227 ms. The larger box is now made beside
+  the ticks from the material of the tick that asked for it, and takes over 12
+  ticks later with the state the smaller one has by then. The asking tick pays
+  about 16 ms. Saving, reopening and cutting while it is being made give the
+  same digests.
+
+## In the app
+
+- **At rest** nothing moves. Five views at 1050 × 720 and 1440 × 900 taken
+  twice differ only where the clock's digits are. Before this, the layer took
+  over a 0.05 mm sag from the cover and spent seconds forgetting it, which
+  moved 7,900 drawn cells. It now starts on the scan when nothing acts.
+- **Stops do not change.** Three recordings replayed with the same hand
+  commands (P1, H1, ten cuts; 17,670 ticks) stop each tool on the same kinds
+  of structure on every tick. Tools stand at most 0.24 mm apart and the
+  aspirator removes the same amount within 2%. The December 26 sites were not
+  replayed themselves: their placements belong to an older start.
+- **Under load** the surfaces are smooth at both sizes. The dark slits beside
+  the cavity that the cover's cut-off motion leaves are not there.
+- **The app is too slow with it.** Drawing falls from 43 to 24 frames a
+  second. The page takes 28 ms to install an update instead of 5, because five
+  steps walk all 150,000 displaced cells each time, although about 22,000
+  changed. The operator of P1 then sees the tool late, overshoots each stroke
+  and opens 248 to 266 mm³ instead of 171 to 227 (95 earlier runs). In none of
+  three runs could the retractor then pass the folded scalp.
 
 ## Open
 
-- A1d's force fell by a factor of twelve. The cause is not known.
-- The box grows on the tick thread. That stalls it for 85 to 227 ms.
-- The layer's solve takes 6.8 ms on P1, and the brief asks for 3.
-- The force check across a cut, drawing the tissue around the cover, and the
-  three access sites have not been done. The reference views have not been
-  compared.
+- **Do not switch it on in the app yet.** About 100,000 of those cells move by
+  more than 10 µm under load, so leaving cells out is no cure. The layer has a
+  few thousand nodes; the page should get those and let the graphics card
+  interpolate. Until then a live session with the layer measures the page.
+- **Two engine gates are missed narrowly.** The p95 of a P1 tick is 0.6 ms
+  longer, which is the time to publish the larger field. The solve takes
+  3.5 ms, and the brief asks for 3.
 
 Run `.venv/bin/python -m pytest tests/test_physics_field.py -q -s`, and the
 reference cases with `scripts/physics_reference.py --field-revision 1`.

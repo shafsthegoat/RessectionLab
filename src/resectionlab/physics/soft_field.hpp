@@ -14,6 +14,7 @@
     // The field is solved beside the rest of the world, between two soft ticks (``field_give``).
     static constexpr int FIELD_CELLS = 4;   // at least, and twice the cover's
     static constexpr double FIELD_HALF_MM = 24.;    // ASSUMED: what the first box reaches beyond the cover's centre
+    static constexpr double FIELD_TOLERANCE = 1e-5; // of its solve: within 0.006 um of 1e-11 when pressed, cut and let go
     static constexpr double FIELD_MARGIN_MM = 16.;  // ASSUMED: and how near a side the centre may come before the box grows
     std::vector<Region> fields;                     // none, or the one under ``fieldOver``
     std::shared_ptr<SoftRegionInput> fieldInput;
@@ -216,8 +217,7 @@
     // cover takes its part by mass.
     static double* prior_of(Piece& p) { return p.z.data() + p.z.size() - 24; }
     static const double* prior_of(const Piece& p) { return p.z.data() + p.z.size() - 24; }
-    void keep_prior(const SoftParameters& params, Vec3 gravity, double dt) {
-        auto& F = fields[0];
+    void keep_prior(Region& F, const SoftParameters& params, Vec3 gravity, double dt) {
         auto u = F.u, v = F.v;
         auto history = F.history;
         const bool rest = F.atRest;
@@ -330,9 +330,8 @@
         return out;
     }
 
-    // Where the field's box is. True when it changed.
-    bool field_box(const Region& R) {
-        auto& F = fields[0];
+    // Where the field's box is. True when it has to be another: ``F`` then has that box, without its elements.
+    bool field_box(const Region& R, Region& F) const {
         if (R.pieces.empty()) return false;
         const double grain = 2. * F.edgeMax;
         double lo[3], hi[3];
@@ -474,6 +473,7 @@
     // tick, and the next tick begins by waiting for it. The result depends on that order alone, not on the time it takes.
     // Between the two, every reader sees ``shown``, the displacement the last tick used.
     void field_join() const { if (coming.valid()) coming.get(); }
+    void grown_join() const { if (growing.valid()) growing.get(); }
     void field_take() {
         if (fields.empty()) return;
         field_join();
@@ -487,18 +487,110 @@
         for (std::size_t i = 0; i < R.under.size() && i < R.seen.size(); ++i) moved = std::max(moved, std::fabs(R.under[i] - R.seen[i]));
         if (moved > REST_MM) R.atRest = R.restHeld = false;
     }
-    // The box, where it has to be declared or to grow, with the strain that carries its weight.
-    bool field_open(const Region& R, const MaterialGrid& grid, double dt, const SoftParameters& params, Vec3 gravity) {
-        if (fields.empty()) return false;
-        if (!fields[0].declared) {
-            fields[0].submerged = R.submerged;
-            fields[0].immersed = R.immersed;
+    // The box, where it has to be declared, with the strain that carries its weight.
+    bool field_open(Region& R, const MaterialGrid& grid, double dt, const SoftParameters& params, Vec3 gravity) {
+        auto& F = fields[0];
+        if (F.declared) return false;
+        F.submerged = R.submerged;
+        F.immersed = R.immersed;
+        if (!field_box(R, F)) return false;
+        sync_region(F, grid);
+        keep_prior(F, params, gravity, dt);
+        F.load.assign(3 * F.nodeLattice.size(), 0.);
+        F.nodeShare.assign(F.nodeLattice.size(), 0.);
+        // Without the layer the cover has sagged under the weight that is carried from here on. With nothing on the tissue
+        // that is all its displacement is, and its creep would take seconds to forget it.
+        if (R.contacts.empty() && R.loads.empty() && R.holds.empty() && R.dirichlet.empty()) {
+            std::fill(R.u.begin(), R.u.end(), 0.);
+            std::fill(R.v.begin(), R.v.end(), 0.);
+            for (auto& p : R.pieces) std::fill(p.z.begin(), p.z.end(), 0.);
+            R.history.clear();
         }
-        if (!field_box(R)) return false;
-        sync_region(fields[0], grid);
-        keep_prior(params, gravity, dt);
-        fields[0].load.assign(3 * fields[0].nodeLattice.size(), 0.);
-        fields[0].nodeShare.assign(fields[0].nodeLattice.size(), 0.);
+        return true;
+    }
+    // A LARGER BOX. Its elements and the strain that carries their weight take longer than a tick, and the cover is still
+    // FIELD_MARGIN_MM from the side. So the larger field is made beside the ticks, from the material of the tick that asked
+    // for it, and takes over a fixed number of ticks later with the state the smaller one has by then.
+    static constexpr int FIELD_GROWS = 12;   // ticks
+    std::vector<Region> larger;              // the one being made
+    std::uint32_t grownIn = 0;               // ticks until it takes over, 0 without one
+    std::shared_future<void> growing;
+    void field_grow(const Region& R, const MaterialGrid& grid, double dt, const SoftParameters& params, Vec3 gravity) {
+        const auto& F = fields[0];
+        if (!larger.empty() || R.pieces.empty()) return;
+        const double near = FIELD_MARGIN_MM;
+        const auto out = [&](double c, double at, double half) { return c - near < at - half || c + near > at + half; };
+        if (!out(R.centre.x, F.centre.x, F.half.x) && !out(R.centre.y, F.centre.y, F.half.y) && !out(R.centre.z, F.centre.z, F.half.z)) return;
+        larger.push_back(F);
+        auto& G = larger[0];
+        field_box(R, G);
+        G.solver = std::make_shared<softsolve::Solver>();
+        G.solverTopo = false;
+        G.embValid = G.publishedBasis = false;
+        // What the smaller box has stays as it is. The rest is read here, before another edit.
+        std::vector<std::vector<Piece>> parts(G.candidates.size());
+        pool->run((parts.size() + 15) / 16, [&](std::size_t t) {
+            for (auto i = 16 * t; i < std::min(parts.size(), 16 * t + 16); ++i) {
+                const auto gid = G.candidates[i];
+                const auto [first, last] = by_gid(F.pieces, gid);
+                parts[i].assign(first, last);
+                if (first != last) continue;
+                parts[i] = split(G, gid, element_bits(G, grid, gid), parted_faces(G, grid, gid));
+                for (auto& p : parts[i]) measure(G, p);
+            }
+        });
+        std::vector<Piece> next;
+        for (auto& some : parts) for (auto& p : some) next.push_back(std::move(p));
+        G.fullCheck = false;
+        G.schedule.invalidate(G.discarded);
+        G.restKept = false;
+        install(G, grid, std::move(next));
+        G.lane = aside.get();
+        grownIn = FIELD_GROWS;
+        const auto act = [this, params, gravity, dt] {
+            keep_prior(larger[0], params, gravity, dt);
+            embeddings(larger[0]);
+        };
+        if (inlineField) act();
+        else growing = aside->prepare(act);
+    }
+    // True when the larger field took over.
+    bool field_grown(const MaterialGrid& grid) {
+        if (larger.empty() || --grownIn) return false;
+        grown_join();
+        growing = {};
+        auto& F = fields[0];
+        auto G = std::move(larger[0]);
+        larger.clear();
+        if (G.submerged != F.submerged || G.immersed != F.immersed) {
+            G.submerged = F.submerged;
+            G.immersed = F.immersed;
+            for (auto& p : G.pieces) measure(G, p);
+            G.topoValid = false;
+        }
+        if (G.releasedTies.size() != F.releasedTies.size()) {
+            G.releasedTies = F.releasedTies;
+            G.fullCheck = true;
+            G.topoValid = false;
+        }
+        sync_region(G, grid);
+        G.history.assign(F.history.size(), std::vector<double>(G.u.size(), 0.));
+        for (auto& p : G.pieces) {
+            const auto [first, last] = by_gid(F.pieces, p.gid);
+            const auto was = std::find_if(first, last, [&](const Piece& q) { return bit(q.bits, p.anchor); });
+            if (was == last) continue;
+            p.z = was->z;
+            for (std::size_t c = 0; c < 8; ++c) for (std::size_t i = 0; i < 3; ++i) {
+                const auto to = 3 * static_cast<std::size_t>(p.nodes[c]) + i, from = 3 * static_cast<std::size_t>(was->nodes[c]) + i;
+                G.u[to] = F.u[from];
+                G.v[to] = F.v[from];
+                for (std::size_t h = 0; h < G.history.size(); ++h) G.history[h][to] = F.history[h][from];
+            }
+        }
+        G.load.assign(G.u.size(), 0.);
+        G.nodeShare.assign(G.nodeLattice.size(), 0.);
+        G.atRest = G.settleDue = false;
+        F = std::move(G);
         return true;
     }
     void field_give(const MaterialGrid& grid, double dt, const SoftParameters& params, Vec3 gravity) {
@@ -520,6 +612,8 @@
             F.topoValid = false;
         }
         changed = sync_region(F, grid) || changed;
+        changed = field_grown(grid) || changed;
+        field_grow(R, grid, dt, params, gravity);
         const bool still = R.pieces.empty() || R.atRest;
         const double synced = now_ms();
         field_load(R);
@@ -531,7 +625,9 @@
             auto& F = fields[0];
             const double start = now_ms();
             if (changed) weigh(F, gravity, dt);
-            step(F, dt, params, gravity);
+            auto own = params;
+            own.tolerance = std::max(own.tolerance, FIELD_TOLERANCE);
+            step(F, dt, own, gravity);
             double travel = 0.;
             if (F.report.converged) for (double v : F.v) travel = std::max(travel, std::fabs(v) * dt);
             else std::fill(F.v.begin(), F.v.end(), 0.);
@@ -541,8 +637,121 @@
         if (inlineField) act();
         else coming = beside->prepare(act);
     }
+    // DRAWING. Beyond the cover the tissue is drawn where the field has it. A micrometre is below anything drawn: a node that
+    // has moved less since its tissue was last sent counts as where it was sent, and tissue nearer to the scan than that stays
+    // on it. So only the tissue around nodes that moved is looked at again.
+    static constexpr double DRAWN_MM = 1e-3;
+    template<class Row> struct AroundChange {
+        std::vector<std::int64_t> keys;   // ascending, with their rows
+        std::vector<Row> rows;
+        std::vector<std::int64_t> gone;
+    };
+    template<class Row> struct Around {   // the display's rows of the field's tissue, on where it has one
+        std::vector<std::int64_t> keys, cover;
+        std::vector<Row> rows;
+        std::vector<std::uint8_t> on, covered;
+        std::vector<std::int32_t> first, of;   // the keys of each piece slot
+    };
+    Around<std::array<double, 3>> deformationAround;
+    Around<std::array<std::uint32_t, 4>> pialAround;
+    std::vector<std::int32_t> pialTaken;  // the vertices of the pia that a region draws
+    std::vector<double> sent;             // where the display has each node
+    bool drawn_around() const { return !fields.empty() && fields[0].declared && shown.size() == 3 * fields[0].nodeLattice.size(); }
+    // Takes the nodes that moved into ``sent``. Per piece slot, whether one of its nodes did; none for all of them.
+    std::vector<std::uint8_t> around_nodes() {
+        const auto& F = fields[0];
+        if (!F.publishedBasis || sent.size() != shown.size()) {
+            sent = shown;
+            return {};
+        }
+        std::vector<std::uint8_t> moved(shown.size() / 3, 0), out(F.pieceIndex.size(), 0);
+        for (std::size_t n = 0; n < moved.size(); ++n) {
+            const Vec3 d{shown[3 * n] - sent[3 * n], shown[3 * n + 1] - sent[3 * n + 1], shown[3 * n + 2] - sent[3 * n + 2]};
+            if (norm(d) < DRAWN_MM) continue;
+            moved[n] = 1;
+            std::copy_n(&shown[3 * n], 3, &sent[3 * n]);
+        }
+        for (const auto& p : F.pieces)
+            out[static_cast<std::size_t>(p.slot)] = std::any_of(p.nodes.begin(), p.nodes.end(), [&](auto n) { return moved[static_cast<std::size_t>(n)]; });
+        return out;
+    }
+    template<class Row, class Key, class Name, class Draw>
+    void around(Around<Row>& A, const std::vector<Key>& ids, const std::vector<Embedding>& places, const std::vector<Key>& cover,
+                const std::vector<std::uint8_t>& moved, AroundChange<Row>& change, const Name& name, const Draw& draw) const {
+        const auto& F = fields[0];
+        const auto N = ids.size();
+        std::vector<std::uint8_t> look(N, moved.empty());
+        if (moved.empty()) {   // the field's lattice is another: keep the rows by their keys
+            Around<Row> was = std::move(A);
+            A = {};
+            A.on.assign(N, 0);
+            A.rows.resize(N);
+            std::size_t h = 0;
+            for (std::size_t i = 0; i < N; ++i) {
+                A.keys.push_back(name(ids[i]));
+                for (; h < was.keys.size() && was.keys[h] < A.keys[i]; ++h) if (was.on[h]) change.gone.push_back(was.keys[h]);
+                if (h < was.keys.size() && was.keys[h] == A.keys[i]) {
+                    A.on[i] = was.on[h];
+                    A.rows[i] = was.rows[h++];
+                }
+            }
+            for (; h < was.keys.size(); ++h) if (was.on[h]) change.gone.push_back(was.keys[h]);
+            A.first.assign(F.pieceIndex.size() + 1, 0);
+            for (const auto& e : places) if (e.piece >= 0) ++A.first[static_cast<std::size_t>(e.piece) + 1];   // none: its tissue was removed
+            std::partial_sum(A.first.begin(), A.first.end(), A.first.begin());
+            A.of.resize(N);
+            auto at = A.first;
+            for (std::size_t i = 0; i < N; ++i) if (places[i].piece >= 0) A.of[static_cast<std::size_t>(at[static_cast<std::size_t>(places[i].piece)]++)] = static_cast<std::int32_t>(i);
+        } else {
+            for (std::size_t q = 0; q < moved.size(); ++q)
+                if (moved[q]) for (auto i = A.first[q]; i < A.first[q + 1]; ++i) look[static_cast<std::size_t>(A.of[static_cast<std::size_t>(i)])] = 1;
+        }
+        const std::vector<std::int64_t> covers(cover.begin(), cover.end());
+        if (A.covered.size() != N || A.cover != covers) {
+            std::vector<std::uint8_t> now(N, 0);
+            for (std::size_t i = 0, c = 0; i < N; ++i) {
+                while (c < cover.size() && cover[c] < ids[i]) ++c;
+                now[i] = c < cover.size() && cover[c] == ids[i];
+                look[i] |= A.covered.size() != N || now[i] != A.covered[i];
+            }
+            A.covered = std::move(now);
+            A.cover = covers;
+        }
+        constexpr std::size_t CHUNK = 4096;
+        std::vector<std::vector<std::int64_t>> came((N + CHUNK - 1) / CHUNK), went(came.size());
+        pool->run(came.size(), [&](std::size_t t) {
+            for (auto i = CHUNK * t; i < std::min(N, CHUNK * (t + 1)); ++i) {
+                if (!look[i]) continue;
+                Vec3 d{};
+                if (!A.covered[i] && places[i].piece >= 0) for (std::size_t c = 0; c < 8; ++c) {
+                    const double* u = &sent[3 * static_cast<std::size_t>(F.pieces[static_cast<std::size_t>(F.pieceIndex[static_cast<std::size_t>(places[i].piece)])].nodes[c])];
+                    d = d + places[i].w[c] * Vec3{u[0], u[1], u[2]};
+                }
+                Row row{};
+                if (A.covered[i] || norm(d) < DRAWN_MM || !draw(ids[i], d, row)) {
+                    if (std::exchange(A.on[i], 0)) went[t].push_back(static_cast<std::int64_t>(i));
+                } else if (!A.on[i] || std::memcmp(&A.rows[i], &row, sizeof row) != 0) {
+                    A.on[i] = 1;
+                    A.rows[i] = row;
+                    came[t].push_back(static_cast<std::int64_t>(i));
+                }
+            }
+        });
+        std::vector<std::int64_t> gone;
+        change.keys.reserve(N);
+        change.rows.reserve(N);
+        for (const auto& some : came) for (auto i : some) {
+            change.keys.push_back(A.keys[static_cast<std::size_t>(i)]);
+            change.rows.push_back(A.rows[static_cast<std::size_t>(i)]);
+        }
+        for (const auto& some : went) for (auto i : some) gone.push_back(A.keys[static_cast<std::size_t>(i)]);
+        std::vector<std::int64_t> all;
+        std::set_union(change.gone.begin(), change.gone.end(), gone.begin(), gone.end(), std::back_inserter(all));
+        change.gone = std::move(all);
+    }
     bool inlineField = false;   // RESECTIONLAB_REFERENCE_PATHS=soft-inline-field: on the tick thread, the same result
     std::vector<double> shown;
     std::array<double, 3> fieldParts{};   // ms: pieces, load, step beside the tick
     std::shared_future<void> coming;
-    std::unique_ptr<Pool> beside = std::make_unique<Pool>(2);   // destroyed, with its task, before the field
+    std::unique_ptr<Pool> aside = std::make_unique<Pool>(2);    // for the larger field
+    std::unique_ptr<Pool> beside = std::make_unique<Pool>(3);   // destroyed, with its task, before the field

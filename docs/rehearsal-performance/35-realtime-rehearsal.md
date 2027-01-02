@@ -1960,6 +1960,50 @@ Not built:
 - Merging static draws. Submission takes 2–3 ms of page time and is not what
   the fence waits for.
 
+### How much of the picture a frame changes
+
+Every frame was drawn in full and compared with the one before it, pixel by
+pixel, on a 16 × 16 grid of the 3D pane. This decides whether redrawing only
+the changed tiles can pay (brief 28, which stops if more than half of them
+change). Share of tiles, p50 / p95:
+
+| What the engine did since the last frame | P1, 1050 × 720 | P1, 1440 × 900 | Ten cuts, 1050 × 720 | Ten cuts, 1440 × 900 |
+| --- | ---: | ---: | ---: | ---: |
+| Nothing moved, no tool touching | 0 / 22% | 0 / 20% | 0 / 49% | 0 / 51% |
+| Nothing moved, a tool touching (holds) | 25 / 30% | 23 / 29% | – | – |
+| A tool moved, none touching | 7 / 30% | 7 / 29% | 7 / 30% | 7 / 27% |
+| A tool moved, one touching | 31 / 34% | 29 / 32% | 28 / 39% | 24 / 35% |
+| Tissue removed (powered on P1, cut in the ten cuts) | 32 / 33% | 29 / 31% | 26 / 34% | 24 / 33% |
+| All frames | 25 / 33% | 23 / 31% | 5 / 35% | 5 / 32% |
+
+So it can pay: three quarters of the tiles are usually the same. Of the
+pixels, only 1.3–1.7% change on P1 and 0.9% in the ten cuts. In a hold, most changed
+tiles change by no more than 2 of 255 levels: 5% change by more. P1 has 11,652 frames
+at the smaller size and 9,487 at the larger one, and the ten cuts 3,498 and
+3,489. The ten-cut stream is not the run its ticks were classed by. Their
+counts differ by about 30 ticks, so the rows for it are approximate and the
+last row is not affected.
+
+**What can change a pixel away from its own geometry.** Read from the code,
+for a partial redraw that has to be exact. The picture is drawn in two steps:
+the scene, with four samples a pixel, and then the microscope's pass over the
+finished colour and depth. Only the first has to be drawn in part.
+
+| Cause | Where | How far it reaches |
+| --- | --- | --- |
+| A tool, the hand outline, its fade, rings and stays | slots, `trackedHands`, `stays.ts` | The screen box of the object, where it was and where it is. The outline fades without a request, so it counts as moved while it is drawn |
+| The shadow of anything that moved | the one lamp, a 1024² map, read on a disc of 2 texels | The object's box swept along the lamp's direction to the far side of its frustum, and 3 texels more. The map itself needs the same partial redraw in the lamp's view |
+| The lamp's frustum | `fitOperativeShadowCamera` | Everything. It changes with the camera, the opening and the cavity field's box |
+| Blur, creases and edge falloff | `microscopeOptics.ts` | Blur 6 pixels, creases 1.25 mm. The focus is the median of nine depths, so one tool can refocus every pixel. This pass is always run on the whole picture, and then needs no bound |
+| Displaced tissue | `nativeDisplacement.ts`, `headDisplacement.ts` | The box of the changed cells, one cell more for interpolation and one for the normal, from the old place to the new |
+| A new cut wall or changed removal | front tiles, `cavityClip.ts` | The old and the new box of each tile, and the changed cells of each clip |
+| Light on a cut wall | `nativeWallLight.ts` | That tile, but some frames later, when a worker answers |
+| Liquid level, blood share, the cavity's mouth | `liquidLevel.ts`, `surgicalFieldOptics.ts` | Every pool drawn with that value |
+| Wetness, marks and lining | 3D textures read by the tissue's own shader | The box of the changed texels, or everything where a texture is replaced |
+| Edges at a tile's border | four samples, resolved in their own pixel | Nothing |
+| The lists of what is hidden or outside the view | `nativeDrawRanges.ts`, `boneCover.ts` | Nothing. They leave pixels equal |
+| Camera, size, pixel ratio, layer settings, previews, a lost context | `VolumeRenderer.ts` | Everything |
+
 ### Independent poses
 
 [The original P1 runs](#baseline-on-the-integrated-build) measured 179.7

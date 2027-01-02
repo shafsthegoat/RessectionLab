@@ -544,7 +544,7 @@ Soft::Impl::Region Soft::Impl::make_region(const SoftRegionInput& g) const {
                             R.density[i] = value;
                         }
         R.submerged = g.immersionDensityKgPerM3 > 0.;
-        for (std::size_t v = 0; v < (g.carriesWeight ? 0 : input->pial.vertices.size()); ++v) {
+        for (std::size_t v = 0; v < input->pial.vertices.size(); ++v) {
             const Vec3 vox{double(input->pial.ijk[3 * v]), double(input->pial.ijk[3 * v + 1]), double(input->pial.ijk[3 * v + 2])};
             const double q[3] = {(vox.x + .5) / R.s, (vox.y + .5) / R.s, (vox.z + .5) / R.s};
             // Every element the vertex may embed in (a vertex on an element face also belongs to the one below).
@@ -795,6 +795,10 @@ void Soft::set_parameters(const SoftParameters& p) {
     impl_->field_take();
     if (p.fieldRevision && impl_->fields.empty()) impl_->fields.push_back(impl_->field_region());
     if (!p.fieldRevision && !impl_->fields.empty()) {
+        impl_->grown_join();
+        impl_->growing = {};
+        impl_->larger.clear();
+        impl_->grownIn = 0;
         impl_->fields.clear();
         for (auto& R : impl_->regions) { R.pull.clear(); R.seen.clear(); R.under.clear(); }
     }
