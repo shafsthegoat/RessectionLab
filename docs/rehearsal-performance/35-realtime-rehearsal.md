@@ -175,7 +175,8 @@ It refuses to run without a terminal.
 .venv/bin/python -m scripts.shown_rehearsal "$P1" "$EVIDENCE/01/places.json" "$RUN/shown1"
 ```
 
-It takes about ten minutes on mains power. The window opens in front. Leave
+It waits until no other test runs here, then takes about ten minutes on
+mains power. The window opens in front. Leave
 mouse and keyboard alone until it closes. It prints, and keeps in
 `shown.txt`, the card's time at each clock state, the GPU time per frame,
 both response clocks by clock state, the display's refresh rate and the

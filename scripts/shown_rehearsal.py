@@ -17,7 +17,7 @@ import sys
 
 import numpy as np
 
-from scripts import native_session_budget as budget
+from scripts import dev_job, native_session_budget as budget
 from scripts import realtime_clock as clock
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -80,7 +80,9 @@ def main():
     args.output.parent.mkdir(parents=True, exist_ok=True)
     reader, states = args.output.with_suffix('.gpu_states'), args.output.with_suffix('.states.log')
     subprocess.run(['clang', '-fobjc-arc', '-framework', 'Foundation', '-lIOReport', '-o', reader, ROOT / 'scripts/gpu_states.m'], check=True)
-    with states.open('w') as log:
+    print('Waiting until no other test runs on this machine ...', flush=True)
+    with dev_job.acquire('shown-rehearsal', wait=True), states.open('w') as log:
+        print('Starting. Leave mouse and keyboard alone until the window closes.', flush=True)
         sampler = subprocess.Popen([reader, '3600'], stdout=log)
         try:
             code = subprocess.run([sys.executable, ROOT / 'scripts/realtime_workloads.py', 'P1', args.start, args.output, '--places', args.places,
