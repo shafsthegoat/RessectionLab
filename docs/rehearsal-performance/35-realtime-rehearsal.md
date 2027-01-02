@@ -1505,6 +1505,61 @@ have been recorded yet. `runner-three-workers`, `runner-four-workers` and
 `runner-five-workers` select the other counts, and each take records its own
 as `solveWorkers`. Evidence is under `18/`.
 
+### Headroom inside a slow tick
+
+Brief 26 asks what is left in the slowest ticks without changing the model,
+and what a declared change could bring. Each replay below reproduced its
+digest. The slow set is the slowest 3% of ticks of a recording.
+
+**A compiler build tuned from a recording was tried and not kept.** The
+profile came from P1, H1 and one ten-cut take. Three rounds alternated the
+four builds, and the ten-cut times come from a take the profile never saw.
+
+| Build, ms | P1 mean / p95 / slow-set p95 | H1 | Ten cuts |
+| --- | ---: | ---: | ---: |
+| Today | 3.72 / 9.15 / 15.3 | 3.89 / 10.3 / 16.9 | 5.33 / 18.6 / 27.0 |
+| Profile | 3.60 / 8.88 / 15.3 | 3.81 / 10.1 / 16.5 | 5.26 / 18.4 / 30.1 |
+| Link time | 3.71 / 9.14 / 15.8 | 3.85 / 10.3 / 16.3 | 5.31 / 18.5 / 27.3 |
+| Both | 3.57 / 8.82 / 15.0 | 3.74 / 10.1 / 16.5 | 5.18 / 18.2 / 26.4 |
+
+Results stay bit-identical. Both together save 4% of the mean and 2% of the
+slow set, which repeats of one build also differ by (up to 2 ms on H1).
+The gain is in contact, cutting and publishing. The solver's block products
+are already vectorised. The Windows build was not tried.
+
+**The scalp's contact time is no longer what makes a tick slow.** Direct blade
+balance 2 removed most of it after brief 11 measured it.
+
+| Mean ms on the slow set | Tick | Contact | Of it, rows / stiff samples / soft search |
+| --- | ---: | ---: | ---: |
+| P1 | 14.4 | 1.41 | not split |
+| H1 | 15.3 | 1.51 | .39 / .25 / .31 |
+| Ten cuts | 20.8 | 1.59 | not split |
+
+Contact is at most a tenth of a slow tick and the soft solve about 80%. The
+candidates and the rows are already kept from tick to tick where they repeat,
+so nothing more was built.
+
+**A looser solve could save a third to a half of the iterations.** Sampled
+ticks were solved again from their exact starting state with other relative
+residuals, and compared with a solve to 10⁻¹². Errors are the largest over all
+nodes and sampled ticks.
+
+| Residual | P1 rebuilds: iterations, µm, mN | H1 | Ten cuts |
+| --- | ---: | ---: | ---: |
+| 10⁻⁸, today | 100%, 0.002, 0.00001 | 100%, 0.0002, 0.00004 | 100%, 0.002, 0.0001 |
+| 10⁻⁷ | 87%, 0.008, 0.00003 | 84%, 0.003, 0.001 | 86%, 0.008, 0.0006 |
+| 10⁻⁶ | 67%, 0.05, 0.001 | 70%, 0.02, 0.004 | 73%, 0.10, 0.01 |
+| 10⁻⁵ | 55%, 0.42, 0.008 | 59%, 0.17, 0.03 | 58%, 1.1, 0.12 |
+| 10⁻⁴ | 38%, 12, 0.04 | 47%, 2.3, 2.1 | 44%, 9.0, 1.4 |
+| 10⁻³ | 20%, 26, 0.42 | 36%, 78, 26 | 31%, 121, 34 |
+
+At 10⁻⁵ no point is more than about a thousandth of a millimetre off, and one
+tick in the H1 and the ten-cut samples accepts a different set of contacts.
+The same residual means a larger error after more cuts, so a rule should bound
+the error itself. This only sizes the gain, one tick at a time. Nothing is
+built, and how errors add up over a session is not measured here.
+
 ### Posing and fits off the main thread
 
 Brief 15 moved two kinds of work off the page's main thread. The graphics
