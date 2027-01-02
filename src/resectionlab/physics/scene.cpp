@@ -135,6 +135,20 @@ std::shared_ptr<const Scene> Scene::build(SceneInput in) {
         if (!std::isfinite(tool.radiusMm) || tool.radiusMm <= 0) invalid("instrument radius " + tool.id);
         check_numbers(tool.numbers, "instrument " + tool.id);
         in.instruments[i].shape.instrument = tool.id;
+        // edgeSplitRevision 2: a knife parts tissue without taking any (cutting.hpp 1b). Blades that close keep their kerf.
+        const auto number = [&](const char* key, double otherwise) {
+            for (const auto& [name, value] : tool.numbers) if (name == key) return value;
+            return otherwise;
+        };
+        if (const auto split = number("edgeSplitRevision", 1.); split != 1.) {
+            const auto& parts = tool.shape.parts;
+            const auto edge = [](const ToolPart& p) { return tool_flag(p.form) == ToolFlag::SharpEdge; };
+            if (split != 2. || std::none_of(parts.begin(), parts.end(), edge) ||
+                std::any_of(parts.begin(), parts.end(), [&](const auto& p) { return edge(p) && p.form == Form::ScissorEdge; }))
+                invalid("edgeSplitRevision of " + tool.id);
+            in.instruments[i].shape.splitEdgeMm = number("edgeRadiusMm", .01);
+            in.instruments[i].shape.splitSlope = std::tan(.5 * number("edgeIncludedAngleDeg", 15.) * M_PI / 180.);
+        }
         tool.shape.validate();
     }
     if (in.material) check_material(*in.material, in.labels);

@@ -53,6 +53,10 @@ struct ToolShape {
     std::size_t distalCount = 0;  // the prefix up to the handle assembly
     double minAperture = 0., maxAperture = 0., defaultAperture = 0.;
     std::optional<Tube> flatTube, suctionMouth;
+    // ``edgeSplitRevision`` 2 (cutting.hpp 1b): the sharp parts are a thin sheet in their own plane, half this thick at the edge
+    // and wider by this much per mm behind it. Derived from the instrument's declared numbers, so not archived.
+    double splitEdgeMm = 0., splitSlope = 0.;
+    bool splits() const { return splitEdgeMm > 0.; }
     void validate() const;
     void save(Writer& w) const;
 };

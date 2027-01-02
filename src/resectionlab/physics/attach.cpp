@@ -636,7 +636,7 @@ Attach::Component Attach::flood(World& world, const MaterialGrid& grid, std::int
         struct Info {
             std::int64_t cell = -1;
             std::uint64_t mask = 0, held = 0, bits = 0, support = 0;
-            unsigned parted = 0;
+            Links parted{};
             std::uint64_t* seen = nullptr;
             std::int8_t same = -1;            // bond group equals C.group: -1 unknown
             Info* nb[6] = {};
@@ -654,7 +654,7 @@ Attach::Component Attach::flood(World& world, const MaterialGrid& grid, std::int
                 // Neither the grid nor support from completed floods changes
                 // during this walk. The per-sample stack order still matters.
                 if (!repeatFaces_) {
-                    if (!atStart) I.parted = grid.parted(cell);
+                    if (!atStart && grid.parted_cells()) I.parted = grid.severed(cell);
                     if (supported) {
                         const auto entry = supported->find(cell);
                         if (entry != supported->end()) I.support = entry->second;
@@ -704,7 +704,7 @@ Attach::Component Attach::flood(World& world, const MaterialGrid& grid, std::int
                         O = I->nb[f];
                         if (!O) continue;
                         const auto* low = dir > 0 ? I : O;
-                        if (!atStart && ((repeatFaces_ ? grid.parted(low->cell) : low->parted) >> axis & 1u)) continue;
+                        if (!atStart && ((repeatFaces_ ? grid.severed(low->cell) : low->parted)[axis] >> (dir > 0 ? sub : s.sub) & 1u)) continue;
                         if (!((O->mask >> s.sub) & 1u)) continue;
                         if (O->same < 0) O->same = group(O->cell, grid) == C.group ? 1 : 0;
                         if (!O->same) {
@@ -714,7 +714,8 @@ Attach::Component Attach::flood(World& world, const MaterialGrid& grid, std::int
                                 C.tied = true;
                             continue;
                         }
-                    } else if (!((I->mask >> s.sub) & 1u)) continue;
+                    } else if (!((I->mask >> s.sub) & 1u) ||
+                               (!atStart && (repeatFaces_ ? grid.severed(I->cell) : I->parted)[axis] >> (dir > 0 ? sub : s.sub) & 1u)) continue;
                     auto& seenBits = seen_of(*O);
                     if ((seenBits >> s.sub) & 1u) continue;
                     seenBits |= std::uint64_t(1) << s.sub;
@@ -758,7 +759,7 @@ Attach::Component Attach::flood(World& world, const MaterialGrid& grid, std::int
                 const std::int64_t other = s.cellOffset ? neighbour(cell, axis, s.cellOffset) : cell;
                 if (other < 0) continue;
                 if (other != cell) {
-                    if ((restrict && !local->count(other)) || (!atStart && (grid.parted(dir > 0 ? cell : other) >> axis & 1u))) continue;
+                    if ((restrict && !local->count(other)) || (!atStart && grid.severed(dir > 0 ? cell : other, dir > 0 ? sub : s.sub, axis))) continue;
                     const auto mask = static_mask(other);
                     if (!((mask >> s.sub) & 1u)) continue;
                     if (!same(other)) {
@@ -769,7 +770,7 @@ Attach::Component Attach::flood(World& world, const MaterialGrid& grid, std::int
                             C.tied = true;
                         continue;
                     }
-                } else if (!((static_mask(cell) >> s.sub) & 1u)) continue;
+                } else if (!((static_mask(cell) >> s.sub) & 1u) || (!atStart && grid.severed(cell, dir > 0 ? sub : s.sub, axis))) continue;
                 auto& seenBits = seen[other];
                 if ((seenBits >> s.sub) & 1u) continue;
                 seenBits |= std::uint64_t(1) << s.sub;
@@ -1123,7 +1124,15 @@ bool Attach::sweep(World& world) {
         }
         constexpr std::uint64_t X0 = 0xFFFFull, X3 = X0 << 48, Y0 = 0x000F000F000F000Full, Y3 = Y0 << 12,
                                 Z0 = 0x1111111111111111ull, Z3 = Z0 << 3;
-        const auto grow = [&](std::uint64_t r, std::uint64_t m) {
+        const auto grow = [&](std::uint64_t r, std::uint64_t m, std::int64_t cell) {
+            const auto cut = grid->cut(cell);
+            if (cut[0] | cut[1] | cut[2]) for (;;) {
+                const auto up = [&](int a, int stride) { return (r & ~OUTER_LINKS[a] & ~cut[a]) << stride; };
+                const auto down = [&](int a, int stride) { return (r >> stride) & ~OUTER_LINKS[a] & ~cut[a]; };
+                const std::uint64_t next = (r | up(0, 16) | down(0, 16) | up(1, 4) | down(1, 4) | up(2, 1) | down(2, 1)) & m;
+                if (next == r) return r;
+                r = next;
+            }
             if (!hashWindow_ && m == GRID_FULL) return m;
             for (;;) {
                 const std::uint64_t next = (r | r << 16 | r >> 16 | (r & ~Y3) << 4 | (r & ~Y0) >> 4 | (r & ~Z3) << 1 |
@@ -1147,7 +1156,7 @@ bool Attach::sweep(World& world) {
                 ++report_.seeds;
                 if ((seen[at0] >> sub) & 1u) continue;
                 const auto g0 = groups[at0];
-                seen[at0] |= grow(std::uint64_t(1) << sub, masks[at0]);
+                seen[at0] |= grow(std::uint64_t(1) << sub, masks[at0], cell);
                 queue.assign(1, c0);
                 while (!queue.empty()) {
                     const auto c = queue.back();
@@ -1161,13 +1170,16 @@ bool Attach::sweep(World& world) {
                         if (d[0] < lo[0] || d[0] > hi[0] || d[1] < lo[1] || d[1] > hi[1] || d[2] < lo[2] || d[2] > hi[2]) continue;
                         const auto at = index(d[0], d[1], d[2]);
                         if (groups[at] != g0) continue;   // outside the local cells, empty, or another bond group
+                        auto through = out[f];   // as the samples entered
                         if (grid->parted_cells()) {
                             const auto& low = f % 2 ? d : c;
-                            if (grid->parted(grid->cell_of(low[0], low[1], low[2])) >> (f / 2) & 1u) continue;
+                            const auto cut = grid->severed(grid->cell_of(low[0], low[1], low[2]))[static_cast<std::size_t>(f / 2)];
+                            const int shift = f < 2 ? 48 : f < 4 ? 12 : 3;
+                            through &= ~(f % 2 ? cut : cut >> shift);
                         }
-                        const auto entry = out[f] & masks[at] & ~seen[at];
+                        const auto entry = through & masks[at] & ~seen[at];
                         if (!entry) continue;
-                        seen[at] |= grow(entry, masks[at] & ~seen[at]);
+                        seen[at] |= grow(entry, masks[at] & ~seen[at], grid->cell_of(d[0], d[1], d[2]));
                         queue.push_back(d);
                     }
                 }
@@ -1206,6 +1218,9 @@ bool Attach::sweep(World& world) {
     bool freed = false;
     const auto detach = [&](const Component& C, std::array<bool, 2> takes) {
         const bool taken = takes[LEFT] || takes[RIGHT];
+        // What is too small for a body beside a split is no crumb: it stays on the tissue it was cut from.
+        if (!taken && C.samples <= params_.debrisSamples && !grid->cuts().empty() &&
+            grid->mend(C.bits, [&](std::int64_t cell) { return group(cell, *grid) == C.group; })) return;
         Detachment d;
         d.tick = world.clock().ticks;
         d.group = C.group;
@@ -1218,7 +1233,8 @@ bool Attach::sweep(World& world) {
             freed = true;   // a piece of this sweep took a cell they shared: the next sweep finds what is left of this one
             return;
         }
-        if (separates() && (taken || C.samples > params_.debrisSamples)) {
+        // A piece that a split (cutting.hpp, 1b) freed shares cells with what it came from too: a blade takes nothing away.
+        if ((separates() || !grid->cuts().empty()) && (taken || C.samples > params_.debrisSamples)) {
             // Nothing is given up: a shared cell goes whole to the side that has more of it.
             d.samples = 0;
             for (const auto& [c, b] : C.bits) {
@@ -1361,7 +1377,7 @@ bool Attach::sweep(World& world) {
         };
         detach(pieces[i], {takes(LEFT), takes(RIGHT)});
     }
-    if (!repeats() || !freed) checked_ = grid->revision();   // our own clears and claims separate nothing else
+    if (!(repeats() || !grid->cuts().empty()) || !freed) checked_ = grid->revision();   // our own clears and claims separate nothing else
     return freed;
 }
 

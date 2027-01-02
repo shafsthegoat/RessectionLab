@@ -105,7 +105,21 @@ struct ToolSolid {
     Vec3 a, b;                        // capsule segment, or tube axis start -> flat distal face
     double radius = 0., inner = 0.;   // inner > 0: open bore
     bool placed = false;              // of an instrument left in the field
+    Vec3 flat;                        // of a blade that splits: the unit normal of its sheet, else zero
+    double edge = 0., slope = 0.;     // and its half thickness at the edge and per mm behind it
+    bool sheet() const { return edge > 0.; }
 };
+// How a sample stands to a blade that splits. Zero ``normal``: in front of it, nothing parted it from the other side.
+struct Lip {
+    Vec3 normal;                      // the blade's normal on the sample's side of the cut
+    double rest = 0.;                 // mm from the cut face to the point at rest
+    bool edge = false;                // the sample's own link is cut: it makes the lip
+    int face = -1;                    // that link: 2 axis + (toward +axis)
+    bool whole = false;               // both lips are still one piece: no opening can hold the blade's thickness yet
+};
+Lip lip_of(const MaterialGrid& grid, std::int64_t cell, int sub, Vec3 rest, Vec3 flat, double side);
+// As clearance, from the sheet. ``slack``: what the cut face may be entered by (tissue that cannot give way).
+double sheet_clearance(const ToolSolid& s, Vec3 p, const Lip& lip, double pitch, double slack, Vec3* normal);
 // Signed clearance of ``p`` from the solid (negative inside) and the solid's outward unit normal toward ``p``.
 double clearance(const ToolSolid& s, Vec3 p, Vec3* normal);
 std::vector<ToolSolid> tool_solids(const ToolShape& shape, const Pose& pose, double aperture);
@@ -254,6 +268,8 @@ private:
         Met met;
         Vec3 face;                    // of a sample that makes the smooth bone surface: its outward normal, else zero
         double post = 0.;             // and how far behind its face it is solid
+        Lip lip;                      // to the blade among the solids that splits, if there is one
+        double pitch = 0.;
     };
     // ``enough``: a clearance no less than this need not be exact; a lower bound that reaches it is returned, without a normal.
     static double gap(const ToolSolid& solid, const Sample& s, Vec3* normal, double enough = INFINITY);

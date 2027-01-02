@@ -266,6 +266,11 @@ std::vector<ToolSolid> tool_solids(const ToolShape& shape, const Pose& pose, dou
         // An exact tube is the working end's geometry: it replaces the working parts' capsule cover.
         if (exact && shape.parts[i].role == Role::Working) continue;
         out.push_back({false, capsules[i].a, capsules[i].b, capsules[i].radius, 0.});
+        if (shape.splits() && tool_flag(shape.parts[i].form) == ToolFlag::SharpEdge) {
+            out.back().flat = unit(rotate(unit(pose.quaternion), {0., 1., 0.}));
+            out.back().edge = shape.splitEdgeMm;
+            out.back().slope = shape.splitSlope;
+        }
     }
     for (const auto& tube : {shape.flatTube, shape.suctionMouth}) {
         if (!tube) continue;
@@ -275,6 +280,60 @@ std::vector<ToolSolid> tool_solids(const ToolShape& shape, const Pose& pose, dou
         out.push_back({true, t.start, t.end, t.outerRadius, 0.});
     }
     return out;
+}
+
+Lip lip_of(const MaterialGrid& grid, std::int64_t cell, int sub, Vec3 rest, Vec3 flat, double side) {
+    std::array<MaterialGrid::Face, 6> cuts;
+    Lip out;
+    double best = .6;   // ASSUMED: a cut within 53 degrees of the blade's plane is the blade's own
+    for (int i = 0, n = grid.cut_faces(cell, sub, cuts); i < n; ++i) {
+        const double c = dot(cuts[i].normal, flat);
+        // Between two cuts a sample belongs to the one on whose side it stands now.
+        const double weight = std::fabs(c) + (c * side >= 0. ? 1. : 0.);
+        if (std::fabs(c) < .6 || weight <= best) continue;
+        best = weight;
+        out = {flat * (c < 0. ? -1. : 1.), dot(rest - cuts[i].at, cuts[i].normal), true, cuts[i].face};
+    }
+    if (out.edge) return out;
+    // Nothing stood on the other side to part it from: a wall of an opening.
+    const auto& af = grid.source().affine();
+    int axis = 0;
+    double most = -1., along = 0.;
+    for (int a = 0; a < 3; ++a) {
+        const double c = dot(unit(Vec3{af[a], af[4 + a], af[8 + a]}), flat);
+        if (std::fabs(c) > most) { most = std::fabs(c); axis = a; along = c; }
+    }
+    std::int64_t other;
+    int there;
+    const double to = side < 0. ? 1. : -1.;   // from the sample to the sheet
+    if (!grid.next(cell, sub, axis, along * to < 0. ? -1 : 1, &other, &there) || !(grid.mask(other) >> there & 1u) || grid.owner(other))
+        out.normal = flat * (side < 0. ? -1. : 1.);
+    return out;
+}
+
+double sheet_clearance(const ToolSolid& s, Vec3 p, const Lip& lip, double pitch, double slack, Vec3* normal) {
+    const Vec3 d = s.b - s.a;
+    const double dd = dot(d, d), t = dd > 0. ? std::clamp(dot(p - s.a, d) / dd, 0., 1.) : 0.;
+    const Vec3 v = p - (s.a + t * d);
+    const double off = dot(v, s.flat);
+    const Vec3 in = v - off * s.flat;
+    const double reach = norm(in), ahead = reach - s.radius;
+    const Vec3 out = reach > 1e-12 ? in * (1. / reach) : perpendicular(s.flat);
+    const double half = s.edge + s.slope * std::max(0., -ahead);
+    if (lip.normal.x != 0. || lip.normal.y != 0. || lip.normal.z != 0.) {
+        if (normal) *normal = lip.normal;
+        if (ahead >= 0.) return std::numeric_limits<double>::infinity();
+        return dot(v, lip.normal) - lip.rest - (lip.whole ? 0. : half) + slack;
+    }
+    // Whole tissue in front of the edge. A sheet thinner than the lattice may not slip between two columns of it.
+    const double across = std::fabs(off) - std::max(half, .55 * pitch);
+    if (across >= 0. || ahead >= 0.) {
+        const double a = std::max(0., across), b = std::max(0., ahead), c = std::hypot(a, b);
+        if (normal) *normal = c > 1e-12 ? (b / c) * out + (a / c * (off < 0. ? -1. : 1.)) * s.flat : out;
+        return c;
+    }
+    if (normal) *normal = out;   // it stands on the edge
+    return ahead;
 }
 
 // --- state ----------------------------------------------------------------------------------------------------------
@@ -778,7 +837,7 @@ std::vector<Contact::Sample> Contact::stiff_samples(World& world, const std::vec
                     const auto& s = solids[i];
                     if (point_segment(candidate.p, s.a, s.b - s.a) <= s.radius + margin) mask |= 1u << i;
                 }
-                if (mask) out.push_back({candidate.p, candidate.cls, mask, false, candidate.met, candidate.face, candidate.post});   // ``moved`` stays unset here, as recorded worlds have it
+                if (mask) out.push_back({candidate.p, candidate.cls, mask, false, candidate.met, candidate.face, candidate.post, candidate.lip, candidate.pitch});   // ``moved`` stays unset here, as recorded worlds have it
             }
             return out;
         }
@@ -797,6 +856,9 @@ std::vector<Contact::Sample> Contact::stiff_samples(World& world, const std::vec
     std::vector<double> wide = radii;
     if (smooth) for (auto& r : wide) r += 1.;
     std::vector<Sample> out;
+    const ToolSolid* sheet = nullptr;
+    for (const auto& s : solids) if (s.sheet()) { sheet = &s; break; }
+    const double pitch = std::min({scene_->spacing().x, scene_->spacing().y, scene_->spacing().z}) / GRID_N;
     const auto gather = [&](std::int64_t cell, const Vec3* posed) {
         const auto bits = grid.mask(cell);
         const int cls = grid.material_class(cell);
@@ -813,7 +875,14 @@ std::vector<Contact::Sample> Contact::stiff_samples(World& world, const std::vec
             for (std::size_t i = 0; i < solids.size(); ++i)
                 if (i >= 32 || point_segment(p, segments[i].first, segments[i].second - segments[i].first) <= radii[i])
                     mask |= i >= 32 ? ~0u : 1u << i;
-            if (mask) out.push_back({p, cls, mask, posed != nullptr, {label, posed ? Met::Moved : Met::Still}, face, post});
+            if (!mask) continue;
+            out.push_back({p, cls, mask, posed != nullptr, {label, posed ? Met::Moved : Met::Still}, face, post});
+            if (!sheet) continue;
+            const double t = std::clamp(dot(p - sheet->a, sheet->b - sheet->a) / std::max(1e-12, dot(sheet->b - sheet->a, sheet->b - sheet->a)), 0., 1.);
+            out.back().pitch = pitch;
+            out.back().lip = lip_of(grid, cell, sub, grid.sample_centre(cell, sub), sheet->flat,
+                                    dot(p - (sheet->a + t * (sheet->b - sheet->a)), sheet->flat));
+            out.back().lip.rest = 0.;   // a sample that cannot give way stops the sheet at its own middle
         }
     };
     // The station boxes can contain far more material than the sweep. A rest sample is at
@@ -842,6 +911,7 @@ std::vector<Contact::Sample> Contact::stiff_samples(World& world, const std::vec
 // FACE_MM in radius, wide enough that neighbouring posts leave no gap, and ``post`` tall (bone_surface.hpp): the samples
 // behind it are solid by themselves. The distance function is 1-Lipschitz like the others.
 double Contact::gap(const ToolSolid& solid, const Sample& s, Vec3* normal, double enough) {
+    if (solid.sheet() && !(dot(s.face, s.face) > 0.)) return sheet_clearance(solid, s.p, s.lip, s.pitch, s.pitch, normal);
     if (solid.tube || !(dot(s.face, s.face) > 0.)) return clearance(solid, s.p, normal);
     const Vec3 a = solid.a - s.p, d = solid.b - solid.a;
     const double az = dot(a, s.face), dz = dot(d, s.face);
@@ -1434,7 +1504,8 @@ void Contact::soft_rows(World& world, int slot, int region, std::vector<ContactR
         sweptMm = std::max({sweptMm, norm(solids[i].a-prior[i].a), norm(solids[i].b-prior[i].b)});
     const auto equal = [](const ToolSolid& x, const ToolSolid& y) {
         return x.tube == y.tube && x.a.x == y.a.x && x.a.y == y.a.y && x.a.z == y.a.z && x.b.x == y.b.x &&
-               x.b.y == y.b.y && x.b.z == y.b.z && x.radius == y.radius && x.inner == y.inner;
+               x.b.y == y.b.y && x.b.z == y.b.z && x.radius == y.radius && x.inner == y.inner &&
+               x.flat.x == y.flat.x && x.flat.y == y.flat.y && x.flat.z == y.flat.z;
     };
     const auto same_solids = [&](const std::vector<ToolSolid>& a) {
         return a.size() == solids.size() && std::equal(solids.begin(), solids.end(), a.begin(), equal);
@@ -1582,8 +1653,21 @@ void Contact::soft_rows(World& world, int slot, int region, std::vector<ContactR
         const std::uint64_t mb = ((m << 4) & ~B0) | ((retained(i, j - 1, k) & B3) >> 12);
         const std::uint64_t pc = ((m >> 1) & ~C3) | ((retained(i, j, k + 1) & C0) << 3);
         const std::uint64_t mc = ((m << 1) & ~C0) | ((retained(i, j, k - 1) & C3) >> 3);
-        surface[n] = m & ~(pa & ma & pb & mb & pc & mc);
-        if (surfaceRevision >= 2) scan.faces[n] = {m & ~ma, m & ~pa, m & ~mb, m & ~pb, m & ~mc, m & ~pc};
+        std::array<std::uint64_t, 6> open = {m & ~ma, m & ~pa, m & ~mb, m & ~pb, m & ~mc, m & ~pc};
+        if (!grid.cuts().empty()) {   // the two faces of a cut are surface
+            const auto own = grid.cut(grid.cell_of(i, j, k));
+            const auto below = [&](std::int64_t a, std::int64_t b, std::int64_t c, std::size_t axis) {
+                return a < 0 || b < 0 || c < 0 ? 0ull : grid.cut(grid.cell_of(a, b, c))[axis];
+            };
+            open[1] |= m & own[0];
+            open[3] |= m & own[1];
+            open[5] |= m & own[2];
+            open[0] |= m & ((own[0] & ~OUTER_LINKS[0]) << 16 | below(i - 1, j, k, 0) >> 48);
+            open[2] |= m & ((own[1] & ~OUTER_LINKS[1]) << 4 | (below(i, j - 1, k, 1) & B3) >> 12);
+            open[4] |= m & ((own[2] & ~OUTER_LINKS[2]) << 1 | (below(i, j, k - 1, 2) & C3) >> 3);
+        }
+        surface[n] = open[0] | open[1] | open[2] | open[3] | open[4] | open[5];
+        if (surfaceRevision >= 2) scan.faces[n] = open;
     };
     const auto& labels = scene_->labels();
     // S7: only cells inside the index-space box of the capsules' reach can pass the test below. A cell centre within
@@ -1823,6 +1907,24 @@ void Contact::soft_rows(World& world, int slot, int region, std::vector<ContactR
                 // solid. A reversed handle segment can share the footprint
                 // while lying entirely behind the working tip.
                 const auto* axis = repeatAxes_ ? nullptr : &axes[&s - solids.data()];
+                if (s.sheet()) {
+                    // The cover first: only what it holds asks how it stands to the cut.
+                    cl = clearance_at(s, deformed[n], &nn, axis);
+                    if (cl < best && cl < params_.rowMarginMm) {
+                        const int sub = surfaceRevision >= 2 ? subs[n] / 6 : subs[n];
+                        const double t = std::clamp(dot(deformed[n] - s.a, s.b - s.a) / std::max(1e-12, dot(s.b - s.a, s.b - s.a)), 0., 1.);
+                        auto lip = lip_of(grid, owner[n], sub, rest[n], s.flat, dot(deformed[n] - (s.a + t * (s.b - s.a)), s.flat));
+                        if (lip.edge) {
+                            std::int64_t other;
+                            int there;
+                            lip.whole = grid.next(owner[n], sub, lip.face / 2, lip.face % 2 ? 1 : -1, &other, &there) &&
+                                        soft.one_piece(region, grid.sample_centre(owner[n], sub), grid.sample_centre(other, there));
+                        }
+                        cl = sheet_clearance(s, deformed[n], lip, ds, 0., &nn);
+                    }
+                    if (cl < best) { best = cl; normal = nn; }
+                    continue;
+                }
                 if (!inward.empty() && !inner[n] && dot(inward[n], axis ? axis->d : s.b - s.a) >
                     (1. - 1e-12) * (axis ? axis->length : norm(s.b - s.a)) &&
                     (surfaceRevision == 2 || dot(deformed[n] - s.a, inward[n]) >= 0.)) {

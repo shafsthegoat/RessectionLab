@@ -17,6 +17,9 @@
 // two cells carries no bond, no tie and no stiffness; both cells keep their samples. Whoever joins material across cells
 // stops there (the pieces and ties of soft.hpp, the floods of attach.hpp, the extraction test of grasp.cpp). It never heals.
 // Faces handed to ``part`` open at the start of the next tick, for every reader at once.
+// CUT LINKS (archive 5, written once there is one). The same between two neighbouring sub-samples: a blade that passed between
+// them cut their link and took neither. ``severed`` gives both kinds, per axis the samples whose link towards +axis is cut. A
+// cut link opens at once, as a cleared sample does.
 // BEDS (same archive). Tissue stops a body where it lies at rest. The bed a piece is pulled out of is drawn along with it,
 // so the piece comes free overlapping the rest place of cells it only touches. Those cells do not stop it until it is
 // clear of them once (attach.cpp lays the bed, rigid.cpp ends it).
@@ -33,6 +36,7 @@
 #include <array>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -59,6 +63,9 @@ constexpr const char* FIELD_REMOVED = "removed";
 constexpr const char* FIELD_WALL = "materialBoundaryV1";
 // U32 x 3 per source cell a free body owns: the body's id and the sub-samples it kept (low, high word).
 constexpr const char* FIELD_BODY_CELLS = "bodyCellsV1";
+// What a splitting blade cut, one row per link in the order they were cut (key: that order; U32 x 3): the cell of the lower
+// sample; its sub-sample | axis << 6 | where the cut crossed (0..255) << 8; the cut's unit normal at rest, three signed bytes.
+constexpr const char* FIELD_CUT_LINKS = "cutLinksV1";
 constexpr std::uint32_t LOOSE_BODY = 1u << 20;         // owners from here on are free bodies (attach.hpp); below, a start's flaps
 
 // Analytic solids for queries and edits; a sub-sample is inside when its centre is (boundary included).
@@ -96,6 +103,21 @@ struct CellFace {
     int axis = 0;
 };
 
+using Links = std::array<std::uint64_t, 3>;   // per axis, the samples of a cell whose link to the next one along +axis is cut
+constexpr Links OUTER_LINKS{0xFFFF000000000000ull, 0xF000F000F000F000ull, 0x8888888888888888ull};   // those that leave the cell
+// A link a blade cut: where between the two centres it crossed (0 at the lower one) and its unit normal in the rest frame,
+// pointing to the side of the upper sample. Both are quantised once, so what is archived is what is used.
+struct CutLink {
+    std::int64_t cell = 0;
+    int sub = 0, axis = 0;
+    std::uint8_t at = 128;
+    std::array<std::int8_t, 3> normal{};
+};
+struct CellCut {
+    Links links{};
+    std::map<int, std::pair<std::uint8_t, std::array<std::int8_t, 3>>> where;   // by 64 * axis + sub
+};
+
 struct NearestSample {
     std::int64_t cell = -1;
     int sub = -1;
@@ -116,7 +138,8 @@ public:
 
     std::string name() const override { return "materialGrid"; }
     static constexpr std::uint32_t PARTED_VERSION = 4;
-    std::uint32_t version() const override { return parted_.empty() && parting_.empty() && beds_.empty() ? archiveVersion_ : PARTED_VERSION; }
+    static constexpr std::uint32_t CUT_VERSION = 5;
+    std::uint32_t version() const override { return !cuts_.empty() ? CUT_VERSION : parted_.empty() && parting_.empty() && beds_.empty() ? archiveVersion_ : PARTED_VERSION; }
     void save(Writer& w) const override;
     void load(Reader& r, std::uint32_t version) override;
     void restored(World&) override;
@@ -124,6 +147,7 @@ public:
     void publish(World&, Publication& out, std::uint64_t revision, bool full) override;
 
     // --- queries (rest frame) ---
+    const Scene& source() const { return *scene_; }
     std::int64_t cell_count() const { return cells_; }
     bool valid(std::int64_t cell) const { return cell >= 0 && cell < cells_; }
     std::array<std::int64_t, 3> index(std::int64_t cell) const;
@@ -214,7 +238,44 @@ public:
         const auto it = parted_.find(cell);
         return it == parted_.end() ? 0u : it->second;
     }
-    std::size_t parted_cells() const { return parted_.size() + parting_.size(); }
+    std::size_t parted_cells() const { return parted_.size() + parting_.size() + cuts_.size(); }   // 0: every link is whole
+    // Cut links between retained samples, at once. Returns how many were still whole.
+    std::size_t sever(const std::vector<CutLink>& links);
+    // Join these samples again by one link that was cut, to a static neighbour that ``holds`` accepts: by one, for they may
+    // touch both sides of the cut. False if there is none.
+    bool mend(const std::map<std::int64_t, std::uint64_t>& bits, const std::function<bool(std::int64_t)>& holds);
+    const std::map<std::int64_t, CellCut>& cuts() const { return cuts_; }
+    Vec3 crossing(std::int64_t cell, int sub, int axis, std::uint8_t at) const;   // rest frame
+    // The blade cuts on the six links of a sample: the unit normal toward the sample and where the cut crossed, both at rest.
+    struct Face {
+        int face = 0;   // 2 * axis + (1: towards +axis)
+        Vec3 normal, at;
+    };
+    int cut_faces(std::int64_t cell, int sub, std::array<Face, 6>& out) const;
+    // The sample next to this one along +-axis: false outside the grid.
+    bool next(std::int64_t cell, int sub, int axis, int sign, std::int64_t* other, int* there) const {
+        const int stride = axis == 0 ? 16 : axis == 1 ? 4 : 1, at = sub / stride % 4;
+        *other = cell;
+        *there = sub + sign * stride;
+        if (sign > 0 ? at < 3 : at > 0) return true;
+        auto i = index(cell);
+        i[static_cast<std::size_t>(axis)] += sign;
+        if (i[static_cast<std::size_t>(axis)] < 0 || i[static_cast<std::size_t>(axis)] >= scene_->shape()[static_cast<std::size_t>(axis)]) return false;
+        *other = cell_of(i[0], i[1], i[2]);
+        *there = sub - sign * 3 * stride;
+        return true;
+    }
+    Links cut(std::int64_t cell) const {   // by a blade only
+        if (cuts_.empty()) return {};
+        const auto it = cuts_.find(cell);
+        return it == cuts_.end() ? Links{} : it->second.links;
+    }
+    Links severed(std::int64_t cell) const {
+        auto out = cut(cell);
+        if (const auto axes = parted(cell)) for (int a = 0; a < 3; ++a) if (axes >> a & 1u) out[a] |= OUTER_LINKS[a];
+        return out;
+    }
+    bool severed(std::int64_t cell, int sub, int axis) const { return parted_cells() && severed(cell)[axis] >> sub & 1u; }
     std::size_t beds() const { return beds_.size(); }
     // The cells (ascending) that do not stop a body yet; none once it has left them. Null without a bed.
     void lay(std::uint32_t body, std::vector<std::int64_t> cells);
@@ -304,6 +365,11 @@ private:
     std::vector<std::uint64_t> removed_by_label_;
     std::unordered_map<std::int64_t, std::uint32_t> owners_;
     std::map<std::int64_t, std::uint8_t> parted_, parting_;   // parting: from the next tick
+    std::map<std::int64_t, CellCut> cuts_;
+    std::vector<CutLink> cut_order_;   // as they were cut; after a load by cell. Publication only
+    std::size_t published_cuts_ = 0;
+    bool mended_ = false;              // since the last publication
+    void publish_cuts(Publication& out, std::uint64_t revision, std::size_t from);
     std::map<std::uint32_t, std::vector<std::int64_t>> beds_;
 
     // journal (not state)

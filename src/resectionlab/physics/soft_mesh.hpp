@@ -55,25 +55,25 @@
         return bits;
     }
 
-    // The parted faces of the element's cells (grid.hpp), empty when none is.
-    std::vector<std::uint8_t> parted_faces(const Region& R, const MaterialGrid& grid, std::int64_t gid) const {
-        std::vector<std::uint8_t> faces;
+    // The cut links of the element's cells (grid.hpp), empty when none is.
+    std::vector<std::uint64_t> parted_faces(const Region& R, const MaterialGrid& grid, std::int64_t gid) const {
+        std::vector<std::uint64_t> faces;
         if (!grid.parted_cells()) return faces;
         const auto e = eijk(R, gid);
         const auto& sh = scene->shape();
         for (int c = 0; c < R.s * R.s * R.s; ++c) {
             const std::int64_t i = e[0] * R.s + c / (R.s * R.s), j = e[1] * R.s + c / R.s % R.s, k = e[2] * R.s + c % R.s;
-            const unsigned axes = i < sh[0] && j < sh[1] && k < sh[2] ? grid.parted(cell_of(i, j, k)) : 0u;
-            if (!axes) continue;
-            if (faces.empty()) faces.assign(static_cast<std::size_t>(R.s * R.s * R.s), 0);
-            faces[static_cast<std::size_t>(c)] = static_cast<std::uint8_t>(axes);
+            const auto cut = i < sh[0] && j < sh[1] && k < sh[2] ? grid.severed(cell_of(i, j, k)) : Links{};
+            if (!(cut[0] | cut[1] | cut[2])) continue;
+            if (faces.empty()) faces.assign(static_cast<std::size_t>(3 * R.s * R.s * R.s), 0);
+            std::copy(cut.begin(), cut.end(), faces.begin() + 3 * c);
         }
         return faces;
     }
-    // Whether the face of a local sample towards +axis is parted.
-    static bool parted(const Region& R, const std::vector<std::uint8_t>& faces, const int x[3], int axis) {
-        return !faces.empty() && x[axis] % 4 == 3 &&
-               (faces[static_cast<std::size_t>((x[0] / 4 * R.s + x[1] / 4) * R.s + x[2] / 4)] >> axis & 1u);
+    // Whether the link of a local sample towards +axis is cut.
+    static bool parted(const Region& R, const std::vector<std::uint64_t>& faces, const int x[3], int axis) {
+        return !faces.empty() && (faces[static_cast<std::size_t>(3 * ((x[0] / 4 * R.s + x[1] / 4) * R.s + x[2] / 4) + axis)] >>
+                                  (16 * (x[0] % 4) + 4 * (x[1] % 4) + x[2] % 4) & 1u);
     }
 
     // The source cell of a local sample of element ``e``.
@@ -83,7 +83,7 @@
 
     // Face-connected components of ``bits`` in anchor order.
     std::vector<Piece> split(const Region& R, std::int64_t gid, const std::vector<std::uint64_t>& bits,
-                             const std::vector<std::uint8_t>& faces) const {
+                             const std::vector<std::uint64_t>& faces) const {
         std::vector<Piece> out;
         const int total = R.m * R.m * R.m;
         bool full = faces.empty();
@@ -211,7 +211,7 @@
     // Whether a sample of ``a`` on its face layer (axis, high side) faces a retained sample of ``b`` on its low side
     // through a whole face (``faces`` of a's element).
     bool linked(const Region& R, const std::vector<std::uint64_t>& a, const std::vector<std::uint64_t>& b, int axis,
-                const std::vector<std::uint8_t>& faces) const {
+                const std::vector<std::uint64_t>& faces) const {
         for (int i = 0; i < R.m; ++i)
             for (int j = 0; j < R.m; ++j) {
                 int ca[3], cb[3];

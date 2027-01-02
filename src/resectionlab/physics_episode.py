@@ -623,7 +623,8 @@ def _native_world_display(engine, scene):
                                                     stream.RIGID_BODIES, stream.DETACHED_CELLS, stream.TEMPERATURE,
                                                     stream.FLUID_LEDGER, stream.INJURY, stream.RELEASED_INSTRUMENTS,
                                                     stream.BODY_CELLS, stream.CRUMBS, stream.LOOSE_LEDGER,
-                                                    stream.START_ISLANDS, stream.STAYS, stream.SOFT_NODES, stream.SOFT_PIECES)]}
+                                                    stream.START_ISLANDS, stream.STAYS, stream.SOFT_NODES, stream.SOFT_PIECES,
+                                                    *([stream.CUT_LINKS] if any('edgeSplitRevision' in t['numbers'] for t in instruments) else []))]}
 
 
 def _collect_tick_times(previous, stats):

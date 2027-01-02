@@ -1513,7 +1513,7 @@ std::string Grasp::extract(World& world, int slot, Outcome& outcome) {
                 auto c = cell;
                 int s = sub;
                 if (!neighbour(grid, scene, c, s, axis, sign) ||
-                    (c != cell && (grid.parted(sign > 0 ? cell : c) >> axis & 1u))) continue;
+                    grid.severed(sign > 0 ? cell : c, sign > 0 ? sub : s, axis)) continue;
                 // Reuse the detachment bond rule. A floor touching the piece in
                 // its reference configuration is not part of the lifted sample.
                 if (mobile && !std::binary_search(in.labels.begin(),in.labels.end(),grid.label(c))) {

@@ -976,6 +976,16 @@ to the scan. Soft archive 22 stores the choice and the layer's state.
 `soft.parameters()` reports it as `fieldRevision`. See
 [the layer](simulator-qualification/06-whole-field-layer.md).
 
+`RESECTIONLAB_NATIVE_EDGE_SPLIT=2` (off by default) lets scalpels and knives
+part tissue without removing any. Each such instrument declares
+`edgeSplitRevision` 2. Grid archive 5 stores the links the blade cut, and
+FIELD 24 `cutLinksV1` (U32 x 3) publishes them: the cell of the lower sample;
+its sub-sample in bits 0-5, the axis in bits 6-7 and the crossing in bits
+8-15 (0 at the lower sample, 255 at the upper); and the normal as three
+signed bytes, towards the upper sample. The field is sent only when an
+instrument declares it. See
+[cuts without a width](simulator-qualification/07-cuts-without-a-width.md).
+
 The started event's `nativeWorld.sheetRevision` reports the restored
 soft family's layer law. Revision 1 uses the original mean-dilatation
 elements. [Revision 2](rehearsal-performance/28-free-deformable-pieces-p3c.md#thin-stiff-layers-d2-december-20)

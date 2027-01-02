@@ -362,6 +362,8 @@ def _instrument_input(engine, name, tool):
                 entry.update({key: value for key, (value, _) in BLADE_2.items() if key != 'radiusMm'})
             if revision_of('EDGE_BALANCE') == 2:
                 entry['edgeBalanceRevision'] = 2
+            if revision_of('EDGE_SPLIT') == 2 and all(part['form'] in BLADE_FORMS for part in shape['parts'] if part['form'] in SHARP_FORMS):
+                entry['edgeSplitRevision'] = 2   # a knife parts the tissue and takes none of it (cutting.hpp, 1b)
             if blade_stroke() and any(part['form'] in BLADE_FORMS for part in shape['parts']):
                 entry['strokeRevision'] = blade_stroke()
         if any(part['form'] == 'scissor-edge' for part in shape['parts']):

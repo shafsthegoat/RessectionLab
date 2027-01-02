@@ -53,3 +53,4 @@ Open the one file you need; each is a dated or topical part of this record.
 | [04-s11-solver-qualification](simulator-qualification/04-s11-solver-qualification.md) | S11 solver qualification (December 18); S10 contact qualification (December 16); Q4 regional Ogden brain (December 15); Earlier diagnoses and options (Q1 and Q3) |
 | [05-slivers-between-cuts](simulator-qualification/05-slivers-between-cuts.md) | Strand revision 1 (January 1, 2027): why the solver slows after many cuts, the remedy, a rejected one, and its accuracy |
 | [06-whole-field-layer](simulator-qualification/06-whole-field-layer.md) | Field revision 1 (January 2, 2027): a coarse layer under the brain's cover, its accuracy, cost and open points |
+| [07-cuts-without-a-width](simulator-qualification/07-cuts-without-a-width.md) | Edge split revision 2 (January 2, 2027): a blade parts tissue without removing any, its checks and limits |

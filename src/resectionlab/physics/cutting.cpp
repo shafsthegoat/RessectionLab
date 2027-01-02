@@ -6,6 +6,7 @@
 #include <cmath>
 #include <limits>
 #include <stdexcept>
+#include <set>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -30,6 +31,7 @@ constexpr double KERF_DEBT = 16.;
 constexpr double MAX_ADVANCE_MM = 1.;   // one tick's kerf never runs further than the contact sweep's chunk
 constexpr double WALL_N_PER_MM = 1e6;   // an edge row on material without a cutting toughness: never cut
 constexpr int MAX_TRIAL_STEPS = 64;
+constexpr double SAME_CUT_MM = .5;      // ASSUMED: a blade this close beside a cut, along its plane, goes on in that cut
 
 double now_ms() {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -1470,6 +1472,15 @@ struct Cutting::EdgeProbe {
         for (std::size_t m = 0; m < moving.size(); ++m) listed[next[at[m]]++] = moving[m];
     }
 
+    // Where a place now within a sample lay at rest.
+    Vec3 rest(std::int64_t cell, int sub, Vec3 q) const {
+        const auto centre = grid.sample_centre(cell, sub);
+        if (!softCells.count(cell)) return q;
+        const auto n = nearest(q);
+        return n >= 0 && points[static_cast<std::size_t>(n)].cell == cell && points[static_cast<std::size_t>(n)].sub == sub
+                   ? q - displacement[static_cast<std::size_t>(n)] : centre;
+    }
+
     // The moving sample nearest q within two sub-samples, -1 when there is none.
     std::int64_t nearest(Vec3 q) const {
         double best = radius2;
@@ -1562,7 +1573,7 @@ void Cutting::sharp_edges(World& world, int slot) {
             paid.swap(h.kerfMm3);
             T.position = T.position + delta;
             if (turn > 0.) T.quaternion = unit(h.front.quaternion);
-        }
+        } else if (shape.splits()) paid.swap(h.kerfMm3);   // tissue that springs back does not take back what the blade has paid
     }
     h.frontValid = false;
     const G3 M{k.stiffness, k.stiffness, k.rotStiffness};
@@ -1601,6 +1612,22 @@ void Cutting::sharp_edges(World& world, int slot) {
     if (points.empty()) return;
     const EdgeProbe probe(*this, grid, points, hs, EdgeProbe::Frame::Displaced);
     std::unordered_set<std::uint64_t> cleared;   // cell * 64 + sub, this tick
+    const bool split = shape.splits();
+    std::array<MaterialGrid::Face, 6> faces;
+    // Whether the blade's own cut already passes this place: nothing is left to part there.
+    const auto parted = [&](std::int64_t cell, int sub, Vec3 q) {
+        if (!split || grid.cuts().empty()) return false;
+        const int n = grid.cut_faces(cell, sub, faces);
+        if (!n) return false;
+        const auto at = probe.rest(cell, sub, q);
+        for (int i = 0; i < n; ++i) {
+            if (std::fabs(dot(faces[static_cast<std::size_t>(i)].normal, P.nb)) < .6) continue;
+            Vec3 d = faces[static_cast<std::size_t>(i)].at - at;
+            d = d - dot(d, P.nb) * P.nb;
+            if (norm(d) < .75 * hs) return true;
+        }
+        return false;
+    };
     bool onSoft = false;   // contact admittance moves the tool on active tissue
     auto material = [&](Vec3 q) -> std::uint16_t {
         std::int64_t cell;
@@ -1608,6 +1635,7 @@ void Cutting::sharp_edges(World& world, int slot) {
         if (!probe.locate(q, cell, sub)) return 0;
         if (cleared.count(static_cast<std::uint64_t>(cell) * GRID_SAMPLES + static_cast<std::uint64_t>(sub))) return 0;
         if (probe.softCells.count(cell)) onSoft = true;
+        if (parted(cell, sub, q)) return 0;
         // The corner of a cube outside the smooth skull is not there for the edge either, and an edge that rests on the
         // skull rubs on it: contact lets it in by its tolerance, and a row looks half a sample beyond the edge.
         if (smooth && smooth->hard(grid.label(cell)))
@@ -1663,11 +1691,131 @@ void Cutting::sharp_edges(World& world, int slot) {
     G3 force{0., 0., 0.};
     bool any = false;
     std::vector<double> lambda;
+    // The links between the two sides of the blade's plane, and where each crosses it. The plane stands still in a tick: the
+    // blade moves and turns in it.
+    struct Joined { CutLink link; Vec3 middle; double area = 0.; bool cut = false; };
+    std::vector<Joined> joined;
+    double pressed = 0.;   // what a split's edge bears on something it cannot cut, N
+    std::vector<CutLink> severed;
+    if (split) {
+        std::unordered_map<std::uint64_t, std::size_t> at;
+        const auto id = [](std::int64_t cell, int sub) { return static_cast<std::uint64_t>(cell) * GRID_SAMPLES + static_cast<std::uint64_t>(sub); };
+        const auto off = [&](std::size_t n) { return dot(points[n].p - caps[sharp[0]].a, P.nb); };
+        for (std::size_t n = 0; n < points.size(); ++n) if (std::fabs(off(n)) < 3. * hs) at.emplace(id(points[n].cell, points[n].sub), n);
+        const auto& af = scene_->affine();
+        std::array<Vec3, 3> edge, over;
+        for (std::size_t a = 0; a < 3; ++a) edge[a] = Vec3{af[a], af[4 + a], af[8 + a]} * (1. / GRID_N);
+        for (std::size_t a = 0; a < 3; ++a) {
+            const auto c = cross(edge[(a + 1) % 3], edge[(a + 2) % 3]);
+            over[a] = c * (1. / dot(c, edge[a]));
+        }
+        // The cut that is there already, in the blade's plane, and how far it now stands off that plane.
+        struct Front { double u, v, off; };
+        std::vector<Front> fronts;
+        const auto flat = [&](Vec3 x) { const auto y = x - caps[sharp[0]].a; return std::array<double, 2>{dot(y, P.e1), dot(y, P.e2)}; };
+        if (!grid.cuts().empty()) for (std::size_t n = 0; n < points.size(); ++n) {
+            const auto& pt = points[n];
+            if (!at.count(id(pt.cell, pt.sub))) continue;
+            std::array<MaterialGrid::Face, 6> faces;
+            for (int i = 0, count = grid.cut_faces(pt.cell, pt.sub, faces); i < count; ++i) {
+                std::int64_t other;
+                int there;
+                if (!(faces[i].face & 1) || std::fabs(dot(faces[i].normal, P.nb)) < .6 ||
+                    !grid.next(pt.cell, pt.sub, faces[i].face / 2, 1, &other, &there)) continue;
+                const auto q = at.find(id(other, there));
+                if (q == at.end()) continue;
+                const double d = .5 * (off(n) + off(q->second));
+                if (std::fabs(d) > SAME_CUT_MM) continue;
+                const auto x = flat(.5 * (pt.p + points[q->second].p));
+                fronts.push_back({x[0], x[1], d});
+            }
+        }
+        // One blade leaves one cut. Tissue gives way sideways under it, so the cut that is there and the blade's plane part. The
+        // next links go on from the cut's own edge and turn back to the blade's plane by at most 45 degrees.
+        std::unordered_map<std::size_t, double> offs;
+        const auto stands = [&](std::size_t n) {
+            if (const auto it = offs.find(n); it != offs.end()) return it->second;
+            const auto x = flat(points[n].p);
+            double best = SAME_CUT_MM * SAME_CUT_MM, c = 0.;
+            for (const auto& front : fronts) {
+                const double r = (front.u - x[0]) * (front.u - x[0]) + (front.v - x[1]) * (front.v - x[1]);
+                if (r < best) { best = r; c = front.off; }
+            }
+            const double left = std::max(0., std::fabs(c) - std::sqrt(best));
+            return offs[n] = off(n) - (c < 0. ? -left : left);
+        };
+        std::unordered_map<std::size_t, double> sides;
+        const auto side = [&](std::size_t n) {
+            if (const auto it = sides.find(n); it != sides.end()) return it->second;
+            const auto& pt = points[n];
+            const double d = stands(n);
+            const auto lip = lip_of(grid, pt.cell, pt.sub, grid.sample_centre(pt.cell, pt.sub), P.nb, d);
+            return sides[n] = lip.edge ? (dot(lip.normal, P.nb) < 0. ? -1. : 1.) : d < 0. ? -1. : 1.;
+        };
+        for (std::size_t n = 0; n < points.size(); ++n) {
+            const auto& pt = points[n];
+            if (!at.count(id(pt.cell, pt.sub)) || !materials_[grid.label(pt.cell)].edgeCuttable) continue;
+            for (int axis = 0; axis < 3; ++axis) {
+                std::int64_t other;
+                int there;
+                if (!grid.next(pt.cell, pt.sub, axis, 1, &other, &there) || grid.severed(pt.cell, pt.sub, axis)) continue;
+                const auto it = at.find(id(other, there));
+                if (it == at.end() || !materials_[grid.label(other)].edgeCuttable || side(n) == side(it->second)) continue;
+                // The plane as the tissue at rest sees it: the offset from it, along the three lattice axes.
+                Vec3 normal;
+                for (int a = 0; a < 3; ++a) {
+                    double slope = dot(edge[static_cast<std::size_t>(a)], P.nb);
+                    for (int sign : {1, -1}) {
+                        std::int64_t c;
+                        int s;
+                        if (!grid.next(pt.cell, pt.sub, a, sign, &c, &s)) continue;
+                        const auto q = at.find(id(c, s));
+                        if (q == at.end() || grid.severed(sign > 0 ? pt.cell : c, sign > 0 ? pt.sub : s, a)) continue;
+                        slope = sign * (off(q->second) - off(n));
+                        break;
+                    }
+                    normal = normal + slope * over[static_cast<std::size_t>(a)];
+                }
+                const double length = norm(normal), up = side(it->second);
+                normal = length > 1e-9 ? normal * (up / length) : P.nb * up;
+                const double a = stands(n), b = stands(it->second);
+                const double where = a * b < 0. ? std::clamp(a / (a - b), .02, .98) : .5;
+                Joined j;
+                j.link = {pt.cell, pt.sub, axis, static_cast<std::uint8_t>(std::lround(255. * where)),
+                          {static_cast<std::int8_t>(std::lround(127. * normal.x)), static_cast<std::int8_t>(std::lround(127. * normal.y)),
+                           static_cast<std::int8_t>(std::lround(127. * normal.z))}};
+                j.middle = pt.p + where * (points[it->second].p - pt.p);
+                // The links through a surface share it out by the axes of the lattice (the squares of a normal's parts sum to one).
+                j.area = hs * hs * std::fabs(dot(normal, edge[static_cast<std::size_t>(axis)])) / norm(edge[static_cast<std::size_t>(axis)]);
+                joined.push_back(j);
+            }
+        }
+    }
     for (int step = 0; step < MAX_TRIAL_STEPS; ++step) {
         const auto rows = edge_rows(caps, sharp, P, hs, tol, rho, halfTan, material, flank, params, section);
         force = {0., 0., 0.};
         engaged = 0.;
-        if (rows.empty()) break;   // no material at the edge: the contact family moves the tool
+        if (rows.empty()) {   // no material at the edge: the contact family moves the tool
+            if (!split || any) break;
+            // The edge has come out of the tissue, with links still across the blade behind it. The hand pays for them out of
+            // what it has left, like blade 2 for what stands beside its plane.
+            f0 = drive(T);
+            double spare = std::hypot(f0[0], f0[1]);
+            for (auto& j : joined) {
+                const auto& m = materials_[grid.label(j.link.cell)];
+                const Vec3 x = j.middle - dot(j.middle - caps[sharp[0]].a, P.nb) * P.nb;
+                const bool inside = std::any_of(sharp.begin(), sharp.end(), [&](auto i) {
+                    return point_segment(x, caps[i].a, caps[i].b) < caps[i].radius - tol;
+                });
+                if (!inside || !(m.toughness * hs <= spare)) continue;
+                spare -= m.toughness * hs;
+                area += j.area;
+                work += m.toughness * j.area;
+                j.cut = any = true;
+                severed.push_back(j.link);
+            }
+            break;
+        }
         any = true;
         f0 = drive(T);
         std::vector<G3> a(rows.size()), g(rows.size());
@@ -1683,6 +1831,15 @@ void Cutting::sharp_edges(World& world, int slot) {
                 least = std::min(least, rows[j].cost);
                 wedge = std::max(wedge, rows[j].wedge);
             }
+        }
+        if (split) {
+            double cost = 0.;
+            bool wall = false;
+            for (const auto& row : rows) {
+                if (row.wall) wall = true;
+                else cost += row.cost * row.length;
+            }
+            pressed = wall ? std::hypot(f0[0], f0[1]) - cost : 0.;
         }
         const G3 R = exact ? balance(f0, a, M) : project(f0, a, M, lambda, !kerfRescan_);
         for (int q = 0; q < 3; ++q) force[q] = f0[q] - R[q];
@@ -1700,7 +1857,7 @@ void Cutting::sharp_edges(World& world, int slot) {
             if (gd > 0.) {
                 area += rows[j].length * gd;
                 work += rows[j].cost * rows[j].length * gd;
-                paid[rows[j].label] += rows[j].width * rows[j].length * gd;
+                paid[rows[j].label] += split ? rows[j].length * gd : rows[j].width * rows[j].length * gd;   // of a split: mm2
             }
         }
         T.position = T.position + (P.e1 * d[0] + P.e2 * d[1]) * sigma;
@@ -1713,6 +1870,19 @@ void Cutting::sharp_edges(World& world, int slot) {
         for (const auto i : sharp)
             most = std::max({most, norm(caps[i].a - before[i].a), norm(caps[i].b - before[i].b)});
         moved += most + 1e-12;
+        if (split) {
+            for (auto& j : joined) {
+                if (j.cut) continue;
+                const Vec3 m = j.middle - dot(j.middle - caps[sharp[0]].a, P.nb) * P.nb;
+                for (const auto i : sharp)
+                    if (point_segment(m, caps[i].a, caps[i].b) < caps[i].radius - tol) { j.cut = true; break; }
+                if (!j.cut) continue;
+                severed.push_back(j.link);
+                paid[grid.label(j.link.cell)] -= j.area;
+            }
+            if (travelled >= MAX_ADVANCE_MM - 1e-12) break;
+            continue;
+        }
         // The kerf: retained cuttable samples the sharp capsules at the trial pose hold deeper than the contact
         // tolerance (the samples that would stop the tool short of it; a shallower one the tool may rest on).
         // Motion back out of contact has residual drive but has paid no new edge.
@@ -1768,6 +1938,34 @@ void Cutting::sharp_edges(World& world, int slot) {
         if (travelled >= MAX_ADVANCE_MM - 1e-12) break;
     }
     if (!any) return;
+    if (split) {
+        // The edge stands on its next links and soft tissue carries it back before it is through them. What it has paid beyond
+        // the links it passed parts those just ahead of it, the nearest first: the cut is as large as the area the law charged.
+        std::vector<std::pair<double, std::size_t>> ahead;
+        for (std::size_t n = 0; n < joined.size(); ++n) {
+            const auto& j = joined[n];
+            if (j.cut) continue;
+            const Vec3 m = j.middle - dot(j.middle - caps[sharp[0]].a, P.nb) * P.nb;
+            double best = INF;
+            for (const auto i : sharp) best = std::min(best, point_segment(m, caps[i].a, caps[i].b) - caps[i].radius);
+            if (best < hs) ahead.emplace_back(best, n);
+        }
+        std::sort(ahead.begin(), ahead.end());
+        for (const auto& [distance, n] : ahead) {
+            auto& j = joined[n];
+            auto& left = paid[grid.label(j.link.cell)];
+            if (left < j.area) {   // the film between the edge and the bone under it: what the bone bears goes through it
+                const double cost = materials_[grid.label(j.link.cell)].toughness * hs;
+                if (!(cost <= pressed)) continue;
+                pressed -= cost;
+                area += j.area;
+                work += materials_[grid.label(j.link.cell)].toughness * j.area;
+            } else left -= j.area;
+            j.cut = true;
+            severed.push_back(j.link);
+        }
+        for (auto& [label, left] : paid) left = std::clamp(left, -engaged * hs, engaged * hs);   // one layer, never a store
+    }
     h.frontValid = true;
     h.frontInstrument = hand.instrument;
     h.front = T;
@@ -1795,23 +1993,124 @@ void Cutting::sharp_edges(World& world, int slot) {
     h.wedgeMm = std::max(h.wedgeMm, wedge);
     h.areaTotalMm2 += area;
     h.workTotalNmm += work;
-    if (taken.empty()) {
+    if (taken.empty() && severed.empty()) {
         if (h.law.empty() && std::isfinite(least)) h.reason = flatLeads ? BLADE_FLAT_ACROSS_CUT : BELOW_CUTTING_LOAD;
         return;
     }
     h.law = "sharpEdge";
     h.reason.clear();
-    book(world, slot, edits_of(std::move(taken)), CAUSE_EDGE, static_cast<int>(ToolFlag::SharpEdge));
+    if (split) part(world, slot, severed);
+    else book(world, slot, edits_of(std::move(taken)), CAUSE_EDGE, static_cast<int>(ToolFlag::SharpEdge));
+}
+
+namespace {
+// Two cuts a sample apart, or a cut beside a sulcus, would free a chip that is no body for Attach: it has at most its debris
+// size, or no cell is mostly its own (attach.hpp), and it would be cleared to crumbs. A blade takes nothing away: such a chip
+// stays on a lip, by the link that would have freed it.
+void keep_chips(const World& world, const MaterialGrid& grid, std::vector<CutLink>& links) {
+    const auto* attach = world.find<Attach>();
+    if (!attach) return;
+    const auto debris = static_cast<std::size_t>(attach->parameters().debrisSamples);
+    const auto limit = std::max<std::size_t>(debris, 4 * GRID_SAMPLES);
+    const auto id = [](std::int64_t cell, int sub) { return static_cast<std::uint64_t>(cell) * GRID_SAMPLES + static_cast<std::uint64_t>(sub); };
+    std::set<std::pair<std::uint64_t, int>> cut;
+    for (const auto& l : links) cut.emplace(id(l.cell, l.sub), l.axis);
+    std::unordered_set<std::uint64_t> large;   // links only leave ``cut``, so what hangs on a large part keeps hanging on it
+    const auto chip = [&](std::int64_t cell, int sub) {
+        if (large.count(id(cell, sub))) return false;
+        const auto group = attach->group(cell, grid);
+        std::vector<std::pair<std::int64_t, int>> found{{cell, sub}};
+        std::unordered_set<std::uint64_t> seen{id(cell, sub)};
+        for (std::size_t n = 0; n < found.size(); ++n) {
+            const auto [c, s] = found[n];
+            for (int axis = 0; axis < 3; ++axis) for (int sign : {1, -1}) {
+                std::int64_t o;
+                int t;
+                if (!grid.next(c, s, axis, sign, &o, &t) || grid.owner(o) || !(grid.mask(o) >> t & 1u) || attach->group(o, grid) != group) continue;
+                const auto low = sign > 0 ? c : o;
+                const int from = sign > 0 ? s : t;
+                if (grid.severed(low, from, axis) || cut.count({id(low, from), axis})) continue;
+                const auto key = id(o, t);
+                if (!large.count(key)) {
+                    if (!seen.insert(key).second) continue;
+                    found.emplace_back(o, t);
+                    if (found.size() <= limit) continue;
+                }
+                large.insert(seen.begin(), seen.end());
+                return false;
+            }
+        }
+        if (found.size() <= debris) return true;
+        std::map<std::int64_t, int> own;
+        for (const auto& [c, s] : found) ++own[c];
+        return std::none_of(own.begin(), own.end(), [&](const auto& o) { return 2 * o.second >= __builtin_popcountll(grid.mask(o.first)); });
+    };
+    links.erase(std::remove_if(links.begin(), links.end(), [&](const CutLink& l) {
+        std::int64_t other;
+        int there;
+        if (!grid.next(l.cell, l.sub, l.axis, 1, &other, &there) || (!chip(l.cell, l.sub) && !chip(other, there))) return false;
+        cut.erase({id(l.cell, l.sub), l.axis});
+        return true;
+    }), links.end());
+}
+}  // namespace
+
+// Nothing leaves the grid, so no volume is booked. The cells on both sides are injured, a vessel among them is cut.
+void Cutting::part(World& world, int, std::vector<CutLink> links) {
+    auto& grid = *world.find<MaterialGrid>();
+    keep_chips(world, grid, links);
+    if (!grid.sever(links)) return;
+    std::set<std::int64_t> cells;
+    for (const auto& l : links) {
+        std::int64_t other;
+        int there;
+        cells.insert(l.cell);
+        if (grid.next(l.cell, l.sub, l.axis, 1, &other, &there)) cells.insert(other);
+    }
+    for (auto cell : cells) {
+        lacerated_[cell] |= CAUSE_EDGE;
+        changed_.push_back(cell);
+        if (!materials_[grid.label(cell)].vessel) continue;
+        const auto at = std::lower_bound(vesselCut_.begin(), vesselCut_.end(), cell);
+        if (at == vesselCut_.end() || *at != cell) vesselCut_.insert(at, cell);
+    }
 }
 
 // ``bladeRevision`` 2, from the contact sweep: samples at rest that hold a blade up. Each costs its share of the edge (a sub-sample
 // of it at the label's cost); all are cut when the hand's pull in the blade's plane, less what the edge already takes, covers
 // them together. Bone is never cut here.
+// A neck beside a split tears along it: the links of its samples part instead of the samples, which leave ``thin``.
+void Cutting::unravel(World& world, std::vector<std::pair<std::int64_t, int>>& thin) {
+    const auto& grid = *world.find<MaterialGrid>();
+    if (grid.cuts().empty()) return;
+    std::vector<CutLink> links;
+    thin.erase(std::remove_if(thin.begin(), thin.end(), [&](const auto& t) {
+        const auto split = [&](std::int64_t cell) { const auto cut = grid.cut(cell); return (cut[0] | cut[1] | cut[2]) != 0; };
+        bool beside = split(t.first);
+        for (int axis = 0; axis < 3 && !beside; ++axis) {
+            std::int64_t low;
+            int there;
+            beside = grid.next(t.first, 0, axis, -1, &low, &there) && split(low);
+        }
+        if (!beside) return false;
+        for (int axis = 0; axis < 3; ++axis) for (int sign : {1, -1}) {
+            std::int64_t other;
+            int there;
+            if (!grid.next(t.first, t.second, axis, sign, &other, &there) || !(grid.mask(other) >> there & 1u)) continue;
+            CutLink l{sign > 0 ? t.first : other, sign > 0 ? t.second : there, axis, 128, {}};
+            l.normal[static_cast<std::size_t>(axis)] = 127;
+            links.push_back(l);
+        }
+        return true;
+    }), thin.end());
+    if (!links.empty()) part(world, -1, std::move(links));
+}
+
 bool Cutting::nick(World& world, int slot, const std::vector<Vec3>& points, Vec3 lean) {
     auto& h = hands_[static_cast<std::size_t>(slot)];
     const auto& hand = world.hands().hand[static_cast<std::size_t>(slot)];
     const auto* entry = scene_->instrument(hand.instrument);
-    if (!entry || number(entry->numbers, "bladeRevision", 1.) < 2.) return false;
+    if (!entry || number(entry->numbers, "bladeRevision", 1.) < 2. || entry->shape.splits()) return false;
     const auto& grid = *world.find<MaterialGrid>();
     const auto& sp = scene_->spacing();
     const double hs = std::min({sp.x, sp.y, sp.z}) / GRID_N;
@@ -2210,7 +2509,7 @@ void Cutting::failure(World& world) {
         turning[slot] = turning[slot] && driven;
         dissects[slot] = entry && number(entry->numbers, "bluntSeparation", 0.);
         const double blade = entry ? number(entry->numbers, "bladeRevision", 1.) : 1.;
-        edgeOnly[slot] = blade >= 2.;
+        edgeOnly[slot] = blade >= 2. || world.tool_shape(slot).splits();
         section[slot] = blade == 3. && sharp[slot];
         if (turning[slot] && entry && number(entry->numbers, "rotaryRevision", 0.) == 3.) {
             const auto& tool = world.tool_shape(slot);
@@ -2362,8 +2661,10 @@ void Cutting::failure(World& world) {
         }
         const auto& in = soft->region_input(region);
         if (std::any_of(in.labels.begin(), in.labels.end(), [&](auto label) { return materials_[label].necksTear; }))
-            if (auto thin = soft->necks(region, grid, std::any_of(in.labels.begin(), in.labels.end(), [&](auto label) { return materials_[label].necksTear == 2; })); !thin.empty())
+            if (auto thin = soft->necks(region, grid, std::any_of(in.labels.begin(), in.labels.end(), [&](auto label) { return materials_[label].necksTear == 2; })); !thin.empty()) {
+                unravel(world, thin);
                 book(world, -1, edits_of(std::move(thin)), CAUSE_TEAR, static_cast<int>(ToolFlag::Blunt));
+            }
         // Tear: elements past the region's tensile tear strain split along their plane of maximum tension.
         if (!(in.tensileTearStrain > 0.) || !(report.maxDisplacementMm > 0.)) continue;
         std::vector<std::pair<std::int64_t, int>> torn;
@@ -2437,10 +2738,10 @@ void Cutting::failure(World& world) {
         for (std::size_t i = 0; i < sources.size(); ++i) {
             if (!bears(i)) continue;
             const auto& src = sources[i];
-            // Blade 3 pays fracture at the edge. Do not also indent-split a
+            // Blade 3 and a blade that splits pay fracture at the edge. Do not also indent-split a
             // whole element under it. Neck and bulk tensile failure above
             // remain independent, as do other tools on the same element.
-            if (!src.placedId && section[src.slot]) continue;
+            if (!src.placedId && (section[src.slot] || world.tool_shape(src.slot).splits())) continue;
             under.push_back(element(src.cell));
             if (revision_ >= 9 && !src.placedId && !sharp[src.slot]) indent.insert(under.back());
         }

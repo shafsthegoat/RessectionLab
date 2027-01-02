@@ -371,7 +371,7 @@ TYPED[WALL] = ('materialBoundaryV1', 'keyed', U32, None)   # the declaration giv
 FLUID_SPECIES, WOUNDS, COAGULATION, RIGID_BODIES, DETACHED_CELLS, TEMPERATURE = 8, 9, 10, 11, 12, 13
 FLUID_LEDGER, INJURY, RELEASED_INSTRUMENTS, BODY_CELLS = 14, 15, 16, 17
 CRUMBS, LOOSE_LEDGER, START_ISLANDS = 18, 19, 20
-STAYS, SOFT_NODES, SOFT_PIECES = 21, 22, 23
+STAYS, SOFT_NODES, SOFT_PIECES, CUT_LINKS = 21, 22, 23, 24
 TYPED.update({FLUID_SPECIES: ('fluidSpeciesV1', 'keyed', F64, 3), WOUNDS: ('woundsV1', 'keyed', F64, 12),
               COAGULATION: ('coagulationV1', 'keyed', F64, 1), RIGID_BODIES: ('rigidBodies', 'keyed', F64, 13),
               DETACHED_CELLS: ('detachedCells', 'keyed', U32, 1), TEMPERATURE: ('temperatureV1', 'keyed', F64, 3),
@@ -379,7 +379,8 @@ TYPED.update({FLUID_SPECIES: ('fluidSpeciesV1', 'keyed', F64, 3), WOUNDS: ('woun
               RELEASED_INSTRUMENTS: ('releasedInstrumentsV1', 'keyed', F64, 5), BODY_CELLS: ('bodyCellsV1', 'keyed', U32, 3),
               CRUMBS: ('crumbsV1', 'keyed', U32, 2), LOOSE_LEDGER: ('looseLedgerV1', 'keyed', U32, 2),
               START_ISLANDS: ('startIslandsV1', 'keyed', U32, 3), STAYS: ('staysV1', 'keyed', F64, 9),
-              SOFT_NODES: ('softNodesV1', 'keyed', U32, 3), SOFT_PIECES: ('softPiecesV1', 'keyed', U32, 25)})
+              SOFT_NODES: ('softNodesV1', 'keyed', U32, 3), SOFT_PIECES: ('softPiecesV1', 'keyed', U32, 25),
+              CUT_LINKS: ('cutLinksV1', 'keyed', U32, 3)})
 BY_NAME = {spec[0]: field for field, spec in TYPED.items() if field != WALL}
 
 

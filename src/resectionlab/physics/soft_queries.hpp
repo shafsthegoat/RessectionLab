@@ -323,6 +323,12 @@ bool Soft::contains_sample(int region, std::size_t piece, int x, int y, int z) c
     return Impl::bit(R.pieces.at(piece).bits, Impl::local(R, x, y, z));
 }
 
+bool Soft::one_piece(int region, Vec3 a, Vec3 b) const {
+    const auto& R = region_at(impl_->regions, region);
+    const auto p = impl_->embed(R, a).piece;
+    return p >= 0 && p == impl_->embed(R, b).piece;
+}
+
 std::vector<ElementStrain> Soft::strains(int region, const std::vector<std::int64_t>* only,
                                           std::vector<StrainPiece>* selection) const {
     const auto& R = region_at(impl_->regions, region);
@@ -470,6 +476,14 @@ std::vector<std::pair<std::int64_t, int>> Soft::necks(int region, const Material
             R.reindexCuts = false;
             R.cutElements.clear();
             for (const auto& row : grid.edited()) if (row.bits != grid.rest_mask(row.cell)) reach(row.cell);
+            for (const auto& [cell, cut] : grid.cuts()) {
+                reach(cell);
+                std::int64_t other;
+                int there;
+                for (int a = 0; a < 3; ++a)
+                    if (cut.links[static_cast<std::size_t>(a)] & OUTER_LINKS[static_cast<std::size_t>(a)] &&
+                        grid.next(cell, a == 0 ? 48 : a == 1 ? 12 : 3, a, 1, &other, &there)) reach(other);
+            }
         } else for (auto cell : since.cells) reach(cell);
         R.cutRevision = grid.revision();
     }
@@ -698,7 +712,7 @@ std::vector<CellFace> Soft::part_front(int region, const MaterialGrid& grid, con
                             R.slot[scene_->labels()[static_cast<std::size_t>(low)]] < 0 ||
                             R.slot[scene_->labels()[static_cast<std::size_t>(high)]] < 0) continue;
                         const int stride = axis == 0 ? 16 : axis == 1 ? 4 : 1;
-                        const auto facing = (grid.mask(low) >> (3 * stride)) & grid.mask(high) &
+                        const auto facing = (grid.mask(low) >> (3 * stride)) & ~(grid.cut(low)[axis] >> (3 * stride)) & grid.mask(high) &
                             (axis == 0 ? 0xFFFFull : axis == 1 ? 0x000F000F000F000Full : 0x1111111111111111ull);
                         if (!facing) continue;
                         if (held(low) && held(high)) out.shut += __builtin_popcountll(facing);

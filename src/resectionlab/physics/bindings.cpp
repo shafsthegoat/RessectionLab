@@ -1535,6 +1535,23 @@ PYBIND11_MODULE(_physics_cpp, m) {
             for (const auto& [cell, axis] : faces) list.push_back({cell, axis});
             return g.part(list);
         }, py::arg("faces"))
+        // (cell, sub-sample, axis, where along the link 0..1, unit normal towards the upper sample)
+        .def("sever", [](MaterialGrid& g, const std::vector<std::tuple<std::int64_t, int, int, double, std::array<double, 3>>>& links) {
+            std::vector<CutLink> list;
+            for (const auto& [cell, sub, axis, at, n] : links) {
+                CutLink l{checked_cell(g, cell), sub, axis, static_cast<std::uint8_t>(std::lround(255. * std::clamp(at, 0., 1.))), {}};
+                for (std::size_t i = 0; i < 3; ++i) l.normal[i] = static_cast<std::int8_t>(std::lround(127. * std::clamp(n[i], -1., 1.)));
+                list.push_back(l);
+            }
+            return g.sever(list);
+        }, py::arg("links"))
+        .def("cuts", [](const MaterialGrid& g) {
+            py::list out;
+            for (const auto& [cell, cut] : g.cuts()) for (const auto& [key, where] : cut.where)
+                out.append(py::make_tuple(cell, key % GRID_SAMPLES, key / GRID_SAMPLES, where.first / 255.,
+                    std::array<double, 3>{where.second[0] / 127., where.second[1] / 127., where.second[2] / 127.}));
+            return out;
+        })
         .def("parted", [](const MaterialGrid& g, std::int64_t cell) { return g.parted(checked_cell(g, cell)); }, py::arg("cell"))
         .def("removed_cells", [](const MaterialGrid& g) { return as_array(g.emptied()); })
         .def("section_volumes", [](const MaterialGrid& g) {

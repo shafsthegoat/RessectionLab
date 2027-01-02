@@ -249,6 +249,7 @@
             ext[i] = R.contacts.size();
             if (norm(gravity) && bears(R) && std::any_of(R.nodeWeightKg.begin(), R.nodeWeightKg.end(),
                     [](double m){ return m != 0.; })) anatomy_rows(R, grid, dt, params);
+            bearing_rows(R, grid, dt, params, false);
             base[i] = R.contacts.size();
         }
         std::stable_sort(order.begin(),order.end(),[&](Region* a,Region* b){
@@ -581,16 +582,78 @@
         R.anatomyMs = now_ms() - start;
     }
 
+    // THE TWO FACES OF A CUT (cutting.hpp 1b) bear on each other where they still face: one unilateral row per cut link between the
+    // outer sub-samples of a cell, from the piece of one side to the piece of the other. They lie together at rest and carry
+    // no tension. Both are ASSUMED: a film of 5 micrometres lies between them, or every link of a closed cut stands at exactly zero
+    // and changes its contact in each round of the solve; and a row is a quarter as stiff as one against other anatomy, still
+    // six times the tissue's own sub-sample. Ten cuts on the scalp: 423 iterations in a slow tick without the two, 35 with them. Drawn apart along the cut by more than two sub-samples, the two samples no longer face and make no row.
+    static constexpr double LIP_FILM_MM = .005, LIP_STIFFNESS = .25;
+    void lip_rows(Region& R, const MaterialGrid& grid) const {
+        if (grid.cuts().empty() || R.isField) return;
+        const auto sp = scene->spacing();
+        const double s = std::min({sp.x, sp.y, sp.z}) / GRID_N, k = anatomy_stiffness(R);
+        const auto side = [&](std::int64_t cell, int sub) {
+            Embedding none;
+            none.piece = -1;
+            if (R.slot[static_cast<std::size_t>(grid.label(cell))] < 0 || grid.owner(cell) || !(grid.mask(cell) >> sub & 1u)) return none;
+            const auto x = grid.sample_centre(cell, sub);
+            return embed(R, x);
+        };
+        for (const auto& [cell, cut] : grid.cuts()) {
+            if (R.slot[static_cast<std::size_t>(grid.label(cell))] < 0) continue;
+            for (const auto& [key, where] : cut.where) {
+                const int axis = key / GRID_SAMPLES, sub = key % GRID_SAMPLES;
+                const int at[3] = {sub / 16, sub / 4 % 4, sub % 4};
+                bool outer = true;
+                for (int a = 0; a < 3; ++a) if (a != axis) outer = outer && (at[a] == 0 || at[a] == 3);
+                if (!outer) continue;
+                std::int64_t other;
+                int there;
+                if (!grid.next(cell, sub, axis, 1, &other, &there)) continue;
+                const auto low = side(cell, sub), high = side(other, there);
+                if (low.piece < 0 || high.piece < 0 || low.piece == high.piece) continue;
+                const Vec3 n = unit(Vec3{double(where.second[0]), double(where.second[1]), double(where.second[2])});
+                const Vec3 apart = displacement(R, high) - displacement(R, low);
+                const double open = physics::dot(apart, n);
+                if (norm(apart - open * n) > 2. * s || open > 2. * s) continue;
+                ContactRow row;
+                row.rest = grid.sample_centre(other, there);
+                row.otherRest = grid.sample_centre(cell, sub);
+                row.source = high.piece;
+                row.opposite = low.piece;
+                row.normal = n;
+                row.gap = LIP_FILM_MM;
+                row.stiffness = LIP_STIFFNESS * k;
+                row.active = open + LIP_FILM_MM < 0.;
+                R.contacts.push_back(row);
+            }
+        }
+    }
+
+    // What the region bears on beside its external rows: the anatomy round it (when it weighs) and its own cut faces.
+    void bearing_rows(Region& R, const MaterialGrid& grid, double dt, const SoftParameters& params, bool anatomy) {
+        if (anatomy) anatomy_rows(R, grid, dt, params);
+        if (grid.cuts().empty()) return;
+        if (!anatomy) {
+            R.anatomyRows = R.anatomyActive = 0;
+            R.anatomyPenetrationMm = R.anatomyForceN = 0.;
+            R.firstAnatomyRow = R.contacts.size();
+        }
+        const auto before = R.contacts.size();
+        lip_rows(R, grid);
+        R.anatomyRows += static_cast<std::int32_t>(R.contacts.size() - before);
+    }
+
     // Split a rejected trial in physical time. Each accepted interval has
     // its own inertia, unilateral set and memory update. Exhaustion is a failed solve.
     void advance_free(Region& R, const MaterialGrid& grid, double dt, Vec3 gravity,
                       const SoftParameters& params, int level = 0) {
         const auto external = R.contacts.size();
-        if (bears(R)) anatomy_rows(R, grid, dt, params);
-        else {
+        if (!bears(R)) {
             R.anatomyRows = R.anatomyActive = 0;
             R.anatomyPenetrationMm = R.anatomyForceN = 0.;
         }
+        bearing_rows(R,grid,dt,params,bears(R));
         free_rows(R,grid,dt,gravity);
         int extraRounds = 0, extraIterations = 0;
         for (;;) {

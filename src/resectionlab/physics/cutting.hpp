@@ -47,6 +47,13 @@
 //    (``edges``), from the cut front (state: the continuous pose up to which the cut is paid, kept while the tool stays
 //    within a sub-sample of it) toward this tick's command; on static material the contact sweep then takes the tool to
 //    the trial pose in the blade plane (``Contact::set_target``), so the hand feels the law's force without latency.
+// 1b. SPLIT (``edgeSplitRevision`` 2 on a knife; 1 or absent: the kerf above). The same rows, balance, front and areas, but the
+//    edge takes no sample. Where it has passed, it cuts the links between the sub-samples on the two sides of its plane
+//    (``MaterialGrid::sever``): every link that joins the sides within the sharp capsules' outline, less the contact tolerance.
+//    A sample that already has a face on such a cut keeps its side, so a stroke led beside its own cut follows it and leaves no
+//    sliver. Nothing crosses the cut afterwards: not an element, not a tie, not a bond, not a held piece. Its two faces bear on
+//    each other (soft_coupling.hpp, lip_rows). To contact the knife is a sheet in its plane with the declared wedge as its
+//    thickness, not its round cover. Nothing is removed, so the ledger books the cells and no volume.
 //    Scissor closingEdgeRevision 3 is the exception to a two-sided cutting edge: translation, opening and
 //    the outer faces are blunt. Only closure cuts with the inside edge outside the blunt toe's cover.
 //    Closing jaws (sharp parts that move with the aperture): the aperture closes in steps of half a sub-sample of
@@ -247,6 +254,8 @@ private:
     void jaw_bite(World& world, int slot, const InstrumentEntry& entry);
     void rotary(World& world, int slot);
     void sharp_edges(World& world, int slot);
+    void part(World& world, int slot, std::vector<CutLink> links);
+    void unravel(World& world, std::vector<std::pair<std::int64_t, int>>& thin);
     void blunt_edges(World& world, int slot);
     bool scrape(World& world, int slot);
     void closing_jaws(World& world, int slot);

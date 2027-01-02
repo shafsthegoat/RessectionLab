@@ -550,6 +550,7 @@ public:
     std::vector<ElementStrain> strains(int region, const std::vector<std::int64_t>* only = nullptr,
                                        std::vector<StrainPiece>* selection = nullptr) const;
     bool contains_sample(int region, std::size_t piece, int x, int y, int z) const;
+    bool one_piece(int region, Vec3 a, Vec3 b) const;   // two sample centres move with the same piece
     // One simultaneous advance of every connected over-threshold zone, on the solved material.
     std::vector<std::pair<std::int64_t, int>> tear_front(int region, const MaterialGrid& grid) const;
     // NECKS that this tick's strain parts, as samples (cell, sub). A cut leaves odd samples joining its two sides, and one of them

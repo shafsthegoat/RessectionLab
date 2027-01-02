@@ -658,6 +658,92 @@ std::size_t MaterialGrid::part(const std::vector<CellFace>& faces) {
     return count;
 }
 
+std::size_t MaterialGrid::sever(const std::vector<CutLink>& links) {
+    if (archiveVersion_ < VERSION) throw std::invalid_argument("MATERIAL_EDIT_INVALID: a world of an earlier format has no cut links");
+    std::vector<std::pair<const CutLink*, std::int64_t>> fresh;
+    for (const auto& l : links) {
+        if (!valid(l.cell) || l.sub < 0 || l.sub >= GRID_SAMPLES || l.axis < 0 || l.axis > 2)
+            throw std::invalid_argument("MATERIAL_EDIT_INVALID: link");
+        if (!(mask(l.cell) >> l.sub & 1u) || severed(l.cell, l.sub, l.axis)) continue;
+        const int stride = l.axis == 0 ? 16 : l.axis == 1 ? 4 : 1;
+        auto other = l.cell;
+        int sub = l.sub + stride;
+        if (OUTER_LINKS[static_cast<std::size_t>(l.axis)] >> l.sub & 1u) {
+            auto next = index(l.cell);
+            if (++next[static_cast<std::size_t>(l.axis)] >= scene_->shape()[static_cast<std::size_t>(l.axis)]) continue;
+            other = cell_of(next[0], next[1], next[2]);
+            sub = l.sub - 3 * stride;
+        }
+        if (mask(other) >> sub & 1u) fresh.emplace_back(&l, other);
+    }
+    if (fresh.empty()) return 0;
+    begin_edit();
+    std::set<std::int64_t> cells;
+    std::size_t count = 0;
+    for (const auto& [l, other] : fresh) {
+        auto& cut = cuts_[l->cell];
+        if (!cut.where.emplace(GRID_SAMPLES * l->axis + l->sub, std::make_pair(l->at, l->normal)).second) continue;
+        ++count;
+        cut_order_.push_back(*l);
+        cut.links[static_cast<std::size_t>(l->axis)] |= std::uint64_t(1) << l->sub;
+        cells.insert({l->cell, other});
+    }
+    for (auto cell : cells) touch(cell);
+    return count;
+}
+
+bool MaterialGrid::mend(const std::map<std::int64_t, std::uint64_t>& bits, const std::function<bool(std::int64_t)>& holds) {
+    struct { std::int64_t cell = -1, other = -1; int axis = 0, sub = 0; } one;
+    for (const auto& [cell, mine] : bits) for (int sub = 0; sub < GRID_SAMPLES; ++sub) {
+        if (!(mine >> sub & 1u)) continue;
+        for (int axis = 0; axis < 3; ++axis) for (int sign : {1, -1}) {
+            std::int64_t other;
+            int there;
+            if (!next(cell, sub, axis, sign, &other, &there) || owner(other) || !(mask(other) >> there & 1u) || !holds(other)) continue;
+            if (const auto it = bits.find(other); it != bits.end() && it->second >> there & 1u) continue;
+            const auto low = sign > 0 ? cell : other;
+            const int from = sign > 0 ? sub : there;
+            if (!(cut(low)[static_cast<std::size_t>(axis)] >> from & 1u)) continue;
+            if (one.cell < 0 || (one.cell != one.other && cell == other)) one = {low, sign > 0 ? other : cell, axis, from};
+        }
+    }
+    if (one.cell < 0) return false;
+    begin_edit();
+    auto& cut = cuts_.at(one.cell);
+    cut.links[static_cast<std::size_t>(one.axis)] &= ~(std::uint64_t(1) << one.sub);
+    cut.where.erase(GRID_SAMPLES * one.axis + one.sub);
+    if (cut.where.empty()) cuts_.erase(one.cell);
+    cut_order_.erase(std::find_if(cut_order_.begin(), cut_order_.end(), [&](const CutLink& l) {
+        return l.cell == one.cell && l.axis == one.axis && l.sub == one.sub;
+    }));
+    mended_ = true;
+    touch(one.cell);
+    if (one.other != one.cell) touch(one.other);
+    return true;
+}
+
+int MaterialGrid::cut_faces(std::int64_t cell, int sub, std::array<Face, 6>& out) const {
+    int count = 0;
+    if (cuts_.empty()) return 0;
+    for (int axis = 0; axis < 3; ++axis) for (int side = 0; side < 2; ++side) {
+        auto low = cell;
+        int from = sub;
+        if (!side && !next(cell, sub, axis, -1, &low, &from)) continue;
+        const auto it = cuts_.find(low);
+        if (it == cuts_.end() || !(it->second.links[static_cast<std::size_t>(axis)] >> from & 1u)) continue;
+        const auto& [at, n] = it->second.where.at(GRID_SAMPLES * axis + from);
+        out[static_cast<std::size_t>(count++)] = {2 * axis + side, unit(Vec3{double(n[0]), double(n[1]), double(n[2])}) * (side ? -1. : 1.),
+                                                  crossing(low, from, axis, at)};
+    }
+    return count;
+}
+
+Vec3 MaterialGrid::crossing(std::int64_t cell, int sub, int axis, std::uint8_t at) const {
+    const auto& af = scene_->affine();
+    const Vec3 link = Vec3{af[axis], af[4 + axis], af[8 + axis]} * (1. / GRID_N);
+    return sample_centre(cell, sub) + link * (at / 255.);
+}
+
 void MaterialGrid::lay(std::uint32_t body, std::vector<std::int64_t> cells) {
     if (cells.empty()) beds_.erase(body);
     else beds_[body] = std::move(cells);
@@ -736,10 +822,20 @@ void MaterialGrid::save(Writer& w) const {
         w.u64(cells.size());
         for (auto cell : cells) w.i64(cell);
     }
+    if (version() < CUT_VERSION) return;
+    w.u64(cuts_.size());
+    for (const auto& [cell, cut] : cuts_) {
+        w.i64(cell);
+        for (auto v : cut.links) w.u64(v);
+        for (const auto& [key, where] : cut.where) {   // in the order of the set bits
+            w.u8(where.first);
+            w.raw(where.second.data(), 3);
+        }
+    }
 }
 
 void MaterialGrid::load(Reader& r, std::uint32_t version) {
-    if (version < 1 || version > PARTED_VERSION) invalid("version");
+    if (version < 1 || version > CUT_VERSION) invalid("version");
     std::unordered_map<std::int64_t, std::uint64_t> edits;
     const auto n_edits = r.count(16);
     std::int64_t previous = -1;
@@ -812,7 +908,7 @@ void MaterialGrid::load(Reader& r, std::uint32_t version) {
         for (auto v : gap.second) if (v < -127) invalid("gap value");
     }
     std::map<std::int64_t, std::uint8_t> parted, parting;
-    if (version == PARTED_VERSION)
+    if (version >= PARTED_VERSION)
         for (auto* faces : {&parted, &parting})
             for (auto n = r.count(9); n; --n) {
                 const auto cell = r.i64();
@@ -821,7 +917,7 @@ void MaterialGrid::load(Reader& r, std::uint32_t version) {
                 faces->emplace_hint(faces->end(), cell, axes);
             }
     std::map<std::uint32_t, std::vector<std::int64_t>> beds;
-    if (version == PARTED_VERSION)
+    if (version >= PARTED_VERSION)
         for (auto n = r.count(20); n; --n) {
             const auto body = r.u32();
             if (!body || (!beds.empty() && body <= beds.rbegin()->first)) invalid("bed");
@@ -834,6 +930,28 @@ void MaterialGrid::load(Reader& r, std::uint32_t version) {
             if (cells.empty()) invalid("bed");
         }
     if (version == PARTED_VERSION && parted.empty() && parting.empty() && beds.empty()) invalid("parted faces");
+    std::map<std::int64_t, CellCut> cuts;
+    if (version == CUT_VERSION) {
+        for (auto n = r.count(36); n; --n) {
+            const auto cell = r.i64();
+            CellCut cut;
+            for (auto& v : cut.links) v = r.u64();
+            if (!valid(cell) || (!cuts.empty() && cell <= cuts.rbegin()->first) ||
+                !(cut.links[0] | cut.links[1] | cut.links[2])) invalid("cut links");
+            for (int key = 0; key < 3 * GRID_SAMPLES; ++key)
+                if (cut.links[static_cast<std::size_t>(key / GRID_SAMPLES)] >> key % GRID_SAMPLES & 1u) {
+                    auto& where = cut.where[key];
+                    where.first = r.u8();
+                    r.raw(where.second.data(), 3);
+                }
+            cuts.emplace_hint(cuts.end(), cell, std::move(cut));
+        }
+        if (cuts.empty()) invalid("cut links");
+    }
+    cuts_ = std::move(cuts);
+    cut_order_.clear();
+    for (const auto& [cell, cut] : cuts_) for (const auto& [key, where] : cut.where)
+        cut_order_.push_back({cell, key % GRID_SAMPLES, key / GRID_SAMPLES, where.first, where.second});
     archiveVersion_ = std::min(version, VERSION);
     parted_ = std::move(parted);
     parting_ = std::move(parting);
@@ -1099,6 +1217,23 @@ void MaterialGrid::publish_body_cells(Publication& out, std::uint64_t revision, 
     published_loose_.insert(keys.begin(), keys.end());
 }
 
+void MaterialGrid::publish_cuts(Publication& out, std::uint64_t revision, std::size_t from) {
+    if (!from && cut_order_.empty() && !published_cuts_) return;
+    std::vector<std::int64_t> keys;
+    std::vector<std::uint32_t> rows;
+    for (std::size_t i = from; i < cut_order_.size(); ++i) {
+        const auto& l = cut_order_[i];
+        keys.push_back(static_cast<std::int64_t>(i));
+        const auto byte = [&](std::size_t a) { return static_cast<std::uint32_t>(static_cast<std::uint8_t>(l.normal[a])); };
+        rows.insert(rows.end(), {static_cast<std::uint32_t>(l.cell), static_cast<std::uint32_t>(l.sub | l.axis << 6 | l.at << 8),
+                                 byte(0) | byte(1) << 8 | byte(2) << 16});
+    }
+    if (from) out.upsert(FIELD_CUT_LINKS, RowType::U32, 3, keys.data(), rows.data(), keys.size(), revision);
+    else out.replace(FIELD_CUT_LINKS, RowType::U32, 3, keys.data(), rows.data(), keys.size(), revision);
+    published_cuts_ = cut_order_.size();
+    mended_ = false;
+}
+
 void MaterialGrid::publish_full(Publication& out, std::uint64_t revision) {
     site_.assign(static_cast<std::size_t>(cells_), 0);
     in_band_.assign(static_cast<std::size_t>(cells_), 0);
@@ -1127,6 +1262,7 @@ void MaterialGrid::publish_full(Publication& out, std::uint64_t revision) {
     for (std::size_t i = 0; i < keys.size(); ++i) order[i] = static_cast<std::int32_t>(emptied_at_.at(keys[i]));
     out.replace(FIELD_REMOVED, RowType::I32, 1, keys.data(), order.data(), keys.size(), revision);
     publish_body_cells(out, revision, nullptr);
+    publish_cuts(out, revision, 0);
 
     front_dirty_.clear();
     published_ = true;
@@ -1139,6 +1275,8 @@ void MaterialGrid::publish(World&, Publication& out, std::uint64_t revision, boo
     if (revision_ == published_revision_) return;
     const auto since = changes_since(published_revision_);
     if (since.overflow) return publish_full(out, revision);
+    if (mended_) publish_cuts(out, revision, 0);
+    else if (cut_order_.size() > published_cuts_) publish_cuts(out, revision, published_cuts_);
 
     if (emptied_.size() > published_emptied_) {
         std::vector<std::int64_t> keys(emptied_.begin() + static_cast<std::ptrdiff_t>(published_emptied_), emptied_.end());

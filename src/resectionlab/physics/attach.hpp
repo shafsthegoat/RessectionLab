@@ -175,6 +175,8 @@ public:
     std::string name() const override { return "attach"; }
     std::uint32_t version() const override { return separates() ? 5 : revision_; }
     bool separates() const { return params_.separationRevision >= 2; }
+    // The bond group of a cell: its soft region, or its class below zero. A component stays within one.
+    std::int32_t group(std::int64_t cell, const MaterialGrid& grid) const;
     void join(World&, Bond, Vec3 pivot);
     const auto& bonds() const { return bonds_; }
     void save(Writer& w) const override;
@@ -255,7 +257,6 @@ private:
     void soft_motion(World& world, const MaterialGrid& grid, const std::vector<std::int64_t>& cells, std::int32_t group,
                      std::optional<Vec3>& displacement, Vec3& velocity, Quat* orientation = nullptr, Vec3* spin = nullptr,
                      const std::vector<Vec3>& gripped = {}) const;
-    std::int32_t group(std::int64_t cell, const MaterialGrid& grid) const;
     std::shared_ptr<const Scene> scene_;
     const MaterialGrid* grid_;
     AttachParameters params_;

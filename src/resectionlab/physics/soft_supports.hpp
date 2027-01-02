@@ -88,7 +88,7 @@
                                     touch=range.first==range.second && !this->released.count(pair);
                                 }
                             }
-                            tie = tie || (R.tied[acrossLabel] && !released && !(grid.parted(side ? own : across) >> axis & 1u));
+                            tie = tie || (R.tied[acrossLabel] && !released && !grid.severed(side ? own : across, 16 * (side || axis ? x[0] % 4 : 3) + 4 * (side || axis != 1 ? x[1] % 4 : 3) + (side || axis != 2 ? x[2] % 4 : 3), axis));
                         }
                     }
                 if (touch) p.slidingFaces |= face;
@@ -118,6 +118,7 @@
                 if (tie && R.isField) tie = !(grid.parted(side ? cell : other) >> a & 1u);
                 const bool slide = !tie && R.isField && R.sliding[grid.label(other)] == 1;
                 if (!(tie || slide) || grid.owner(other)) continue;
+                const auto cut = tie ? grid.cut(side ? cell : other)[a] : 0u;   // a bond crosses only whole links
                 const auto mask = grid.mask(other);
                 Piece::Bond bond{cell,f};
                 bond.slide = slide;
@@ -126,6 +127,8 @@
                     int r[3];
                     r[a] = side ? 0 : 3; r[b] = u; r[d] = v;
                     if (!((mask >> (16*r[0]+4*r[1]+r[2])) & 1u)) continue;
+                    r[a] = 3;   // the link belongs to the lower sample
+                    if (cut >> (16*r[0]+4*r[1]+r[2]) & 1u) continue;
                     r[a] = side ? 3 : 0;
                     const auto* section = p.section ? scene->section(cell) : nullptr;
                     if (!section_face(section, a, side, r)) continue;

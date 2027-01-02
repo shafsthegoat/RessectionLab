@@ -50,7 +50,7 @@ struct Piece {
     const hex8::Reference& reference(const hex8::Reference& common) const { return section ? *section : common; }
     std::int64_t count = 0;
     std::vector<std::uint64_t> bits;
-    std::vector<std::uint8_t> parted;   // the element's parted cell faces (MaterialGrid::parted per cell), empty: none
+    std::vector<std::uint64_t> parted;   // the element's cut links (MaterialGrid::severed, three per cell), empty: none
     std::vector<LabelCount> labels;   // retained samples per label slot, ascending slots
     double stiffness = 1., mu = 0., kappa = 0., massKg = 0., weightKg = 0.;   // weight: buoyant (effective) mass
     std::array<std::int32_t, 8> nodes{};
@@ -1222,7 +1222,7 @@ void Soft::after_hands(World& world, double dt) {
     const auto solve = [&](Impl::Region& R) {
         R.atRest = R.restHeld = R.restAdopt = false;
         const auto external = R.contacts.size();
-        if (weighs(R) && impl_->bears(R)) impl_->anatomy_rows(R, *grid, dt, params_);
+        impl_->bearing_rows(R, *grid, dt, params_, weighs(R) && impl_->bears(R));
         impl_->step(R, dt, params_, g);
         impl_->finish_anatomy(R, external);
     };
@@ -1343,14 +1343,14 @@ void Soft::after_hands(World& world, double dt) {
                 R.report.stepMs = now_ms()-begin;
             } else if (const auto prior = priorRows[at]; !(rigid && rigid->guarded() && prior < external)) solve(R);
             else {
-                if (weighty && impl_->bears(R)) impl_->anatomy_rows(R, *grid, dt, params_);
+                impl_->bearing_rows(R, *grid, dt, params_, weighty && impl_->bears(R));
                 std::vector<ContactRow> original;
                 original.assign(R.contacts.begin(),R.contacts.begin()+prior);
                 impl_->step(R,dt,params_,g,false,0.,nullptr,nullptr,true);
                 if (!R.report.converged) {
                     rigid->reject_impact();
                     R.contacts = std::move(original);
-                    if (weighty && impl_->bears(R)) impl_->anatomy_rows(R, *grid, dt, params_);
+                    impl_->bearing_rows(R, *grid, dt, params_, weighty && impl_->bears(R));
                     impl_->step(R,dt,params_,g);
                     impl_->finish_anatomy(R,prior);
                 } else impl_->finish_anatomy(R,external);
