@@ -161,15 +161,51 @@ test('the face of a cut ends at the drawn skin where the tissue stands out of it
   assert.ok(Math.max(...off) < .06 && Math.min(...off) < -3, `from ${Math.min(...off)} to ${Math.max(...off)}`);
 });
 
-test('only the cut that grew is drawn again, and two that cross are drawn as one', () => {
+test('only the cut that grew is drawn again, and each as if it had been drawn at once', () => {
   const sheet = skin(), lip = () => 0, pieces = tissue(lip, [[0, 0, 0], [0, 0, 0]]), cuts = new SplitCuts();
   const join = (...all) => ({keys: new Int32Array(0), width: 3, rows: Uint32Array.from(all.flatMap(r => [...r.rows]))});
   const left = links(() => 4.3), right = links(() => 16.3, {to: 12}), longer = links(() => 16.3);
   assert.equal(build(join(left, right), pieces, sheet, cuts).delta.size, 2);
   assert.equal(build(join(left, right), pieces, sheet, cuts).delta.size, 0);
   const grown = build(join(left, longer), pieces, sheet, cuts).delta;
-  assert.ok([...grown.values()].filter(Boolean).length === 1 && grown.size <= 2);
+  assert.ok(grown.size === 1 && [...grown.values()][0]);
+  // Grown step by step it is what it would have been at once.
+  const once = [...build(join(left, longer), pieces, sheet).delta.values()].map(c => [...c.wall.positions].join());
+  assert.ok(once.includes([...[...grown.values()][0].wall.positions].join()));
   assert.ok([...build(join(left), pieces, sheet, cuts).delta.values()].every(c => c === null));
   const sheets = cutSheets(readCutLinks(join(links(y => 9.2 + .9 * (y - 11)), links(y => 9.2 - .9 * (y - 11))), SHAPE, AFFINE, () => true));
   assert.ok(sheets.filter(s => s.quads.length > 100).length <= 4);
+});
+
+test('a cut is drawn the same whether or not the world sends the tissue round it', () => {
+  const sheet = skin(), path = () => 9.37, all = tissue((x, y, z) => x >= path() ? 1 : 0, [[0, 0, 0], [0, 0, 0]]);
+  // It sends the elements it solves: here those beyond y = 10.
+  const some = Array.from(all[0].keys, (_, i) => i).filter(i => (all[0].rows[25 * i] >>> 10 & 1023) > 5), part = {...all[0], keys: Int32Array.from(some, i => all[0].keys[i]), rows: Uint32Array.from(some.flatMap(i => [...all[0].rows.subarray(25 * i, 25 * i + 25)]))};
+  const shapes = [all[0], part].map(pieces => [...build(links(path, {deep: 9}), [pieces, all[1]], sheet).delta.values()].map(c => [[...c.wall.positions], [...c.wall.wall], [...c.patches[0].hidden]]));
+  assert.deepEqual(shapes[1], shapes[0]);
+});
+
+test('a cut goes on where the blade ran along a step of the tissue, and stops where it went under whole tissue', () => {
+  const sheet = skin(), at = 9.37, span = blocked => {
+    // Between y = 9 and 12.5 the tissue beyond the blade lies 1.5 cells lower; or there is as much on both sides, and only what is deeper was cut.
+    const low = (x, y) => y > 9 && y < 12.5 && (blocked || x >= at), top = (x, y) => TOP - .5 - (low(x, y) ? 1.5 : 0);
+    const rows = links(() => at, {inside: (x, y, z) => z < (low(at, y) ? TOP - 2 : TOP - .5)}), lip = (x, y, z) => !blocked && z > top(x, y) ? -1 : x >= at ? 1 : 0;
+    const cut = [...build(rows, tissue(lip, [[0, 0, 0], [0, 0, 0]]), sheet).delta.values()].reduce((a, b) => b.wall.wall.length > a.wall.wall.length ? b : a), {positions} = cut.wall;
+    const ys = Array.from({length: positions.length / 3}, (_, v) => get(positions, v)).filter(q => Math.abs(q[2] - skinAt(q[0], q[1])) < .1).map(q => q[1]);
+    return Math.max(...ys) - Math.min(...ys);
+  };
+  assert.ok(span(false) > 8.5, `along a step it is ${span(false)} long`);
+  assert.ok(span(true) < 4, `over whole tissue it is ${span(true)} long`);
+});
+
+test('two sheets in line are one cut when nothing joins the tissue between them', () => {
+  const sheet = skin(), at = 9.37, drawn = blocked => {
+    // For a millimetre there was nothing to cut: tissue on one side of the blade only, down to the bottom; or the blade left a bridge.
+    const gap = y => y > 10.5 && y < 11.6, rows = links(() => at, {inside: (x, y) => !gap(y)}), lip = (x, y) => !blocked && gap(y) && x >= at ? -1 : x >= at ? 1 : 0;
+    return [...build(rows, tissue(lip, [[0, 0, 0], [0, 0, 0]]), sheet).delta.values()].filter(c => c.wall.wall.length > 100);
+  };
+  const [one, ...none] = drawn(false), n = one.wall.positions.length / 3;
+  assert.equal(none.length, 0);
+  for (let v = 0; v < n; v++) assert.deepEqual(get(one.wall.positions, one.facing.vertex[v]), get(one.wall.positions, v));
+  assert.equal(drawn(true).length, 2);
 });

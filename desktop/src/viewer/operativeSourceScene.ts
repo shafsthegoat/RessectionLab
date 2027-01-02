@@ -1383,7 +1383,10 @@ export class OperativeSourceScene {
     if (!links && !this.splits || !owner || !sheet?.index || !soft || this.boundHead.has('scalp')) return;
     const skin = this.headSheet('skin')!, key = [links, skin.positions, view.scene.regions];
     if (this.splits && key.every((k, i) => k === this.splitKey[i])) return;
+    // The rows come as new arrays when only other fields changed.
+    const was = (this.splitKey[0] as typeof links)?.rows, rows = links?.rows, alike = this.splits && was && rows && was.length === rows.length && key.every((k, i) => !i || k === this.splitKey[i]) && rows.every((v, i) => v === was[i]);
     this.splitKey = key;
+    if (alike) return;
     const started = performance.now(), {regions} = view.scene, [, ny, nz] = this.shape;
     const scalp = new Set(regions.filter(r => headKind(r) === 'scalp').map(r => r.id)), strata = strataOf(regions);
     const layers = new Map([...scalp].map(id => [id, strata ? strata.findIndex(set => set.has(id)) : 3]));
@@ -2896,7 +2899,8 @@ export class OperativeSourceScene {
         if (part.edge && patch.geometry.hasAttribute('cutDepth')) patch.geometry.setAttribute('cutDepth', new THREE.BufferAttribute(part.edge.map(mm => mm - LIP_EDGE), 1));
         patch.castShadow = mesh.castShadow; patch.receiveShadow = mesh.receiveShadow;
         patch.customDepthMaterial = mesh.customDepthMaterial;
-        const at = retiring.findIndex(r=>r.key===key&&r.mesh===mesh&&r.original===original&&mesh.geometry.index!==original);
+        // A triangle can pass from one cut's patch to one that two cuts share: what those now hide is settled at the end.
+        const at = cut.bind ? -1 : retiring.findIndex(r=>r.key===key&&r.mesh===mesh&&r.original===original&&mesh.geometry.index!==original);
         if (at >= 0) {
           hideSheetTriangles(mesh.geometry,triangles,retiring[at].hidden,hidden);
           retiring.splice(at,1);
@@ -2909,6 +2913,7 @@ export class OperativeSourceScene {
         mesh.add(patch);
         this.headPatches.push({key,hidden,mesh,geometry:mesh.geometry,original,patch,sourceFaces:part.sourceFaces});
       }
+      if (cut.bind && !wall.wall.length) continue;   // skin that two cuts share, or a cut that only parts links inside
       const geometry = geometryOf(wall.positions,wall.normals,wall.wall);
       geometry.setAttribute('cutDepth',new THREE.BufferAttribute(depth,1));
       geometry.setAttribute('cutTotal',new THREE.BufferAttribute(total,1));

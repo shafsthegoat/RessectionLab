@@ -249,6 +249,10 @@ export class SoftField {
   }
   /** The same for anyone who asks where tissue is. */
   holder(region: number, x: number, y: number, z: number) { return this.pieces ? this.at(region, x, y, z) : -1; }
+  /** Whether the world says anything of the tissue at a place: it sends the pieces of the elements it solves. */
+  says(region: number, x: number, y: number, z: number) {
+    return this.elements.has(region * PLACES + Math.floor((x + .5) / SPAN) + 1024 * Math.floor((y + .5) / SPAN) + 1048576 * Math.floor((z + .5) / SPAN));
+  }
   /** The piece of a point that says itself where its tissue is: the first one from there on along `down`. */
   bindFrom(region: number, {at, down}: SoftBind, i: number) {
     for (let d = 0; d <= BELOW + .5; d += .25) {

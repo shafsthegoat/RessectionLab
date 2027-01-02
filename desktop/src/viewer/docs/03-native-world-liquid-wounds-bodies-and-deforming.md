@@ -148,6 +148,8 @@ four-sided patch across each link. The points are the places where the edge cros
 them by at most half a sample (0.12 mm), along the normal. The sheet is carried up to the skin, whose own triangles are split along the line,
 and is drawn once for each lip. At rest the lips are the same places. Each vertex says where its own tissue is (`softBind`), since beside a cut
 without a width the nearest tissue can be the other lip's. Where a step of the tissue's top stands out of the smooth skin, the face ends at the skin.
+Where the blade ran along such a step, with tissue on one side of it only, the line goes on, and two sheets in line there are one cut. It stops
+where whole tissue lies over or between them. A cut is worked out once: a new link redraws its own cut and the skin patches that cut shares.
 The links are sorted first: the page receives new ones after old ones, and the drawing must not hang on that order.
 No groove is added. A lip shows a raw edge 0.03 mm wide (illustrative, colour only), so that a closed cut is a hairline and not invisible.
 Only the scalp is drawn this way: the dura and the brain are posed by whole cells in the vertex stage, where a cut without a width cannot open.
