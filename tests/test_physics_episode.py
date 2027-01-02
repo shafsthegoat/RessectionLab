@@ -629,27 +629,39 @@ def test_native_recording_has_a_replayable_prefix_before_the_runner_stops(tmp_pa
     assert _replay(final['log'], final['revision']).snapshot() == (path.parent / 'final.bin').read_bytes()
 
 
-def test_the_hands_of_a_recording_drive_a_live_episode_at_their_own_ticks(tmp_path):
-    goal = dict(command='setGoal', slot='right', goal=dict(kind='steer', slot='right', velocityMmPerSecond=[0., 5., 0.]))
-    stop = dict(command='cancelGoal', slot='right')
-    (tmp_path / 'recording.json').write_text(json.dumps(dict(log=[[3, 1, goal], [3, 2, dict(command='pause')], [6, 3, stop]])))
-    owner, runner, posts = NativeEpisodeRunner('replayed', real_time=True), SimpleNamespace(revision=0), []
-    owner._post_native = lambda seq, commands, arrived, epoch=None: posts.append((runner.revision, seq, commands))
-    thread = threading.Thread(target=owner._replay_inputs, args=(runner, str(tmp_path)), daemon=True)
-    thread.start()
-    for _ in range(8):
-        time.sleep(.02)
-        runner.revision += 1
-    thread.join(5)
-    assert not thread.is_alive()
-    # The hands only, in order, none before its tick, under the episode's own numbers.
-    assert [(c['command'], c['internal']) for _, _, [c] in posts] == [('setGoal', True), ('cancelGoal', True)]
-    assert posts[0][0] >= 3 and posts[1][0] >= 6 and posts[0][1] < posts[1][1]
-    # An episode that ends takes no more.
-    runner.revision, owner._stop = 0, 'stopped'
-    posts.clear()
-    owner._replay_inputs(runner, str(tmp_path))
-    assert not posts
+def test_the_hands_of_a_recording_drive_a_live_episode_at_exactly_their_own_ticks(tmp_path):
+    from test_physics_world import _hands, _scene, RATE
+
+    def steer(speed):
+        return dict(command='setGoal', goal=dict(kind='steer', slot='right', velocityMmPerSecond=[0., speed, 0.]))
+    native = physics_world.module()
+    recorded = native.Runner(_scene(), _hands(), RATE, real_time=False)
+    for ticks, command in ((4, steer(5.)), (3, steer(-3.)), (5, dict(command='cancelGoal', slot='right'))):
+        recorded.step(ticks)
+        recorded.post(command)
+    recorded.step(3)
+    log = recorded.command_log()
+    (tmp_path / 'recording.json').write_text(json.dumps(dict(revision=recorded.revision, log=[[0, 9, dict(command='resume')], *log])))
+    digests = set()
+    for _ in range(2):
+        with native.Runner(_scene(), _hands(), RATE, real_time=True) as runner:
+            owner = NativeEpisodeRunner('replayed', real_time=True)
+            owner._runner = runner
+            owner._replay_inputs(runner, str(tmp_path))
+            refused = owner.post('setGoal', goal=steer(1.)['goal'])
+            assert owner._pymail[-1][:2] == (refused, 'refuse') and owner._pymail[-1][2]['reason'] == 'INPUTS_REPLAYED'
+            assert refused > log[-1][1]
+            wait_for(lambda: runner.paused)
+        assert runner.command_log()[:len(log)] == log          # the ticks, the sequences and the commands
+        assert runner.revision == recorded.revision
+        assert owner.applied_sequence(log[-1][1]) >= log[-1][1]
+        digests.add(runner.digest())
+    assert digests == {recorded.digest()}
+    # What has passed cannot be replayed, and an episode that ends takes no more.
+    with pytest.raises(ValueError, match='ticks to come'):
+        recorded.replay(log)
+    owner._stop = 'stopped'
+    owner._replay_inputs(SimpleNamespace(), str(tmp_path))
 
 
 @pytest.mark.parametrize('shift', [0., .163, -.164])

@@ -199,6 +199,9 @@ public:
     // Only the validated episode admission path may mark a motion as unloading.
     // The original wall timestamp still owns tracked sample expiry.
     std::int64_t post(Command command, std::optional<double> input_wall = std::nullopt, bool unloading = false);
+    // Development: take the commands of a recorded log, each at the revision and with the sequence it has there, so that
+    // two live runs do the same work. Revisions ascend, and none may have passed. A pause may end it.
+    void replay(std::vector<LoggedCommand> log);
     int input_admission_revision() const { return priority_unload_ ? 6 : unload_on_debt_ ? 5 : stop_on_debt_ ? 4 : timed_inputs_ ? 2 : 1; }
     InputAdmission input_status(std::optional<double> wall = std::nullopt);
     // Unpaced only: drain + tick, n times (stops early while paused or after stop); returns ticks run.
@@ -266,6 +269,7 @@ private:
     void loop();
     bool take_disengagement(std::vector<Item>& items, double boundary);
     void take_ready(std::vector<Item>& items);   // caller holds mail_mu_
+    void take_replayed(std::vector<Item>& items);
     bool apply(std::vector<Item>& items);   // returns true on stop
     void run_tick();
     void expire_samples(double now);
@@ -296,6 +300,7 @@ private:
     mutable std::mutex mail_mu_;
     std::condition_variable mail_cv_;
     std::deque<Item> mail_;
+    std::deque<LoggedCommand> replay_;   // under mail_mu_
     std::int64_t next_seq_ = 0;
 
     mutable std::mutex frame_mu_;

@@ -2684,6 +2684,15 @@ PYBIND11_MODULE(_physics_cpp, m) {
             py::gil_scoped_release release;
             return r.post(std::move(c), input_wall, unloading);
         }, py::arg("command"), py::arg("input_wall") = py::none(), py::arg("unloading") = false)
+        .def("replay", [](Runner& r, const py::list& log) {
+            std::vector<LoggedCommand> rows;
+            for (const auto& row : log) {
+                const auto t = py::cast<py::sequence>(row);
+                rows.push_back({t[0].cast<std::uint64_t>(), t[1].cast<std::int64_t>(), parse_command(t[2])});
+            }
+            py::gil_scoped_release release;
+            r.replay(std::move(rows));
+        }, py::arg("log"))
         .def("step", &Runner::step, py::arg("n") = 1, py::call_guard<py::gil_scoped_release>())
         .def("stop", &Runner::stop, py::call_guard<py::gil_scoped_release>())
         .def("frame", [](const Runner& r) { return frame_dict(r.frame()); })

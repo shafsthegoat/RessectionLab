@@ -19,7 +19,7 @@ def fingerprint(file):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
-def launch(workload, package, output, size, places=None, extra=(), recut=False):
+def launch(workload, package, output, size, places=None, extra=(), recut=False, replay=None):
     if not package.is_file():
         raise ValueError(f'Missing {workload} start: {package}')
     flags = dict(RESSECTIONLAB_SOURCE_SURFACE_DIRS=str(package.parent),
@@ -49,6 +49,10 @@ def launch(workload, package, output, size, places=None, extra=(), recut=False):
         raise ValueError('Unknown workload')
     flags.update({k: v for k, v in os.environ.items() if k.startswith(('RESECTIONLAB_NATIVE_', 'RESECTIONLAB_SANDBOX_POSE_LANE',
                   'RESECTIONLAB_REFERENCE_PATHS', 'RESECTIONLAB_SIMULATION_PROFILE', 'RESECTIONLAB_FLUID_REVISIONS')) and k != 'RESECTIONLAB_NATIVE_RECORD_DIR'})
+    if replay:
+        if not (replay / 'recording.json').is_file():
+            raise ValueError(f'No recording.json in {replay}')
+        flags['RESECTIONLAB_NATIVE_REPLAY_INPUTS'] = str(replay)
     env = {k: v for k, v in os.environ.items() if not k.startswith(('ELECTRON_RUN_AS_NODE', 'RESECTIONLAB_', 'RESSECTIONLAB_'))}
     command = ['desktop/node_modules/.bin/electron', 'desktop/electron/' + entry, str(package), str(output), *args, *extra]
     if output.exists():
@@ -76,6 +80,12 @@ if __name__ == '__main__':
     parser.add_argument('--places', type=Path)
     parser.add_argument('--recut', action='store_true',
                         help='P1 only. Carry the trough on above its last row after the holds, for at least 150 physical responses')
+    parser.add_argument('--replay', type=Path, metavar='RECORDING', help='P1 only. The engine takes the hand commands of this native '
+                        'recording, each at its tick, and the driver only sets the view')
+    parser.add_argument('--switch', metavar='NAMES', help='with --replay: change these viewer paths every --switch-ticks ticks')
+    parser.add_argument('--switch-phase', choices=['0', '1'], default='0')
+    parser.add_argument('--switch-ticks', type=int, default=200)
+    parser.add_argument('--check-switches', metavar='NAMES', help='with --replay: a still at the end for each of these paths and the current one')
     parser.add_argument('--profile', choices=['research', 'rehearse'])
     parser.add_argument('--size', choices=['1050x720', '1440x900'], default='1050x720')
     steering = parser.add_mutually_exclusive_group()
@@ -95,11 +105,18 @@ if __name__ == '__main__':
             if args.workload != 'P1':
                 parser.error('--trace-page requires P1')
             extras.append('--trace-page')
+        if (args.replay or args.switch or args.check_switches) and (args.workload != 'P1' or not args.replay):
+            parser.error('--replay requires P1, --switch and --check-switches require --replay')
+        if args.switch:
+            extras += ['--switch', args.switch, '--switch-phase', args.switch_phase, '--switch-ticks', str(args.switch_ticks)]
+        if args.check_switches:
+            extras += ['--check-switches', args.check_switches]
         if args.pixel_ratio != '1':
             extras += ['--pixel-ratio', args.pixel_ratio]
         if args.profile:
             extras += ['--profile', args.profile]
         raise SystemExit(launch(args.workload, args.package.resolve(), args.output.resolve(), args.size,
-                                args.places.resolve() if args.places else None, extras, args.recut))
+                                args.places.resolve() if args.places else None, extras, args.recut,
+                                args.replay.resolve() if args.replay else None))
     except (ValueError, OSError) as error:
         parser.error(str(error))

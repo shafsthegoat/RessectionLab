@@ -7,7 +7,7 @@ import {unassisted,unassistedContacts,unassistedNames,unassistedWords} from './f
 import {strokeCard,answersAppliedTool,arrivalText,contactAskNeeded,spaceOffered,restedMs,contactList,contactText,stoppedOnWords,estimatedWords,regionWords,workingSpaceText,measuringText,notMeasuredText,forgetWorking,markPointed,siteFailure,bringLimits,bringWithApproaches,siteOutcome,siteQuestion,changeTool,effectNote,goalNote,HandJaws,HandNotes,heldWhat,holdEndText,keepEngineFault,matchesResetBaseline,restContactNote,overloadCells,overloadNotice,handOverload,handRotaryInjury,planBring,plannedOpeningSite,workingPoint,sandboxAutoStart,sandboxBaselineOf,sandboxEngineStopped,SandboxLifecycle,sandboxWaits,SessionClock,sandboxStatus,shaftAxis,toolMoved,withinMs} from './sandbox.ts';
 import type {BringPlan,BringPort,GoalResult,HandNow,HandPose,SandboxBaseline,SandboxFault,SandboxInputMode,SandboxPort,ToolChangePort,ToolChangeStage} from './sandbox.ts';
 import {fieldView,surfaceAhead,surfaceAlong} from './sandbox-probe.ts';
-import {useReference} from './viewer/referencePaths.ts';
+import {switchReferencePaths,useReference} from './viewer/referencePaths.ts';
 import {placeHandsTool} from './hands-placement.ts';
 import {cranialRecordedOverlay} from './cranial-recorded-geometry.ts';
 import {cranialGenerationIssue} from './cranial-workflow-data.ts';
@@ -885,8 +885,9 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     lastEnd.current={at:0,clean:true,started:performance.now()};
     // The hidden harness reads the episode's own record (inputs, poses, applied fields, goal ends).
     if(measure){
-      const harness=globalThis as {__resectionlabEpisode?:EpisodeRun;__resectionlabEndSession?:(reason:string)=>Promise<void>};
+      const harness=globalThis as {__resectionlabSwitchPaths?:typeof switchReferencePaths;__resectionlabEpisode?:EpisodeRun;__resectionlabEndSession?:(reason:string)=>Promise<void>};
       harness.__resectionlabEpisode=owner.run;
+      harness.__resectionlabSwitchPaths=switchReferencePaths;
       harness.__resectionlabEndSession=async reason=>{
         if(!ownsEpisode(owner))throw new Error('Session no longer owns its episode');
         // End without a pause command or a subsequent idle restart. Let the endpoint install.

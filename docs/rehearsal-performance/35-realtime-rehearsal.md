@@ -36,6 +36,40 @@ P1=testcases/outputs/sandbox-20261213/world/ptnt9458-corridor-1/cusa-standoff.re
 .venv/bin/python -m scripts.realtime_report "$RUN/P1a"
 ```
 
+### Comparing two display paths
+
+Ordinary runs of one commit differ by about 30 ms in P1's p95, so they
+cannot show what a change of 5 ms does. A replayed run gives the live engine
+the hand commands of a recording, each at exactly its tick. The engine then
+does the same work every time, which the digest at the end proves, and only
+the page can differ. The driver sets the working view and waits.
+
+```sh
+REC=folder/of/a/native/recording           # holds recording.json
+P1RUN=(.venv/bin/python scripts/realtime_workloads.py P1 "$P1")
+"${P1RUN[@]}" "$RUN/s0" --places "$EVIDENCE/01/places.json" --recut --replay "$REC" --switch native-draw-hidden --switch-phase 0
+"${P1RUN[@]}" "$RUN/s1" --places "$EVIDENCE/01/places.json" --recut --replay "$REC" --switch native-draw-hidden --switch-phase 1
+.venv/bin/python -m scripts.realtime_compare --switched "$RUN/s0" "$RUN/s1"
+.venv/bin/python -m scripts.realtime_clock "$RUN/P1a"
+```
+
+`--switch` changes the path every 200 ticks (5 s), and the two phases
+together show every tick once under each path. Only paths that are read at
+each use and keep nothing of what they drew may change in a run:
+`SWITCHABLE` in `desktop/src/viewer/referencePaths.ts`. `--check-switches`
+draws the last state of a run once with each of them. Runs without
+`--switch` are compared with `--a` and `--b`, and `--null` tells what the
+method finds between runs of one path. The comparison gives the difference
+in p50, p95, mean and the slowest tenth with a 95 % interval. An interval
+that holds zero reads "not resolved", never "no effect". Both clocks start
+with the tick, so they are shorter than the two response clocks of a report;
+what the page does before it sends a command is not covered. H1 cannot be
+replayed this way because its pen is part of the page.
+
+`realtime_clock` splits the responses of any stored run by the graphics
+card's clock state at the answering frame, by whether the tick rebuilt the
+fine region, by whether it removed material and by whether a tracker ran.
+
 For the original H1d/e settings, set
 `RESECTIONLAB_NATIVE_INPUT_ADMISSION=5` and `RESECTIONLAB_NATIVE_EDGE_BALANCE=1`
 and pass `--steering-1`. Current

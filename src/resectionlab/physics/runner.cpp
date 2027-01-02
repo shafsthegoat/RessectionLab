@@ -514,6 +514,30 @@ std::int64_t Runner::post(Command command, std::optional<double> input_wall, boo
     return mail_.back().seq;
 }
 
+void Runner::replay(std::vector<LoggedCommand> log) {
+    std::lock_guard<std::mutex> lock(mail_mu_);
+    auto last = revision_.load() + (real_time_ ? 1 : 0);   // the tick under way has taken its commands
+    for (const auto& c : log) {
+        const auto kind = c.command.kind;
+        if (c.revision < last || (kind != Command::Kind::SetGoal && kind != Command::Kind::CancelGoal &&
+                                  (kind != Command::Kind::Pause || &c != &log.back())))
+            throw std::invalid_argument("PHYSICS_INPUT_INVALID: a replayed log holds goals, cancellations and a last pause at ticks to come, in order");
+        last = c.revision;
+        next_seq_ = std::max(next_seq_, c.inputSeq);
+    }
+    replay_.assign(std::make_move_iterator(log.begin()), std::make_move_iterator(log.end()));
+}
+
+void Runner::take_replayed(std::vector<Item>& items) {
+    std::lock_guard<std::mutex> lock(mail_mu_);
+    for (; !replay_.empty() && replay_.front().revision <= revision_.load(); replay_.pop_front()) {
+        Item item;
+        item.seq = replay_.front().inputSeq;
+        item.command = std::move(replay_.front().command);
+        items.push_back(std::move(item));
+    }
+}
+
 // Admission 6. An overdue hand may disengage at the next boundary even
 // behind another hand's scheduled input. Never advance that other input.
 // A pending exchange, press or motion of the disengaging hand must neither
@@ -640,6 +664,10 @@ std::uint64_t Runner::step(std::uint64_t n) {
             if (!mail_.empty()) take_ready(items);
         }
         if (apply(items) || paused_) break;
+        items.clear();
+        take_replayed(items);
+        apply(items);
+        if (paused_) break;
         run_tick();
         ++ran;
     }
@@ -680,7 +708,9 @@ void Runner::loop() {
             if (apply(items)) break;
             continue;   // re-check the mailbox, the pause and the due time before ticking
         }
-        run_tick();
+        take_replayed(items);
+        apply(items);
+        if (!paused_) run_tick();
     }
     {
         std::deque<Item> left;

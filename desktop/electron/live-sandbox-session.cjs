@@ -51,6 +51,12 @@ async function sandboxSession(ctx) {
   const knownPlaces = known?.places?.filter(row => !(otherWay || cross || resting) || !['wall drawn aside', 'shelf'].includes(row.name)) ?? null;
   if (placesFrom && !knownPlaces?.length) throw Error('no places in ' + placesFrom + ': it is not a verification run');
   const mapWorkingView = process.argv.includes('--map-working-view');
+  // The engine takes its hand commands from a recording, each at its tick (`RESECTIONLAB_NATIVE_REPLAY_INPUTS`): the driver sets the working view, waits
+  // for the last tick and reads the state there. `--switch NAMES` with `--switch-phase 0|1` changes viewer paths every `--switch-ticks` ticks (200).
+  const replaying = !!process.env.RESECTIONLAB_NATIVE_REPLAY_INPUTS;
+  const value = name => process.argv.includes(name) ? process.argv[process.argv.indexOf(name) + 1] : null;
+  const switched = value('--switch')?.split(',') ?? null, switchTicks = Number(value('--switch-ticks') ?? 200), switchPhase = Number(value('--switch-phase') ?? 0);
+  if (switched && !(replaying && switchTicks > 0 && [0, 1].includes(switchPhase))) throw Error('--switch goes with a replayed recording, --switch-ticks above 0 and --switch-phase 0 or 1');
   if (mapWorkingView && !(known?.view?.after && resting && target))
     throw Error('--map-working-view requires a recorded working camera, --rest and --target');
   const runKind = !placesFrom ? 'verification' : process.argv.includes('--record') || process.env.RESECTIONLAB_NATIVE_RECORD_DIR ? 'film' : 'timed';
@@ -1760,6 +1766,41 @@ async function sandboxSession(ctx) {
    * values in the record only check it (`readings`). */
   const OPERATION_STEPS = [['a', 'idle'], ['b', 'CUSA strokes at site A'], ['c', 'retractor pressed and held with G'], ['d', 'at least 60 s of CUSA cuts beside the loaded hold'],
     ['r', 'hold released, tissue watched'], ['t', 'CUSA, suction, CUSA in one hand'], ['f', 'cut at site B'], ['g', 'return to A and cut deeper'], ['k', 'late cavity work']].filter(([id]) => !(unheld && 'cr'.includes(id))).map(([id, name]) => ({id, name: unheld && id === 'd' ? `${UNHELD.cuts} CUSA cuts with nothing held` : name}));
+  const replay = async () => {
+    const recorded = JSON.parse(require('node:fs').readFileSync(require('node:path').join(process.env.RESECTIONLAB_NATIVE_REPLAY_INPUTS, 'recording.json'), 'utf8'));
+    siteState.A0 = await pose('right');
+    await phase('view', null, comeCloser);
+    const row = out.replay = {revision: recorded.revision, recordedDigest: recorded.finalDigest, firstCommand: recorded.log[0][0], viewAt: (await episode()).newest.revision,
+      switched, switchTicks, switchPhase};
+    if (row.viewAt >= row.firstCommand) throw Error('the working view was set after the first recorded command');
+    if (switched) await js(`(() => {
+      const s=window.__sandboxSession,names=${q(switched)},rows=s.switches=[];let on=false;
+      document.addEventListener('surgical-accepted-pose',e=>{
+        const revision=e.detail.quantum,next=(Math.floor(revision/${switchTicks})+${switchPhase})%2===1;
+        if(next===on&&rows.length)return;
+        on=next;globalThis.__resectionlabSwitchPaths(on?names:[]);rows.push([performance.now(),revision,on]);
+      });
+    })()`);
+    await phase('operate', null, () => wait(async () => ((await episode())?.newest?.revision ?? 0) >= recorded.revision, 'the end of the recording', (durationS + 60) * 1000));
+    await sleep(1500);
+    if (switched) {
+      row.switches = await js('window.__sandboxSession.switches');
+      await js('globalThis.__resectionlabSwitchPaths([])');
+    }
+    // The states of two runs are the same work only if they have one digest.
+    row.digest = (await js(`window.__sandboxSession.view(['nativeWorldV1'])`)).native?.digest ?? null;
+    // At rest on the last state: each switchable path, drawn in full, against the current one.
+    if (process.argv.includes('--check-switches') && shot) {
+      row.stills = [];
+      for (const name of [null, ...value('--check-switches').split(','), null]) {
+        await js(`globalThis.__resectionlabSwitchPaths(${q([...name ? [name] : [], 'native-full-redraw'])})`);
+        await sleep(1200);
+        row.stills.push({name, ...await shot('switch-' + row.stills.length + '-' + (name ?? 'current'))});
+      }
+      await js('globalThis.__resectionlabSwitchPaths([])');
+    }
+    out.compared = true;
+  };
   const operate = async (spec, run, views) => {
     await phase('view', null, comeCloser);
     await run('b', () => stepB(spec));
@@ -3165,6 +3206,7 @@ async function sandboxSession(ctx) {
       else for (let c = 0; c < programme.length; c++) {
         const spec = programme[c];
         out.cycles.push({index: c, startedAt: await now()});
+        if (replaying) { await replay(); break; }
         const views = {};
         const run = async (id, fn) => {
           if (!wanted(id)) return null;

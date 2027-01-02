@@ -264,7 +264,7 @@ def test_a_fresh_sample_can_expire_while_waiting_for_the_first_tick():
     assert free._replay(log, runner.revision).snapshot() == runner.snapshot()
 
 
-def test_live_input_replay_renumbers_expiry_with_its_original_goal(tmp_path):
+def test_live_input_replay_keeps_an_expiry_with_its_goal(tmp_path):
     from resectionlab.physics_episode import NativeEpisodeRunner
 
     runner = native.Runner(free._scene(), free._hands(), 40., real_time=False)
@@ -272,9 +272,9 @@ def test_live_input_replay_renumbers_expiry_with_its_original_goal(tmp_path):
     owner._runner = runner
     log = [[0, 5, dict(command='setGoal', goal=direct())],
            [0, -6, dict(command='cancelGoal', slot='right', reason='POSE_SAMPLE_EXPIRED', expiredInputSeq=5)]]
-    (tmp_path / 'recording.json').write_text(json.dumps(dict(log=log)))
+    (tmp_path / 'recording.json').write_text(json.dumps(dict(revision=1, log=log)))
     owner._replay_inputs(runner, str(tmp_path))
     runner.step()
-    assert owner._entry_native == [0, 1]
-    assert runner.command_log()[-1][2]['expiredInputSeq'] == 1
+    assert owner._entry_native == [0, 5]
+    assert runner.command_log()[-1][2]['expiredInputSeq'] == 5
     assert runner.frame()['hands'][1]['position'] == free._hands()['right']['position']

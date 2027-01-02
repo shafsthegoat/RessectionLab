@@ -814,6 +814,7 @@ class NativeEpisodeRunner:
         self.tool_goals = 0   # goals and cancels posted: a working-space measure under way gives up when the hands are used
         self._stop = None
         self._stop_seq = None
+        self._replayed = False              # the hands follow a recording (``_replay_inputs``); other hand commands are refused
         self._paused = False                # the mailbox view: a pauseEpisode was posted and no resumeEpisode after it
         self._apply_only = set()            # stationary apply goals, distinct from powered movement
         self._jaw_moves = {}                # input -> revision 2 target, None for a revision 1 move
@@ -978,6 +979,8 @@ class NativeEpisodeRunner:
             if command == 'stopEpisode':
                 self._begin_stop(str(payload.get('reason') or 'Stopped.')[:200], seq)
                 return seq
+            if self._replayed and command in ('setGoal', 'cancelGoal'):
+                refusal = 'INPUTS_REPLAYED'
             if command in ('setGoal', 'cancelGoal') and (self._paused or refusal):
                 self._pymail.append((seq, 'refuse', {'command': command, 'reason': 'EPISODE_PAUSED' if self._paused else refusal, **payload}, arrived))
                 self._python_entry(seq)
@@ -1115,20 +1118,24 @@ class NativeEpisodeRunner:
                 tracked = (item.get('goal', {}).get('parameters') or {}).get('steeringRevision') == 2
                 kwargs = {'unloading': True} if command.get('unloading') else {}
                 native = self._runner.post(item, input_wall=input_wall if tracked else max(0., input_wall), **kwargs)
-            self._track(native, seq, arrived if command['command'] == 'setGoal' else None)
-            if command['command'] == 'setGoal' and command['goal']['kind'] == 'apply':
-                self._apply_only.add(native)
-            if command['command'] == 'setGoal':
-                parameters = command['goal'].get('parameters') or {}
-                if 'jawOpeningMm' in parameters:
-                    if parameters.get('jawMotionRevision') == 2:
-                        self._jaw_moves[native] = parameters['jawOpeningMm']
-                    elif parameters.get('jawMotionRevision') == 1 and command['goal']['kind'] == 'move':
-                        self._jaw_moves[native] = None
-            if command['command'] == 'cancelGoal' and not command.get('internal'):
-                self._pending_cancels[native] = (seq, command['slot'])
-            if command['command'] in ('pause', 'resume'):
-                self._pending_controls.append((native, 'paused' if command['command'] == 'pause' else 'resumed', seq))
+            self._note(native, seq, command, arrived)
+
+    def _note(self, native, seq, command, arrived=None):
+        """Under the lock: what the publisher keeps about a native command until its outcome."""
+        self._track(native, seq, arrived if command['command'] == 'setGoal' else None)
+        if command['command'] == 'setGoal' and command['goal']['kind'] == 'apply':
+            self._apply_only.add(native)
+        if command['command'] == 'setGoal':
+            parameters = command['goal'].get('parameters') or {}
+            if 'jawOpeningMm' in parameters:
+                if parameters.get('jawMotionRevision') == 2:
+                    self._jaw_moves[native] = parameters['jawOpeningMm']
+                elif parameters.get('jawMotionRevision') == 1 and command['goal']['kind'] == 'move':
+                    self._jaw_moves[native] = None
+        if command['command'] == 'cancelGoal' and not command.get('internal'):
+            self._pending_cancels[native] = (seq, command['slot'])
+        if command['command'] in ('pause', 'resume'):
+            self._pending_controls.append((native, 'paused' if command['command'] == 'pause' else 'resumed', seq))
 
     def _press(self, seq, goal, stroke, arrived):
         """A powered stroke whose end the world chooses (its hand's old goal is cancelled already, so the pose the query is given is the
@@ -1176,28 +1183,22 @@ class NativeEpisodeRunner:
 
     def _replay_inputs(self, runner, recording):
         """Development: give a live episode the hand commands of a native recording (``RESECTIONLAB_NATIVE_REPLAY_INPUTS`` names its folder), each at
-        the tick it had there or a tick or two later, so that the page can be measured on the same work twice. The world is an ordinary live
-        one and is not expected to end in the recorded digest."""
+        its own tick and under its own sequence, so that the engine does the same work in every run and only the display differs. The episode
+        refuses other hand commands. It pauses at the tick where the recording ends, so that the states of two runs can be compared by digest.
+        Pause, resume, reset and stop are not replayed."""
         with open(os.path.join(recording, 'recording.json'), encoding='utf-8') as file:
-            log = json.load(file)['log']
-        # This development path renumbers operator inputs and skips pause,
-        # reset and stop. A clock expiry still targets its original sample
-        # and must not appear as a new (negative) operator sequence.
-        expired = {c['expiredInputSeq'] for _, _, c in log if 'expiredInputSeq' in c}
-        renumbered = {}
-        for revision, recorded, command in log:
-            while runner.revision < revision and self._stop is None:
-                time.sleep(.002)
-            with self._lock:
-                if self._stop is not None:
-                    return
-                if 'expiredInputSeq' in command:
-                    runner.post({**command, 'expiredInputSeq': renumbered[command['expiredInputSeq']]})
-                elif command['command'] in ('setGoal', 'cancelGoal'):
-                    self._seq += 1
-                    self._post_native(self._seq, [{**command, 'internal': True}], None)
-                    if recorded in expired:
-                        renumbered[recorded] = self._entry_native[-1]
+            recorded = json.load(file)
+        log = [row for row in recorded['log'] if row[2]['command'] in ('setGoal', 'cancelGoal')]
+        end = [recorded['revision'], max((row[1] for row in log), default=0) + 1, {'command': 'pause'}]
+        with self._lock:
+            if self._stop is not None:
+                return
+            runner.replay([*log, end])
+            self._replayed = True
+            for _, seq, command in log:
+                if 'expiredInputSeq' not in command:
+                    self._note(seq, seq, {**command, 'internal': True})
+            self._seq = max(self._seq, end[1])
 
     def _track(self, native, seq, arrived=None):
         """Under the lock: native sequence ``native`` is mailbox sequence ``seq``."""
@@ -1437,7 +1438,8 @@ class NativeEpisodeRunner:
             self._monotonic_start = steady - elapsed
             replayed = os.environ.get('RESECTIONLAB_NATIVE_REPLAY_INPUTS')
             if replayed and self.real_time and snapshot is None:
-                threading.Thread(target=self._replay_inputs, args=(runner, replayed), daemon=True).start()
+                self._early.clear()
+                self._replay_inputs(runner, replayed)
             for seq, commands, arrived, input_epoch in self._early:
                 self._post_native(seq, commands, arrived, input_epoch)
             self._early.clear()
