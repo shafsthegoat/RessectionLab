@@ -3,11 +3,13 @@
 macOS moves the card between its highest and its lowest clock state during a run, and the same frame then takes about
 2.7 times as long. Each response is given the state at the frame that answered it. It also
 says whether its tick rebuilt the fine region, whether the tick removed material, and whether a hand tracker ran (``tracker.json``
-in the run's folder, written by whatever put the tracker's load on the machine).
+in the run's folder, written by whatever put the tracker's load on the machine). The clocks of a replayed run start with the tick
+(scripts/realtime_compare.py), so they are shorter than those of an ordinary run.
 
-With ``--states LOG`` the state is the measured one. Without it, the state is read
-from the run's own GPU time per frame: the median over half a second, against the run's lower quartile. Measured and
-read states were compared on three runs at pixel ratio 2, see docs/rehearsal-performance/35-realtime-rehearsal.md.
+With ``--states LOG`` (written by ``scripts/gpu_states.m``) the state is the measured one. Without it, the state is read
+from the run's own GPU time per frame: the median over half a second, against the run's quick frames. That needs a run with
+some quick frames in it; a run that is slow throughout would read as fast. Both agreed on 99 % of the frames of two replayed
+runs, see docs/rehearsal-performance/35-realtime-rehearsal.md.
 """
 from __future__ import annotations
 
@@ -20,7 +22,7 @@ import numpy as np
 
 from scripts import native_session_budget as budget
 
-FAST, SLOW = 1.35, 1.7           # times the lower quartile; between the two: neither
+FAST, SLOW = 1.35, 1.6           # times what a frame usually takes at the fast clock; between the two: neither
 STATES = ('fast', 'between', 'slow', 'unknown')
 TAGS = {'rebuild': ('fine region rebuilt', 'kept'), 'removal': ('material removed', 'none removed'), 'tracker': ('tracker running', 'no tracker')}
 
@@ -36,7 +38,8 @@ def read_states(frames):
     """A function of page time that gives the clock state, from GPU time alone."""
     if len(frames) < 100:
         return lambda at: 'unknown'
-    usual = np.percentile(frames[:, 1], 25)
+    quick, quarter = np.percentile(frames[:, 1], (5, 25))
+    usual = min(quarter, 1.13 * quick)      # 1.13 is the ratio of the two in runs that are fast nearly all the time
 
     def state(at):
         low, high = np.searchsorted(frames[:, 0], (at - 250, at + 250))
@@ -86,7 +89,15 @@ def split(directory, states=None):
     tracker = (directory / 'tracker.json').is_file()
     clocks = {name: {s: [] for s in STATES} for name in ('ordinary', 'physical')}
     tagged = {name: {tag: [[], []] for tag in TAGS} for name in clocks}
-    for link in found['responseLinks']:
+    replayed = bool(json.loads((root / 'live.json').read_text())['sandboxSession'].get('replay'))
+    if replayed:        # no commands of the page's own, so its clocks start with the tick
+        from scripts.realtime_compare import load
+        for name, rows in load(directory)['rows'].items():
+            for row in rows:
+                clocks[name][state(row['end'])].append(row['ms'])
+                for tag in TAGS:
+                    tagged[name][tag][0 if (tracker if tag == 'tracker' else row[tag]) else 1].append(row['ms'])
+    for link in [] if replayed else found['responseLinks']:
         if not link['linked']:
             continue
         if link['kind'] == 'tool' and kinds.get((link['episode'], link['seq'])) in ('place', 'exchange'):

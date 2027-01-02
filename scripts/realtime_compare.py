@@ -4,7 +4,8 @@
 its tick. Every run then does the same engine work (its state at the end has one digest), and a tick of one run can be
 compared with the same tick of another.
 
-- ``--a RUN... --b RUN...`` compares runs made with one path each.
+- ``--a RUN... --b RUN...`` compares runs made with one path each. Whole runs of one path differ by a few ms, so this needs at
+  least three runs of each and cannot resolve less. Use it only for a path that cannot change while the app runs.
 - ``--switched RUN...`` takes runs made with ``--switch``, where the page changed the path every few seconds. Two runs of
   opposite ``--switch-phase`` show every tick once under each path. Ticks beside a change are left out in every run, and so is
   a response that spans one.
@@ -12,15 +13,21 @@ compared with the same tick of another.
 A response starts when its tick starts, and ends at the GPU fence of the first picture that shows the tick's POSE (ordinary:
 ticks that took a hand command) or its settled tissue (physical: ticks that removed material). What comes before the tick is the
 same in both by design, so these clocks are shorter than those of ``scripts/realtime_report.py`` and only their differences count.
+The engine and the page keep their own clocks, and macOS can step the system's between the two readings that tie them (50 ms in
+one of six runs). So they are tied by the quickest arrivals of a pose at the page, which are steady to 0.3 ms from run to run.
+
+Four differences are given: p50, p95, the mean, and the mean over the tenth of the ticks that were slowest for both paths
+together. The last is the sharpest view of slow responses. The owner's gate stays on p95.
 
 The interval is a bootstrap over stretches of ``--block`` ticks, drawn together for both paths, because neighbouring responses
-are not independent. "Resolved" means that the 95 % interval leaves out zero. Anything else is "not resolved", never "no effect".
+are not independent. With ``--a`` and ``--b`` the runs themselves are drawn as well. "Resolved" means that the 95 % interval leaves out zero. Anything else is "not resolved", never "no effect".
 """
 from __future__ import annotations
 
 import argparse
 import bisect
 import json
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -32,6 +39,7 @@ CLOCKS = ('ordinary', 'physical')
 TAIL = .1
 GUARD = 12              # ticks on both sides of a change that are left out in every run: what is slow must not be what is missing
 DRAWS = 4000
+QUICK_MS = 1.           # from the end of a tick to its pose being ready on the page, when nothing is in the way
 
 
 def first_answers(starts, frames, field):
@@ -50,6 +58,15 @@ def first_answers(starts, frames, field):
     return out
 
 
+def clock_step(episode, stages, offset):
+    """How many ms the engine's clock is early, against the page's."""
+    ends = {t['revision']: batch['epochMs'] - offset + 1000 * t['endWall'] for batch in episode['native'] for t in batch['ticks']}
+    arrivals = [s['at'] - ends[s['revision']] for s in stages if s.get('stage') == 'native-pose-ready' and s.get('revision') in ends]
+    if len(arrivals) < 200:
+        raise ValueError('too few poses reached the page to tie its clock to the engine')
+    return float(np.percentile(arrivals, 5)) - QUICK_MS
+
+
 def load(run):
     """One replayed run: its responses, what its ticks were, and the proof that its engine did the recorded work."""
     root = run / 'meter' if (run / 'meter').is_dir() else run
@@ -60,6 +77,8 @@ def load(run):
     latency = budget.read_trace(root, full_ticks=True)['latency']
     episode = latency['episodes'][-1]
     offset = latency['clock']['offset']
+    step = clock_step(episode, latency['stages'], offset)
+    offset -= step
     ticks, start = {}, {}
     for batch in episode['native']:
         for t in batch['ticks']:
@@ -74,9 +93,9 @@ def load(run):
     rows = {}
     for clock, revisions, field in (('ordinary', commanded, 'poseRevision'), ('physical', removed, 'contentRevision')):
         pairs = [(r, start[r]) for r in sorted(revisions) if r in start and r > replay['viewAt']]
-        rows[clock] = [dict(revision=r, start=s, ms=end - s, state=state(end), rebuild=bool(ticks[r].get('softRebuilds')))
+        rows[clock] = [dict(revision=r, start=s, ms=end - s, end=end, rebuild=bool(ticks[r].get('softRebuilds')), removal=r in removed, state=state(end))
                        for r, s, end in first_answers(pairs, episode['completed'], field) if end is not None]
-    return dict(run=run.name, replay=replay, rows=rows, environment=session.get('environmentStart'))
+    return dict(run=run.name, clockStepMs=step, replay=replay, rows=rows, environment=session.get('environmentStart'))
 
 
 def arms(row, replay, at):
@@ -98,53 +117,62 @@ def pretend(runs, ticks=200):
     return runs
 
 
-def gather(a, b, switched, block):
-    """{clock: (blocks of path A, blocks of path B)}: the response times by stretch of ticks."""
+def gather(a, b, switched):
+    """{clock: (path A, path B)}. A path is a list of runs, and a run its response time by tick. Switched runs hold both paths,
+    so together they count as one run of each."""
     out = {}
     for clock in CLOCKS:
-        sides = ({}, {})
-        for side, runs in ((0, a), (1, b)):
-            for run in runs:
-                for row in run['rows'][clock]:
-                    sides[side].setdefault(row['revision'] // block, []).append(row['ms'])
+        sides = tuple([{row['revision']: [row['ms']] for row in run['rows'][clock]} for run in runs] for runs in (a, b))
+        if switched:
+            sides = ({},), ({},)
         for run in switched:
             every = run['replay']['switchTicks']
             for row in run['rows'][clock]:
-                if not GUARD <= row['revision'] % every < every - GUARD:
-                    continue
-                side = arms(row, run['replay'], row['start'])
-                if side is not None:
-                    sides[int(side)].setdefault(row['revision'] // block, []).append(row['ms'])
-        out[clock] = sides
+                if GUARD <= row['revision'] % every < every - GUARD and (side := arms(row, run['replay'], row['start'])) is not None:
+                    sides[int(side)][0].setdefault(row['revision'], []).append(row['ms'])
+        out[clock] = [[{r: float(np.mean(v)) for r, v in run.items()} for run in side] for side in sides]
     return out
 
 
-def statistics(values):
-    values = np.sort(values)
-    tail = values[-max(1, round(TAIL * len(values))):]
-    return dict(p50=np.percentile(values, 50), p95=np.percentile(values, 95), mean=values.mean(), slowest=tail.mean())
+def statistics(a, b):
+    """{name: (A, B)} of responses to the same ticks. The slow ticks are chosen by both paths together: each path's own slowest
+    would be different ticks, and their means differ by chance alone."""
+    slow = np.argsort(a + b)[-max(1, round(TAIL * len(a))):]
+    return dict(p50=(np.percentile(a, 50), np.percentile(b, 50)), p95=(np.percentile(a, 95), np.percentile(b, 95)),
+                mean=(a.mean(), b.mean()), slow=(a[slow].mean(), b[slow].mean()))
 
 
-def compare(sides, draws=DRAWS, seed=0):
-    """B minus A, with a 95 % interval from stretches drawn together for both. Only stretches that hold both paths count."""
-    shared = sorted(set(sides[0]) & set(sides[1]))
-    if len(shared) < 8:
+def compare(sides, block=200, draws=DRAWS, seed=0):
+    """B minus A on the ticks answered under both, with a 95 % interval from stretches of ticks, and from runs where a path has several."""
+    shared = np.array(sorted(set().union(*sides[0]) & set().union(*sides[1])))
+    stretches = [np.flatnonzero(shared // block == k) for k in np.unique(shared // block)]
+    if len(stretches) < 8:
         raise ValueError('fewer than 8 stretches hold responses of both paths')
-    pools = [[np.asarray(side[k], float) for k in shared] for side in sides]
-    found = [statistics(np.concatenate(p)) for p in pools]
-    rng = np.random.default_rng(seed)
-    drawn = {k: np.empty(draws) for k in found[0]}
-    for i in range(draws):
-        pick = rng.integers(len(shared), size=len(shared))
-        a, b = (statistics(np.concatenate([p[j] for j in pick])) for p in pools)
-        for k in drawn:
-            drawn[k][i] = b[k] - a[k]
+    times = [np.array([[run.get(int(r), np.nan) for r in shared] for run in side]) for side in sides]
+
+    def paths(rng=None):
+        drawn = []
+        for side in times:
+            runs = side if rng is None or len(side) == 1 else side[rng.integers(len(side), size=len(side))]
+            drawn.append(runs[0] if len(runs) == 1 else np.nanmean(runs, 0))
+        return drawn
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', RuntimeWarning)     # a tick that none of the drawn runs answered
+        found = statistics(*paths())
+        rng = np.random.default_rng(seed)
+        drawn = {k: np.empty(draws) for k in found}
+        for i in range(draws):
+            pick = np.concatenate([stretches[j] for j in rng.integers(len(stretches), size=len(stretches))])
+            a, b = (side[pick] for side in paths(rng))
+            both = np.isfinite(a) & np.isfinite(b)
+            for k, (x, y) in statistics(a[both], b[both]).items():
+                drawn[k][i] = y - x
     result = {}
     for k, values in drawn.items():
         low, high = np.percentile(values, (2.5, 97.5))
-        result[k] = dict(a=found[0][k], b=found[1][k], difference=found[1][k] - found[0][k], low=low, high=high,
+        result[k] = dict(a=found[k][0], b=found[k][1], difference=found[k][1] - found[k][0], low=low, high=high,
                          resolved=bool(low > 0 or high < 0))
-    return dict(n=[sum(map(len, p)) for p in pools], stretches=len(shared), statistics=result)
+    return dict(ticks=len(shared), stretches=len(stretches), statistics=result)
 
 
 def same_work(runs):
@@ -156,11 +184,11 @@ def same_work(runs):
 
 
 def table(results):
-    names = dict(p50='p50', p95='p95', mean='mean', slowest='mean of the slowest tenth')
-    lines = ['| Clock | n (A, B) | Statistic | A ms | B ms | B − A, 95 % interval | |', '| --- | --- | --- | ---: | ---: | --- | --- |']
+    names = dict(p50='p50', p95='p95', mean='mean', slow='mean of the slow tenth')
+    lines = ['| Clock | Ticks | Statistic | A ms | B ms | B − A, 95 % interval | |', '| --- | --- | --- | ---: | ---: | --- | --- |']
     for clock, found in results.items():
         for k, r in found['statistics'].items():
-            lines.append(f"| {clock} | {found['n'][0]}, {found['n'][1]} | {names[k]} | {r['a']:.1f} | {r['b']:.1f} | "
+            lines.append(f"| {clock} | {found['ticks']} | {names[k]} | {r['a']:.1f} | {r['b']:.1f} | "
                          f"{r['difference']:+.1f} ({r['low']:+.1f} to {r['high']:+.1f}) | {'resolved' if r['resolved'] else 'not resolved'} |")
     return '\n'.join(lines)
 
@@ -176,6 +204,8 @@ if __name__ == '__main__':
     args = parser.parse_args()
     if bool(args.a) != bool(args.b) or sum(map(bool, (args.a, args.switched, args.null))) != 1:
         parser.error('give --a and --b, or --switched, or --null')
+    if args.a and min(len(args.a), len(args.b)) < 3:
+        print('Fewer than three runs of a path: the intervals leave out how much whole runs differ, and "resolved" proves nothing')
     groups = [[load(r) for r in runs] for runs in (args.a, args.b, args.switched or args.null)]
     if args.null:
         pretend(groups[2], args.block)
@@ -183,7 +213,7 @@ if __name__ == '__main__':
     digest = same_work(everything)
     print(f'{len(everything)} runs, the same engine work: {digest}'
           + ('' if digest == everything[0]['replay']['recordedDigest'] else ' (not the state the recording ended with)'))
-    results = {clock: compare(sides) for clock, sides in gather(*groups, args.block).items()}
+    results = {clock: compare(sides, args.block) for clock, sides in gather(*groups).items()}
     print(table(results))
     if args.json:
         args.json.write_text(json.dumps(results, indent=1))

@@ -53,18 +53,51 @@ P1RUN=(.venv/bin/python scripts/realtime_workloads.py P1 "$P1")
 .venv/bin/python -m scripts.realtime_clock "$RUN/P1a"
 ```
 
-`--switch` changes the path every 200 ticks (5 s), and the two phases
-together show every tick once under each path. Only paths that are read at
+`--switch` changes the path every 200 ticks (5 s), and two runs of opposite
+phase together show every tick once under each path. Only paths that are read at
 each use and keep nothing of what they drew may change in a run:
 `SWITCHABLE` in `desktop/src/viewer/referencePaths.ts`. `--check-switches`
 draws the last state of a run once with each of them. Runs without
 `--switch` are compared with `--a` and `--b`, and `--null` tells what the
 method finds between runs of one path. The comparison gives the difference
-in p50, p95, mean and the slowest tenth with a 95 % interval. An interval
+in p50, p95, mean and the slow tenth with a 95 % interval. An interval
 that holds zero reads "not resolved", never "no effect". Both clocks start
 with the tick, so they are shorter than the two response clocks of a report;
 what the page does before it sends a command is not covered. H1 cannot be
 replayed this way because its pen is part of the page.
+
+**Any later table here that compares two paths names the method, the
+interval and the count.** What the method resolves on P1 at 1050 × 720,
+from two replayed runs of the same path, each pair of three runs in turn:
+
+| 95% interval of the difference, ms | Ordinary, 385 ticks | Physical, 923 ticks |
+| --- | --- | --- |
+| Mean | −1.5 to +0.5, −0.4 to +1.5, −0.7 to +0.6 | −1.6 to +2.0, −2.1 to +0.4, −2.4 to +1.2 |
+| p50 | −2.0 to +0.8, −1.0 to +1.7, −1.2 to +1.1 | −2.0 to +4.7, −3.1 to +1.0, −2.7 to +3.2 |
+| p95 | −10.0 to +4.8, −3.5 to +12.9, −6.2 to +7.4 | −10.1 to +4.9, −6.0 to +2.0, −10.8 to +0.7 |
+| Slow tenth | −9.4 to +2.8, −1.8 to +11.3, −2.8 to +4.2 | −7.5 to +4.9, −5.8 to +4.5, −7.5 to +4.0 |
+
+The mean sees a change of 2 to 3 ms. The p95 does not see one below about
+10. Slow responses come from a few stretches of powered removal, and there
+are too few of those. The owner's gate stays on p95. Whole runs differ more
+than that: three runs against three others of the same path gave +3.5 ms
+(+1.3 to +6.0) in the physical mean. So `--a` and `--b` are only for paths
+that cannot change in a run.
+
+Skipping hidden anatomy (`native-draw-hidden` is the path without it) was
+measured this way, two switched runs, 385 and 917 ticks. Without it the mean
+response is 0.7 ms longer (−0.7 to +2.2) on the ordinary clock and 1.1
+shorter (−3.5 to +1.2) on the physical. Not resolved: whatever it saves a
+response on P1 is under 2.2 ms. Its gain in GPU time per frame stands.
+
+Ten paths may be switched. Nine of them and the current path each drew the
+resting end of a run in full, with 0 pixels different. The tenth,
+`native-full-redraw`, is that full draw. Pictures in motion were not
+compared for this. Left out are the paths read once when the viewer,
+a worker or a module starts (`native-temporary-buffers`, `native-soft-*`,
+`native-math-hypot`, `native-override-per-vertex`, the sheet and head-wall
+paths), those that change the picture (`native-cell-faces`,
+`native-motion-resolution`), and `native-exterior`, which was not tried.
 
 `realtime_clock` splits the responses of any stored run by the graphics
 card's clock state at the answering frame, by whether the tick rebuilt the
@@ -1159,6 +1192,43 @@ holds and releases must finish to count as a complete run. A measured
 input can still be useful evidence in a failed attempt. The report
 retains its clocks and the step's reason separately.
 
+### The graphics card's clock
+
+macOS moves the card between a highest and a lowest clock state during a
+run (first seen under [Drawing only what can be seen or has
+changed](#drawing-only-what-can-be-seen-or-has-changed)). These are the
+stored runs of briefs 14 to 18, split with `scripts/realtime_clock.py` by
+the state at the frame that answered. Cells are n: p50 / p95 in ms. Each
+row joins several runs, and some of those differ in options, so the rows
+describe the clock state. They do not compare builds.
+
+| Stored runs, 1050 × 720 | Slow frames | Ordinary, fast | Ordinary, slow | Physical, fast | Physical, slow |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| P1, pixel ratio 2, 3 runs | 30% | 363: 48 / 88 | 241: 78 / 128 | 243: 67 / 111 | 153: 101 / 145 |
+| P1, pixel ratio 1, 19 runs | 10% | 2,432: 44 / 90 | 413: 77 / 119 | 1,233: 63 / 104 | 338: 90 / 131 |
+| H1, pixel ratio 1, 3 runs | 32% | 1,102: 50 / 89 | 464: 53 / 81 | 773: 54 / 97 | 262: 61 / 89 |
+
+| The same runs, all frames | P1, ordinary | P1, physical | H1, ordinary | H1, physical |
+| --- | ---: | ---: | ---: | ---: |
+| The tick rebuilt the fine region | 1,153: 61 / 106 | 1,356: 68 / 112 | 582: 59 / 94 | 624: 57 / 92 |
+| It kept it | 1,730: 40 / 83 | 252: 79 / 128 | 1,017: 44 / 80 | 433: 56 / 95 |
+| The tick removed material | 1,233: 66 / 108 | 1,606: 70 / 114 | 847: 58 / 92 | 1,047: 57 / 92 |
+| It removed none | 1,650: 39 / 62 | 2 | 752: 41 / 73 | 10 |
+| Tracker running, 4 runs | 584: 48 / 104 | 332: 76 / 121 | – | – |
+| No tracker, 15 runs | 2,299: 46 / 98 | 1,276: 69 / 111 | 1,599: 51 / 87 | 1,057: 57 / 92 |
+
+**While the clock is fast, P1's ordinary clock meets 100 ms and its
+physical clock just misses it.** Of the 19 runs at ratio 1, the ordinary
+p95 is within 100 ms in 17 when only fast frames count and in 11 when all
+do. The physical p95 is within it in 11 and in 6. Five of the 19 were not
+on a quiet machine. H1 shows no clear cost of the slow state.
+
+The states are read from each run's own GPU time per frame. On two replayed
+runs they matched the card's own counters on 99% of 15,800 frames. Slow spells coincide
+with powered holds, which also do more work, so the difference between the
+columns is not all caused by the clock. All of these runs were in a hidden
+window. Whether a visible one is slowed too has not been measured.
+
 ### Page occupancy
 
 Use a separate hidden P1 run to measure scheduling. Reuse the paths
@@ -1538,6 +1608,29 @@ hands and two pens, 43 of 60 frames a second, 2.3 cores. No camera frames
 have been recorded yet. `runner-three-workers`, `runner-four-workers` and
 `runner-five-workers` select the other counts, and each take records its own
 as `solveWorkers`. Evidence is under `18/`.
+
+#### What the hand model's result is for
+
+Read from the code, for brief 32. "Stale" is how old a hand result may be
+before the named decision changes or the owner would see it.
+
+| Used for | Where | How stale it may be |
+| --- | --- | --- |
+| Which wrist takes a pen | `held_pens`, `Adapter._take` | No limit in the code. Every ms is added to the wait before a lifted pen answers |
+| Keeping one pen on its wrist | `PenTie` | 250 ms since the last confident wrist. Markers alone never change the wrist |
+| Letting go when another wrist has the pen | `PenTie.resolve` | Every ms is time in which the tool still follows the wrong hand |
+| Jaws by pinch | `Pinch` | Resets after a gap of 100 ms. Closing takes 80 ms and opening 150 |
+| Picking a tool with a bare hand, and moving it | `hands-grip.ts` | 100 ms, then the grip is dropped. Closing takes 80 ms |
+| The drawn hand | `handOverlay.ts` | Hidden after 120 ms, fades over 230. Its rate is visible |
+| Live pens: two pens, a powered tool, or any tool with jaws | `Adapter.can_continue` | 0. Each sample waits for the hand result of its own frame |
+
+**The pen avoids the hand model less than brief 32 assumes.** A pose leaves
+before the hand result only for a single, neutral pen with no jaws in play.
+With two pens, or while a tool is powered, each pose waits for it. The
+next frame waits in every case, because `process_live` returns only when the
+hand model has. So a slower hand model also lowers the pen's rate. Moving the
+model to the efficiency cores as it stands would slow the pen. The pen has to
+be separated from it first.
 
 ### Headroom inside a slow tick
 
